@@ -242,6 +242,8 @@ struct GoodFlowTunerOverlay: View {
     @State private var settings = GoodFlowSettings.shared
     @State private var offset: CGSize = .zero
     @GestureState private var drag: CGSize = .zero
+    /// Above the iPhone's dock (search pill + capture button); the Mac has none.
+    static var bottomClearance: CGFloat { GoodFlowSettings.isMac ? 24 : 118 }
 
     var body: some View {
         if settings.tunerOpen {
@@ -249,7 +251,7 @@ struct GoodFlowTunerOverlay: View {
                 .offset(x: offset.width + drag.width, y: offset.height + drag.height)
                 .gesture(DragGesture().updating($drag) { v, s, _ in s = v.translation }
                     .onEnded { v in offset.width += v.translation.width; offset.height += v.translation.height })
-                .padding(.bottom, 24)
+                .padding(.bottom, Self.bottomClearance)
                 .transition(.opacity)
         } else {
             Button { settings.tunerOpen = true } label: {
@@ -259,7 +261,7 @@ struct GoodFlowTunerOverlay: View {
                     .background(.ultraThinMaterial, in: Capsule())
             }
             .buttonStyle(.plain)
-            .padding(.bottom, 24)
+            .padding(.bottom, Self.bottomClearance)
             .accessibilityIdentifier("goodFlow.tunerButton")
         }
     }
@@ -345,7 +347,6 @@ struct GoodFlowTunerPanel: View {
         .frame(width: 300)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .shadow(color: .black.opacity(0.25), radius: 16, x: 0, y: 6)
-        .accessibilityIdentifier("goodFlow.tuner")
     }
 }
 

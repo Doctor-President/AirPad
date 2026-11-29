@@ -71,6 +71,21 @@ struct ContentView: View {
                 }
             }
             #endif
+            #if PANBENCH && !DEBUG && targetEnvironment(macCatalyst)
+            Color.clear.frame(width: 0, height: 0).onAppear {   // sweep 2c · 1.1 — bench builds: `-OpenCardView` (DEBUG has its own)
+                if ProcessInfo.processInfo.arguments.contains("-OpenCardView") {
+                    var s = store.filterState(for: .corpus); s.viewMode = .grid; store.setFilterState(s, for: .corpus)
+                    router.entryMode = .canvas
+                }
+            }
+            #endif
+            #if (DEBUG || PERFLOG) && targetEnvironment(macCatalyst)
+            Color.clear.frame(width: 0, height: 0).onAppear {   // sweep 2c · 1.1 — `-MacCardsCoverageBench`: every card gets its picture
+                if ProcessInfo.processInfo.arguments.contains("-MacCardsCoverageBench") {
+                    Task { @MainActor in await MacCardsCoverageBench.run(store: store, router: router) }
+                }
+            }
+            #endif
             #if PANBENCH && targetEnvironment(macCatalyst)
             Color.clear.frame(width: 0, height: 0).onAppear {   // sweep 1 · 1.4 — `-MacSwitchBench <rounds>` (bench builds)
                 if let n = Int(UserDefaults.standard.string(forKey: "MacSwitchBench") ?? "") {

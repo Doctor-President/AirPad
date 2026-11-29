@@ -23,8 +23,9 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
                                width: size.width, height: size.height)
             ws.requestGeometryUpdate(.Mac(systemFrame: frame)) { error in NSLog("[MacWindow] first size: %@", "\(error)") }
         }
-        #if DEBUG
-        // Mac batch B0 stills: `-MacWindowSize 1440x900` pins the window to that size (min = max).
+        #if DEBUG || PANBENCH
+        // Mac batch B0 stills: `-MacWindowSize 1440x900` pins the window to that size (min = max). Sweep 2c · 1.1: also in
+        // bench builds, so a headless rest reading runs at T's window sizes.
         if let arg = UserDefaults.standard.string(forKey: "MacWindowSize"),
            case let wh = arg.split(separator: "x").compactMap({ Double($0) }), wh.count == 2,
            let r = (scene as? UIWindowScene)?.sizeRestrictions {

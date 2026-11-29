@@ -207,6 +207,7 @@
 		64E84AB89CB8924A7DBBDE56 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 4E0964276540E3E750A93B94 /* PrivacyInfo.xcprivacy */; };
 		6527693949A1FC7B2109F80A /* bigshouldersbold_msdf.png in Resources */ = {isa = PBXBuildFile; fileRef = BFEEDFEDD44210E97589A4FE /* bigshouldersbold_msdf.png */; };
 		654F40F89750833E114B8DC3 /* AppSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E45366AE376049A7F705125 /* AppSheet.swift */; };
+		6562D6BB7E6A3A901026B5A2 /* MacCardPicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = AED306B4DA04619797F62E93 /* MacCardPicture.swift */; };
 		65A69E4D8B9E7A2263AA3ED2 /* HeroHeaderProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3B14548B9E3EEA51AD548E6 /* HeroHeaderProbe.swift */; };
 		66B83FCEBE6EAAE99FF83CE1 /* CollectionColors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52560100350D609672747B1A /* CollectionColors.swift */; };
 		679810DFF18BC3D51A25E8E0 /* NodeCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD659A40CE161F15D371C285 /* NodeCardView.swift */; };
@@ -892,6 +893,7 @@
 		ACE4CFCC06057A8055A511FC /* BackgroundGridNode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundGridNode.swift; sourceTree = "<group>"; };
 		ADDA79A05C807120913FCE5F /* CorpusStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorpusStore.swift; sourceTree = "<group>"; };
 		AE402981E931009EBB3F93EE /* Neighborhood.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Neighborhood.swift; sourceTree = "<group>"; };
+		AED306B4DA04619797F62E93 /* MacCardPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCardPicture.swift; sourceTree = "<group>"; };
 		B01CAFC639E0B10C51EF1BE3 /* ThreadService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadService.swift; sourceTree = "<group>"; };
 		B05B92C729C4833EC93C3A4A /* LibrarianState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarianState.swift; sourceTree = "<group>"; };
 		B23C7965626A503B20C5D0FC /* CustomServerSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomServerSelfTest.swift; sourceTree = "<group>"; };
@@ -1230,6 +1232,7 @@
 			isa = PBXGroup;
 			children = (
 				A78147F82EB55E186C5934A2 /* AlphabetScrubber.swift */,
+				AED306B4DA04619797F62E93 /* MacCardPicture.swift */,
 				084901E3296A87F4556F38A7 /* MacCardsSpike.swift */,
 				F189E8F160D5B6BD04D88706 /* NodeGridTile.swift */,
 				62E2EC2958AAC24AD281B70D /* NodeGridTileTuning.swift */,
@@ -2434,6 +2437,7 @@
 				1C7BD8D8DAED08D89F04F795 /* LongPressDragRecognizer.swift in Sources */,
 				BB9BDB30E58DC2856238105B /* MSDFLabel.swift in Sources */,
 				8D357FA2CB55E52BD3C5E6B6 /* MacBatchESelfTest.swift in Sources */,
+				6562D6BB7E6A3A901026B5A2 /* MacCardPicture.swift in Sources */,
 				2E0C140188E043C20A7F3D40 /* MacCardsSpike.swift in Sources */,
 				9CCD7FC1ADD91CE36C6E026D /* MacChatHistory.swift in Sources */,
 				7666EFC3587CC6AA2E798673 /* MacClickSelfTest.swift in Sources */,

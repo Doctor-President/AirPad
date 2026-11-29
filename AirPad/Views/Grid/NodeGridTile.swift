@@ -268,6 +268,9 @@ struct NodeGridTile: View {
         // current heroPercent + cellHeight — not a separate knob (yet).
         let gradientCenterY: CGFloat = (heroZoneHeight - cellHeight) / 2
         return ZStack {
+            #if targetEnvironment(macCatalyst)
+            macCardBackground(gradientCenterY: gradientCenterY)   // sweep 2c · 1.1 — a still picture on the Mac (below)
+            #else
             NodeGradientLayer(
                 node: node,
                 circleScale:   tuning.gradientCircleScale,
@@ -293,6 +296,7 @@ struct NodeGridTile: View {
                 // (was: blobs anchored `.bottom`, pooling colour under the text).
                 showsBlobs: !hasHero
             )
+            #endif
             if hasHero {
                 heroOverlay
             }
@@ -305,6 +309,63 @@ struct NodeGridTile: View {
                 .backgroundPreferenceValue(DatelineRowKey.self) { DatelineBand(anchor: hasHero ? $0 : nil) }
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    // MARK: - Mac card background (sweep 2c · 1.1)
+
+    /// The one seam (`CardFill`): the cell asks what fills its background and draws it; a later look changes the filling,
+    /// not the cell. On the Mac a card without a photo is a STILL PICTURE (`MacCardPicture`: Good Flow's still when that
+    /// look is chosen, else today's gradient drawn once), so Cards at rest draws nothing. A card with a photo keeps its
+    /// body as it was (no colour field: no shader, no timeline). `-MacPerfAB cardshader` (bench) = today's animated field.
+    @ViewBuilder
+    private func macCardBackground(gradientCenterY: CGFloat) -> some View {
+        switch CardFill.mac(hasPhoto: hasHero) {
+        case .shader:
+            macGradientLayer(gradientCenterY: gradientCenterY, animated: animateGradient)
+        case .picture:
+            MacCardPicture(
+                node: node,
+                size: CGSize(width: cellWidth, height: cellHeight),
+                heroFrac: Double(zoneFraction),
+                today: MacCardPictureToday(
+                    tag: node.primaryTag,
+                    circleScale: Double(tuning.gradientCircleScale),
+                    blurScale: Double(tuning.gradientBlurScale),
+                    offsetScale: Double(tuning.gradientOffsetScale),
+                    vignette: Double(tuning.gradientVignette),
+                    centerYOffset: Double(gradientCenterY),
+                    glass: FlutedGlass.shared.active(.grid).map { $0.ribbed ? 1 : 2 } ?? 0
+                )
+            ) {
+                macGradientLayer(gradientCenterY: gradientCenterY, animated: false,
+                                 stillPhase: MacCardPictures.stillPhase(for: node))
+            }
+        }
+    }
+
+    /// Today's tile gradient: the same arguments as the iPhone / iPad call in `body`.
+    private func macGradientLayer(gradientCenterY: CGFloat, animated: Bool, stillPhase: Double? = nil) -> NodeGradientLayer {
+        NodeGradientLayer(
+            node: node,
+            circleScale:   tuning.gradientCircleScale,
+            blurScale:     tuning.gradientBlurScale,
+            offsetScale:   tuning.gradientOffsetScale,
+            vignette:      tuning.gradientVignette,
+            glowStart:     GradientBake.gridGlowStart,
+            glowEnd:       GradientBake.gridGlowEnd,
+            glowStrength:  GradientBake.gridRadial,
+            bloom:         GradientBake.gridBloom,
+            centerYOffset: gradientCenterY,
+            animated:      animated,
+            anchor:        .center,
+            driftSpeedScale: columnCount >= 3 ? Self.denseGradientDriftScale : 1.0,
+            blobExpr: 2,
+            glassSurface: hasHero ? .photoCard : .grid,
+            showsBlobs: !hasHero,
+            stillPhase: stillPhase
+        )
+    }
+    #endif
 
     // MARK: - Hero overlay
 

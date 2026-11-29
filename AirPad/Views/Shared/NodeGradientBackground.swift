@@ -175,6 +175,15 @@ struct NodeGradientLayer: View {
     /// call site, scrim) a gradient card's body renders, with no blobs. Hero (photo) cards use it so their body is the
     /// fluted cards' body by construction, and the photo fades straight into it (T: one body colour in every view).
     var showsBlobs: Bool = true
+    #if targetEnvironment(macCatalyst)
+    /// Sweep 2c · 1.1 — the Mac card picture (`MacCardPicture`) draws this layer ONCE as a still, at a phase fixed per
+    /// entry (so the same entry, appearance and size always give the same picture). nil = the random per-instance phase
+    /// below, as before. Mac only: iPhone and iPad cards never read it.
+    var stillPhase: Double? = nil
+    private var cardPhase: Double { stillPhase ?? phase }
+    #else
+    private var cardPhase: Double { phase }
+    #endif
     private var glass: GlassRender? {
         glassSurface.flatMap { FlutedGlass.shared.active($0) }
     }
@@ -561,7 +570,7 @@ struct NodeGradientLayer: View {
         let blurWidth: CGFloat = 40 * effBlurScale
         let spread: CGFloat = 80 * effOffsetScale
         let amp: CGFloat = 30
-        let ph = CGFloat(phase)
+        let ph = CGFloat(cardPhase)
 
         func blob(baseX: CGFloat, fx: CGFloat, fy: CGFloat,
                   px: CGFloat, py: CGFloat, sd: CGFloat, hex: String) -> BlobFieldView.CardBlob {

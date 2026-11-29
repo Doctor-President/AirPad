@@ -13,10 +13,13 @@ import WidgetKit
 /// note's text is held when editing ends). A change that arrives by sync reaches it the next time AirPad runs and
 /// loads it. The widget itself never reads the library.
 ///
-/// widget fix-up 2 — with the Face ID lock on, the copy holds the entries of the widgets set to "Show while AirPad is
+/// widget fix-up 2 — with the Face ID lock on, the copy holds the entries some widget is set to "Show while AirPad is
 /// locked" and no others. Which widgets those are comes from the system (`PinnedEntryConfigurations`), read when AirPad
 /// becomes active, after an unlock, and when the lock is turned on. An entry is ADDED only while AirPad is unlocked
 /// (Face ID passed in this run); while it is locked the copy can only shrink (`PinnedEntryMirror.allowedIDs`).
+///
+/// widget fix-up 3 — this writer is the copy's ONLY writer (the widget extension only reads it), so a write is a plain
+/// atomic file write: no coordination, nothing to merge with.
 @MainActor
 final class PinnedEntryMirrorWriter {
     static let shared = PinnedEntryMirrorWriter()
@@ -31,7 +34,7 @@ final class PinnedEntryMirrorWriter {
     private var state = BuildState()
     private let fileURL: URL?
     private let reload: () -> Void
-    /// widget fix-up 2 — the entry ids of the placed widgets set to show while locked, as last read. Nil = not known:
+    /// widget fix-up 2 — the entry ids some placed widget is set to show while locked, as last read. Nil = not known:
     /// not read since the lock was turned on or AirPad last went to the background, or the last read failed. While nil
     /// the locked copy only shrinks (`lockedAllowed`); nothing is added until a fresh read answers.
     private(set) var configuredShow: Set<String>?
@@ -43,17 +46,9 @@ final class PinnedEntryMirrorWriter {
     /// widget fix-up 2 (review) — bumped by every write; a build that finishes after a newer write started (`flush`)
     /// doesn't land.
     private let generations = WriteGeneration()
-    /// Whether the last build is what the file holds (written, or identical). False after a build was dropped or trimmed;
-    /// then the next pass can't skip on "nothing changed since the last build".
+    /// Whether the last build is what the file holds (written, or identical). False after a build was dropped; then the
+    /// next pass can't skip on "nothing changed since the last build".
     private var lastLanded = false
-    /// review 2 nit — a coordinated commit has read the file and found (or made) it equal to the last build in this
-    /// run. With the lock off nobody else writes the copy (the extension only cuts a locked one), so an unchanged
-    /// build is then skipped without touching the file.
-    private var fileVerified = false
-    /// While the system's answer hasn't settled (`Read.settled`), re-read every `rereadInterval`, at most this many
-    /// times (~45 s).
-    static let unsettledRereads = 15
-    var rereadInterval: Duration = .seconds(3)
 
     /// What the writer needs of the Face ID lock (injected so the unit tests can drive it).
     struct LockState {
@@ -71,7 +66,7 @@ final class PinnedEntryMirrorWriter {
 
     init(fileURL: URL? = PinnedEntryMirrorFile.url,
          reload: @escaping () -> Void = { WidgetCenter.shared.reloadTimelines(ofKind: PinnedEntryMirrorFile.widgetKind) },
-         readConfigurations: @escaping () async -> PinnedEntryConfigurations.Read? = { await PinnedEntryConfigurations.read() },
+         readConfigurations: @escaping () async -> PinnedEntryConfigurations.Read? = { await PinnedEntryConfigurations.systemRead() },
          lockState: @escaping @MainActor () -> LockState = { LockState.app }) {
         self.fileURL = fileURL
         self.reload = reload
@@ -93,11 +88,12 @@ final class PinnedEntryMirrorWriter {
         refreshConfigurations()
     }
 
-    /// widget fix-up 2 — read which placed widgets are set to show while locked, then rebuild the copy. Called when
-    /// AirPad becomes active, after a successful unlock and when the lock is turned on. Only matters with the lock on.
-    func refreshConfigurations() { readConfigurations(attempt: 0) }
-
-    private func readConfigurations(attempt: Int) {
+    /// widget fix-up 2 — read which entries the placed widgets are set to show while locked, then rebuild the copy.
+    /// Called when AirPad becomes active, after a successful unlock and when the lock is turned on. Only matters with
+    /// the lock on. widget fix-up 3: one read is enough (any "show" counts, so iOS's old-and-new listing of a just-edited
+    /// widget never needs waiting out); a read overtaken by a newer one, by the lock turning on or off, or by AirPad
+    /// leaving is dropped; a read that fails forgets the last answer (removal only until one answers).
+    func refreshConfigurations() {
         guard lockState().enabled else { return }
         configurationRead += 1
         let read = configurationRead
@@ -105,22 +101,10 @@ final class PinnedEntryMirrorWriter {
             guard let self else { return }
             let r = await self.readConfigurations()
             PinnedEntryConfigurations.debugLog("app read #\(read) (current #\(self.configurationRead)): "
-                + (r.map { "\($0.show.count) shown, settled=\($0.settled)" } ?? "nil") + " unlocked=\(self.lockState().unlocked)")
-            // A read overtaken by a newer one, by the lock turning on or off, or by AirPad leaving: dropped.
+                + (r.map { "\($0.show.count) shown" } ?? "nil") + " unlocked=\(self.lockState().unlocked)")
             guard read == self.configurationRead, self.lockState().enabled else { return }
-            guard let r else {
-                // No answer: forget what an older read said; removal only until one answers.
-                self.configuredShow = nil
-                self.schedule(after: .zero)
-                return
-            }
-            self.configuredShow = r.show
+            self.configuredShow = r?.show
             self.schedule(after: .zero)
-            // Not settled (a switch was just flipped): read again shortly; a newer read supersedes this chain.
-            guard !r.settled, attempt < Self.unsettledRereads else { return }
-            try? await Task.sleep(for: self.rereadInterval)
-            guard read == self.configurationRead else { return }
-            self.readConfigurations(attempt: attempt + 1)
         }
     }
 
@@ -156,9 +140,7 @@ final class PinnedEntryMirrorWriter {
         pending = nil
         guard let input = currentInput() else { return }
         // `write` takes a newer generation, so a build still in flight (older input) can't land after this one.
-        // Main thread, AirPad leaving: never wait on the file coordinator for long (the extension may hold the claim).
-        write(nodes: input.nodes, locked: input.locked, font: input.font, unlock: input.unlock, allowed: input.allowed,
-              unlocked: input.unlocked, deadline: 0.5)
+        write(nodes: input.nodes, locked: input.locked, font: input.font, unlock: input.unlock, allowed: input.allowed)
     }
 
     private func observe() {
@@ -198,10 +180,8 @@ final class PinnedEntryMirrorWriter {
         var locked: Bool
         var font: String
         var unlock: String?
-        /// Locked only: the entry ids the copy may hold.
+        /// Locked only: the entry ids the copy may hold (`lockedAllowed`: adding only once Face ID has passed).
         var allowed: Set<String> = []
-        /// Locked only: may this write add entries the file doesn't hold now (Face ID passed, AirPad in front)?
-        var unlocked = true
     }
 
     /// What the copy is built from right now. Nil = nothing to write yet: entries are never written before the library
@@ -214,13 +194,12 @@ final class PinnedEntryMirrorWriter {
             guard store.libraryLoaded else { return nil }
             return Input(nodes: store.nodes, locked: false, font: font, unlock: nil)
         }
-        // The copy on disk is the truth here, not what this writer last wrote: the widget extension may have cut it
-        // since. (The write checks it again, coordinated, right before it lands.)
+        // What the locked copy holds now (this writer's own last write, or a previous run's).
         let disk = PinnedEntryMirrorFile.read(at: fileURL)
         guard let allowed = Self.lockedAllowed(disk: disk, configuredShow: configuredShow,
                                                libraryLoaded: store.libraryLoaded, unlocked: lock.unlocked) else { return nil }
         return Input(nodes: allowed.isEmpty ? [] : store.nodes, locked: true, font: font,
-                     unlock: Self.unlockKind(lock.method), allowed: allowed, unlocked: lock.unlocked)
+                     unlock: Self.unlockKind(lock.method), allowed: allowed)
     }
 
     /// widget fix-up 2 — with the lock on, which entries the locked copy is written with now; nil = leave the copy on
@@ -253,88 +232,68 @@ final class PinnedEntryMirrorWriter {
     /// The normal path: snapshot on the main thread, build + encode + write off it, reload back on it.
     private func writeInBackground() async {
         guard let input = currentInput() else { return }
-        let prior = state, previous = lastWritten, landed = lastLanded, verified = fileVerified, url = fileURL
+        let prior = state, previous = lastWritten, landed = lastLanded, url = fileURL
         let gens = generations
         let generation = gens.next()
         let result = await Task.detached(priority: .utility) { () -> (BuildState, Commit) in
             let built = Self.makeMirror(nodes: input.nodes, locked: input.locked, font: input.font, unlock: input.unlock,
                                         allowed: input.allowed, prior: prior)
-            let c = Self.commit(built.mirror, changed: built.state.changed, input: input, previous: previous,
-                                previousLanded: landed, fileVerified: verified, url: url, generation: generation,
-                                generations: gens)
+            let c = Self.commit(built.mirror, changed: built.state.changed, previous: previous, previousLanded: landed,
+                                url: url, generation: generation, generations: gens)
             return (built.state, c)
         }.value
         state = result.0
         lastLanded = result.1.landed
-        fileVerified = result.1.verified
         if let data = result.1.written { lastWritten = data; reload() }
     }
 
-    /// What a commit did: the bytes written (nil = none), whether the file now holds exactly this build, and whether
-    /// that was checked against the file in this commit or an earlier one (`fileVerified`).
-    struct Commit { var written: Data?; var landed: Bool; var verified = false }
+    /// What a commit did: the bytes written (nil = none), and whether the file now holds exactly this build.
+    struct Commit: Equatable { var written: Data?; var landed: Bool }
 
-    /// widget fix-up 2 (review) — the one place the app writes the copy, inside a coordinated read-modify-write
-    /// (`PinnedEntryMirrorFile.update`) against the bytes on disk now, not what this writer last wrote:
+    /// The one place the app writes the copy (widget fix-up 3: the only writer). Under the generation lock, so "is this
+    /// still the newest write?" and the write itself can't be split:
     /// - a build overtaken by a newer write (`flush`) doesn't land;
-    /// - unchanged input and a file nobody else touched: nothing to do (the common pass);
-    /// - while AirPad is locked, the copy keeps only entries the file holds now (it never adds);
-    /// - bytes identical to the file aren't rewritten.
-    nonisolated static func commit(_ mirror: PinnedEntryMirror, changed: Bool, input: Input, previous: Data?,
-                                   previousLanded: Bool, fileVerified: Bool = false, url: URL?, generation: Int,
-                                   generations: WriteGeneration, deadline: TimeInterval = 2) -> Commit {
-        // Lock off, nothing changed since a build that landed, the file already checked this run: nothing to do.
-        if !input.locked, !changed, previousLanded, fileVerified, generations.isCurrent(generation) {
-            return Commit(written: nil, landed: true, verified: true)
-        }
-        final class Box: @unchecked Sendable { var isThisBuild = false; var noWriteNeeded = false }
-        let box = Box()   // `change` may run twice (coordinated, then the uncoordinated fallback): the last run counts
-        let written = PinnedEntryMirrorFile.update(at: url, deadline: deadline) { onDisk in
-            box.isThisBuild = false; box.noWriteNeeded = false
-            guard generations.isCurrent(generation) else { return nil }        // dropped: not landed
-            if !changed, previousLanded, let onDisk, onDisk == previous {
-                box.isThisBuild = true; box.noWriteNeeded = true; return nil
-            }
-            var m = mirror
-            if input.locked, !input.unlocked, let disk = onDisk.flatMap(PinnedEntryMirrorFile.decode), disk.locked {
-                let held = Set(disk.entries.map(\.id))
-                m.entries = m.entries.filter { held.contains($0.id) }
-            }
-            box.isThisBuild = m == mirror
-            let data = PinnedEntryMirrorFile.encode(m)
-            box.noWriteNeeded = data != nil && data == onDisk
-            return data
-        }
-        // Landed only if the file really holds this build: written, or already byte-identical.
-        let landed = box.isThisBuild && (written != nil || box.noWriteNeeded)
-        return Commit(written: written, landed: landed, verified: landed)
+    /// - nothing changed since a build that landed: nothing to do (the common pass);
+    /// - bytes identical to the last written aren't rewritten;
+    /// - otherwise one atomic write.
+    nonisolated static func commit(_ mirror: PinnedEntryMirror, changed: Bool, previous: Data?, previousLanded: Bool,
+                                   url: URL?, generation: Int, generations: WriteGeneration) -> Commit {
+        generations.ifCurrent(generation) { () -> Commit in
+            if !changed, previousLanded { return Commit(written: nil, landed: true) }
+            guard let data = PinnedEntryMirrorFile.encode(mirror) else { return Commit(written: nil, landed: false) }
+            if data == previous { return Commit(written: nil, landed: true) }
+            return PinnedEntryMirrorFile.write(data, to: url) ? Commit(written: data, landed: true)
+                                                             : Commit(written: nil, landed: false)
+        } ?? Commit(written: nil, landed: false)
     }
 
-    /// The write on the calling thread (unit-tested; `flush`): build, then the coordinated commit; reload on a write.
+    /// The write on the calling thread (unit-tested; `flush`): build, then commit; reload on a write.
     @discardableResult
-    func write(nodes: [Node], locked: Bool, font: String, unlock: String? = nil, allowed: Set<String> = [],
-               unlocked: Bool = true, deadline: TimeInterval = 2) -> Bool {
+    func write(nodes: [Node], locked: Bool, font: String, unlock: String? = nil, allowed: Set<String> = []) -> Bool {
         if lastWritten == nil { lastWritten = PinnedEntryMirrorFile.readData(at: fileURL) }
         let generation = generations.next()
         let mirror = build(nodes: nodes, locked: locked, font: font, unlock: unlock, allowed: allowed)
-        let input = Input(nodes: [], locked: locked, font: font, unlock: unlock, allowed: allowed, unlocked: unlocked)
-        let c = Self.commit(mirror, changed: lastBuildChanged, input: input, previous: lastWritten,
-                            previousLanded: lastLanded, fileVerified: fileVerified, url: fileURL,
-                            generation: generation, generations: generations, deadline: deadline)
+        let c = Self.commit(mirror, changed: lastBuildChanged, previous: lastWritten, previousLanded: lastLanded,
+                            url: fileURL, generation: generation, generations: generations)
         lastLanded = c.landed
-        fileVerified = c.verified
         guard let data = c.written else { return false }
         lastWritten = data
         reload()
         return true
     }
 
-    /// Which write is the newest (read and bumped from any thread).
+    /// Which write is the newest (read and bumped from any thread). `ifCurrent` holds the lock across its body, so a
+    /// newer write can't start between the check and the write.
     final class WriteGeneration: @unchecked Sendable {
         private let lock = NSLock()
         private var value = 0
         func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
         func isCurrent(_ g: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return value == g }
+        /// Runs `body` only if `g` is still the newest generation, holding the lock; nil otherwise.
+        func ifCurrent<T>(_ g: Int, _ body: () -> T) -> T? {
+            lock.lock(); defer { lock.unlock() }
+            return value == g ? body() : nil
+        }
     }
 
     // MARK: - Building the copy (pure; runs off the main thread)

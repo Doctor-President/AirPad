@@ -24,7 +24,8 @@ struct PinnedEntryWidget: Widget {
 // MARK: - Configuration: pick one entry, and whether it shows while AirPad is locked
 
 // `PinnedEntryIntent`, `PinnedEntryEntity` and `PinnedEntryQuery` live in `AirPad/Widget/PinnedEntryIntent.swift`,
-// compiled into the app too, so the app can read each widget's choices (widget fix-up 2).
+// compiled into the app too, so the app can read the placed widgets' choices (widget fix-up 2). The extension itself
+// only ever uses the configuration it is handed for the widget it is drawing (widget fix-up 3).
 
 // MARK: - Timeline
 
@@ -57,65 +58,18 @@ struct PinnedEntryProvider: AppIntentTimelineProvider {
         return Self.resolve(configuration, mirror: mirror)
     }
 
+    /// widget fix-up 3 — this widget's own configuration decides what it draws (`resolve` → `PinnedEntryMirror.display`);
+    /// nothing here reads the other widgets' settings or writes the copy (AirPad is its only writer). `.never`: the app
+    /// reloads this widget's timelines whenever it writes the copy, and iOS asks again when the widget is edited.
     func timeline(for configuration: PinnedEntryIntent, in context: Context) async -> Timeline<PinnedEntryTimelineEntry> {
-        var mirror = PinnedEntryMirrorFile.read()
-        var entry = Self.resolve(configuration, mirror: mirror)
-        var policy: TimelineReloadPolicy = .never   // otherwise the app reloads this widget whenever the copy changes
-        // widget fix-up 2 (review 2) — with the lock on, read the widgets' choices (bounded: `read` returns at its
-        // timeout) and finish before answering, so WidgetKit can't end the extension with the cut half done:
-        // - the locked copy is cut to the widgets still set to show (removal only);
-        // - a shown widget whose entry isn't in the copy learns whether another widget keeps it hidden.
-        // What a hidden widget shows never depends on this: its own switch decides.
-        if let m = mirror, m.locked {
-            let notYet = entry.state == .lockedNotYetShown
-            if !m.entries.isEmpty || notYet, let r = await PinnedEntryConfigurations.read() {
-                if !m.entries.isEmpty, let cut = Self.cutLockedCopy(keeping: r.show) {
-                    mirror = cut
-                    entry = Self.resolve(configuration, mirror: cut)
-                }
-                if entry.state == .lockedNotYetShown, let id = configuration.entry?.id {
-                    let split = Self.splits.check(id, split: r.conflicted.contains(id))
-                    if split?.heldBack == true {
-                        entry = PinnedEntryTimelineEntry(date: entry.date, state: .lockedHeldBack, font: entry.font,
-                                                         unlock: entry.unlock, chosenID: entry.chosenID)
-                    } else if let at = split?.recheckAt {
-                        policy = .after(at)   // the system's twin settles in ~30 s; look again then
-                    }
-                }
-            }
-        }
-        return Timeline(entries: [entry], policy: policy)
-    }
-
-    /// widget fix-up 2 — the locked copy, cut down to the entries of widgets still set to show (a widget switched back
-    /// to hidden on the Home Screen, with AirPad not running). Removal only, never adding: one coordinated
-    /// read-modify-write on the copy as it is now (`PinnedEntryMirrorFile.update`, bounded; uncoordinated only for
-    /// a cut, which only shrinks). Returns the copy written, nil when nothing changed.
-    static func cutLockedCopy(keeping show: Set<String>) -> PinnedEntryMirror? {
-        let written = PinnedEntryMirrorFile.update { data in
-            guard let now = data.flatMap(PinnedEntryMirrorFile.decode), now.locked else { return nil }
-            let cut = now.pruned(keeping: show)
-            PinnedEntryConfigurations.debugLog("extension cut: \(now.entries.count) → \(cut.entries.count)")
-            return cut == now ? nil : PinnedEntryMirrorFile.encode(cut)
-        }
-        return written.flatMap(PinnedEntryMirrorFile.decode)
-    }
-
-    /// When this extension process first saw each entry reported both shown and hidden (in memory only; nothing is
-    /// written). See `PinnedEntryMirror.splitTile`.
-    static let splits = SplitClock()
-
-    final class SplitClock: @unchecked Sendable {
-        private let lock = NSLock()
-        private var firstSeen: [String: Date] = [:]
-        /// Nil when the entry isn't split (and forgets it); otherwise what its tile should say now.
-        func check(_ id: String, split: Bool, now: Date = .now) -> (heldBack: Bool, recheckAt: Date?)? {
-            lock.lock(); defer { lock.unlock() }
-            guard split else { firstSeen[id] = nil; return nil }
-            let first = firstSeen[id] ?? now
-            firstSeen[id] = first
-            return PinnedEntryMirror.splitTile(firstSeen: first, now: now)
-        }
+        let entry = Self.resolve(configuration, mirror: PinnedEntryMirrorFile.read())
+        #if targetEnvironment(simulator)
+        // Simulator only (the extension's build has no DEBUG flag): the intent this draw was handed, ids clipped, never a
+        // title. The proof that each widget decides from its own configuration.
+        NSLog("[PinnedEntryConfig] extension draw %@ %@:%d → %@", String(describing: context.family),
+              String(configuration.entry?.id.prefix(8) ?? "nil"), configuration.showWhenLocked ? 1 : 0, entry.state.debugName)
+        #endif
+        return Timeline(entries: [entry], policy: .never)
     }
 
     static func resolve(_ configuration: PinnedEntryIntent, mirror: PinnedEntryMirror?) -> PinnedEntryTimelineEntry {
@@ -155,7 +109,7 @@ struct PinnedEntryView: View {
         switch timeline.state {
         case .entry(let e), .shownWhileLocked(let e):
             return PinnedEntryMirrorFile.entryURL(for: e.id)
-        case .locked, .lockedNotYetShown, .lockedHeldBack:
+        case .locked, .lockedNotYetShown:
             return timeline.chosenID.flatMap(PinnedEntryMirrorFile.entryURL(for:))
         case .notSetUp, .emptyLibrary, .notChosen, .missing:
             return nil
@@ -169,7 +123,6 @@ struct PinnedEntryView: View {
         // hide it while the phone itself is locked. Only here: with AirPad's lock off the entry is never marked.
         case .shownWhileLocked(let e): entryView(e).privacySensitive()
         case .lockedNotYetShown:       notYetShownView
-        case .lockedHeldBack:          heldBackView
         case .notSetUp:     message("square.and.pencil", "Open AirPad", "Then this widget can show an entry.")
         case .locked:       lockedView
         case .emptyLibrary: message("square.and.pencil", "Nothing to pin yet", "Add an entry in AirPad.")
@@ -247,14 +200,6 @@ struct PinnedEntryView: View {
                 symbolSize: 22)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(PinnedEntryMirror.notYetShownAccessibilityLabel(timeline.unlock)))
-    }
-
-    /// widget fix-up 2 (review) — set to show, but another widget pinned to the same entry keeps it hidden.
-    private var heldBackView: some View {
-        message(PinnedEntryMirror.unlockSymbol(timeline.unlock), "AirPad is locked", "Another widget keeps this entry hidden.",
-                symbolSize: 22)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(PinnedEntryMirror.heldBackAccessibilityLabel))
     }
 
     private func message(_ symbol: String, _ title: String, _ detail: String, symbolSize: CGFloat = 18) -> some View {

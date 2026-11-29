@@ -293,19 +293,6 @@ final class PinnedEntryWidgetTests: XCTestCase {
         XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.entries.isEmpty, true)
     }
 
-    func testLockedWriteComparesWithTheCopyOnDisk() {
-        // The extension may cut the copy behind the writer's back; the writer compares with the file, not its memory.
-        let w = writer()
-        let nodes = [node("a", title: "A", text: "x", updated: 2), node("b", title: "B", text: "y", updated: 1)]
-        XCTAssertTrue(w.write(nodes: nodes, locked: true, font: "lato", allowed: ["a", "b"]))
-        let cut = PinnedEntryMirrorFile.read(at: fileURL)!.pruned(keeping: ["a"])
-        PinnedEntryMirrorFile.write(PinnedEntryMirrorFile.encode(cut)!, to: fileURL)
-        XCTAssertTrue(w.write(nodes: nodes, locked: true, font: "lato", allowed: ["a"]) == false,
-                      "the file already holds exactly that: nothing to write")
-        XCTAssertTrue(w.write(nodes: nodes, locked: true, font: "lato", allowed: ["a", "b"]),
-                      "a stale memory of the old bytes doesn't stop a write")
-    }
-
     func testDisplayFollowsTheWidgetsOwnSwitch() {
         let w = writer()
         let nodes = [node("a", title: "A", text: "x")]
@@ -325,25 +312,17 @@ final class PinnedEntryWidgetTests: XCTestCase {
                        "AirPad is locked. Open AirPad and unlock it with Face ID to show this entry.")
     }
 
-    func testExtensionCutOnlyRemoves() {
-        let w = writer()
-        let nodes = [node("a", title: "A", updated: 2), node("b", title: "B", updated: 1)]
-        let locked = w.build(nodes: nodes, locked: true, font: "lato", allowed: ["a", "b"])
-        XCTAssertEqual(locked.pruned(keeping: ["b", "c"]).entries.map(\.id), ["b"], "never adds c")
-        XCTAssertEqual(locked.pruned(keeping: []).entries, [])
-        let open = w.build(nodes: nodes, locked: false, font: "lato")
-        XCTAssertEqual(open.pruned(keeping: []), open, "an unlocked copy is left alone")
-    }
-
     func testShowIDsFromConfigurations() {
+        // widget fix-up 3 — any widget set to show counts; a hidden one never subtracts.
         XCTAssertEqual(PinnedEntryConfigurations.reduce([("a", true), ("b", false), (nil, true), ("c", true)]),
                        .init(show: ["a", "c"]))
-        // The system's twin right after a switch is flipped (old + new value, either order): a hide wins, unsettled.
-        XCTAssertEqual(PinnedEntryConfigurations.reduce([("a", false), ("a", true)]), .init(show: [], conflicted: ["a"]))
-        XCTAssertEqual(PinnedEntryConfigurations.reduce([("a", true), ("a", false), ("b", true)]), .init(show: ["b"], conflicted: ["a"]))
-        XCTAssertFalse(PinnedEntryConfigurations.reduce([("a", true), ("a", false)]).settled)
+        // Two widgets on one entry, one shown and one hidden (or iOS's old + new listing of one just-edited widget,
+        // either order): the entry is shown, at once.
+        XCTAssertEqual(PinnedEntryConfigurations.reduce([("a", false), ("a", true)]), .init(show: ["a"]))
+        XCTAssertEqual(PinnedEntryConfigurations.reduce([("a", true), ("a", false), ("b", true)]), .init(show: ["a", "b"]))
         XCTAssertEqual(PinnedEntryConfigurations.reduce([("a", true), ("a", true)]), .init(show: ["a"]))
-        XCTAssertTrue(PinnedEntryConfigurations.reduce([]).settled)
+        XCTAssertEqual(PinnedEntryConfigurations.reduce([("a", false), ("a", false)]), .init(show: []))
+        XCTAssertEqual(PinnedEntryConfigurations.reduce([]), .init(show: []))
         XCTAssertEqual(PinnedEntryIntent().showWhenLocked, false, "a widget placed before this build is hidden")
     }
 
@@ -402,146 +381,134 @@ final class PinnedEntryWidgetTests: XCTestCase {
         await until("a failed read forgets") { w.configuredShow == nil }
     }
 
-    /// The re-read loop is bounded: a split that lasts (two widgets on one entry) stops after `unsettledRereads`.
-    func testSplitReadsStopAfterTheirBound() async {
-        let reader = LateReader()
-        let w = lockedWriter(reader)
-        w.rereadInterval = .milliseconds(1)
-        w.refreshConfigurations()
-        for i in 0...PinnedEntryMirrorWriter.unsettledRereads {
-            await until("read \(i) asked") { reader.pending.count == 1 }
-            reader.answer(.init(show: [], conflicted: ["a"]))
-        }
-        try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertTrue(reader.pending.isEmpty, "the loop stops")
-        XCTAssertEqual(w.configuredShow, [], "a hide wins meanwhile")
-    }
-
-    /// Review 2 item 4: the extension decides "another widget keeps this hidden" itself, only once a split has lasted
-    /// longer than the system's ~30 s twin; nothing is written to the copy for it.
-    func testHeldBackOnlyOnceTheSplitLasts() {
-        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        let early = PinnedEntryMirror.splitTile(firstSeen: t0, now: t0.addingTimeInterval(5))
-        XCTAssertFalse(early.heldBack)
-        XCTAssertEqual(early.recheckAt, t0.addingTimeInterval(PinnedEntryMirror.heldBackAfter + 1))
-        let later = PinnedEntryMirror.splitTile(firstSeen: t0, now: t0.addingTimeInterval(PinnedEntryMirror.heldBackAfter))
-        XCTAssertTrue(later.heldBack)
-        XCTAssertNil(later.recheckAt)
-        var m = PinnedEntryMirror(); m.locked = true
-        XCTAssertEqual(PinnedEntryMirror.display(chosenID: "a", showWhenLocked: true, mirror: m), .lockedNotYetShown)
-        let bytes = String(decoding: PinnedEntryMirrorFile.encode(m)!, as: UTF8.self)
-        XCTAssertFalse(bytes.contains("held"), "no held-back ids in the copy")
-    }
-
-    /// Review 2 items 2–3: the coordinator is never waited on past its deadline; when it can't be had, a copy that
-    /// only removes is still written, one that adds is not.
-    func testUncoordinatedWritesOnlyShrink() {
-        let w = writer()
-        let nodes = [node("a", title: "A", text: "x", updated: 2), node("b", title: "B", text: "y", updated: 1)]
-        XCTAssertTrue(w.write(nodes: nodes, locked: true, font: "lato", allowed: ["a", "b"]))
-        let both = PinnedEntryMirrorFile.read(at: fileURL)!
-        var onlyA = both; onlyA.entries = both.entries.filter { $0.id == "a" }
-        var empty = both; empty.entries = []
-        var open = both; open.locked = false
-
-        // Hold the claim from elsewhere (as a suspended extension would) for longer than the deadline.
-        let held = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
-        let url = fileURL
-        DispatchQueue.global().async {
-            var e: NSError?
-            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: [], error: &e) { _ in
-                held.signal(); _ = release.wait(timeout: .now() + 10)
-            }
-        }
-        held.wait()
-        var start = Date()
-        let cut = PinnedEntryMirrorFile.update(at: fileURL, deadline: 0.2) { _ in PinnedEntryMirrorFile.encode(onlyA) }
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5, "the caller isn't held by the coordinator")
-        XCTAssertNotNil(cut, "a cut is written without coordination")
-        XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.entries.map(\.id), ["a"])
-        start = Date()
-        let add = PinnedEntryMirrorFile.update(at: fileURL, deadline: 0.2) { _ in PinnedEntryMirrorFile.encode(both) }
-        XCTAssertNil(add, "adding waits for coordination")
-        XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.entries.map(\.id), ["a"])
-        let unlock = PinnedEntryMirrorFile.update(at: fileURL, deadline: 0.2) { _ in PinnedEntryMirrorFile.encode(open) }
-        XCTAssertNil(unlock, "an unlocked copy is never written uncoordinated")
-        let lockOn = PinnedEntryMirrorFile.update(at: fileURL, deadline: 0.2) { _ in PinnedEntryMirrorFile.encode(empty) }
-        XCTAssertNotNil(lockOn, "the empty locked copy never waits")
-        XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.entries, [])
-        release.signal()
-
-        XCTAssertTrue(PinnedEntryMirror.onlyShrinks(empty, from: open), "lock on: the empty locked copy replaces an open one")
-        XCTAssertTrue(PinnedEntryMirror.onlyShrinks(onlyA, from: both))
-        XCTAssertFalse(PinnedEntryMirror.onlyShrinks(both, from: onlyA))
-        XCTAssertFalse(PinnedEntryMirror.onlyShrinks(open, from: both))
-        XCTAssertFalse(PinnedEntryMirror.onlyShrinks(onlyA, from: nil))
-        XCTAssertTrue(PinnedEntryMirror.onlyShrinks(empty, from: nil))
-    }
-
-    /// Review fix 2: a system call that never answers can't hold the read past its timeout.
-    func testReadReturnsAtItsTimeoutWhenTheSystemNeverAnswers() async {
-        let start = Date()
-        let r = await PinnedEntryConfigurations.read(timeout: .milliseconds(300)) {
-            try? await Task.sleep(for: .seconds(30))   // stands in for an XPC call that ignores cancellation
-            return .init(show: ["a"])
-        }
-        XCTAssertNil(r)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 2)
-        let quick = await PinnedEntryConfigurations.read(timeout: .seconds(5)) { .init(show: ["b"]) }
-        XCTAssertEqual(quick, .init(show: ["b"]))
-    }
-
-    /// Review fix 3: the app compares with the file, not its memory. The extension (or anything) replacing the copy
-    /// is repaired by the next pass even when nothing changed in the library; and while AirPad is locked a write never
-    /// adds an entry the file doesn't hold now.
-    func testWritesCompareWithTheFileAndNeverAddWhileLocked() {
-        let nodes = [node("a", title: "A", text: "x", updated: 2), node("b", title: "B", text: "y", updated: 1)]
-        XCTAssertTrue(writer().write(nodes: nodes, locked: false, font: "lato"))
-        var stale = PinnedEntryMirror(); stale.locked = true
-        PinnedEntryMirrorFile.write(PinnedEntryMirrorFile.encode(stale)!, to: fileURL)
-        // A new run (nothing verified yet) compares with the file and repairs it, though nothing changed.
-        let w = writer()
-        XCTAssertTrue(w.write(nodes: nodes, locked: false, font: "lato"), "nothing changed here, but the file did")
-        XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.locked, false)
-        XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.entries.count, 2)
-        // Review 2 nit: with the lock off and the file verified this run, an unchanged build doesn't touch the file
-        // (only a locked copy is ever cut by the extension).
-        PinnedEntryMirrorFile.write(Data("not read".utf8), to: fileURL)
-        XCTAssertFalse(w.write(nodes: nodes, locked: false, font: "lato"))
-        XCTAssertEqual(PinnedEntryMirrorFile.readData(at: fileURL), Data("not read".utf8))
-        XCTAssertTrue(w.write(nodes: nodes, locked: false, font: "lato", unlock: nil, allowed: []) == false)
-        w.write(nodes: [nodes[0]], locked: false, font: "lato")   // a real change goes through and repairs it
-        XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.entries.map(\.id), ["a"])
-
-        // Locked copy holding a; AirPad locked; a stale input allows a and b: b is not added.
-        XCTAssertTrue(w.write(nodes: nodes, locked: true, font: "lato", allowed: ["a"]))
-        w.write(nodes: nodes, locked: true, font: "lato", allowed: ["a", "b"], unlocked: false)
-        XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.entries.map(\.id), ["a"])
-        XCTAssertTrue(w.write(nodes: nodes, locked: true, font: "lato", allowed: ["a", "b"], unlocked: true))
-        XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.entries.map(\.id), ["a", "b"])
-    }
-
     /// Review fix 4: a build that finishes after a newer write started (flush) doesn't land.
     func testAnOlderBuildNeverLandsAfterANewerWrite() {
         let gens = PinnedEntryMirrorWriter.WriteGeneration()
         let older = gens.next(), newer = gens.next()
         var lockedCopy = PinnedEntryMirror(); lockedCopy.locked = true
         let open = writer().build(nodes: [node("a", title: "A")], locked: false, font: "lato")
-        let flushInput = PinnedEntryMirrorWriter.Input(nodes: [], locked: true, font: "lato", unlock: nil)
-        XCTAssertNotNil(PinnedEntryMirrorWriter.commit(lockedCopy, changed: true, input: flushInput, previous: nil,
-                                                       previousLanded: false, url: fileURL, generation: newer,
-                                                       generations: gens).written)
-        let lateInput = PinnedEntryMirrorWriter.Input(nodes: [], locked: false, font: "lato", unlock: nil)
-        let late = PinnedEntryMirrorWriter.commit(open, changed: true, input: lateInput, previous: nil,
-                                                  previousLanded: false, url: fileURL, generation: older, generations: gens)
+        XCTAssertNotNil(PinnedEntryMirrorWriter.commit(lockedCopy, changed: true, previous: nil, previousLanded: false,
+                                                       url: fileURL, generation: newer, generations: gens).written)
+        let late = PinnedEntryMirrorWriter.commit(open, changed: true, previous: nil, previousLanded: false,
+                                                  url: fileURL, generation: older, generations: gens)
         XCTAssertNil(late.written, "the older lock-off build is dropped")
         XCTAssertFalse(late.landed, "and the next pass won't treat it as on disk")
         XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.locked, true)
         XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.entries, [])
-        let again = PinnedEntryMirrorWriter.commit(open, changed: false, input: lateInput, previous: nil,
-                                                   previousLanded: late.landed, url: fileURL, generation: gens.next(),
-                                                   generations: gens)
+        let again = PinnedEntryMirrorWriter.commit(open, changed: false, previous: nil, previousLanded: late.landed,
+                                                   url: fileURL, generation: gens.next(), generations: gens)
         XCTAssertNotNil(again.written, "the same lock-off build, now current, lands though nothing changed since it")
         XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.locked, false)
+    }
+
+    // MARK: - widget fix-up 3 · each widget decides for itself; AirPad the only writer
+
+    /// Invariant 2: a widget whose own switch is off never draws an entry with the lock on, whatever the copy holds and
+    /// whatever any other widget says. Every combination of copy and chosen entry.
+    func testAHiddenWidgetNeverDrawsAnEntryWhateverTheCopyHolds() {
+        let w = writer()
+        let nodes = [node("a", title: "A", text: "x", updated: 2), node("b", title: "B", text: "y", updated: 1)]
+        let copies: [PinnedEntryMirror] = [
+            w.build(nodes: nodes, locked: true, font: "lato", allowed: []),
+            w.build(nodes: nodes, locked: true, font: "lato", allowed: ["a"]),
+            w.build(nodes: nodes, locked: true, font: "lato", allowed: ["a", "b"]),
+        ]
+        for copy in copies {
+            for chosen in ["a", "b", "gone", nil] as [String?] {
+                let hidden = PinnedEntryMirror.display(chosenID: chosen, showWhenLocked: false, mirror: copy)
+                XCTAssertEqual(hidden, .locked, "switch off → the locked tile (copy \(copy.entries.map(\.id)), chosen \(chosen ?? "nil"))")
+                let shown = PinnedEntryMirror.display(chosenID: chosen, showWhenLocked: true, mirror: copy)
+                switch shown {
+                case .shownWhileLocked(let e): XCTAssertEqual(e.id, chosen, "a shown widget draws only its own entry")
+                case .lockedNotYetShown: XCTAssertFalse(copy.entries.contains { $0.id == chosen })
+                case .locked: XCTAssertNil(chosen)
+                default: XCTFail("unexpected \(shown)")
+                }
+            }
+        }
+    }
+
+    /// The tile states that exist with the lock on. An exhaustive switch: a "held back by another widget" state would
+    /// not compile here without being listed (widget fix-up 3 removed it).
+    func testNoHeldBackState() {
+        func name(_ d: PinnedEntryMirror.Display) -> String {
+            switch d {
+            case .entry: return "entry"
+            case .notSetUp: return "notSetUp"
+            case .locked: return "locked"
+            case .emptyLibrary: return "emptyLibrary"
+            case .notChosen: return "notChosen"
+            case .missing: return "missing"
+            case .shownWhileLocked: return "shownWhileLocked"
+            case .lockedNotYetShown: return "lockedNotYetShown"
+            }
+        }
+        var m = PinnedEntryMirror(); m.locked = true
+        XCTAssertEqual(name(PinnedEntryMirror.display(chosenID: "a", showWhenLocked: true, mirror: m)), "lockedNotYetShown")
+    }
+
+    /// The §6 matrix as pure logic: two widgets (A, B) pinned to one entry, each switch on or off. After one unlocked
+    /// AirPad visit the copy holds the entry iff some widget shows it, and each tile follows only its own switch.
+    func testTwoWidgetsOnOneEntryEachDecideForThemselves() {
+        let w = writer()
+        let nodes = [node("e", title: "E", text: "x")]
+        var lockedEmpty = PinnedEntryMirror(); lockedEmpty.locked = true
+        for (a, b) in [(true, true), (true, false), (false, true), (false, false)] {
+            let show = PinnedEntryConfigurations.reduce([("e", a), ("e", b)]).show
+            let allowed = PinnedEntryMirrorWriter.lockedAllowed(disk: lockedEmpty, configuredShow: show,
+                                                                libraryLoaded: true, unlocked: true) ?? []
+            let copy = w.build(nodes: nodes, locked: true, font: "lato", allowed: allowed)
+            XCTAssertEqual(copy.entries.map(\.id), a || b ? ["e"] : [], "copy for A=\(a) B=\(b)")
+            for own in [a, b] {
+                let d = PinnedEntryMirror.display(chosenID: "e", showWhenLocked: own, mirror: copy)
+                XCTAssertEqual(d, own ? .shownWhileLocked(copy.entries[0]) : .locked, "A=\(a) B=\(b) own=\(own)")
+            }
+            // Before Face ID (AirPad locked): nothing is added, whatever the switches say.
+            XCTAssertEqual(PinnedEntryMirrorWriter.lockedAllowed(disk: lockedEmpty, configuredShow: show,
+                                                                 libraryLoaded: true, unlocked: false), [])
+            // A flip to hidden of the last showing widget, read while AirPad is still locked: removed, before Face ID.
+            let held = w.build(nodes: nodes, locked: true, font: "lato", allowed: ["e"])
+            XCTAssertEqual(PinnedEntryMirrorWriter.lockedAllowed(disk: held, configuredShow: show, libraryLoaded: true,
+                                                                 unlocked: false), a || b ? ["e"] : [])
+        }
+    }
+
+    /// The generation lock: an older generation never writes; the check and the write run under one lock, so a newer
+    /// `next()` waits for a write already in progress instead of slipping in between.
+    func testGenerationLockKeepsCheckAndWriteTogether() {
+        let gens = PinnedEntryMirrorWriter.WriteGeneration()
+        let old = gens.next(), cur = gens.next()
+        XCTAssertNil(gens.ifCurrent(old) { 1 })
+        XCTAssertEqual(gens.ifCurrent(cur) { 1 }, 1)
+        let inBody = DispatchSemaphore(value: 0), letGo = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        final class Box: @unchecked Sendable { var nextAt: Date?; var bodyEnd: Date? }
+        let box = Box()
+        DispatchQueue.global().async {
+            _ = gens.ifCurrent(cur) { inBody.signal(); _ = letGo.wait(timeout: .now() + 5); box.bodyEnd = Date() }
+            done.signal()
+        }
+        inBody.wait()
+        DispatchQueue.global().async { _ = gens.next(); box.nextAt = Date(); done.signal() }
+        usleep(200_000)
+        XCTAssertNil(box.nextAt, "a newer write can't start while the current one is writing")
+        letGo.signal()
+        done.wait(); done.wait()
+        XCTAssertNotNil(box.nextAt); XCTAssertNotNil(box.bodyEnd)
+        if let n = box.nextAt, let e = box.bodyEnd { XCTAssertGreaterThanOrEqual(n, e) }
+        XCTAssertFalse(gens.isCurrent(cur))
+    }
+
+    /// One writer: a write is a plain atomic write; identical bytes are not rewritten; the widget extension never
+    /// writes (it has no code path to: `PinnedEntryMirrorFile` offers only `write`, used by this writer).
+    func testOneWriterSkipsIdenticalBytes() {
+        let w = writer()
+        let nodes = [node("a", title: "A", text: "x")]
+        XCTAssertTrue(w.write(nodes: nodes, locked: true, font: "lato", allowed: ["a"]))
+        XCTAssertEqual(reloads, 1)
+        XCTAssertFalse(w.write(nodes: nodes, locked: true, font: "lato", allowed: ["a"]), "nothing changed")
+        let fresh = writer()   // a new run: compares with the bytes on disk
+        XCTAssertFalse(fresh.write(nodes: nodes, locked: true, font: "lato", allowed: ["a"]), "same bytes as on disk")
+        XCTAssertTrue(fresh.write(nodes: nodes, locked: true, font: "lato", allowed: []), "removal written at once")
+        XCTAssertEqual(PinnedEntryMirrorFile.read(at: fileURL)?.entries, [])
     }
 }

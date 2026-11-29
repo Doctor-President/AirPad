@@ -9,8 +9,9 @@ import Foundation
 ///
 /// What it holds: for every entry that is not private, its id, a title, when it last changed and its first few lines
 /// as plain text (checklist rows keep their ticked state). Private entries are never in it. With the Face ID lock on
-/// (`locked`) it holds only the entries of widgets set to "Show while AirPad is locked" (widget fix-up 2), added only
-/// after Face ID passed (`allowedIDs`), so nothing else of the library reaches the Home Screen or the widget's picker.
+/// (`locked`) it holds only the entries some widget is set to "Show while AirPad is locked" (widget fix-up 2), added
+/// only after Face ID passed (`allowedIDs`), so nothing else of the library reaches the Home Screen or the widget's
+/// picker. widget fix-up 3: AirPad is its only writer; the widget extension only reads it.
 struct PinnedEntryMirror: Codable, Equatable {
     /// Bumped if the shape changes; a widget that reads a different version shows "Open AirPad" until the app
     /// rewrites it.
@@ -67,13 +68,20 @@ extension PinnedEntryMirror {
         /// widget fix-up 2 — the lock is on, this widget is set to show, but its entry isn't in the locked copy yet
         /// (switched on since AirPad was last unlocked): the locked tile, "Open AirPad to show this entry".
         case lockedNotYetShown
-        /// widget fix-up 2 (review) — set to show, but another widget pinned to the same entry keeps it hidden (decided
-        /// by the widget extension from its own configuration read; nothing about it is written to the copy).
-        case lockedHeldBack
+
+        /// The state's name without its content (logs never carry a title or text).
+        var debugName: String {
+            switch self {
+            case .entry: return "entry"
+            case .shownWhileLocked: return "shownWhileLocked"
+            default: return String(describing: self)
+            }
+        }
     }
 
     /// What one widget shows. `showWhenLocked` is THIS widget's own switch: with the lock on, a widget whose switch is
-    /// off draws the locked tile and never reads the copy's entries, whatever the copy holds.
+    /// off draws the locked tile and never reads the copy's entries, whatever the copy holds. widget fix-up 3: nothing
+    /// else decides it (no other widget's setting, no list of widgets).
     static func display(chosenID: String?, showWhenLocked: Bool = false, mirror: PinnedEntryMirror?) -> Display {
         guard let m = mirror else { return .notSetUp }
         if m.locked {
@@ -118,46 +126,13 @@ extension PinnedEntryMirror {
         }
     }
 
-    /// widget fix-up 2 (review) — the locked tile of a widget whose entry another widget keeps hidden.
-    static let heldBackAccessibilityLabel = "AirPad is locked. Another widget keeps this entry hidden."
-
-    /// widget fix-up 2 (review 2) — a shown widget whose entry the system reports both shown and hidden. Right after a
-    /// switch is flipped, iOS lists that one widget twice (old + new value) for ~30 s; two widgets pinned to one entry
-    /// with different switches look the same but last. So the tile says "Another widget keeps this entry hidden" only
-    /// once the split has lasted `heldBackAfter` (first seen by the extension, in memory only); before that it keeps
-    /// "Open AirPad to show this entry" and asks to be drawn again when the wait is over. Pure (unit-tested).
-    static let heldBackAfter: TimeInterval = 40
-    static func splitTile(firstSeen: Date, now: Date) -> (heldBack: Bool, recheckAt: Date?) {
-        now.timeIntervalSince(firstSeen) >= heldBackAfter
-            ? (true, nil) : (false, firstSeen.addingTimeInterval(heldBackAfter + 1))
-    }
-
-    /// widget fix-up 2 (review 2) — does `new` only take away from `current`? (A locked copy whose entries are all
-    /// in `current`: the empty locked copy when the lock turns on, a widget switched to hidden, an entry removed.) Only
-    /// such a copy may be written when the file can't be coordinated: removal never waits, adding always does.
-    static func onlyShrinks(_ new: PinnedEntryMirror, from current: PinnedEntryMirror?) -> Bool {
-        guard new.locked else { return false }
-        guard let current else { return new.entries.isEmpty }
-        let held = Set(current.entries.map(\.id))
-        return new.entries.allSatisfy { held.contains($0.id) }
-    }
-
     /// widget fix-up 2 — which entries the LOCKED copy may hold. `current` = the ids the locked copy on disk holds now;
-    /// `configuredShow` = the entry ids of the placed widgets set to show while locked; `unlocked` = Face ID has passed
+    /// `configuredShow` = the entry ids some placed widget is set to show while locked; `unlocked` = Face ID has passed
     /// in this run (AirPad's lock screen isn't up). Locked, it can only shrink (`current ∩ configuredShow`): a switch
     /// flipped on by someone holding the unlocked phone adds nothing until the owner next unlocks AirPad. Unlocked, it is
     /// exactly the widgets' choice. Private entries are dropped later, when the copy is built.
     static func allowedIDs(current: Set<String>, configuredShow: Set<String>, unlocked: Bool) -> Set<String> {
         unlocked ? configuredShow : current.intersection(configuredShow)
-    }
-
-    /// widget fix-up 2 — the extension's cut: a locked copy keeps only the entries in `ids` (removal only, never adding).
-    /// An unlocked copy is returned as it is.
-    func pruned(keeping ids: Set<String>) -> PinnedEntryMirror {
-        guard locked else { return self }
-        var m = self
-        m.entries = entries.filter { ids.contains($0.id) }
-        return m
     }
 
     /// The picker's suggestions: the most recently changed entries.
@@ -174,7 +149,7 @@ extension PinnedEntryMirror {
     }
 }
 
-/// Where the copy lives, and the one reader / writer both targets use.
+/// Where the copy lives. Both targets read it; only the app writes it (`PinnedEntryMirrorWriter`).
 enum PinnedEntryMirrorFile {
     static let appGroup = "group.com.doctorpresident.airpad"
     /// The widget's kind: the app reloads exactly this widget's timelines after a write.
@@ -219,50 +194,6 @@ enum PinnedEntryMirrorFile {
     static func readData(at url: URL? = PinnedEntryMirrorFile.url) -> Data? {
         guard let url else { return nil }
         return try? Data(contentsOf: url)
-    }
-
-    /// widget fix-up 2 (review) — one read-modify-write of the copy, coordinated across the app and the widget
-    /// extension (`NSFileCoordinator`), so neither writes back a copy built from bytes the other has since replaced.
-    /// `change` gets the bytes on disk now (nil = none) and returns the bytes to write, or nil to leave the file as it
-    /// is; identical bytes aren't rewritten. Returns the bytes written, nil when nothing was written.
-    ///
-    /// review 2 — the caller never waits on the coordinator for longer than `deadline` (the other process may hold the
-    /// claim, even suspended): the coordination runs on a background queue and is cancelled at the deadline. When it
-    /// fails or is cancelled, the new copy is still written directly if it only takes away from the file as it is
-    /// (`onlyShrinks`): the empty locked copy when the lock turns on must never wait. A copy that would add is not.
-    @discardableResult
-    static func update(at url: URL? = PinnedEntryMirrorFile.url, deadline: TimeInterval = 2,
-                       coordinator: NSFileCoordinator = NSFileCoordinator(filePresenter: nil),
-                       _ change: @escaping (Data?) -> Data?) -> Data? {
-        guard let url else { return nil }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        final class Box: @unchecked Sendable { var written: Data?; var failed = false; var entered = false }
-        let box = Box()
-        let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInitiated).async {
-            var error: NSError?
-            coordinator.coordinate(writingItemAt: url, options: [], error: &error) { u in
-                box.entered = true
-                let now = try? Data(contentsOf: u)
-                guard let next = change(now), next != now, write(next, to: u) else { return }
-                box.written = next
-            }
-            if error != nil { box.failed = true }
-            done.signal()
-        }
-        if done.wait(timeout: .now() + deadline) == .timedOut {
-            coordinator.cancel()
-            // Cancelled while waiting for the claim: returns at once. Already inside our own block: it is a small read
-            // and write, let it finish; if even that doesn't come back, give up without writing.
-            if done.wait(timeout: .now() + 1) == .timedOut { return nil }
-        }
-        guard box.failed, !box.entered else { return box.written }
-        // Not coordinated: write only a copy that removes.
-        let now = try? Data(contentsOf: url)
-        guard let next = change(now), next != now,
-              let new = decode(next), PinnedEntryMirror.onlyShrinks(new, from: now.flatMap(decode)),
-              write(next, to: url) else { return nil }
-        return next
     }
 
     @discardableResult

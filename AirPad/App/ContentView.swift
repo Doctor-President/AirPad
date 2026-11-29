@@ -84,6 +84,7 @@ struct ContentView: View {
                 if ProcessInfo.processInfo.arguments.contains("-MacCardsCoverageBench") {
                     Task { @MainActor in await MacCardsCoverageBench.run(store: store, router: router) }
                 }
+                MacCardsAutoScroll.startIfAsked()   // sweep 2c · 1.2 — `-MacCardsAutoScroll <pt per s>` (no-op without it)
             }
             #endif
             #if PANBENCH && targetEnvironment(macCatalyst)

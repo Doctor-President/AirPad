@@ -291,6 +291,19 @@ struct NodeGridView: View {
 
     /// The Mac's grid: today's (and arm A, inside it), or the spike's arm B (sweep 2b · 2.2) when switched on.
     @ViewBuilder private var macGridContent: some View {
+        #if targetEnvironment(macCatalyst) && (DEBUG || PERFLOG)
+        // Sweep 2c · 1.2 — `-MacCardsEmpty scroll` (bench): a plain scroll view, one striped layer, in the grid's slot.
+        if MacCardsFloor.empty == "scroll" {
+            MacCardsEmptyScrollView(topInset: topInset, bottomInset: bottomInset)
+        } else {
+            macGridContentToday
+        }
+        #else
+        macGridContentToday
+        #endif
+    }
+
+    @ViewBuilder private var macGridContentToday: some View {
         #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
         if spikeEngine == "B" {
             MacCardsCollectionView(

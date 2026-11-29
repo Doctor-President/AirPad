@@ -162,12 +162,16 @@ final class PerfRecorder: NSObject {
     private struct Vital { var t: Double; var footprintMB: Float; var cpuPct: Float; var mainCpuPct: Float; var thermal: Int8; var lowPower: Bool }
     private struct Sample { var t: Double; var busyFor: Float; var frames: [UInt] }
     private struct ProbeEvent { var t: Double; var code: UInt8; var v: Float }
+    /// Sweep 2c · 1.2 — one display-link tick with the link's own clock: callback time, `timestamp` (the vsync it was
+    /// fired for) and `targetTimestamp` (the next one). Bench / DEBUG builds only; the `frames` rows are unchanged.
+    private struct LinkTick { var t: Double; var ts: Double; var target: Double }
 
     private var lock = os_unfair_lock()
     private var seconds = 15.0
     private var frames = Ring<Frame>(1), spans = Ring<Span>(1), inputs = Ring<Input>(1), marks = Ring<Mark>(1)
     private var intervals = Ring<Interval>(1), bodies = Ring<Bodies>(1), mapSeconds = Ring<MapSecond>(1)
     private var vitals = Ring<Vital>(1), samples = Ring<Sample>(1), probes = Ring<ProbeEvent>(1)
+    private var linkTicks = Ring<LinkTick>(1)
     private var bodyNames: [ObjectIdentifier: String] = [:]
     private var bodyBucket: [ObjectIdentifier: Int32] = [:]
     private var bodyBucketStart = 0.0
@@ -211,6 +215,9 @@ final class PerfRecorder: NSObject {
         frames = Ring(n * 125); spans = Ring(n * 130); inputs = Ring(n * 250); marks = Ring(max(256, n * 8))
         intervals = Ring(max(512, n * 40)); bodies = Ring(n * 5); mapSeconds = Ring(n + 4); vitals = Ring(n + 4)
         probes = Ring(max(20_000, n * 900))
+        #if DEBUG || PERFLOG
+        linkTicks = Ring(n * 125)
+        #endif
         samples = Ring(max(600, n * ((0.1..<20).contains(UserDefaults.standard.double(forKey: "PerfSampleAfter")) ? 350 : 20)))
         busySince.pointee = 0
         mainThread = mach_thread_self()
@@ -220,7 +227,12 @@ final class PerfRecorder: NSObject {
         Self.why = d.bool(forKey: "PerfWhy")
 
         let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        #if DEBUG || PERFLOG
+        // Sweep 2c · 1.2 — ask the display's full rate only (30–120 let the system pace the link down at will).
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 120, maximum: 120, preferred: 120)
+        #else
         l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+        #endif
         l.add(to: .main, forMode: .common)
         link = l
 
@@ -272,6 +284,10 @@ final class PerfRecorder: NSObject {
     @objc private func tick(_ l: CADisplayLink) {
         let now = CACurrentMediaTime()
         if lastTick > 0 { let f = Frame(t: now, dt: Float((now - lastTick) * 1000)); locked { frames.push(f) } }
+        #if DEBUG || PERFLOG
+        let lt = LinkTick(t: now, ts: l.timestamp, target: l.targetTimestamp)
+        locked { linkTicks.push(lt) }
+        #endif
         lastTick = now
         if now - bodyBucketStart >= 0.2 { flushBodies(now) }
     }
@@ -590,6 +606,11 @@ final class PerfRecorder: NSObject {
             "bodies": bd.filter { $0.t >= from }.map { b in [r(b.t), Dictionary(uniqueKeysWithValues: b.counts.map { (names[$0.key] ?? "?", Int($0.value)) })] as [Any] },
             "map": ms.filter { $0.t >= from }.map { [r($0.t), Double($0.frames), Double($0.updateMs), Double($0.maxMs)] },
             "vitals": vt.filter { $0.t >= from }.map { [r($0.t), Double($0.footprintMB), Double($0.cpuPct), Double($0.mainCpuPct), Double($0.thermal), $0.lowPower ? 1 : 0] },
+            // Sweep 2c · 1.2 — [callback t, link timestamp, link targetTimestamp] per tick, µs (bench / DEBUG builds).
+            "link": locked { linkTicks.ordered() }.filter { $0.t >= from }.map { x -> [Double] in
+                func u(_ v: Double) -> Double { (v * 1_000_000).rounded() / 1_000_000 }
+                return [u(x.t), u(x.ts), u(x.target)]
+            },
             "probe": locked { probes.ordered() }.filter { $0.t >= from }.map { [r($0.t), Double($0.code), Double(($0.v * 100).rounded() / 100)] },
             "samples": sampleRows, "symbols": symbols, "images": images,
             "draws": locked { draws + (drawBucket.isEmpty ? [] : [(drawBucketStart, drawBucket)]) }.filter { $0.t >= from }.map { [r($0.t), $0.counts] as [Any] },

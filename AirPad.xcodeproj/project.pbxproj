@@ -88,6 +88,7 @@
 		275BD5B726DBB39C6BA60352 /* MarkdownPlain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33042BED1052082E19821C5B /* MarkdownPlain.swift */; };
 		2813856C0295021A410E3FE1 /* ModelRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCC9C2D2D1F417F790A23C5F /* ModelRouter.swift */; };
 		299AECA5A73FE92E7FB0378B /* ImageEntryBody.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1051A2630769178DF195B38B /* ImageEntryBody.swift */; };
+		2ADAAD0101BC21DE83503598 /* MacCardsFloorBench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42AB3850A41EED5B18E7343F /* MacCardsFloorBench.swift */; };
 		2B4E58DDB1092B8D07102CC3 /* RelatednessService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 988F66299DD79745A824B3A0 /* RelatednessService.swift */; };
 		2C1F540D4AE140CFEE09150A /* vocab.txt in Resources */ = {isa = PBXBuildFile; fileRef = 782CAEDAAAAE280B4F2A8D91 /* vocab.txt */; };
 		2C84139C9AD63BE52CF57C6E /* CDGhostAcceptanceMatrix.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9EBCB0852E91FE9CD47F61F /* CDGhostAcceptanceMatrix.swift */; };
@@ -698,6 +699,7 @@
 		4011A4175698F1BD8BAECF08 /* BlockEmbeddingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlockEmbeddingService.swift; sourceTree = "<group>"; };
 		41588CCE3CAAFC09130BFE25 /* DocumentImportNaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentImportNaming.swift; sourceTree = "<group>"; };
 		419893A1B7CDFFFFF7BF2B5B /* SpaceGrotesk-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "SpaceGrotesk-OFL.txt"; sourceTree = "<group>"; };
+		42AB3850A41EED5B18E7343F /* MacCardsFloorBench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCardsFloorBench.swift; sourceTree = "<group>"; };
 		4339BD7FF5450195EDF70A95 /* Speech.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Speech.framework; path = System/Library/Frameworks/Speech.framework; sourceTree = SDKROOT; };
 		43F3E1E7BAA3B3C7B463E5D7 /* WordPieceTokenizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WordPieceTokenizer.swift; sourceTree = "<group>"; };
 		43F51F2790A2E3165CF44645 /* LeverTray.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeverTray.swift; sourceTree = "<group>"; };
@@ -1233,6 +1235,7 @@
 			children = (
 				A78147F82EB55E186C5934A2 /* AlphabetScrubber.swift */,
 				AED306B4DA04619797F62E93 /* MacCardPicture.swift */,
+				42AB3850A41EED5B18E7343F /* MacCardsFloorBench.swift */,
 				084901E3296A87F4556F38A7 /* MacCardsSpike.swift */,
 				F189E8F160D5B6BD04D88706 /* NodeGridTile.swift */,
 				62E2EC2958AAC24AD281B70D /* NodeGridTileTuning.swift */,
@@ -2438,6 +2441,7 @@
 				BB9BDB30E58DC2856238105B /* MSDFLabel.swift in Sources */,
 				8D357FA2CB55E52BD3C5E6B6 /* MacBatchESelfTest.swift in Sources */,
 				6562D6BB7E6A3A901026B5A2 /* MacCardPicture.swift in Sources */,
+				2ADAAD0101BC21DE83503598 /* MacCardsFloorBench.swift in Sources */,
 				2E0C140188E043C20A7F3D40 /* MacCardsSpike.swift in Sources */,
 				9CCD7FC1ADD91CE36C6E026D /* MacChatHistory.swift in Sources */,
 				7666EFC3587CC6AA2E798673 /* MacClickSelfTest.swift in Sources */,

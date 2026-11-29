@@ -190,8 +190,21 @@ struct MacCardsCollectionView: UIViewRepresentable {
                 cell.show(node)
                 cell.accessibilityIdentifier = "cardCell-\(node.id)"
             }
-            dataSource = UICollectionViewDiffableDataSource(collectionView: cv) { cv, ip, id in
-                cv.dequeueConfiguredReusableCell(using: registration, for: ip, item: id)
+            #if DEBUG || PERFLOG
+            // Sweep 2c · 1.2 — `-MacCardsEmpty cells`: bare cells (no SwiftUI, no shadow), two flat alternating colours.
+            if MacCardsFloor.empty == "cells" {
+                let bare = UICollectionView.CellRegistration<MacCardsBareCell, String> { cell, ip, _ in cell.show(index: ip.item) }
+                dataSource = UICollectionViewDiffableDataSource(collectionView: cv) { cv, ip, id in
+                    cv.dequeueConfiguredReusableCell(using: bare, for: ip, item: id)
+                }
+                Perf.mark("cards floor empty cells make")
+            }
+            MacCardsFloor.target = cv
+            #endif
+            if dataSource == nil {
+                dataSource = UICollectionViewDiffableDataSource(collectionView: cv) { cv, ip, id in
+                    cv.dequeueConfiguredReusableCell(using: registration, for: ip, item: id)
+                }
             }
 
             // The pointer press (and its modifier keys) as it lands; never takes the touch from anyone.

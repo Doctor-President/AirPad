@@ -31,10 +31,14 @@ enum CardFill {
     case shader
     /// A still picture, drawn once per look / appearance / size and cached (`MacCardPicture`).
     case picture
+    /// Sweep 2c · 1.2 bench only (`-MacPerfAB cardflat`, DEBUG / PERFLOG): the card's flat ground, no colour field
+    /// (the floor's arm a). `perfAB` is false in every other build, so this case is never chosen there.
+    case flat
 
     /// The Mac's filling. A card with a photo keeps its body as it was (no colour field: no shader, no timeline, already
     /// still). `-MacPerfAB cardshader` (bench / DEBUG) = today's animated field, for the before / after.
     static func mac(hasPhoto: Bool) -> CardFill {
+        if !hasPhoto && perfAB("cardflat") { return .flat }
         if hasPhoto || perfAB("cardshader") { return .shader }
         return .picture
     }

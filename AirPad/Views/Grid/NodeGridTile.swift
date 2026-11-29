@@ -322,6 +322,9 @@ struct NodeGridTile: View {
         switch CardFill.mac(hasPhoto: hasHero) {
         case .shader:
             macGradientLayer(gradientCenterY: gradientCenterY, animated: animateGradient)
+        case .flat:   // sweep 2c · 1.2 bench (`-MacPerfAB cardflat`): the card's ground, no field
+            colorScheme == .dark ? AppearancePalette.mapBackground(dark: true)
+                : AppearancePalette.parchmentGround(AppearancePalette.cwParchmentHex, lightness: CardSurfaceResolved.baseLightness)
         case .picture:
             MacCardPicture(
                 node: node,

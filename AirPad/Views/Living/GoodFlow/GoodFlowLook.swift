@@ -103,6 +103,8 @@ struct GoodFlowFraming: Equatable, Hashable {
     var tint = 1.0          // the ground's tint, 1 = the bench's paper, 0 = AirPad's page exactly
     var glass = true
     var edgeBend = true
+    var fitMargin = 0.65    // frame-fit.md's hidden values
+    var fitPitch = 1.5
 }
 
 extension GFUniforms {
@@ -150,7 +152,7 @@ extension GFUniforms {
         // `pools` = a given table (the self-test's bench draw of e0–e5); real entries always use the CPU's.
         let p = (pools ?? GoodFlowPools.table(seed: e.seed)).map { SIMD4<Float>($0, 0) }
         u.pool = (p[0], p[1], p[2], p[3], p[4], p[5])
-        GoodFlowFrameFit.apply(&u, fit: F.fit)
+        GoodFlowFrameFit.apply(&u, fit: F.fit, margin: F.fitMargin, pitch: F.fitPitch)
         return u
     }
 }

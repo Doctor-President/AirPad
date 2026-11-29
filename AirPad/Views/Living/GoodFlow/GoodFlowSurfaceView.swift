@@ -73,6 +73,8 @@ final class GoodFlowSurfaceView: UIView {
         observers.append(nc.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main, using: re))
         observers.append(nc.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main, using: re))
         observers.append(nc.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main, using: re))
+        // A window moved to a display of another scale (Mac): follow it.
+        registerForTraitChanges([UITraitDisplayScale.self]) { (v: GoodFlowSurfaceView, _: UITraitCollection) in v.applyScale() }
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { link?.invalidate(); observers.forEach { NotificationCenter.default.removeObserver($0) } }
@@ -160,18 +162,26 @@ final class GoodFlowSurfaceView: UIView {
 
     /// The uniforms of the frame drawn now.
     func frameUniforms(width: Int, height: Int) -> GFUniforms? {
-        guard var u = makeUniforms?(width, height, Double(metalLayer.contentsScale)) else { return nil }
+        let scale = Double(metalLayer.contentsScale)
+        var u: GFUniforms
+        if let c = cachedUniforms, c.revision == revision, c.w == width, c.h == height, c.scale == scale {
+            u = c.u                                       // a live frame: only the clock moves
+        } else {
+            guard let made = makeUniforms?(width, height, scale) else { return nil }
+            cachedUniforms = (revision, width, height, scale, made)
+            u = made
+        }
         u.time = Float(stillT + liveElapsed)
         return u
     }
+    private var cachedUniforms: (revision: Int, w: Int, h: Int, scale: Double, u: GFUniforms)?
 
     // MARK: drawing
 
     private func drawStillNow() {
         guard window != nil, bounds.width > 0, bounds.height > 0, makeUniforms != nil else { return }
-        stillPending = false
         metalLayer.presentsWithTransaction = true
-        draw(live: false)
+        if draw(live: false) { stillPending = false }   // a missing drawable leaves it pending for the next layout pass
         metalLayer.presentsWithTransaction = false
     }
 
@@ -184,10 +194,11 @@ final class GoodFlowSurfaceView: UIView {
         draw(live: true, firstLive: firstLive)
     }
 
-    private func draw(live: Bool, firstLive: Bool = false) {
-        guard let drawable = metalLayer.nextDrawable() else { return }
+    @discardableResult
+    private func draw(live: Bool, firstLive: Bool = false) -> Bool {
+        guard let drawable = metalLayer.nextDrawable() else { return false }
         let tex = drawable.texture
-        guard let u = frameUniforms(width: tex.width, height: tex.height), let cb = R.queue.makeCommandBuffer() else { return }
+        guard let u = frameUniforms(width: tex.width, height: tex.height), let cb = R.queue.makeCommandBuffer() else { return false }
         if firstLive { onFirstLiveFrame?(u) }
         lastUniforms = u
         cb.label = live ? "GoodFlow.live" : "GoodFlow.still"
@@ -198,7 +209,8 @@ final class GoodFlowSurfaceView: UIView {
             cb.addCompletedHandler { cb in Perf.probe(.goodFlowFrame, (cb.gpuEndTime - cb.gpuStartTime) * 1000) }
             Perf.probe(.goodFlowDraw, live ? px : -px)
             #if !targetEnvironment(simulator)
-            drawable.addPresentedHandler { d in Perf.probe(.goodFlowPresented, d.presentedTime) }
+            let t0 = CACurrentMediaTime()
+            drawable.addPresentedHandler { d in Perf.probe(.goodFlowPresented, d.presentedTime > 0 ? (d.presentedTime - t0) * 1000 : -1) }
             #endif
         }
         #endif
@@ -212,5 +224,6 @@ final class GoodFlowSurfaceView: UIView {
         }
         drawnFrames += 1
         if live { liveFrames += 1 } else { stillFrames += 1 }
+        return true
     }
 }

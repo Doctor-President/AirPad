@@ -15,8 +15,6 @@ struct GoodFlowPictureSpec: Hashable {
     var framing: GoodFlowFraming
     var fadeFoot: Bool
     var variant: GoodFlowVariant
-    var fitMargin = GoodFlowFrameFit.margin
-    var fitPitch = GoodFlowFrameFit.pitch
 
     func uniforms(wPx: Int, hPx: Int, scale: Double) -> GFUniforms {
         GFUniforms.detail(widthPx: wPx, heightPx: hPx, scale: scale, signals: signals, theme: theme, page: page,
@@ -153,6 +151,7 @@ struct GoodFlowBandStill: View {
         .onChange(of: key) { _, k in cache.request(k, spec: spec, scale: Double(displayScale)) }
         .onChange(of: cache.result(key)?.leftLuminance, initial: true) { _, l in if let l { onLuminance?(l) } }
         .accessibilityIdentifier("goodFlow.band")
+        .onDisappear { GoodFlowHeld.release(node.id) }
     }
 }
 
@@ -183,9 +182,19 @@ final class GoodFlowStillCache {
         guard k.wPx > 1, k.hPx > 1 else { return }
         if results[k] != nil { touch(k); return }
         guard !inFlight.contains(k) else { return }
+        dropPending()                                               // only the newest wanted still waits (a dial drag)
         inFlight.insert(k)
         pending.append((k, spec, scale))
         pump()
+    }
+    /// Memory warning, or the look turned off.
+    func purge() { results.removeAll(); order.removeAll(); dropPending() }
+    @ObservationIgnored private var memoryObserver: NSObjectProtocol?
+    private init() {
+        memoryObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                                                object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { GoodFlowStillCache.shared.purge() }
+        }
     }
     /// Drop the queued requests not in `keep` (a screen went away). Each dropped one leaves in-flight.
     func dropPending(keeping keep: Set<Key> = []) {

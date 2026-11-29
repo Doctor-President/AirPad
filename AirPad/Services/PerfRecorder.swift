@@ -111,7 +111,7 @@ enum MapProbe: UInt8 {
     // Good Flow 1 — the Good Flow surfaces (GoodFlowSurfaceView): only drawn frames are recorded, so 0 rows at rest.
     case goodFlowDraw = 40      // a frame encoded: value = its pixels (+ live, − a still)
     case goodFlowFrame = 41     // its command buffer finished: value = GPU ms
-    case goodFlowPresented = 42 // its drawable reached the screen: value = presentedTime
+    case goodFlowPresented = 42 // its drawable reached the screen: value = ms from encode to on screen (−1 = dropped)
 }
 
 /// Sweep 2b · 2.1 probe — a stable small number for a view (low pointer bits), to tell two SKViews apart.

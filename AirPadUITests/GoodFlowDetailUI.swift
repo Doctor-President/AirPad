@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 
 /// Good Flow 1 — the detail image on the real screen (Simulator, the Sample Library scratch: `-SampleSeedDemo`).
 /// Opens the first entry with no photo, with the Good Flow look on, and drives it as a person would: look, scroll for
@@ -88,5 +89,41 @@ final class GoodFlowDetailUI: XCTestCase {
         XCTAssertFalse(off.buttons["goodFlow.tunerButton"].exists, "look off: no Good Flow tuner")
         shot("08-light-look-off")
         off.terminate()
+    }
+
+    /// Scrolling never redraws the image (spike round 2, outcome 4): with live off, a scroll moves the layer. The app's
+    /// recorder is on; the test asks it to save (Darwin notification) after the scrolls; the host counts the Good Flow
+    /// draw rows in the newest recording (scripts: build/gf1 notes). Expect one still frame at open, none after.
+    func testScrollDoesNotRedraw() {
+        let app = launch(look: true, extra: ["-goodflow.live", "NO", "-perf.recorder.on", "YES"])
+        XCTAssertTrue(app.buttons["goodFlow.tunerButton"].waitForExistence(timeout: 40))
+        sleep(2)
+        for _ in 0..<3 { app.swipeUp(velocity: .fast); app.swipeDown(velocity: .fast) }
+        sleep(2)
+        let before = Date()
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName("com.airpad.perf.save" as CFString), nil, nil, true)
+        sleep(3)
+        app.terminate()
+        // The recording: the app's Caches (a sibling container on the Simulator), newest perf-*.json written after `before`.
+        let fm = FileManager.default
+        let apps = URL(fileURLWithPath: NSHomeDirectory()).deletingLastPathComponent()
+        var newest: (URL, Date)?
+        for c in (try? fm.contentsOfDirectory(at: apps, includingPropertiesForKeys: nil)) ?? [] {
+            let dir = c.appendingPathComponent("Library/Caches/PerfRecordings")
+            for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] where f.pathExtension == "json" {
+                let m = (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if m > before.addingTimeInterval(-1), m > (newest?.1 ?? .distantPast) { newest = (f, m) }
+            }
+        }
+        guard let file = newest?.0, let data = try? Data(contentsOf: file),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let probe = obj["probe"] as? [[Double]] else { return XCTFail("no recording saved") }
+        let draws = probe.filter { $0.count >= 3 && Int($0[1]) == 40 }
+        let inputs = (obj["inputs"] as? [Any])?.count ?? 0
+        let msg = "Good Flow draws \(draws.count) (live \(draws.filter { $0[2] > 0 }.count)) over \(inputs) inputs"
+        let a = XCTAttachment(string: msg); a.lifetime = .keepAlways; add(a); print("[GoodFlowScroll] " + msg)
+        XCTAssertGreaterThan(inputs, 10, "the swipes reached the app")
+        XCTAssertEqual(draws.filter { $0[2] > 0 }.count, 0, "live off: no live frame")
+        XCTAssertLessThanOrEqual(draws.count, 2, "a scroll moves the image; it never redraws it")
     }
 }

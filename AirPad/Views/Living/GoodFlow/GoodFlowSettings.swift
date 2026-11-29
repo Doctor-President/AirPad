@@ -42,7 +42,12 @@ final class GoodFlowSettings {
 
     @ObservationIgnored private let d = UserDefaults.standard
 
-    var lookOnStored: Bool { didSet { d.set(lookOnStored, forKey: K.look) } }
+    var lookOnStored: Bool {
+        didSet {
+            d.set(lookOnStored, forKey: K.look)
+            if lookOnStored { GoodFlowRenderer.warmUp() } else { GoodFlowStillCache.shared.purge() }
+        }
+    }
     /// The look is shown (a testing build with the switch on).
     var lookOn: Bool { Self.available && lookOnStored }
     var tunerOpen: Bool { didSet { d.set(tunerOpen, forKey: K.tuner) } }
@@ -60,8 +65,8 @@ final class GoodFlowSettings {
     /// The scrolled band: on (fades in as the image scrolls away, as T approved) · off (today's band).
     var scrolledBand: Bool { didSet { d.set(scrolledBand, forKey: K.band) } }
     var partsFloor: Double { didSet { d.set(partsFloor, forKey: K.partsFloor) } }
-    var fitMargin: Double { didSet { d.set(fitMargin, forKey: K.fitMargin); GoodFlowFrameFit.margin = fitMargin } }
-    var fitPitch: Double { didSet { d.set(fitPitch, forKey: K.fitPitch); GoodFlowFrameFit.pitch = fitPitch } }
+    var fitMargin: Double { didSet { d.set(fitMargin, forKey: K.fitMargin) } }
+    var fitPitch: Double { didSet { d.set(fitPitch, forKey: K.fitPitch) } }
 
     private init() {
         let d = UserDefaults.standard
@@ -79,7 +84,6 @@ final class GoodFlowSettings {
         scrolledBand = bool(K.band, true)
         partsFloor = dbl(K.partsFloor, D.partsFloor)
         fitMargin = dbl(K.fitMargin, 0.65); fitPitch = dbl(K.fitPitch, 1.5)
-        GoodFlowFrameFit.margin = fitMargin; GoodFlowFrameFit.pitch = fitPitch
     }
 
     func resetDials() {
@@ -90,7 +94,7 @@ final class GoodFlowSettings {
 
     func framing(_ theme: GoodFlowTheme) -> GoodFlowFraming {
         GoodFlowFraming(zoom: zoom, posX: posX, posY: posY, fit: fit, tint: theme == .dark ? tintDark : tintLight,
-                        glass: glass, edgeBend: edgeBend)
+                        glass: glass, edgeBend: edgeBend, fitMargin: fitMargin, fitPitch: fitPitch)
     }
 
     /// The tuner's Copy values: the spike's names first (T's round-2 pastes), then the new dials.

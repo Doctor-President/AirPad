@@ -34,6 +34,15 @@ final class GoodFlowRenderer {
         lib = device.makeDefaultLibrary()!
     }
 
+    /// Builds the three pipelines off the main thread (the first entry opened after the look is on would otherwise
+    /// compile them inside its layout pass).
+    static func warmUp() {
+        DispatchQueue.global(qos: .utility).async {
+            let R = GoodFlowRenderer.shared
+            for f in ["gf_fragment", "gf_body", "gf_fringe"] { _ = R.pipe(f) }
+        }
+    }
+
     /// `fragment` ∈ gf_fragment (A), gf_body (pass 1: rgba16Float + r16Float), gf_fringe (pass 2).
     func pipe(_ fragment: String) -> MTLRenderPipelineState {
         lock.lock(); defer { lock.unlock() }

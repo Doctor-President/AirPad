@@ -8,14 +8,11 @@ import Foundation
 import simd
 
 enum GoodFlowFrameFit {
-    /// Hidden tuner values (the page's `fitMargin`, `fitPitch`).
-    static var margin = 0.65
-    static var pitch = 1.5
     private static let YO: [Double] = [0.05, -0.38, 0.42, -0.02, 0.68, -0.7]
 
     /// Works out `lay[i]` and `fitOn` from the uniforms already set (pool table, entry, dials, res, zoom, ctr, rot).
-    static func apply(_ u: inout GFUniforms, fit t0: Double) {
-        let lay = offsets(u, fit: t0)
+    static func apply(_ u: inout GFUniforms, fit t0: Double, margin: Double = 0.65, pitch: Double = 1.5) {
+        let lay = offsets(u, fit: t0, margin: margin, pitch: pitch)
         let any = lay.contains { abs($0.x) > 0 || abs($0.y) > 0 }
         let l4 = lay.map { SIMD4<Float>(Float($0.x), Float($0.y), 0, 0) }
         u.lay = (l4[0], l4[1], l4[2], l4[3], l4[4], l4[5])
@@ -23,7 +20,8 @@ enum GoodFlowFrameFit {
     }
 
     /// The six pools' centre offsets in field (q) space for dial `t0`. All zeros when there is nothing to do.
-    static func offsets(_ u: GFUniforms, fit t0: Double) -> [SIMD2<Double>] {
+    /// `margin` and `pitch` = the page's hidden values `fitMargin` (0.65) and `fitPitch` (1.5).
+    static func offsets(_ u: GFUniforms, fit t0: Double, margin: Double = 0.65, pitch: Double = 1.5) -> [SIMD2<Double>] {
         let zero = [SIMD2<Double>](repeating: .zero, count: 6)
         let t = min(max(t0, 0), 1)
         guard t > 0, u.slot == 1, u.theme == 1, u.tank == 2 else { return zero }

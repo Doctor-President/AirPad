@@ -429,9 +429,10 @@ final class PinnedEntryMirrorWriter {
 // MARK: - Opening an entry from the widget
 
 /// The widget's tap: `airpad://entry/<id>`. Handled warm (`onOpenURL` / `SceneDelegate`) and cold (latched until the
-/// library is in memory, then consumed). Opens the entry exactly as a Chat-view citation does
-/// (`AppRouter.citedEntryToOpen` → the surface underneath pushes its Detail View). A private entry that is hidden, or
-/// an id no longer in the library, just opens AirPad.
+/// library is in memory, then consumed). widget fix-up 3: an outside open, not a citation (`AppRouter.externalEntryToOpen`):
+/// the surface arrives on the entry (no push slide; landing + entry; nothing if it is already on top), and with the Face
+/// ID lock on the cover stays up until the entry is in place. A private entry that is hidden, or an id no longer in the
+/// library, just opens AirPad.
 @MainActor
 enum WidgetEntryLink {
     static let host = "entry"
@@ -439,6 +440,11 @@ enum WidgetEntryLink {
     /// Set once the store has run `setup()` (AirPadApp).
     static weak var store: CorpusStore?
     private static var lastOpened: (id: String, at: Date)?
+    /// The cover is held for at most this long (the library may be slow to load, or never hold the entry).
+    static let coverHoldCap: TimeInterval = 5
+    /// After the entry is opened, the cover lifts this much later: the surface's path change has been drawn by then.
+    static let coverReleaseDelay: TimeInterval = 0.35
+    private static var holdToken = 0
 
     static func url(for id: String) -> URL? { PinnedEntryMirrorFile.entryURL(for: id) }
 
@@ -452,6 +458,7 @@ enum WidgetEntryLink {
     static func handle(_ url: URL) -> Bool {
         guard let id = entryID(from: url) else { return false }
         pendingID = id
+        holdCover()
         consumePending()
         return true
     }
@@ -461,11 +468,48 @@ enum WidgetEntryLink {
         guard let id = pendingID, let router = AppRouter.shared, let store,
               store.libraryLoaded else { return }
         pendingID = nil
+        defer { releaseCover(after: coverReleaseDelay) }
         // `onOpenURL` and the scene delegate can both deliver the same tap: open it once.
         if let last = lastOpened, last.id == id, Date().timeIntervalSince(last.at) < 1.5 { return }
         guard let node = store.nodes.first(where: { $0.id == id }), !store.isHidden(node) else { return }
         lastOpened = (id, Date())
         if router.entryMode == .quikCapture { router.entryMode = .recents }
-        router.citedEntryToOpen = id
+        #if DEBUG
+        NSLog("[WidgetNav] open from outside %@ at %.3f", String(id.prefix(8)), ProcessInfo.processInfo.systemUptime)
+        #endif
+        router.externalEntryToOpen = id
+    }
+
+    /// widget fix-up 3 — with the lock on, keep AirPad's cover up while the tap is pending, so the landing screen never
+    /// shows first. Capped (`coverHoldCap`), so a library that never loads can't keep the app covered.
+    private static func holdCover() {
+        let lock = AppLock.shared
+        guard lock.enabled else { return }
+        holdToken += 1
+        let token = holdToken
+        lock.holdingForLink = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(coverHoldCap))
+            if token == holdToken, lock.holdingForLink {
+                lock.holdingForLink = false
+                #if DEBUG
+                NSLog("[WidgetNav] cover hold capped at %.0f s", coverHoldCap)
+                #endif
+            }
+        }
+    }
+
+    private static func releaseCover(after delay: TimeInterval) {
+        let lock = AppLock.shared
+        guard lock.holdingForLink else { return }
+        let token = holdToken
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard token == holdToken else { return }   // a newer tap holds it now
+            lock.holdingForLink = false
+            #if DEBUG
+            NSLog("[WidgetNav] cover hold released at %.3f", ProcessInfo.processInfo.systemUptime)
+            #endif
+        }
     }
 }

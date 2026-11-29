@@ -84,8 +84,14 @@ final class AppLock {
         if defaults == .standard { ShareShared.requireFaceID = on }
     }
 
-    /// The overlay window shows while locked or covered.
-    var overlayVisible: Bool { enabled && (isLocked || coverShown) }
+    /// widget fix-up 3 — a widget tap is being opened: the cover stays up until its entry is in place, so the landing
+    /// screen never shows first (T, 11-28: "it first goes to the dashboard very briefly"). Set and cleared by
+    /// `WidgetEntryLink` (cleared shortly after the entry is opened, and after 5 s at most, so it can't stick). The
+    /// cover hides content; it grants nothing (`isLocked` / `coverShown` alone decide what the widget's copy may add).
+    var holdingForLink = false
+
+    /// The overlay window shows while locked or covered (or holding the cover for a widget tap).
+    var overlayVisible: Bool { enabled && (isLocked || coverShown || holdingForLink) }
 
     /// Cached (LocalAuthentication's check is an XPC call — never from `body`): read at init and on every return to
     /// the foreground (Face ID can be enrolled or the passcode removed meanwhile).

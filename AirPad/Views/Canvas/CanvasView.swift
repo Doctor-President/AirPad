@@ -828,12 +828,16 @@ struct CanvasView: View {
                 guard let id = newValue,
                       let node = store.nodes.first(where: { $0.id == id })
                 else { return }
-                if id != currentDetailNodeID {
+                // widget fix-up 3 — skip only when that entry IS the top (depth 1); a Related entry pushed on
+                // top of it no longer hides a new open. An outside open (widget tap) arrives without animation.
+                let external = router.takeExternalNavigation()
+                if !(id == currentDetailNodeID && navigationPath.count == 1) {
                     // Atomic wholesale assignment — single state mutation, so
                     // there's no transient depth-0 frame between removeLast and
                     // append (which let chrome bleed and let rapid taps stack).
                     // Rapid-fire taps converge to last-write-wins at depth=1.
-                    navigationPath = NavigationPath([node])
+                    var t = Transaction(); t.disablesAnimations = external
+                    withTransaction(t) { navigationPath = NavigationPath([node]) }
                     currentDetailNodeID = id
                 }
                 router.pendingNodeNavigationID = nil

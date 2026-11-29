@@ -98,6 +98,20 @@ final class AppRouter {
     /// `pendingNodeNavigationID`, so the surface underneath pushes the normal Detail View and Back returns to that surface.
     var citedEntryToOpen: String? = nil
 
+    /// widget fix-up 3 — an entry opened from OUTSIDE the app (a Pinned Entry widget tap), kept apart from citations:
+    /// ContentView drops a full Librarian panel to half without animation and hands the id to `pendingNodeNavigationID`
+    /// with `pendingNavigationIsExternal` set. The surface then ARRIVES on the entry instead of pushing it: its path is
+    /// rebuilt as its landing + that entry with animations off, and nothing changes if that entry is already on top.
+    /// So any number of taps leave the landing exactly one Back away (T, 11-28: "I had to hit Back like 7 times").
+    var externalEntryToOpen: String? = nil
+    /// Set together with `pendingNodeNavigationID` for an outside open; the surface that handles the id reads and clears
+    /// it (`takeExternalNavigation`).
+    var pendingNavigationIsExternal = false
+    func takeExternalNavigation() -> Bool {
+        defer { pendingNavigationIsExternal = false }
+        return pendingNavigationIsExternal
+    }
+
     /// Monotonic "pop the current surface's detail stack back to root" request.
     /// Sole producer: a Librarian search-result ROW tap (`focusNode`) — it flies
     /// the camera / scrolls to the node on the underlying surface, but that focus

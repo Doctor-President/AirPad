@@ -63,6 +63,10 @@ struct DashboardView: View {
     /// instead of filtering `.node` cases. A landing is always the FIRST push and
     /// the stack bottom, so it's present until the stack returns to root.
     @State private var landingOnStack: Bool
+    /// widget fix-up 3 — the entry this view itself last put on top of the stack, and the path depth it sits at. It is
+    /// the top while `path.count == depth` (a Related push goes deeper, Back goes shallower; below its depth it is
+    /// forgotten). So a request to open the entry already on screen changes nothing, from any caller.
+    @State private var topEntry: (id: String, depth: Int)?
 
     private static func isLanding(_ route: DashboardRoute) -> Bool {
         switch route {
@@ -77,6 +81,31 @@ struct DashboardView: View {
     private func push(_ route: DashboardRoute) {
         if Self.isLanding(route) { landingOnStack = true }
         path.append(route)
+        if case .node(let n) = route { topEntry = (n.id, path.count) }
+    }
+
+    /// widget fix-up 3 — is this entry the one on screen right now?
+    private func isOnTop(_ id: String) -> Bool {
+        guard let t = topEntry else { return false }
+        return t.id == id && t.depth == path.count
+    }
+
+    /// widget fix-up 3 — an entry opened from outside the app (a widget tap) ARRIVES: the stack becomes the landing
+    /// (Recents) + that entry in one assignment with animations off, so there is no push slide and, however many taps,
+    /// exactly one Back to the landing.
+    private func arrive(at node: Node) {
+        var p = NavigationPath()
+        p.append(DashboardRoute.recents)
+        p.append(DashboardRoute.node(node))
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) {
+            landingOnStack = true
+            path = p
+        }
+        topEntry = (node.id, 2)
+        #if DEBUG
+        NSLog("[WidgetNav] arrived (dashboard) depth=2 at %.3f", ProcessInfo.processInfo.systemUptime)
+        #endif
     }
     @State private var renameTarget: NodeCollection?
     @State private var deleteTarget: NodeCollection?
@@ -246,8 +275,18 @@ struct DashboardView: View {
                 guard let id = newValue,
                       let node = store.nodes.first(where: { $0.id == id })
                 else { return }
-                push(.node(node))
+                let external = router.takeExternalNavigation()
                 router.pendingNodeNavigationID = nil
+                // widget fix-up 3 — that entry is already on screen: nothing changes (any caller). Otherwise a widget
+                // tap arrives (landing + entry, no slide); everything else keeps its push (a citation from the Chat
+                // view stacks on it, so Back returns to the Chat).
+                if isOnTop(id) {
+                    #if DEBUG
+                    NSLog("[WidgetNav] already on top (dashboard) external=%d", external ? 1 : 0)
+                    #endif
+                    return
+                }
+                if external { arrive(at: node) } else { push(.node(node)) }
             }
             // Capture-mode "Done" now returns to origin via NodeDetailView's
             // `dismiss()` (pops the pushed capture detail back to whatever surface
@@ -262,6 +301,7 @@ struct DashboardView: View {
             // when the stack empties (a landing is the bottom, popped last).
             .onChange(of: path) { _, newPath in
                 if newPath.isEmpty { landingOnStack = false }
+                if let t = topEntry, newPath.count < t.depth { topEntry = nil }   // popped below it: no longer known
                 store.detailViewDepth = detailDepth(count: newPath.count)
             }
             .onAppear { store.detailViewDepth = detailDepth(count: path.count) }

@@ -374,6 +374,14 @@ struct ContentView: View {
             if panelState.state == .full { panelState.dropToHalf(animated: true) }
             router.pendingNodeNavigationID = id
         }
+        // widget fix-up 3 — a widget tap: no animation anywhere; the surface arrives on the entry (`AppRouter`).
+        .onChange(of: router.externalEntryToOpen) { _, id in
+            guard let id else { return }
+            router.externalEntryToOpen = nil
+            if panelState.state == .full { panelState.dropToHalf(animated: false) }
+            router.pendingNavigationIsExternal = true
+            router.pendingNodeNavigationID = id
+        }
         .onChange(of: store.isInDetailView) { _, inDetail in
             if inDetail {
                 // Rescue-raise ONLY when the current surface actually wants the

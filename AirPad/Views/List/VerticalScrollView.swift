@@ -89,12 +89,14 @@ struct VerticalScrollView: View {
                     navigationPath = NavigationPath()
                 }
                 .onChange(of: router.pendingNodeNavigationID) { _, newValue in
+                    // widget fix-up 3 (review) — taken before the guard: if the entry is gone the flag must not leak into the next
+                    // open (a "+" capture would arrive as Recents + capture).
+                    let external = router.takeExternalNavigation()
                     guard let id = newValue,
                           let node = store.nodes.first(where: { $0.id == id })
                     else { return }
                     // widget fix-up 3 — skip only when that entry IS the top (depth 1); a Related entry pushed on
                     // top of it no longer hides a new open. An outside open (widget tap) arrives without animation.
-                    let external = router.takeExternalNavigation()
                     if !(id == currentDetailNodeID && navigationPath.count == 1) {
                         // Atomic wholesale assignment — single state mutation, so
                         // there's no transient depth-0 frame between removeLast and

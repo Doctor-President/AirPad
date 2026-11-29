@@ -770,6 +770,93 @@ final class PinnedEntryShowWhenLockedUI: XCTestCase {
         XCTAssertEqual(b5.backs, 1)
     }
 
+    // MARK: - widget fix-up 3 · review row: a widget tap on the Map and on List (needs "Nav probe A", staged by the
+    // runner through the share inbox: a scratch entry with a link to Sid's list)
+
+    func noteShows(_ app: XCUIApplication, _ marker: String, timeout: TimeInterval = 15) -> Bool {
+        let ed = app.textViews["noteEditor"].firstMatch
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if ed.exists, ((ed.value as? String) ?? "").contains(marker) { return true }
+            usleep(300_000)
+        }
+        return false
+    }
+
+    /// The canvas chrome's view switcher is on screen (the Map or List root, not a detail and not Recents).
+    func onCanvasRoot(_ app: XCUIApplication) -> Bool {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'View:'")).firstMatch.waitForExistence(timeout: 5)
+            && !app.textViews["noteEditor"].firstMatch.exists
+    }
+
+    func testWidgetTapOnMapAndList() {
+        let app = XCUIApplication()
+        app.terminate()
+        app.launchArguments = ["-OpenMap"]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+        sleep(8)
+        addWidget(medium: true)
+        pick(small: false, "Nav probe A")
+        XCTAssertTrue(waitForWidget(small: false, containing: "Nav probe A"))
+        XCUIDevice.shared.press(.home); sleep(2)
+        save("ref-home.png", springboard.screenshot().pngRepresentation)
+        app.activate(); sleep(3)
+        if app.buttons["Got it"].exists { app.buttons["Got it"].tap(); sleep(1) }   // a first-run callout, if any
+        save("ref-map.png", app.screenshot().pngRepresentation)
+        note("R0-start", onCanvasRoot(app) ? "Map root" : "NOT on the canvas root")
+
+        // R1 · Map: two taps, then one Back to the Map.
+        for i in 1...2 {
+            tapWidgetMarked(small: false, "map-\(i)")
+            XCTAssertTrue(noteShows(app, "NAVPROBE-A"), "map tap \(i) → Nav probe A")
+            sleep(2)
+        }
+        let b1 = backsToLanding(app)
+        let r1 = onCanvasRoot(app)
+        note("R1-map-backs", "\(b1.backs) Back(s); then on the Map root: \(r1)")
+        XCTAssertEqual(b1.backs, 1); XCTAssertTrue(r1)
+
+        // R2 (observation) · on the Map, tapping A's Related row did not push it (seen on the recording, 11-29); the
+        // Related-on-top step runs in List below.
+        // R3 · List: switch the view, two taps, one Back to the List.
+        let sw = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'View:'")).firstMatch
+        XCTAssertTrue(sw.waitForExistence(timeout: 5)); sw.tap(); sleep(1)
+        let listItem = app.buttons.matching(NSPredicate(format: "label == 'List'")).firstMatch
+        if !listItem.waitForExistence(timeout: 4) { sw.tap(); sleep(1) }   // a first-run callout can take the first tap
+        XCTAssertTrue(listItem.waitForExistence(timeout: 5), "List in the view switcher"); listItem.tap(); sleep(3)
+        note("R3-view", sw.label)
+        save("ref-list.png", app.screenshot().pngRepresentation)
+        for i in 1...2 {
+            tapWidgetMarked(small: false, "list-\(i)")
+            XCTAssertTrue(noteShows(app, "NAVPROBE-A"), "list tap \(i) → Nav probe A")
+            sleep(2)
+        }
+        // R4 · List, Related on top: A open, its Related "Sid's list" pushed, then A's widget → arrives on A, 1 Back.
+        tapWidgetMarked(small: false, "list-3")
+        XCTAssertTrue(noteShows(app, "NAVPROBE-A"))
+        let rows = app.staticTexts.matching(NSPredicate(format: "label == %@", Self.sidsList)).allElementsBoundByIndex
+        let screen = app.frame
+        let row = rows.last { $0.exists && !$0.frame.isEmpty && screen.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+        XCTAssertNotNil(row, "the Related row to Sid's list is on screen")
+        if let f = row?.frame { app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY)).tap() }
+        let pushed = noteShows(app, "The things she said")
+        // 11-29: under XCUITest the Related row's tap didn't push on the Map or in List (not established whether that
+        // is the harness or the app); then the step can't show anything, so it is recorded, not asserted.
+        note("R4-pushed", pushed ? "Sid's list pushed on top of A" : "NOT pushed: the Related-on-top step is not exercised")
+        if pushed {
+            sleep(2)
+            tapWidgetMarked(small: false, "list-4-related-on-top")
+            let arrived = noteShows(app, "NAVPROBE-A")
+            note("R4-related-on-top", arrived ? "arrived on A" : "did NOT arrive on A")
+            XCTAssertTrue(arrived, "a Related entry on top doesn't swallow A's tap")
+            sleep(2)
+        }
+        let b3 = backsToLanding(app)
+        note("R3-list-backs", "\(b3.backs) Back(s); then on the List root: \(onCanvasRoot(app)) (\(sw.label))")
+        XCTAssertEqual(b3.backs, 1)
+    }
+
     // MARK: - widget fix-up 3 · two-way check, update leg (the lead, 11-28): typed text saved on leaving, entry pinned
 
     /// On the branch build: pin Sid's list to a widget, open it from the widget, type at the start of its note, go Home

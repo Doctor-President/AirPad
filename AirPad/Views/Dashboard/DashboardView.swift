@@ -272,10 +272,12 @@ struct DashboardView: View {
             // the store and push onto the dashboard's own NavigationStack.
             // Clear the field after handling so it fires exactly once.
             .onChange(of: router.pendingNodeNavigationID) { _, newValue in
+                // widget fix-up 3 (review) — taken before the guard: if the entry is gone the flag must not leak into the next
+                // open (a "+" capture would arrive as Recents + capture).
+                let external = router.takeExternalNavigation()
                 guard let id = newValue,
                       let node = store.nodes.first(where: { $0.id == id })
                 else { return }
-                let external = router.takeExternalNavigation()
                 router.pendingNodeNavigationID = nil
                 // widget fix-up 3 — that entry is already on screen: nothing changes (any caller). Otherwise a widget
                 // tap arrives (landing + entry, no slide); everything else keeps its push (a citation from the Chat

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import WidgetKit
 
 // MARK: - ws-1.0-widget — the app keeps the Pinned Entry widget's copy current (app target only)
@@ -283,16 +284,15 @@ final class PinnedEntryMirrorWriter {
     }
 
     /// Which write is the newest (read and bumped from any thread). `ifCurrent` holds the lock across its body, so a
-    /// newer write can't start between the check and the write.
+    /// newer write can't start between the check and the write. An unfair lock, which donates priority: `flush()` on
+    /// the main thread waiting behind a utility-priority write raises that write instead of waiting on it (review).
     final class WriteGeneration: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = 0
-        func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
-        func isCurrent(_ g: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return value == g }
+        private let lock = OSAllocatedUnfairLock(initialState: 0)
+        func next() -> Int { lock.withLock { $0 += 1; return $0 } }
+        func isCurrent(_ g: Int) -> Bool { lock.withLock { $0 == g } }
         /// Runs `body` only if `g` is still the newest generation, holding the lock; nil otherwise.
         func ifCurrent<T>(_ g: Int, _ body: () -> T) -> T? {
-            lock.lock(); defer { lock.unlock() }
-            return value == g ? body() : nil
+            lock.withLockUnchecked { $0 == g ? body() : nil }
         }
     }
 

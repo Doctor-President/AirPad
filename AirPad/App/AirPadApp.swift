@@ -17,6 +17,9 @@ struct AirPadApp: App {
     private let router: AppRouter
 
     init() {
+        #if DEBUG
+        GoodFlowSelfTest.runIfAsked()   // Good Flow 1 — `-GoodFlowSelfTest YES`: GPU checks, then exit (before any library work)
+        #endif
         let appRouter = AppRouter()
         self.router = appRouter
         AppDependencyManager.shared.add(dependency: appRouter)

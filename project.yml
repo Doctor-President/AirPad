@@ -142,6 +142,12 @@ targets:
           # files aren't flattened into individual (colliding) resources.
           - "Resources/SampleLibrary"
           - "Resources/SampleLibrary/**"
+          # Good Flow 1 — compiled below with its own Metal flags (BlobField.metal keeps the project's).
+          - "Views/Living/GoodFlow/GoodFlow.metal"
+      # Good Flow 1 — safe maths with fast fp32 functions, for this file only: the spike measured it 6–7× cheaper than
+      # precise functions with the same picture (Ops design-refs/good-flow-spike/good-flow-spike.md §2).
+      - path: AirPad/Views/Living/GoodFlow/GoodFlow.metal
+        compilerFlags: ["-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=fast"]
       # Brief N §2 — sample library as a folder reference (blue folder): the whole
       # directory tree (nodes/<id>/node.json + card.json, collections/tags/field
       # definitions/chats json) is copied into the .app preserving structure.
@@ -191,6 +197,8 @@ targets:
         # live-19 (4) — Accelerate's current LAPACK interface (the CLAPACK one is deprecated since iOS 16.4): the Map's
         # SVDs (SubstrateWhitening, SubstrateBagLayout) call `dgesvd_` with `__LAPACK_int`.
         OTHER_SWIFT_FLAGS: "$(inherited) -Xcc -DACCELERATE_NEW_LAPACK"
+        # Good Flow 1 — the uniforms struct shared with GoodFlow.metal (GoodFlowShared.h).
+        SWIFT_OBJC_BRIDGING_HEADER: AirPad/Views/Living/GoodFlow/GoodFlow-Bridging-Header.h
         CODE_SIGN_ENTITLEMENTS: AirPad/AirPad.entitlements
         # Mac (Catalyst builds use the macosx SDK): App Sandbox + the Mac keys in AirPadMac.entitlements, in every
         # config (the iOS Debug/Release files carry iOS-only kernel keys). Hardened runtime on for the Mac.

@@ -108,6 +108,10 @@ enum MapProbe: UInt8 {
     case labelGap = 34          // at a tick: largest distance (pt) between a region pill's published position and its orbs now
     case ringGap = 35           // at a tick: distance (pt) between the hover ring and its orb now
     case coastSeeded = 36       // a scroll's lift launched a coast: value = speed (pt per 60 Hz frame)
+    // Good Flow 1 — the Good Flow surfaces (GoodFlowSurfaceView): only drawn frames are recorded, so 0 rows at rest.
+    case goodFlowDraw = 40      // a frame encoded: value = its pixels (+ live, − a still)
+    case goodFlowFrame = 41     // its command buffer finished: value = GPU ms
+    case goodFlowPresented = 42 // its drawable reached the screen: value = presentedTime
 }
 
 /// Sweep 2b · 2.1 probe — a stable small number for a view (low pointer bits), to tell two SKViews apart.

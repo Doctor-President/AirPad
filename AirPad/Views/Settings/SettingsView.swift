@@ -828,6 +828,7 @@ struct SettingsView: View {
                 if macFeelShown { MacFeelSwitchesPanel() }
                 #endif
                 #if DEBUG || DEVSWITCHES
+                if perfRecorderShown { GoodFlowTestingPanel() }     // Good Flow 1 — the look's testing switch (both platforms)
                 if perfRecorderShown { PerfRecorderPanel() }
                 if perfRecorderShown { LibrarianRecorderPanel() }   // sweep 2a — same hidden unlock
                 #endif

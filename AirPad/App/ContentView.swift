@@ -60,6 +60,17 @@ struct ContentView: View {
                 }
             }
             #endif
+            #if (PANBENCH || PERFLOG) && !DEBUG
+            Color.clear.frame(width: 0, height: 0).onAppear {   // Good Flow 1 — bench builds: `-OpenFirstGradientEntry` (DEBUG has its own)
+                if ProcessInfo.processInfo.arguments.contains("-OpenFirstGradientEntry") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.isEmpty { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        if let node = store.nodes.first(where: { $0.coverImageRelativePath == nil }) { router.pendingNodeNavigationID = node.id }
+                    }
+                }
+            }
+            #endif
             #if PANBENCH && targetEnvironment(macCatalyst)
             Color.clear.frame(width: 0, height: 0).onAppear {   // sweep 1 · 1.4 — `-MacSwitchBench <rounds>` (bench builds)
                 if let n = Int(UserDefaults.standard.string(forKey: "MacSwitchBench") ?? "") {

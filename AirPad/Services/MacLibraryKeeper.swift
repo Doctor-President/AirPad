@@ -18,19 +18,25 @@ import UIKit
 ///     still not downloaded (polled each second, up to a minute) before the next 16 — iCloud is never handed the
 ///     whole library at once.
 ///   - The Mac only (this file is Catalyst-only); the iPhone is unchanged.
-///   - Switch: About › Version ×5 › "Mac feel (testing)" (DEVSWITCHES builds) turns it off; off = no more requests (a
-///     sweep in progress stops before its next 16); already-downloaded files stay as they are, and macOS may evict them
-///     again as before. App Store builds: always on.
+///   - Switch (sweep 2c · 2.5, ruling 5): Settings › Library › "Keep the library on this Mac", on by default, in every
+///     build (App Store too), with the library's size beside it (the last scan's bytes). Off = no more requests (a sweep
+///     in progress stops before its next 16); already-downloaded files stay as they are, and macOS may evict them again
+///     as before. Until 2c it was a testing-panel picker and App Store builds were always on.
 ///   - Each sweep logs what it found (files and bytes in the library, how many macOS evicted and their bytes, how many it
 ///     requested) via `MacProofLog` — the "measure what it pins" number, on any library.
 enum MacKeepDownloaded {
-    #if DEBUG || DEVSWITCHES
     static let key = "mac.keepDownloaded"
-    /// On unless set off (the panel's Bool, or a bench launch argument `-mac.keepDownloaded NO`).
+    /// On unless set off (Settings' switch, or a bench launch argument `-mac.keepDownloaded NO`). Read in every build.
     static var isOn: Bool { UserDefaults.standard.object(forKey: key) == nil || UserDefaults.standard.bool(forKey: key) }
-    #else
-    static var isOn: Bool { true }
-    #endif
+}
+
+/// Sweep 2c · 2.5 — the library's size for Settings (bytes of every file in the library folder, from the last scan).
+@MainActor @Observable
+final class MacLibrarySize {
+    static let shared = MacLibrarySize()
+    /// nil until the first scan ends ("measuring…").
+    var bytes: Int64?
+    var text: String { bytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "measuring…" }
 }
 
 /// What one sweep found (numbers only).
@@ -109,6 +115,16 @@ actor MacLibraryKeeper {
         await MainActor.run { Self.lastSummary = summary }
     }
 
+    /// Sweep 2c · 2.5 — Settings shows the size; with the switch off no sweep runs, so a scan only for the size (reads
+    /// resource values, off the main thread; once per launch unless a sweep updates it).
+    func measureIfNeeded() async {
+        guard let root, sweep == nil else { return }
+        let known = await MainActor.run { MacLibrarySize.shared.bytes != nil }
+        guard !known else { return }
+        let bytes = await Task.detached(priority: .utility) { Self.scan(root: root).bytes }.value
+        await MainActor.run { MacLibrarySize.shared.bytes = bytes }
+    }
+
     // MARK: - The sweep (a detached utility task)
 
     static func run(root: URL, reason: String) async -> String {
@@ -119,6 +135,7 @@ actor MacLibraryKeeper {
         let fake = false
         #endif
         let scan = Self.scan(root: root, fakeEvictedEvery: fake ? 3 : 0)
+        await MainActor.run { MacLibrarySize.shared.bytes = scan.bytes }   // 2c · 2.5 — Settings' size
         MacProofLog.note("4.6", "sweep \(reason): \(scan.line)\(fake ? " · FAKE (every 3rd file, no requests sent)" : "")")
         var requested = 0, batches = 0, stopped = false
         var pending: [URL] = []

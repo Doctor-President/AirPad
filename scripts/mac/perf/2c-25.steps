@@ -1,0 +1,25 @@
+# Sweep 2c · 2.5 — Keep-downloaded is a switch in Settings › Library, on by default, the library's size beside it
+# (ruling 5). For the lead (by day, the bench copy, Mac idle). Run with run.sh and
+#   EXTRA="-Sweep4Log YES -MacProofLog YES -KeeperFakeEvicted YES"
+# grade from the ax lines and app.log: "[4.6] switch off: no more download requests", "[4.6] sweep switch on …",
+# "[2.5] Settings switch off/on".
+# Rows: K1 ⌘, › Library → settingsKeepDownloaded AXValue = 1, its AXDescription/label holds the size ("… MB/GB", not
+# "measuring…") · K2 click it → AXValue 0 and "[4.6] switch off" · K3 click again → 1 and "[4.6] sweep switch on" ·
+# K4 click it off, quit, relaunch (a second run.sh with this file's first rows only) → AXValue 0 (it survives); put it
+# back on at the end. App Store builds have it (the lead: the App Store-path compile's binary holds the id).
+open-wait      wait 8000
+k1-open        cmdkey 43
+rest           wait 1500
+k1-library     click settingsRow.Library
+rest           wait 2500
+k1-value       ax settingsKeepDownloaded AXValue
+k1-label       ax settingsKeepDownloaded AXDescription
+k2-off         click settingsKeepDownloaded
+rest           wait 1500
+k2-value       ax settingsKeepDownloaded AXValue
+k3-on          click settingsKeepDownloaded
+rest           wait 2500
+k3-value       ax settingsKeepDownloaded AXValue
+k4-off         click settingsKeepDownloaded
+rest           wait 1000
+k4-value       ax settingsKeepDownloaded AXValue

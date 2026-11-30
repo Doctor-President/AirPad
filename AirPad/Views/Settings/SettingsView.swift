@@ -5,7 +5,7 @@ struct SettingsView: View {
     /// Brief AF3 / AJ — a submenu Settings can open PUSHED-to on appear. `.webSearch`
     /// = the Librarian's no-Brave-key notice; `.models` = the model chip's "Manage
     /// models". (AJ2: the deep link now PUSHES the submenu, it no longer scrolls.)
-    enum Anchor: Hashable { case webSearch, models }
+    enum Anchor: Hashable { case webSearch, models, library }   // library: sweep 2c · 2.5 (the self-test's deep link)
 
     /// Brief AM3 — a value-identified presentation, so hosts present via `.sheet(item:)`
     /// instead of a `.sheet(isPresented:) { SettingsView(initialAnchor: separateState) }`
@@ -72,6 +72,7 @@ struct SettingsView: View {
         switch anchor {
         case .webSearch: return [.webSearch]
         case .models:    return HostCatalog.shared.isPaired ? [.models, .macModels] : [.models]
+        case .library:   return [.library]
         case .none:      return []
         }
     }
@@ -343,6 +344,9 @@ struct SettingsView: View {
             captureSection     // Brief BI — Done-delegates toggle
             shareSection       // 1.1-C (C1) — Quick save
             corpusSection      // counts · search index + rebuild · export · clear · sample add/remove
+            #if targetEnvironment(macCatalyst)
+            MacKeepDownloadedRow()   // sweep 2c · 2.5 — keep the library on this Mac, with its size
+            #endif
             importSection      // "each paragraph becomes an entry"
             reviewSection      // Needs review (import review queue)
         }
@@ -1778,6 +1782,45 @@ private struct SettingsSheetSizing: ViewModifier {
     }
 }
 
+#if targetEnvironment(macCatalyst)
+/// Sweep 2c · 2.5 (ruling 5) — Settings › Library: keep the library downloaded on this Mac, on by default, with the
+/// library's size beside it. Every build (App Store too). Off: AirPad stops asking iCloud to bring back what macOS
+/// evicted (`MacLibraryKeeper`); nothing already downloaded is removed.
+private struct MacKeepDownloadedRow: View {
+    @Environment(\.appBodyFont) private var appFont
+    @AppStorage(MacKeepDownloaded.key) private var keep = true
+    @State private var size = MacLibrarySize.shared
+    var body: some View {
+        Section {
+            Toggle(isOn: $keep) {
+                HStack(spacing: 8) {
+                    Text("Keep the library on this Mac")
+                        .font(appFont.font(size: 15, weight: .medium, relativeTo: .subheadline))
+                        .foregroundStyle(AppearancePalette.ink)
+                    Spacer(minLength: 8)
+                    Text(size.text)
+                        .font(appFont.font(size: 13, relativeTo: .footnote))
+                        .monospacedDigit()
+                        .foregroundStyle(AppearancePalette.ink.opacity(0.5))
+                        .accessibilityIdentifier("settingsKeepDownloadedSize")
+                }
+            }
+            .tint(Color(hexString: "1B59C2"))
+            .accessibilityIdentifier("settingsKeepDownloaded")
+            .onChange(of: keep) { _, on in
+                MacProofLog.note("2.5", "Settings switch \(on ? "on" : "off")")
+                Task { await MacLibraryKeeper.shared.switchChanged() }
+            }
+            .task { await MacLibraryKeeper.shared.measureIfNeeded() }
+        } footer: {
+            Text("AirPad asks iCloud to bring back any of your library macOS removed to save space, so photos and documents open at once.")
+                .font(appFont.font(size: 12, relativeTo: .caption1))
+                .foregroundStyle(AppearancePalette.ink.opacity(0.4))
+        }
+    }
+}
+#endif
+
 #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
 /// E fix-up 6 (M7/M8) — T's Mac feel switches: Settings › About, 5 taps on the version line. Defaults are Companion's
 /// recommendations (instant entries, the Mac morph timing, the search fade's starting values); each switch brings
@@ -1883,20 +1926,15 @@ private struct MacFeelSwitchesPanel: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("macFeelCollectionViews")
-            Text("Library on this Mac (sweep 2b · 4.6)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
-            Picker("Keep downloaded", selection: $keepDownloaded) {
-                Text("Keep downloaded").tag(true)
-                Text("Let macOS evict (before)").tag(false)
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("macFeelKeepDownloaded")
-            .onChange(of: keepDownloaded) { _, _ in
-                Task { await MacLibraryKeeper.shared.switchChanged() }
-            }
+            // Sweep 2c · 2.5 — the switch itself is in Settings › Library now (every build); the last sweep's line stays here.
+            Text("Library on this Mac (sweep 2b · 4.6; the switch: Settings › Library)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
             Text(keeperSummary.isEmpty ? MacLibraryKeeper.lastSummary : keeperSummary)
                 .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
                 .accessibilityIdentifier("macFeelKeepDownloadedStatus")
                 .onAppear { keeperSummary = MacLibraryKeeper.lastSummary }
+                .onChange(of: keepDownloaded) { _, _ in   // Reset puts it back on
+                    Task { await MacLibraryKeeper.shared.switchChanged() }
+                }
             HStack(spacing: 12) {
                 Button(copied ? "Copied" : "Copy values") {
                     UIPasteboard.general.string = """

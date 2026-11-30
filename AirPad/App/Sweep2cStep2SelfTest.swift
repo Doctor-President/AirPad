@@ -97,6 +97,28 @@ enum Sweep2cStep2SelfTest {
         row("2.3 … the next Esc ends selection", selSecond && !selection.isActive)
         if selection.isActive { selection.exit() }
 
+        // ── 2.5 — Keep-downloaded: a switch in Settings › Library, on by default, the library's size beside it ──────
+        let keepKey = MacKeepDownloaded.key
+        let keepWas = UserDefaults.standard.object(forKey: keepKey)
+        UserDefaults.standard.removeObject(forKey: keepKey)
+        row("2.5 on by default (no value stored)", MacKeepDownloaded.isOn)
+        layout.openSettings(.library); await settle(1.5)
+        let toggle = MacFixupSelfTest.elements(in: window) { _, i in i == "settingsKeepDownloaded" }.first
+        row("2.5 the switch is in Settings › Library", toggle != nil)
+        row("2.5 … and reads on", toggle?.accessibilityValue == "1", "value \(toggle?.accessibilityValue ?? "nil")")
+        for _ in 0..<40 where MacLibrarySize.shared.bytes == nil { await settle(0.25) }
+        // The Toggle merges its label's texts into one element: the size reads as part of the switch's label.
+        let label = MacFixupSelfTest.elements(in: window) { _, i in i == "settingsKeepDownloaded" }.first?.accessibilityLabel ?? ""
+        row("2.5 the library's size is beside it (the last scan's bytes)", MacLibrarySize.shared.bytes.map { $0 > 0 } == true
+            && label.contains(MacLibrarySize.shared.text) && !label.contains("measuring"), "“\(label)” · bytes \(MacLibrarySize.shared.bytes ?? -1)")
+        UserDefaults.standard.set(false, forKey: keepKey); await settle(0.8)
+        let offVal = MacFixupSelfTest.elements(in: window) { _, i in i == "settingsKeepDownloaded" }.first?.accessibilityValue
+        row("2.5 switched off: the keeper reads off, the switch shows off", !MacKeepDownloaded.isOn && offVal == "0", "value \(offVal ?? "nil")")
+        UserDefaults.standard.set(true, forKey: keepKey); await settle(0.8)
+        row("2.5 switched on again", MacKeepDownloaded.isOn)
+        if let keepWas { UserDefaults.standard.set(keepWas, forKey: keepKey) } else { UserDefaults.standard.removeObject(forKey: keepKey) }
+        layout.closeSettings(); await settle(0.8)
+
         // A scratch entry for the field rows (2.4, 2.12): a title, a summary, one note.
         let id = "s2c-" + UUID().uuidString.prefix(8)
         var n = Node(id: id, createdAt: Date(), updatedAt: Date(), title: "Twofour title", summary: "Twelve summary", tags: [])

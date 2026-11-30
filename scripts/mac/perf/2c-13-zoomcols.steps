@@ -1,0 +1,127 @@
+# block 1: ⌘+ / ⌘− ×4 each on the new Cards, the first 12 tiles' AX positions after each press (columns = tiles on the first row).
+view-cards click toolbar.view.Cards
+rest wait 3000
+z0 ax cardTile-*#0 AXPosition
+z0 ax cardTile-*#1 AXPosition
+z0 ax cardTile-*#2 AXPosition
+z0 ax cardTile-*#3 AXPosition
+z0 ax cardTile-*#4 AXPosition
+z0 ax cardTile-*#5 AXPosition
+z0 ax cardTile-*#6 AXPosition
+z0 ax cardTile-*#7 AXPosition
+z0 ax cardTile-*#8 AXPosition
+z0 ax cardTile-*#9 AXPosition
+z0 ax cardTile-*#10 AXPosition
+z0 ax cardTile-*#11 AXPosition
+zoom-in cmdkey 24
+rest wait 1500
+zin1 ax cardTile-*#0 AXPosition
+zin1 ax cardTile-*#1 AXPosition
+zin1 ax cardTile-*#2 AXPosition
+zin1 ax cardTile-*#3 AXPosition
+zin1 ax cardTile-*#4 AXPosition
+zin1 ax cardTile-*#5 AXPosition
+zin1 ax cardTile-*#6 AXPosition
+zin1 ax cardTile-*#7 AXPosition
+zin1 ax cardTile-*#8 AXPosition
+zin1 ax cardTile-*#9 AXPosition
+zin1 ax cardTile-*#10 AXPosition
+zin1 ax cardTile-*#11 AXPosition
+zoom-in cmdkey 24
+rest wait 1500
+zin2 ax cardTile-*#0 AXPosition
+zin2 ax cardTile-*#1 AXPosition
+zin2 ax cardTile-*#2 AXPosition
+zin2 ax cardTile-*#3 AXPosition
+zin2 ax cardTile-*#4 AXPosition
+zin2 ax cardTile-*#5 AXPosition
+zin2 ax cardTile-*#6 AXPosition
+zin2 ax cardTile-*#7 AXPosition
+zin2 ax cardTile-*#8 AXPosition
+zin2 ax cardTile-*#9 AXPosition
+zin2 ax cardTile-*#10 AXPosition
+zin2 ax cardTile-*#11 AXPosition
+zoom-in cmdkey 24
+rest wait 1500
+zin3 ax cardTile-*#0 AXPosition
+zin3 ax cardTile-*#1 AXPosition
+zin3 ax cardTile-*#2 AXPosition
+zin3 ax cardTile-*#3 AXPosition
+zin3 ax cardTile-*#4 AXPosition
+zin3 ax cardTile-*#5 AXPosition
+zin3 ax cardTile-*#6 AXPosition
+zin3 ax cardTile-*#7 AXPosition
+zin3 ax cardTile-*#8 AXPosition
+zin3 ax cardTile-*#9 AXPosition
+zin3 ax cardTile-*#10 AXPosition
+zin3 ax cardTile-*#11 AXPosition
+zoom-in cmdkey 24
+rest wait 1500
+zin4 ax cardTile-*#0 AXPosition
+zin4 ax cardTile-*#1 AXPosition
+zin4 ax cardTile-*#2 AXPosition
+zin4 ax cardTile-*#3 AXPosition
+zin4 ax cardTile-*#4 AXPosition
+zin4 ax cardTile-*#5 AXPosition
+zin4 ax cardTile-*#6 AXPosition
+zin4 ax cardTile-*#7 AXPosition
+zin4 ax cardTile-*#8 AXPosition
+zin4 ax cardTile-*#9 AXPosition
+zin4 ax cardTile-*#10 AXPosition
+zin4 ax cardTile-*#11 AXPosition
+zoom-out cmdkey 27
+rest wait 1500
+zout1 ax cardTile-*#0 AXPosition
+zout1 ax cardTile-*#1 AXPosition
+zout1 ax cardTile-*#2 AXPosition
+zout1 ax cardTile-*#3 AXPosition
+zout1 ax cardTile-*#4 AXPosition
+zout1 ax cardTile-*#5 AXPosition
+zout1 ax cardTile-*#6 AXPosition
+zout1 ax cardTile-*#7 AXPosition
+zout1 ax cardTile-*#8 AXPosition
+zout1 ax cardTile-*#9 AXPosition
+zout1 ax cardTile-*#10 AXPosition
+zout1 ax cardTile-*#11 AXPosition
+zoom-out cmdkey 27
+rest wait 1500
+zout2 ax cardTile-*#0 AXPosition
+zout2 ax cardTile-*#1 AXPosition
+zout2 ax cardTile-*#2 AXPosition
+zout2 ax cardTile-*#3 AXPosition
+zout2 ax cardTile-*#4 AXPosition
+zout2 ax cardTile-*#5 AXPosition
+zout2 ax cardTile-*#6 AXPosition
+zout2 ax cardTile-*#7 AXPosition
+zout2 ax cardTile-*#8 AXPosition
+zout2 ax cardTile-*#9 AXPosition
+zout2 ax cardTile-*#10 AXPosition
+zout2 ax cardTile-*#11 AXPosition
+zoom-out cmdkey 27
+rest wait 1500
+zout3 ax cardTile-*#0 AXPosition
+zout3 ax cardTile-*#1 AXPosition
+zout3 ax cardTile-*#2 AXPosition
+zout3 ax cardTile-*#3 AXPosition
+zout3 ax cardTile-*#4 AXPosition
+zout3 ax cardTile-*#5 AXPosition
+zout3 ax cardTile-*#6 AXPosition
+zout3 ax cardTile-*#7 AXPosition
+zout3 ax cardTile-*#8 AXPosition
+zout3 ax cardTile-*#9 AXPosition
+zout3 ax cardTile-*#10 AXPosition
+zout3 ax cardTile-*#11 AXPosition
+zoom-out cmdkey 27
+rest wait 1500
+zout4 ax cardTile-*#0 AXPosition
+zout4 ax cardTile-*#1 AXPosition
+zout4 ax cardTile-*#2 AXPosition
+zout4 ax cardTile-*#3 AXPosition
+zout4 ax cardTile-*#4 AXPosition
+zout4 ax cardTile-*#5 AXPosition
+zout4 ax cardTile-*#6 AXPosition
+zout4 ax cardTile-*#7 AXPosition
+zout4 ax cardTile-*#8 AXPosition
+zout4 ax cardTile-*#9 AXPosition
+zout4 ax cardTile-*#10 AXPosition
+zout4 ax cardTile-*#11 AXPosition

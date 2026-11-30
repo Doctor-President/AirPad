@@ -1,0 +1,135 @@
+# Sweep 2c · 1.3 real-event rows (block 1, 2026-11-30): Cards and List on the new collection view (or the old views with
+# -MacCollectionViews old). Edge drags (12 sidebar + 12 Librarian) per view, ⌘+ / ⌘− ×4 each on Cards, a hand-shaped
+# trackpad scroll per view, swipes, and switch-ins into Cards / List / Recents / Today (×4 each). run.sh starts on Library.
+view-cards      click toolbar.view.Cards
+rest            wait 3000
+cards-sidebar drag resize.sidebar 70 0 24
+cards-sidebar drag resize.sidebar -70 0 24
+cards-sidebar drag resize.sidebar 70 0 24
+cards-sidebar drag resize.sidebar -70 0 24
+cards-sidebar drag resize.sidebar 70 0 24
+cards-sidebar drag resize.sidebar -70 0 24
+cards-sidebar drag resize.sidebar 70 0 24
+cards-sidebar drag resize.sidebar -70 0 24
+cards-sidebar drag resize.sidebar 70 0 24
+cards-sidebar drag resize.sidebar -70 0 24
+cards-sidebar drag resize.sidebar 70 0 24
+cards-sidebar drag resize.sidebar -70 0 24
+rest wait 1000
+cards-librarian drag resize.librarian -120 0 24
+cards-librarian drag resize.librarian 120 0 24
+cards-librarian drag resize.librarian -120 0 24
+cards-librarian drag resize.librarian 120 0 24
+cards-librarian drag resize.librarian -120 0 24
+cards-librarian drag resize.librarian 120 0 24
+cards-librarian drag resize.librarian -120 0 24
+cards-librarian drag resize.librarian 120 0 24
+cards-librarian drag resize.librarian -120 0 24
+cards-librarian drag resize.librarian 120 0 24
+cards-librarian drag resize.librarian -120 0 24
+cards-librarian drag resize.librarian 120 0 24
+rest wait 1000
+cards-zoom-in cmdkey 24
+cards-zoom-in cmdkey 24
+cards-zoom-in cmdkey 24
+cards-zoom-in cmdkey 24
+rest wait 1000
+cards-zoom-out cmdkey 27
+cards-zoom-out cmdkey 27
+cards-zoom-out cmdkey 27
+cards-zoom-out cmdkey 27
+rest wait 1500
+cards-scroll scroll 640,600 -2400 80 8
+cards-scroll scroll 640,600 2400 80 8
+cards-scroll scroll 640,600 -2400 80 8
+cards-scroll scroll 640,600 2400 80 8
+rest wait 1000
+cards-hand trackpad 640,600 10 wobble
+rest wait 2000
+cards-rest move toolbar.title 0 0 1
+rest wait 5000
+sw-list click toolbar.view.List
+rest wait 3000
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+rest wait 1000
+list-librarian drag resize.librarian -120 0 24
+list-librarian drag resize.librarian 120 0 24
+list-librarian drag resize.librarian -120 0 24
+list-librarian drag resize.librarian 120 0 24
+list-librarian drag resize.librarian -120 0 24
+list-librarian drag resize.librarian 120 0 24
+list-librarian drag resize.librarian -120 0 24
+list-librarian drag resize.librarian 120 0 24
+list-librarian drag resize.librarian -120 0 24
+list-librarian drag resize.librarian 120 0 24
+list-librarian drag resize.librarian -120 0 24
+list-librarian drag resize.librarian 120 0 24
+rest wait 1000
+list-scroll scroll 640,600 -2400 80 8
+list-scroll scroll 640,600 2400 80 8
+list-scroll scroll 640,600 -2400 80 8
+list-scroll scroll 640,600 2400 80 8
+rest wait 1000
+list-hand trackpad 640,600 10 wobble
+rest wait 2000
+list-rest move toolbar.title 0 0 1
+rest wait 5000
+sw-cards click toolbar.view.Cards
+rest wait 2000
+sw-list click toolbar.view.List
+rest wait 2000
+sw-recents click sidebar.recents
+rest wait 2000
+back-library click sidebar.library
+rest wait 2000
+sw-today click sidebar.today
+rest wait 2000
+back-library click sidebar.library
+rest wait 2000
+sw-cards click toolbar.view.Cards
+rest wait 2000
+sw-list click toolbar.view.List
+rest wait 2000
+sw-recents click sidebar.recents
+rest wait 2000
+back-library click sidebar.library
+rest wait 2000
+sw-today click sidebar.today
+rest wait 2000
+back-library click sidebar.library
+rest wait 2000
+sw-cards click toolbar.view.Cards
+rest wait 2000
+sw-list click toolbar.view.List
+rest wait 2000
+sw-recents click sidebar.recents
+rest wait 2000
+back-library click sidebar.library
+rest wait 2000
+sw-today click sidebar.today
+rest wait 2000
+back-library click sidebar.library
+rest wait 2000
+sw-cards click toolbar.view.Cards
+rest wait 2000
+sw-list click toolbar.view.List
+rest wait 2000
+sw-recents click sidebar.recents
+rest wait 2000
+back-library click sidebar.library
+rest wait 2000
+sw-today click sidebar.today
+rest wait 2000
+back-library click sidebar.library
+rest wait 2000

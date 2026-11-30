@@ -488,6 +488,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
             observeMode()
             observeDecor()
             MacCardFaces.shared.listen(self)
+            cv.updateKeyboardScrolling()
             applySnapshot()
             scheduleWarm(after: 0.6)
         }
@@ -503,6 +504,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
                     guard let self else { return }
                     self.observingMode = false
                     if !(self.selection?.isActive ?? false) { self.anchorID = nil; self.rangeBase = []; self.bandBase = [] }
+                    self.collectionView?.updateKeyboardScrolling()
                     self.observeMode()
                 }
             }
@@ -566,6 +568,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
             if mode != oldMode || fontChanged {
                 if mode.isCards { widthChanged(cv.bounds.width, force: true) }
                 cv.collectionViewLayout.invalidateLayout()
+                cv.updateKeyboardScrolling()
             }
             // Recents: a new sort re-buckets and re-times every row (R5).
             nodesChanged(v.nodes, buckets: v.buckets, bucketsChanged: v.buckets != oldBuckets,
@@ -1314,6 +1317,15 @@ final class MacEntryUICollectionView: UICollectionView {
         if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { coordinator?.scheduleWarm() }
     }
 
+    /// 1.4 row 11 — the scroll view's own arrow-key scrolling (UIScrollView `allowsKeyboardScrolling`) took plain ↑ / ↓
+    /// before the view's key commands (real events: no cursor line for 9 presses, an animated scroll each; ⇧↓, ← / →
+    /// fine). Off on the List (its ↑ / ↓ cursor, L12) and in the selection mode on every view; outside the mode Cards
+    /// and Recents keep scrolling with the arrows (and Space) as today.
+    func updateKeyboardScrolling() {
+        guard let c = coordinator else { return }
+        let want = !(c.mode.isList || (c.selection?.isActive ?? false))
+        if allowsKeyboardScrolling != want { allowsKeyboardScrolling = want }
+    }
 
     override var keyCommands: [UIKeyCommand]? {
         guard keysLive, isFirstResponder, let c = coordinator else { return super.keyCommands }

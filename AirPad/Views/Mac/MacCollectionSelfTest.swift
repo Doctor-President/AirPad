@@ -344,8 +344,10 @@ enum MacCollectionSelfTest {
         cv.layoutIfNeeded()
         if let f0 = cv.layoutAttributesForItem(at: ip0)?.frame, let node0 = coord.node(at: ip0) {
             let p = CGPoint(x: f0.midX, y: f0.midY)
+            let kbOut0 = cv.allowsKeyboardScrolling
             selection.enter(scope: scope)
             await settle(0.4)
+            let kbIn = cv.allowsKeyboardScrolling
             coord.click(at: p)
             let on = selection.isSelected(node0.id)
             await settle(0.4)
@@ -355,6 +357,10 @@ enum MacCollectionSelfTest {
             row("selection mode: a click toggles the card in SelectionService (on, off)", on && off && !store.isInDetailView)
             selection.exit()
             await settle(0.4)
+            // 1.4 row 11 — in the mode the scroll view's own arrow scrolling is off (plain ↑ / ↓ reach the cursor's key
+            // commands); outside it Cards scroll with the arrows as before. (The real-key proof is the lead's rerun.)
+            row("1.4 row 11: Cards — arrow-key scrolling off in the mode, on outside it", kbOut0 && !kbIn && cv.allowsKeyboardScrolling,
+                "outside \(kbOut0) · in the mode \(kbIn) · after \(cv.allowsKeyboardScrolling)")
             coord.click(at: p)
             await settle(1.5)
             row("a click opens the entry", store.isInDetailView)
@@ -556,6 +562,7 @@ enum MacCollectionSelfTest {
             // Keys: ↓ ×3 then ↩ through the collection view's own key commands opens the 3rd row.
             lcv.becomeFirstResponder()   // a click does this (the keys are offered only to the first responder)
             let keys = (lcv.keyCommands ?? []).compactMap(\.input)
+            row("1.4 row 11 / L12: List — the scroll view's arrow-key scrolling off (↑ / ↓ are the cursor's)", !lcv.allowsKeyboardScrolling)
             row("List: ↓ / ↑ / ↩ are the collection view's key commands", lcv.canBecomeFirstResponder && lcv.isFirstResponder
                 && keys.contains(UIKeyCommand.inputDownArrow) && keys.contains(UIKeyCommand.inputUpArrow) && keys.contains("\r"))
             if ln >= 3, let third = lc.node(at: IndexPath(item: 2, section: 0)) {

@@ -1,0 +1,12 @@
+# Sweep 2c · 1.4 — row 23: on the Map, the Select button turns the Map's own selection mode on and Esc leaves it (the
+# Map's selection is otherwise unchanged in 2c); row 25 there too. Run and grade as 2c-select-cards.steps.
+view-map        click toolbar.view.Map
+rest            wait 4000
+r23-select      click toolbar.select
+rest            wait 600
+r23-ax          ax toolbar.select AXDescription
+r23-esc         esc
+rest            wait 500
+r25-menu        menu View Select
+rest            wait 500
+r25-esc         esc

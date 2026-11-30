@@ -491,17 +491,21 @@ struct CanvasChrome: View {
             // D fix-up F4 — the ✓ ≡ pill's and ≡ drawer's tools from the View menu (this is the place on screen).
             guard RunningOnMac.isMac, !store.isInDetailView else { return }
             switch request?.command {
-            case .selectEntries?: selection.enter(scope: scope)
+            // Sweep 2c · 1.4 — View › Select Entries is handled once for every Mac place (Recents too) by
+            // `MacSelectionLifecycle` on the toolbar.
             case .filter?: showFilterPanel = true
             case .quarantine?: showQuarantineReview = true
             default: break
             }
         }
         #if targetEnvironment(macCatalyst)
-        // Sweep 1 · N3 proof (Esc 0/3): Esc ends selection mode, as Done does (the full Mac selection model is Phase 3).
-        .onChange(of: selection.isActive, initial: true) { _, on in
-            MacSelectionEscape.exit = on ? { [selection] in selection.exit() } : nil
-            MacSelectionEscape.blocked = on ? { [router] in router.mapCardOpen } : nil
+        // Sweep 2c · 1.4 — Esc's wiring (sweep 1 · N3) moved to `MacSelectionLifecycle` (the toolbar: Recents has it too).
+        // The right-click menu on several selected entries asks for the bar's Delete confirmation and New Tag editor.
+        .onChange(of: MacBatchRequest.shared.delete) { _, _ in
+            if selection.isActive, macViewScope(router, store) == scope, !store.isInDetailView { showBatchDeleteConfirmation = true }
+        }
+        .onChange(of: MacBatchRequest.shared.newTag) { _, _ in
+            if selection.isActive, macViewScope(router, store) == scope, !store.isInDetailView { showBatchAddTagSheet = true }
         }
         #endif
         .appSheet(isPresented: $showSettings) {
@@ -1140,7 +1144,8 @@ struct NewerLibraryBanner: View {
 
 // MARK: - Selection mode controls
 
-private struct SelectionHeader: View {
+/// Sweep 2c · 1.4 — internal (was private): Recents' Mac selection chrome shows the same header.
+struct SelectionHeader: View {
     @Environment(\.appBodyFont) private var appFont   // 1.1-A type pass
     let count: Int
     let onDone: () -> Void
@@ -1169,7 +1174,8 @@ private struct SelectionHeader: View {
     }
 }
 
-private struct BatchActionBar: View {
+/// Sweep 2c · 1.4 — internal (was private): Recents' Mac selection chrome shows the same bar.
+struct BatchActionBar: View {
     @Environment(\.appBodyFont) private var appFont   // 1.1-A type pass
     let count: Int
     let scope: CanvasScope

@@ -672,7 +672,7 @@ enum MacCollectionSelfTest {
                 let gap = CGPoint(x: 8, y: f0.midY)
                 row("Recents: right-click beside the panes: no menu", rcv.indexPathForItem(at: gap) == nil
                     && rc.collectionView(rcv, contextMenuConfigurationForItemsAt: [], point: gap) == nil)
-                // A click opens (even with selection mode on: Recents has none, R12); Back returns to Recents.
+                // A click opens (no mode; Recents' selection is MacSelectionSelfTest's, 1.4); Back returns to Recents.
                 rc.click(at: CGPoint(x: f0.midX, y: f0.midY))
                 await settle(1.6)
                 row("Recents: a click opens the entry", store.isInDetailView && router.openEntryID == node0.id)

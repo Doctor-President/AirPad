@@ -12,9 +12,16 @@ import UIKit
 //     still pictures), scale-then-settle on a width change (the 2b spike's arm B: the card a cell has is scaled while
 //     the width moves and laid out again once it has been still for 150 ms).
 //   · Selection truth is `SelectionService` (shared with the Map, the selection header and the batch bar). UIKit's own
-//     selection is OFF (`allowsSelection = false`), so there is never a second selected set. 1.3 keeps today's model
-//     (a click opens; while View › Select Entries is on, a click toggles); 1.4 adds the Select button, ⌘ / ⇧-click,
-//     box drag, ⌘A, arrows and Esc on top of `Coordinator.click(at:modifiers:)`, the one click path.
+//     selection is OFF (`allowsSelection = false`), so there is never a second selected set. 1.4 (T's ruling 3, the
+//     proof table in Ops design-refs/sweep-2c/selection-proof-table.md): a plain click opens; selecting is a mode,
+//     entered by the toolbar's Select button / View › Select Entries (MacSelection.swift), ⌘- or ⇧-click, a box drag
+//     from empty space (`UIBandSelectionInteraction`) or ⌘A. In it: click / ⌘-click toggle, ⇧-click adds the range from
+//     the anchor the Finder's way (keeping ⌘-clicked ones), a click on empty space clears, arrows move a keyboard cursor
+//     (Cards ← → one card, ↑ ↓ one row; List / Recents ↑ ↓), ⇧-arrow extends, Space toggles, ↩ opens (leaving the
+//     mode), Esc leaves (`MacSelectionEscape`), right-click on one of several selected → the batch menu "N entries".
+//     Every gesture is one method here (`click(at:modifiers:)`, `moveCursor` / `spaceKey` / `returnKey`, `bandBegan /
+//     bandSelecting / bandEnded`, `selectAll`, `batchMenuItems`), which the real events and the self-test
+//     (MacSelectionSelfTest) both call.
 //   · Hover: one `UIHoverGestureRecognizer` → the cell under the pointer draws the 5 % wash (a view in the cell, not
 //     SwiftUI state); the pointer must move > 0.5 pt to re-pick; scrolling under a still pointer clears it.
 //   · Right-click: `contextMenuConfigurationForItemsAt` (UIKit names the item under the pointer, also after a scroll);
@@ -160,6 +167,9 @@ struct MacEntryCollectionView: UIViewRepresentable {
 
     static func dismantleUIView(_ cv: MacEntryUICollectionView, coordinator: Coordinator) {
         coordinator.settleWork?.cancel()
+        // 1.4 — gone (a switch to the Map, another place): no longer the view on screen.
+        if Coordinator.current === coordinator { Coordinator.current = nil }
+        if MacSelLog.source === coordinator { MacSelLog.source = nil }
         NotificationCenter.default.removeObserver(coordinator)
     }
 
@@ -210,6 +220,22 @@ struct MacEntryCollectionView: UIViewRepresentable {
         /// C12 (1.3 fix-up 7) — the place is showing: in a window, no entry open, the window's scene active. Driven here
         /// (scene notifications + an observation of `store.isInDetailView`) and pushed to the card cells.
         private(set) var placeShowing = false
+        /// 1.4 — the collection view on screen (the Select button gives it the keys; the log reads its order).
+        static weak var current: Coordinator?
+        /// 1.4 — the items in the order they're shown (Recents: bucket by bucket), and each id's position in it.
+        private(set) var order: [String] = []
+        private var orderIndex: [String: Int] = [:]
+        /// 1.4 — the Finder's anchor: the last item clicked, ⌘-clicked, toggled or moved to; a ⇧-click / ⇧-arrow selects
+        /// `rangeBase` ∪ the run from it (so the ⌘-clicked ones stay).
+        private(set) var anchorID: String?
+        private var rangeBase: Set<String> = []
+        /// 1.4 — the selection a box drag started from (with ⌘ / ⇧ held: the current one; otherwise none).
+        private var bandBase: Set<String> = []
+        private(set) var bandActive = false
+        /// 1.4 — the modifier keys of the press landing (read from its event as it arrives; the tap's own flags too).
+        private var pressModifiers: UIKeyModifierFlags = []
+        /// 1.4 — the collection view had the keys when an entry opened over it: it takes them back on return.
+        private var keysBeforeOpen = false
         private var sceneActive = false
         private var observingPlace = false
 
@@ -374,6 +400,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 guard let self, let node = self.byID[id] else { return }
                 cell.coordinator = self
                 cell.show(node)
+                cell.setCursor(self.isCursor(id))
                 cell.setPlaceShowing(self.placeShowing)
                 cell.setHover(self.hoveredID == id || PointerHover<RoundedRectangle>.forced, animated: false)
             }
@@ -392,13 +419,14 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 guard let self, let node = self.byID[id] else { return }
                 cell.coordinator = self
                 cell.show(node, showCollection: self.listCollectionColumn)
-                cell.setCursor(self.keyIndex == ip.item)
+                cell.setCursor(self.isCursor(id))
                 cell.setHover(self.hoveredID == id || PointerHover<RoundedRectangle>.forced, animated: false)
             }
             let recents = UICollectionView.CellRegistration<MacEntryRecentsCell, String> { [weak self] cell, _, id in
                 guard let self, let node = self.byID[id] else { return }
                 cell.coordinator = self
                 if case let .recents(byCreated) = self.mode { cell.show(node, byCreated: byCreated) }
+                cell.setCursor(self.isCursor(id))
                 cell.setHover(self.hoveredID == id || PointerHover<RoundedRectangle>.forced, animated: false)
             }
             if dataSource == nil {
@@ -438,13 +466,34 @@ struct MacEntryCollectionView: UIViewRepresentable {
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
             hover.delegate = self
             cv.addGestureRecognizer(hover)
+            // 1.4 — the box drag: begins only off an item (a press on an item is a click); UIKit draws the band.
+            let band = UIBandSelectionInteraction { [weak self] i in self?.bandChanged(i) }
+            band.shouldBeginHandler = { [weak self] _, p in self?.bandMayBegin(at: p) ?? false }
+            cv.addInteraction(band)
 
             cv.onWidth = { [weak self] w in self?.widthChanged(w) }
             for name in [UIScene.didActivateNotification, UIScene.willDeactivateNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(sceneActivity(_:)), name: name, object: nil)
             }
             observePlace()
+            observeMode()
             applySnapshot()
+        }
+
+        /// 1.4 — the mode ending (Esc, Done, a batch action, an open, another place) forgets the anchor: the next ⇧-click
+        /// starts afresh (the Finder's "no anchor yet").
+        private var observingMode = false
+        private func observeMode() {
+            guard let selection, !observingMode else { return }
+            observingMode = true
+            withObservationTracking { _ = selection.isActive } onChange: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.observingMode = false
+                    if !(self.selection?.isActive ?? false) { self.anchorID = nil; self.rangeBase = []; self.bandBase = [] }
+                    self.observeMode()
+                }
+            }
         }
 
         // MARK: Place showing (C12)
@@ -478,8 +527,16 @@ struct MacEntryCollectionView: UIViewRepresentable {
             guard let cv = collectionView else { return }
             let open = store?.isInDetailView ?? false
             let showing = cv.window != nil && sceneActive && !open
-            // Keys (1.3 fix-up 6): an entry opened over the List takes them away.
-            if open, cv.isFirstResponder { cv.resignFirstResponder() }
+            // Keys (1.3 fix-up 6): an entry opened over the view takes them away (and gets them back on return, 1.4).
+            if open, cv.isFirstResponder { keysBeforeOpen = true; cv.resignFirstResponder() }
+            // 1.4 (C30, row 22) — an entry opened by any path (the menu's Open, the Librarian…) over the view on screen
+            // ends the mode. (Not `cv.window`: a pushed entry takes the view out of the window before this runs.)
+            if open, Self.current === self, let selection, selection.isActive { MacSelLog.mark("open"); selection.exit() }
+            if cv.window != nil, !open {
+                Self.current = self
+                MacSelLog.source = self
+                if keysBeforeOpen { keysBeforeOpen = false; DispatchQueue.main.async { [weak self] in self?.takeKeys() } }
+            }
             guard showing != placeShowing else { return }
             placeShowing = showing
             Perf.mark("entry collection place \(showing ? "showing" : "hidden")")
@@ -567,7 +624,15 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 snap.appendItems(nodes.map(\.id))
             }
             dataSource?.apply(snap, animatingDifferences: false)
+            order = snap.itemIdentifiers
+            orderIndex = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+            MacSelLog.write("items n=\(order.count) view=\(mode.isCards ? "cards" : mode.isList ? "list" : "recents")")
+            if let k = keyIndex, k >= order.count { setKeyIndex(order.isEmpty ? nil : order.count - 1) }
         }
+
+        /// 1.4 — the positions (in `order`) of `ids`, sorted (the log's `idx`).
+        func indices(of ids: Set<String>) -> [Int] { ids.compactMap { orderIndex[$0] }.sorted() }
+        func position(of id: String) -> Int? { orderIndex[id] }
 
         /// Recents: the eyebrows on screen take their section's label (sections are numbered, so a new bucketing reuses them).
         private func refreshHeaders() {
@@ -642,37 +707,63 @@ struct MacEntryCollectionView: UIViewRepresentable {
             if let p = pointerInWindow, let window = cv.window { pickHover(at: cv.convert(p, from: window)) }
         }
 
-        // MARK: Click — the one path (1.4 adds ⌘ / ⇧-click and the Select button's mode here, on SelectionService)
+        // MARK: Selection (1.4) — every gesture lands in one of these; `SelectionService` holds the set.
 
-        // MARK: List keyboard cursor (parity L12): ↓ / ↑ move it (from the first / last row when there is none), clamped,
-        // the row scrolled into view; ↩ opens it (toggles in selection mode). The cursor row wears ink 11 %.
+        private var selecting: Bool { selection?.isActive ?? false }
 
-        func moveKey(_ step: Int) {
-            guard mode.isList, let cv = collectionView, !nodes.isEmpty else { return }
-            let next = min(max((keyIndex ?? (step > 0 ? -1 : nodes.count)) + step, 0), nodes.count - 1)
-            setKeyIndex(next)
-            if let f = cv.layoutAttributesForItem(at: IndexPath(item: next, section: 0))?.frame {
-                cv.scrollRectToVisible(f, animated: false)
-            }
+        /// The mode on here, if it isn't (⌘ / ⇧-click, a box drag, ⌘A, ⇧-arrow enter it).
+        @discardableResult
+        private func enterMode(via: String) -> Bool {
+            guard let selection else { return false }
+            if selection.isActive { return true }
+            guard let router, let store, let scope = MacSelection.scope(router, store) else { return false }
+            MacSelLog.mark(via)
+            selection.enter(scope: scope)
+            return true
         }
 
-        func returnKey() {
-            guard mode.isList, let i = keyIndex, nodes.indices.contains(i) else { return }
-            activate(nodes[i])
+        /// Replace the selected set (the mode is on), marking where the change came from.
+        private func commit(_ ids: Set<String>, via: String) {
+            guard let selection, selection.isActive else { return }
+            MacSelLog.mark(via)
+            selection.set(ids)
         }
 
-        private func setKeyIndex(_ i: Int?) {
-            guard i != keyIndex, let cv = collectionView else { keyIndex = i; return }
-            let old = keyIndex
-            keyIndex = i
-            for (x, on) in [(old, false), (i, true)] {
-                if let x, let cell = cv.cellForItem(at: IndexPath(item: x, section: 0)) as? MacEntryListCell { cell.setCursor(on) }
-            }
+        /// The anchor (and the cursor) on `id`; a later ⇧ range keeps what is selected now.
+        private func setAnchor(_ id: String?) {
+            anchorID = id
+            rangeBase = selection?.selected ?? []
+            if let id, let i = orderIndex[id] { setKeyIndex(i) }
         }
+
+        /// The ids from `a` to `b` in the order shown, both included.
+        private func run(_ a: String, _ b: String) -> Set<String> {
+            guard let i = orderIndex[a], let j = orderIndex[b] else { return [b] }
+            return Set(order[min(i, j)...max(i, j)])
+        }
+
+        /// The collection view takes the keys (arrows, Space, ↩, ⌘A), unless a text field is being typed in.
+        func takeKeys() {
+            guard let cv = collectionView, cv.keysLive, !cv.isFirstResponder else { return }
+            FirstResponderProbe.current = nil
+            UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
+            if FirstResponderProbe.current is UITextInput { return }
+            cv.becomeFirstResponder()
+        }
+
+        // MARK: Click — the one path (real clicks via `clicked`, the self-test directly)
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             if g is UITapGestureRecognizer, let cv = collectionView {
                 pressStoppedScroll = cv.isDecelerating || cv.isDragging
+            }
+            return true
+        }
+        /// The press's modifier keys, from its event as it lands (the 2b spike's ⌘ / ⇧-click read them here: PASS).
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+            if g is UITapGestureRecognizer, event.type == .touches {
+                pressModifiers = event.modifierFlags
+                if let cv = collectionView { pressStoppedScroll = cv.isDecelerating || cv.isDragging }
             }
             return true
         }
@@ -681,31 +772,175 @@ struct MacEntryCollectionView: UIViewRepresentable {
         @objc private func clicked(_ g: UITapGestureRecognizer) {
             guard let cv = collectionView else { return }
             if pressStoppedScroll { pressStoppedScroll = false; return }   // C18 — the press stopped a flick
-            click(at: g.location(in: cv), modifiers: g.modifierFlags)
+            let mods = pressModifiers.union(g.modifierFlags)
+            pressModifiers = []
+            click(at: g.location(in: cv), modifiers: mods)
         }
 
-        /// Parity C15 / C29 / L10 / R9 — today's model: a click on a card or row opens it; while selection mode is on
-        /// (View › Select Entries) it toggles it in `SelectionService` instead (Cards, List; Recents always opens, R12).
-        /// A click on a gap does nothing (yet: 1.4). `modifiers` is unused in 1.3; 1.4's ⌘ / ⇧-click read it here.
-        func click(at p: CGPoint, modifiers: UIKeyModifierFlags = []) {
+        /// Rows 1, 3, 5–8, 20 — a plain click opens (outside the mode) or toggles (in it); ⌘-click toggles (entering the
+        /// mode); ⇧-click adds the run from the anchor to the selection the anchor was set on (the Finder: ⌘-clicked
+        /// ones stay), or with no anchor just the item; a plain click on empty space clears (the mode stays). Every click
+        /// gives the view the keys.
+        func click(at p: CGPoint, modifiers m: UIKeyModifierFlags = []) {
             guard let cv = collectionView else { return }
-            if mode.isList, !cv.isFirstResponder { cv.becomeFirstResponder() }   // L12 — a click puts the keys on the list
-            guard let ip = cv.indexPathForItem(at: p), let node = node(at: ip) else { return }
-            activate(node)
-        }
-
-        /// A click, ↩ or an accessibility press on an item.
-        func activate(_ node: Node) {
-            if !mode.isRecents, let selection, selection.isActive {
-                selection.toggle(node.id)
+            takeKeys()
+            let cmd = m.contains(.command), shift = m.contains(.shift)
+            guard let ip = cv.indexPathForItem(at: p), let node = node(at: ip) else {
+                if selecting, !cmd, !shift {
+                    commit([], via: "ground")
+                    anchorID = nil; rangeBase = []
+                }
+                return
+            }
+            let id = node.id
+            if shift {
+                guard enterMode(via: "shift"), let selection else { return }
+                if let a = anchorID, orderIndex[a] != nil {
+                    commit(rangeBase.union(run(a, id)), via: "shift")
+                    if let i = orderIndex[id] { setKeyIndex(i) }   // the anchor stays where it was
+                } else {
+                    commit(selection.selected.union([id]), via: "shift")
+                    setAnchor(id)
+                }
+            } else if cmd || selecting {
+                toggle(id, via: cmd ? "cmd" : "click")
             } else {
-                open(node)
+                open(node, via: "click")
             }
         }
 
-        private func open(_ node: Node) {
+        /// Toggle one item (entering the mode); the anchor and cursor move to it.
+        func toggle(_ id: String, via: String) {
+            guard enterMode(via: via), let selection else { return }
+            var s = selection.selected
+            if s.contains(id) { s.remove(id) } else { s.insert(id) }
+            commit(s, via: via)
+            setAnchor(id)
+        }
+
+        /// Rows 9 / 10 — ⌘A: every item shown (the scope as filtered), entering the mode.
+        func selectAll() {
+            guard !order.isEmpty, enterMode(via: "cmdA") else { return }
+            commit(Set(order), via: "cmdA")
+            rangeBase = Set(order)
+        }
+
+        /// A click, ↩ or an accessibility press on an item (VoiceOver's activate: toggles in the mode, else opens).
+        func activate(_ node: Node) {
+            if selecting { toggle(node.id, via: "click") } else { open(node, via: "click") }
+        }
+
+        /// Opening leaves the mode (row 14, C30); the log names the item's position.
+        private func open(_ node: Node, via: String) {
+            if collectionView?.isFirstResponder == true { keysBeforeOpen = true }   // they come back on return
+            if let selection, selection.isActive { MacSelLog.mark("open"); selection.exit() }
+            MacSelLog.write("open idx=\(orderIndex[node.id] ?? -1) via=\(via)")
             Perf.mark("entry collection open")
             onOpen?(node)
+        }
+
+        // MARK: Keyboard cursor (List: parity L12; 1.4: Cards and Recents too)
+        // ↓ / ↑ (Cards: one row = `columns`; ← / → one card) move it, from the first / last item when there is none,
+        // the item scrolled into view; ⇧ extends the selection from the anchor (entering the mode); Space toggles the
+        // cursor's item (in the mode); ↩ opens it. The cursor: List / Recents ink 11 % behind the row, Cards a ring.
+
+        enum Arrow { case up, down, left, right }
+
+        func moveCursor(_ arrow: Arrow, extend: Bool = false) {
+            guard let cv = collectionView, !order.isEmpty else { return }
+            let n = order.count, cols = mode.isCards ? max(1, columns) : 1
+            let to: Int
+            if let from = keyIndex {
+                switch arrow {
+                case .left: guard mode.isCards else { return }; to = max(from - 1, 0)
+                case .right: guard mode.isCards else { return }; to = min(from + 1, n - 1)
+                case .up: to = from - cols >= 0 ? from - cols : from
+                case .down:
+                    // The Finder: down from the row above a short last row lands on the last item; on the last row, stays.
+                    to = from / cols == (n - 1) / cols ? from : min(from + cols, n - 1)
+                }
+            } else {
+                if !mode.isCards, arrow == .left || arrow == .right { return }
+                to = (arrow == .down || arrow == .right) ? 0 : n - 1
+            }
+            let from = keyIndex ?? to
+            setKeyIndex(to)
+            if extend, enterMode(via: "arrow"), let selection {
+                if anchorID == nil || orderIndex[anchorID!] == nil { anchorID = order[from]; rangeBase = selection.selected }
+                commit(rangeBase.union(run(anchorID!, order[to])), via: "arrow")
+            } else {
+                anchorID = order[to]
+                rangeBase = selection?.selected ?? []
+            }
+            MacSelLog.write("cursor idx=\(to) cols=\(cols) extend=\(extend ? 1 : 0)")
+            if let ip = indexPath(for: order[to]), let f = cv.layoutAttributesForItem(at: ip)?.frame {
+                cv.scrollRectToVisible(f.insetBy(dx: 0, dy: -spacing), animated: false)
+            }
+        }
+        /// The List's ↓ / ↑ (1.3's name, kept for its callers).
+        func moveKey(_ step: Int) { moveCursor(step > 0 ? .down : .up) }
+
+        /// Row 13 — Space toggles the cursor's item (the mode on).
+        func spaceKey() {
+            guard selecting, let i = keyIndex, order.indices.contains(i) else { return }
+            toggle(order[i], via: "space")
+        }
+
+        /// Row 14 — ↩ opens the cursor's item (and leaves the mode).
+        func returnKey() {
+            guard let i = keyIndex, order.indices.contains(i), let node = byID[order[i]] else { return }
+            open(node, via: "return")
+        }
+
+        func isCursor(_ id: String) -> Bool { keyIndex != nil && orderIndex[id] == keyIndex }
+
+        private func setKeyIndex(_ i: Int?) {
+            guard i != keyIndex, let cv = collectionView else { keyIndex = i; return }
+            let old = keyIndex
+            keyIndex = i
+            for (x, on) in [(old, false), (i, true)] {
+                guard let x, order.indices.contains(x), let ip = indexPath(for: order[x]) else { continue }
+                (cv.cellForItem(at: ip) as? MacEntryHoverCell)?.setCursor(on)
+            }
+        }
+
+        // MARK: Box drag (rows 15, 16) — `UIBandSelectionInteraction`; begins only off an item
+
+        func bandMayBegin(at p: CGPoint) -> Bool { collectionView?.indexPathForItem(at: p) == nil }
+
+        private func bandChanged(_ i: UIBandSelectionInteraction) {
+            switch i.state {
+            case .began: bandBegan(modifiers: i.initialModifierFlags)
+            case .selecting: if let r = i.selectionRect { bandSelecting(r) }
+            case .ended: bandEnded()
+            default: break
+            }
+        }
+
+        /// ⌘ / ⇧ held: the box adds to the selection; otherwise it replaces it.
+        func bandBegan(modifiers m: UIKeyModifierFlags) {
+            bandActive = true
+            takeKeys()
+            bandBase = selecting && (m.contains(.command) || m.contains(.shift)) ? (selection?.selected ?? []) : []
+            MacSelLog.write("band began mods=\(m.contains(.command) ? "cmd" : m.contains(.shift) ? "shift" : "none")")
+        }
+
+        /// The items the box touches (in content coordinates), with the base; the mode starts once it touches one.
+        func bandSelecting(_ r: CGRect) {
+            guard let cv = collectionView, bandActive else { return }
+            let hits = (cv.collectionViewLayout.layoutAttributesForElements(in: r) ?? [])
+                .filter { $0.representedElementCategory == .cell && $0.frame.intersects(r) }
+                .compactMap { dataSource?.itemIdentifier(for: $0.indexPath) }
+            guard selecting || !hits.isEmpty, enterMode(via: "band") else { return }
+            commit(bandBase.union(hits), via: "band")
+        }
+
+        func bandEnded() {
+            guard bandActive else { return }
+            bandActive = false
+            let s = selection?.selected ?? []
+            if let first = order.first(where: s.contains) { setAnchor(first) }
+            MacSelLog.write("band ended n=\(s.count)")
         }
 
         // MARK: Hover (parity C19 / C20)
@@ -751,9 +986,62 @@ struct MacEntryCollectionView: UIViewRepresentable {
         func collectionView(_ cv: UICollectionView, contextMenuConfigurationForItemsAt ips: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
             guard let ip = cv.indexPathForItem(at: point) ?? ips.first, let node = node(at: ip) else { return nil }   // a gap: no menu
             let id = node.id
+            // 1.4 rows 17 / 18 — on one of several selected entries: the batch menu "N entries"; otherwise the entry's own.
+            if isBatchTarget(id), let n = selection?.count {
+                MacSelLog.write("menu kind=batch n=\(n) idx=\(orderIndex[id] ?? -1)")
+                return UIContextMenuConfiguration(identifier: "batch" as NSString, previewProvider: nil) { [weak self] _ in
+                    self?.batchMenu()
+                }
+            }
+            MacSelLog.write("menu kind=entry n=1 idx=\(orderIndex[id] ?? -1)")
             return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
                 self?.entryMenu(nodeID: id)
             }
+        }
+
+        /// The batch menu, titled "N entries".
+        func batchMenu() -> UIMenu {
+            MacMenuItem.menu("\(selection?.count ?? 0) entries", batchMenuItems())
+        }
+
+        /// The right-click on `id` acts on the whole selection: the mode is on, `id` is selected, and so is another.
+        func isBatchTarget(_ id: String) -> Bool {
+            guard let selection, selection.isActive, selection.count > 1 else { return false }
+            return selection.isSelected(id)
+        }
+
+        /// The batch menu: the bar's actions (C30) — Tag (New Tag… and every tag), Organize (in a collection: Add to… /
+        /// Remove from Current / Move to…; elsewhere: the collections), Delete… (the bar's confirmation).
+        func batchMenuItems() -> [MacMenuItem] {
+            guard let store, let selection, let router else { return [] }
+            var tag = [MacMenuItem(title: "New Tag…", image: "plus") { MacBatchRequest.shared.askNewTag() }]
+            tag += store.tags.map(\.name).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.map { name in
+                MacMenuItem(title: name) { MacBatch.tag(name, store: store, selection: selection, via: "menu") }
+            }
+            let organize: [MacMenuItem]
+            if case let .collection(current)? = macViewScope(router, store) {
+                let others = MacBatch.collections(store, excluding: [current])
+                organize = [
+                    MacMenuItem(title: "Add to…", image: "plus", children: others.map { c in
+                        MacMenuItem(title: c.name) { MacBatch.addToCollection(c.id, store: store, selection: selection, via: "menu") }
+                    }),
+                    MacMenuItem(title: "Remove from Current", image: "minus") {
+                        MacBatch.removeFromCollection(current, store: store, selection: selection, via: "menu")
+                    },
+                    MacMenuItem(title: "Move to…", image: "arrow.right", children: others.map { c in
+                        MacMenuItem(title: c.name) { MacBatch.moveToCollection(from: current, to: c.id, store: store, selection: selection, via: "menu") }
+                    }),
+                ]
+            } else {
+                organize = MacBatch.collections(store, excluding: []).map { c in
+                    MacMenuItem(title: c.name) { MacBatch.addToCollection(c.id, store: store, selection: selection, via: "menu") }
+                }
+            }
+            return [
+                MacMenuItem(title: "Tag", image: "tag", children: tag),
+                MacMenuItem(title: "Organize", image: "folder", children: organize),
+                MacMenuItem(title: "Delete…", image: "trash", destructive: true) { MacBatchRequest.shared.askDelete() },
+            ]
         }
 
         /// `EntryContextMenu.items` as UIKit actions: Open · Make Private / Make Not Private (only when private entries
@@ -810,9 +1098,9 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 // A cell prepared (and laid out) while the width was scaling: laid out again at its size (1.3 fix-up 8).
                 if !scaling { c.setNeedsLayout() }
             }
-            // A row configured before a hover / cursor / column change that happened while it was off screen.
+            // A cell configured before a hover / cursor / column change that happened while it was off screen.
+            if let id = dataSource?.itemIdentifier(for: ip) { (cell as? MacEntryHoverCell)?.setCursor(isCursor(id)) }
             if let c = cell as? MacEntryListCell {
-                c.setCursor(keyIndex == ip.item)
                 c.setShowCollection(listCollectionColumn)
             }
         }
@@ -829,7 +1117,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
 }
 
 /// The collection view: reports width changes BEFORE its layout pass (the scale method needs to know first), and owns
-/// the List's ↑ / ↓ / ↩ (parity L12). TODO(sweep 2c · 1.4) — Cards' arrows, ⌘A, Esc land here too.
+/// the keys: the List's ↑ / ↓ / ↩ (parity L12) and, 1.4, every view's arrows, ⇧-arrows, Space (in the mode), ↩ and ⌘A.
 final class MacEntryUICollectionView: UICollectionView {
     weak var coordinator: MacEntryCollectionView.Coordinator?
     var onWidth: ((CGFloat) -> Void)?
@@ -843,11 +1131,11 @@ final class MacEntryUICollectionView: UICollectionView {
         super.layoutSubviews()
     }
 
-    /// 1.3 fix-up 6 — the List's keys are live only while the view is in a window and no entry is open over it; and its
-    /// commands are offered only while it is itself first responder (a focused text field — the Librarian, search, an
-    /// editor — holds first responder, so the keys stay the field's).
+    /// 1.3 fix-up 6 (all three views since 1.4) — the keys are live only while the view is in a window and no entry is
+    /// open over it; and its commands are offered only while it is itself first responder (a focused text field — the
+    /// Librarian, search, an editor — holds first responder, so the keys stay the field's).
     var keysLive: Bool {
-        guard let c = coordinator, c.mode.isList, window != nil else { return false }
+        guard let c = coordinator, window != nil else { return false }
         return !(c.store?.isInDetailView ?? false)
     }
 
@@ -860,18 +1148,40 @@ final class MacEntryUICollectionView: UICollectionView {
     }
 
     override var keyCommands: [UIKeyCommand]? {
-        guard keysLive, isFirstResponder else { return super.keyCommands }
-        func key(_ input: String, _ action: Selector) -> UIKeyCommand {
-            let k = UIKeyCommand(input: input, modifierFlags: [], action: action)
-            k.wantsPriorityOverSystemBehavior = true   // the scroll view's own arrow scrolling yields
+        guard keysLive, isFirstResponder, let c = coordinator else { return super.keyCommands }
+        func key(_ input: String, _ mods: UIKeyModifierFlags = [], _ action: Selector) -> UIKeyCommand {
+            let k = UIKeyCommand(input: input, modifierFlags: mods, action: action)
+            k.wantsPriorityOverSystemBehavior = true   // the scroll view's own arrow scrolling yields (the spike's lost ↑ / ↓)
             return k
         }
-        return [key(UIKeyCommand.inputDownArrow, #selector(listKeyDown)), key(UIKeyCommand.inputUpArrow, #selector(listKeyUp)),
-                key("\r", #selector(listKeyReturn))]
+        var k = [key(UIKeyCommand.inputDownArrow, [], #selector(listKeyDown)), key(UIKeyCommand.inputUpArrow, [], #selector(listKeyUp)),
+                 key(UIKeyCommand.inputDownArrow, .shift, #selector(keyShiftDown)), key(UIKeyCommand.inputUpArrow, .shift, #selector(keyShiftUp)),
+                 key("\r", [], #selector(listKeyReturn))]
+        if c.mode.isCards {
+            k += [key(UIKeyCommand.inputLeftArrow, [], #selector(keyLeft)), key(UIKeyCommand.inputRightArrow, [], #selector(keyRight)),
+                  key(UIKeyCommand.inputLeftArrow, .shift, #selector(keyShiftLeft)), key(UIKeyCommand.inputRightArrow, .shift, #selector(keyShiftRight))]
+        }
+        // Space only while selecting (outside the mode it stays whoever else's).
+        if c.selection?.isActive == true { k.append(key(" ", [], #selector(keySpace))) }
+        return k
     }
-    @objc func listKeyDown() { if keysLive { coordinator?.moveKey(+1) } }
-    @objc func listKeyUp() { if keysLive { coordinator?.moveKey(-1) } }
+    @objc func listKeyDown() { if keysLive { coordinator?.moveCursor(.down) } }
+    @objc func listKeyUp() { if keysLive { coordinator?.moveCursor(.up) } }
     @objc func listKeyReturn() { if keysLive { coordinator?.returnKey() } }
+    @objc func keyLeft() { if keysLive { coordinator?.moveCursor(.left) } }
+    @objc func keyRight() { if keysLive { coordinator?.moveCursor(.right) } }
+    @objc func keyShiftDown() { if keysLive { coordinator?.moveCursor(.down, extend: true) } }
+    @objc func keyShiftUp() { if keysLive { coordinator?.moveCursor(.up, extend: true) } }
+    @objc func keyShiftLeft() { if keysLive { coordinator?.moveCursor(.left, extend: true) } }
+    @objc func keyShiftRight() { if keysLive { coordinator?.moveCursor(.right, extend: true) } }
+    @objc func keySpace() { if keysLive { coordinator?.spaceKey() } }
+
+    /// Rows 9 / 10 — Edit › Select All (⌘A) arrives here while the view holds the keys (in the mode or not: it enters it).
+    override func selectAll(_ sender: Any?) { if keysLive { coordinator?.selectAll() } }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(selectAll(_:)) { return keysLive }
+        return super.canPerformAction(action, withSender: sender)
+    }
 }
 
 /// The compositional layout with its panels fitted to their rows: a section background (the List's panel, a Recents

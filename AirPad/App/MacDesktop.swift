@@ -1401,10 +1401,16 @@ struct MacToolbarLeading: View {
                 if let scope = macViewScope(router, store), !store.isInDetailView {
                     MacViewSwitch(scope: scope)
                 }
+                // Sweep 2c · 1.4 — the Select / Done button (T's ruling 3: the way into selection, in the window), beside
+                // the view switch on Library, a Collection and Recents (Recents has no view switch).
+                if MacSelection.placeSelectable(router), !store.isInDetailView {
+                    MacSelectButton().padding(.leading, 4)
+                }
             }
         }
         .frame(height: 36)
         .fixedSize()
+        .modifier(MacSelectionLifecycle())
         .coordinateSpace(.named(MacToolbarProbe.space))
         .animation(.easeOut(duration: 0.2), value: layout.sidebarVisible)
     }
@@ -1666,16 +1672,18 @@ extension View {
 /// never spills into AppKit's overflow menu (the minimum window is 900 pt).
 @MainActor enum MacToolbarMetrics {
     static let toggleWidth: CGFloat = 32
-    /// Search: 240 pt at a roomy window, narrower below.
+    /// Search: 240 pt at a roomy window, narrower below (sweep 2c · 1.4: 130 under 760 pt of room, so the Select button
+    /// fits beside the view switch at the narrowest window with the sidebar shown).
     static func searchWidth(_ l: MacLayout) -> CGFloat {
         let room = l.windowWidth - (l.sidebarVisible ? l.settledSidebarWidth : 0)
-        return room >= 1000 ? 240 : (room >= 860 ? 200 : 150)
+        return room >= 1000 ? 240 : (room >= 860 ? 200 : (room >= 760 ? 150 : 130))
     }
     /// The place's title truncates first (the sidebar shows the place too).
     static func titleMax(_ l: MacLayout) -> CGFloat {
         let start = l.sidebarVisible ? l.settledSidebarWidth + 9 : l.toolbarLeadingX + toggleWidth + 4
-        // ‹ › 68 · title padding 22 · view switch ~205 · trailing (search + Librarian + + + gaps) · margins 40
-        let rest = start + 68 + 22 + 205 + searchWidth(l) + 170 + 40
+        // ‹ › 68 · title padding 22 · view switch ~205 · Select ~58 (sweep 2c · 1.4) · trailing (search + Librarian + + +
+        // gaps) · margins 40
+        let rest = start + 68 + 22 + 205 + 58 + searchWidth(l) + 170 + 40
         return max(40, min(260, l.windowWidth - rest))
     }
 }
@@ -1772,6 +1780,31 @@ struct MacToolbarTrailing: View {
     static var exit: (() -> Void)? { didSet { if exit != nil { install() } } }
     /// Esc belongs to something else right now (an open Map card preview: View › Close Preview).
     static var blocked: (() -> Bool)?
+    /// Esc pressed: ends the mode (true: the key is taken) unless it belongs to something else. The key monitor's body,
+    /// callable by the self-test (sweep 2c · 1.4).
+    static func escape() -> Bool {
+        guard let exit, !MacPresentation.somethingPresented(), !(blocked?() ?? false) else { return false }
+        if MacSearchEscape.active {
+            if MacSearchEscape.hasText?() ?? true {                  // a search to clear first
+                MacProofLog.note("4.1", "esc clears the search first (typing in the search field)")
+                return false
+            }
+        } else {
+            FirstResponderProbe.current = nil
+            UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
+            // An EMPTY one-line field still holding the keys doesn't take Esc from selection mode: after the
+            // search field's own Esc (cleared, SwiftUI focus off) UIKit keeps it first responder (sweep 1 · proof
+            // 4: 0/3). A note or any field with text keeps its Esc.
+            if let input = FirstResponderProbe.current as? UITextInput,
+               !((input as? UITextField)?.text?.isEmpty ?? false) {
+                MacProofLog.note("4.1", "esc passes: typing in \(type(of: input))")
+                return false
+            }
+        }
+        MacProofLog.note("4.1", "esc ends selection")
+        exit()
+        return true
+    }
     private static var monitor: AnyObject?
     private static func install() {
         guard monitor == nil, let cls: AnyClass = NSClassFromString("NSEvent") else { return }
@@ -1780,29 +1813,7 @@ struct MacToolbarTrailing: View {
         typealias Add = @convention(c) (AnyClass, Selector, UInt64, @escaping @convention(block) (AnyObject) -> AnyObject?) -> AnyObject?
         let handler: @convention(block) (AnyObject) -> AnyObject? = { event in
             guard (event.value(forKey: "keyCode") as? NSNumber)?.intValue == 53 else { return event }   // Esc
-            return MainActor.assumeIsolated {
-                guard let exit, !MacPresentation.somethingPresented(), !(blocked?() ?? false) else { return event }
-                if MacSearchEscape.active {
-                    if MacSearchEscape.hasText?() ?? true {                  // a search to clear first
-                        MacProofLog.note("4.1", "esc clears the search first (typing in the search field)")
-                        return event
-                    }
-                } else {
-                    FirstResponderProbe.current = nil
-                    UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
-                    // An EMPTY one-line field still holding the keys doesn't take Esc from selection mode: after the
-                    // search field's own Esc (cleared, SwiftUI focus off) UIKit keeps it first responder (sweep 1 · proof
-                    // 4: 0/3). A note or any field with text keeps its Esc.
-                    if let input = FirstResponderProbe.current as? UITextInput,
-                       !((input as? UITextField)?.text?.isEmpty ?? false) {
-                        MacProofLog.note("4.1", "esc passes: typing in \(type(of: input))")
-                        return event
-                    }
-                }
-                MacProofLog.note("4.1", "esc ends selection")
-                exit()
-                return nil
-            }
+            return MainActor.assumeIsolated { escape() ? nil : event }
         }
         monitor = unsafeBitCast(method_getImplementation(m), to: Add.self)(cls, sel, 1 << 10, handler)
     }
@@ -1900,6 +1911,15 @@ struct MacToolbarTrailing: View {
     static var hasText: (() -> Bool)?
     private static var monitor: AnyObject?
 
+    /// Esc pressed: leaves the search field (true: the key is taken). The key monitor's body, callable by the self-test.
+    static func escape() -> Bool {
+        guard active, let leave, !MacViewerKeys.isOpen else { return false }   // 4.1: an open viewer's Esc closes it
+        // Empty field: with selection mode on, Esc ends that instead (sweep 1 · N3); otherwise it leaves the field.
+        if !(hasText?() ?? true), MacSelectionEscape.exit != nil { return false }
+        leave()
+        return true
+    }
+
     private static func installMonitor() {
         guard monitor == nil, let cls: AnyClass = NSClassFromString("NSEvent") else { return }
         let sel = NSSelectorFromString("addLocalMonitorForEventsMatchingMask:handler:")
@@ -1907,13 +1927,7 @@ struct MacToolbarTrailing: View {
         typealias Add = @convention(c) (AnyClass, Selector, UInt64, @escaping @convention(block) (AnyObject) -> AnyObject?) -> AnyObject?
         let handler: @convention(block) (AnyObject) -> AnyObject? = { event in
             guard (event.value(forKey: "keyCode") as? NSNumber)?.intValue == 53 else { return event }   // Esc
-            return MainActor.assumeIsolated {
-                guard active, let leave, !MacViewerKeys.isOpen else { return event }   // 4.1: an open viewer's Esc closes it
-                // Empty field: with selection mode on, Esc ends that instead (sweep 1 · N3); otherwise it leaves the field.
-                if !(hasText?() ?? true), MacSelectionEscape.exit != nil { return event }
-                leave()
-                return nil
-            }
+            return MainActor.assumeIsolated { escape() ? nil : event }
         }
         monitor = unsafeBitCast(method_getImplementation(m), to: Add.self)(cls, sel, 1 << 10, handler)   // key down
     }
@@ -2072,7 +2086,7 @@ enum MacLayoutSelfTest {
         func allOnScreen() -> Bool {
             let r = MacToolbarProbe.windowRect
             guard let fwd = r["toolbar.forward"], let search = r["toolbar.search"], let plus = r["toolbar.newEntry"] else { return false }
-            let lastLeading = [r["toolbar.view.Cards"], r["toolbar.forward"]].compactMap { $0 }.map(\.maxX).max() ?? fwd.maxX
+            let lastLeading = [r["toolbar.select"], r["toolbar.view.Cards"], r["toolbar.forward"]].compactMap { $0 }.map(\.maxX).max() ?? fwd.maxX
             return lastLeading < search.minX && plus.maxX <= layout.windowWidth
         }
         func visibleIDs() -> [String] {

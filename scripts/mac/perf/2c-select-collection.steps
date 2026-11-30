@@ -1,0 +1,37 @@
+# Sweep 2c · 1.4 — the List in ONE COLLECTION (the first in the sidebar), and row 19 (Bar · Tag on 2 selected → the tag
+# on both, the mode ends: C30). Run and grade as 2c-select-cards.steps. The realistic library's tags are synthetic
+# ("music" is the corpus file's first). Row 19 really tags 2 entries of the bench copy's library (test data).
+place-coll      click sidebar.collection#0
+rest            wait 2000
+view-list       click toolbar.view.List
+rest            wait 2000
+r2-select       click toolbar.select
+rest            wait 500
+r3-c1           click listRow-*#0
+r3-c2           click listRow-*#1
+r3-c3           click listRow-*#2
+r4-esc          esc
+r5-cmd          click listRow-*#1 cmd
+r7-shift2       click listRow-*#3 shift
+r9-cmdA         cmdkey 0
+r9-esc          esc
+r17-c1          click listRow-*#0 cmd
+r17-c2          click listRow-*#1 cmd
+r17-c3          click listRow-*#2 cmd
+r17-menu        rclick listRow-*#1
+rest            wait 800
+r17-close       esc
+rest            wait 500
+r19-esc         esc
+r19-c1          click listRow-*#0 cmd
+r19-c2          click listRow-*#1 cmd
+r19-tag         click Tag
+rest            wait 800
+r19-field       click placeholder:Search tags
+r19-type        type music
+rest            wait 400
+r19-pick        click music
+rest            wait 1500
+r25-menu        menu View Select
+rest            wait 500
+r25-esc         esc

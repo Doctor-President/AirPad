@@ -62,6 +62,13 @@ final class SelectionService {
         sets[key] = s
     }
 
+    /// Sweep 2c · 1.4 (Mac) — replace the active scope's set at once (a ⇧ range, a box drag, ⌘A). No-op when no scope is
+    /// active; an unchanged set writes nothing (no observation churn).
+    func set(_ ids: Set<String>) {
+        guard let key = activeScope?.key else { return }
+        if sets[key] ?? [] != ids { sets[key] = ids }
+    }
+
     func isSelected(_ id: String) -> Bool {
         guard let key = activeScope?.key else { return false }
         return sets[key]?.contains(id) ?? false

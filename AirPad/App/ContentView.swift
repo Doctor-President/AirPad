@@ -339,6 +339,14 @@ struct ContentView: View {
                         NSLog("%@", await MacCollectionSelfTest.run(store: store, router: router, selection: selection))
                     }
                 }
+                // Sweep 2c · 1.4 — `-MacSelectionSelfTest`: the selection proof table's rows, headless (MacSelectionSelfTest).
+                if ProcessInfo.processInfo.arguments.contains("-MacSelectionSelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await MacSelectionSelfTest.run(store: store, router: router, selection: selection))
+                    }
+                }
                 // Mac E fix-up G5/G6 — `-MacChatsPanelSelfTest`: chats in the Librarian panel, hideable home sections.
                 if ProcessInfo.processInfo.arguments.contains("-MacChatsPanelSelfTest") {
                     Task { @MainActor in

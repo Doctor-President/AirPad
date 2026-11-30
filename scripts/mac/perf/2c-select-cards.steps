@@ -1,0 +1,101 @@
+# Sweep 2c · 1.4 — the selection proof table (Ops design-refs/sweep-2c/selection-proof-table.md) on CARDS, real clicks
+# and keys. Run through run.sh on the Perf (or Release PERFLOG) bench copy with the realistic library at 1703 × 924:
+#   WIN="1703 924" EXTRA="-MacSelLog YES" zsh scripts/mac/perf/run.sh <Perf app> <out> scripts/mac/perf/2c-select-cards.steps
+# then grade: python3 scripts/mac/perf/2c-select.py <out>   (app.log's MACSEL lines + rperf.txt; indices and counts only).
+# Labels r<row>-… are the table's rows; the grader keys on them. Cards are the n-th card in accessibility order
+# (cardTile-*#n). Empty space: cardsCollection@4,3 (the grid's left / top inset is never a card). Box drags start in the
+# top inset (cardsCollection@20,2) or 4 pt above a first-row card; sizes assume today's default card width (210 pt).
+# Keys: 123 ← 124 → 125 ↓ 126 ↑ 49 Space 36 ↩ 0 A 33 [ (⌘[ = Back). Needs rperf with `shiftkey`, `drag … cmd`, `drag2`.
+view-cards      click toolbar.view.Cards
+rest            wait 2500
+r1-click        click cardTile-*#0
+rest            wait 1500
+r22a-back       cmdkey 33
+rest            wait 1500
+r2-select       click toolbar.select
+rest            wait 500
+r2-ax           ax toolbar.select AXDescription
+r3-c1           click cardTile-*#0
+r3-c2           click cardTile-*#1
+r3-c3           click cardTile-*#2
+r3-ax           ax cardTile-*#1 AXSelected
+r4-esc          esc
+rest            wait 400
+r5-cmd          click cardTile-*#3 cmd
+r6-cmd2         click cardTile-*#5 cmd
+r6-cmd3         click cardTile-*#3 cmd
+r6-esc          esc
+r7-shift1       click cardTile-*#2 shift
+r7-shift2       click cardTile-*#6 shift
+r7-esc          esc
+r8-a            click cardTile-*#0 cmd
+r8-c            click cardTile-*#2 cmd
+r8-f            click cardTile-*#5 shift
+r9-cmdA         cmdkey 0
+r9-esc          esc
+r10-ground      click cardsCollection@4,3
+r10-cmdA        cmdkey 0
+r10-esc         esc
+r11-select      click toolbar.select
+r11-pick        click cardTile-*#0
+r11-unpick      click cardTile-*#0
+r11-down1       key 125
+r11-down2       key 125
+r11-down3       key 125
+r11-sdown1      shiftkey 125
+r11-sdown2      shiftkey 125
+r12-right       key 124
+r12-left        key 123
+r13-space       key 49
+r13-space2      key 49
+r14-return      key 36
+rest            wait 1500
+r14-back        cmdkey 33
+rest            wait 1500
+r15-box         drag cardsCollection@20,2 300 420 30
+rest            wait 400
+r15-back        drag2 cardsCollection@20,2 300 420 -150 -250 30
+rest            wait 400
+r15-again       drag cardsCollection@20,2 300 420 30
+rest            wait 400
+r16-cmdbox      drag cardTile-*#2@10,-4 300 40 20 cmd
+rest            wait 400
+r15e-edge       drag cardsCollection@4,3 300 1400 80
+rest            wait 600
+r16-esc         esc
+r17-c1          click cardTile-*#0 cmd
+r17-c2          click cardTile-*#1 cmd
+r17-c3          click cardTile-*#2 cmd
+r17-menu        rclick cardTile-*#1
+rest            wait 800
+r17-close       esc
+rest            wait 500
+r18-menu        rclick cardTile-*#7
+rest            wait 800
+r18-close       esc
+rest            wait 500
+r20-ground      click cardsCollection@4,3
+r20-esc         esc
+r21-c1          click cardTile-*#0 cmd
+r21-c2          click cardTile-*#2 cmd
+r21-list        click toolbar.view.List
+rest            wait 2000
+r21-cards       click toolbar.view.Cards
+rest            wait 2000
+r21-esc         esc
+r22-cmd         click cardTile-*#1 cmd
+r22-return      key 36
+rest            wait 1500
+r22-back        cmdkey 33
+rest            wait 1500
+r24-select      click toolbar.select
+r24-pick        click cardTile-*#0
+r24-search      click toolbar.search
+r24-type        type zq
+r24-esc1        esc
+rest            wait 500
+r24-esc2        esc
+rest            wait 500
+r25-menu        menu View Select
+rest            wait 500
+r25-esc         esc

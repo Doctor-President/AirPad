@@ -175,6 +175,8 @@ struct RecentsView: View {
             // live-16 — decode its hero + first gallery photos now; an uncached hero holds the push ≤ 300 ms.
             store.openAfterPrewarm(node) { onOpenNode(node) }
         }
+        // Sweep 2c · 1.4 — Recents has a selection on the Mac (T's ruling 3): the canvases' header and batch bar over it.
+        .overlay { MacRecentsSelectionChrome() }
     }
     #endif
 

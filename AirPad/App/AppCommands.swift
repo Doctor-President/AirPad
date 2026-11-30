@@ -90,8 +90,9 @@ struct AppCommands: Commands {
                 .disabled(!mapShowing)
             // D fix-up F4 — what the phone's floating ✓ ≡ pill and ≡ drawer held (Appearance: Settings › Appearance).
             Divider()
+            // Sweep 2c · 1.4 — also on Recents (it has a selection now); handled by `MacSelectionLifecycle`.
             item("Select Entries", .selectEntries, "view.select")
-                .disabled(macViewScope(router, store) == nil || store.isInDetailView)
+                .disabled(!MacSelection.placeSelectable(router) || store.isInDetailView)
             Menu("Sort List By") {
                 item("Last Edited", .sortEdited, "view.sortEdited")
                 item("Oldest First", .sortOldest, "view.sortOldest")

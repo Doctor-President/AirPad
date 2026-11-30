@@ -12,9 +12,12 @@
 //   rclick <ax-id>[#n]       right-click (opens a context menu)
 //   dclick <ax-id>[#n]       double-click (click count 1 then 2)
 //   key <code> | cmdkey <code> | esc
+//   shiftkey <code>          sweep 2c · 1.4: a real ⇧ down … up around the key (⇧-arrows)
 //   type <text>              letters and spaces, one key each (each key is its own measured step)
 //   scroll <ax-id|x,y> <dy> <events> [ms]   a trackpad two-finger swipe (continuous, phases)
-//   drag <ax-id|x,y> <dx> <dy> <steps>     press, move, release
+//   drag <ax-id|x,y> <dx> <dy> <steps> [cmd|shift]   press, move, release (sweep 2c · 1.4: [cmd|shift] held throughout)
+//   drag2 <ax-id|x,y> <dx1> <dy1> <dx2> <dy2> <steps> [cmd|shift]   sweep 2c · 1.4: press, move by (dx1,dy1), then on by
+//                            (dx2,dy2) (e.g. back), release — a box drag that grows then shrinks
 //   trackpad <ax-id|x,y> <seconds> [hold] [wobble] [nomomentum]   sweep 2b 0.3: what a HAND posts — may-begin, both axes
 //                            with fractional deltas, jittered ~120 Hz spacing with bursts, curved paths and reversals,
 //                            [hold] fingers still 0.6–1.5 s mid-swipe, momentum after lift, a re-swipe during momentum,
@@ -303,6 +306,12 @@ for raw in script.split(separator: "\n") {
         }
     case "key": measure(label, verb) { key(CGKeyCode(rest[0])!) }
     case "cmdkey": measure(label, verb) { key(CGKeyCode(rest[0])!, cmd: true) }
+    case "shiftkey": measure(label, verb) { holding("shift") { fl in
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(rest[0])!, keyDown: down); e?.flags = fl
+            e?.post(tap: .cghidEventTap); usleep(30_000)
+        }
+    } }
     case "esc": measure(label, verb) { key(53) }
     case "type":
         for ch in rest.joined(separator: " ").lowercased() {
@@ -386,9 +395,24 @@ for raw in script.split(separator: "\n") {
         guard let p = point(rest[0]), let dx = Double(rest[1]), let dy = Double(rest[2]), let n = Int(rest[3]) else { continue }
         mouse(.mouseMoved, p); usleep(continuous ? 0 : 150_000)
         measure(label, verb, intervals: true) {
-            mouse(.leftMouseDown, p); usleep(30_000)
-            for i in 1...n { mouse(.leftMouseDragged, CGPoint(x: p.x + dx * Double(i) / Double(n), y: p.y + dy * Double(i) / Double(n))); usleep(16_000) }
-            mouse(.leftMouseUp, CGPoint(x: p.x + dx, y: p.y + dy))
+            holding(rest.count > 4 ? rest[4] : nil) { fl in
+                mouse(.leftMouseDown, p, flags: fl); usleep(30_000)
+                for i in 1...n { mouse(.leftMouseDragged, CGPoint(x: p.x + dx * Double(i) / Double(n), y: p.y + dy * Double(i) / Double(n)), flags: fl); usleep(16_000) }
+                mouse(.leftMouseUp, CGPoint(x: p.x + dx, y: p.y + dy), flags: fl)
+            }
+        }
+    case "drag2":
+        guard let p = point(rest[0]), rest.count >= 6, let dx1 = Double(rest[1]), let dy1 = Double(rest[2]),
+              let dx2 = Double(rest[3]), let dy2 = Double(rest[4]), let n = Int(rest[5]) else { continue }
+        mouse(.mouseMoved, p); usleep(continuous ? 0 : 150_000)
+        measure(label, verb, intervals: true) {
+            holding(rest.count > 6 ? rest[6] : nil) { fl in
+                mouse(.leftMouseDown, p, flags: fl); usleep(30_000)
+                for i in 1...n { mouse(.leftMouseDragged, CGPoint(x: p.x + dx1 * Double(i) / Double(n), y: p.y + dy1 * Double(i) / Double(n)), flags: fl); usleep(16_000) }
+                let q = CGPoint(x: p.x + dx1, y: p.y + dy1)
+                for i in 1...n { mouse(.leftMouseDragged, CGPoint(x: q.x + dx2 * Double(i) / Double(n), y: q.y + dy2 * Double(i) / Double(n)), flags: fl); usleep(16_000) }
+                mouse(.leftMouseUp, CGPoint(x: q.x + dx2, y: q.y + dy2), flags: fl)
+            }
         }
     case "reveal":   // sweep 2b · 4.1: real two-finger scrolls over the element's column until it is inside the window
         let parts = rest[0].split(separator: "#"); let n = parts.count > 1 ? Int(parts[1]) ?? 0 : 0

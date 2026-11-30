@@ -11,7 +11,7 @@ TESTS=("MacClickSelfTest -UITestSeedChats -MacWindowSize 1350x840 -MacClickVia w
   "MacBatchESelfTest -MacWindowSize 1350x840 -MacLibrarian open -MacSidebar on"
   "MacFixupSelfTest -MacWindowSize 1350x840 -MacLibrarian open -MacSidebar on" "MacCardSizeSelfTest -OpenMap -MacWindowSize 1350x840"
   "CaptureClickSelfTest" "EntryMenuSelfTest -OpenMap" "Sweep2bFixupSelfTest"
-  "MacCollectionSelfTest -MacWindowSize 1350x840")
+  "MacCollectionSelfTest -MacWindowSize 1350x840" "MacSelectionSelfTest -MacWindowSize 1350x840 -MacSelLog YES")
 for T in $TESTS; do
   set -- ${=T}; N=$1; shift
   [[ -n ${ONLY:-} && " $ONLY " != *" $N "* ]] && continue

@@ -1229,6 +1229,9 @@ struct NodeDetailView: View {
             }
         }
         .environment(reorderController)
+        #if !targetEnvironment(macCatalyst)
+        .overlay { ItemMergeNoteView() }   // sweep 2c · 3.3 — "Merged … into …", Undo (the Mac uses its drop note)
+        #endif
         // hero-empty-picker (H1, revised) — Photos + node-images picker.
         // Lives on `content`'s chain (not body) because it needs `node`
         // in scope; the body-level sheets operate on state that doesn't

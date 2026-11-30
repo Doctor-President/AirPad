@@ -416,8 +416,14 @@ enum Proof4x {
             pick = sorted.filter(leadPhotos).max { photos($0) < photos($1) }
         case "single": pick = sorted.first { n in n.items.contains { $0.type == .imageVideo && ($0.mediaItems ?? []).count == 1 && $0.mediaItems?.first?.mediaType == .image } }
         case "document": pick = sorted.first { n in n.items.contains { $0.type == .document } }
-        // Sweep 2c · 3.1 — a voice note.
+        // Sweep 2c · 3.1 / 3.3 — a voice note; two items of one kind (merge: two galleries first, else any pair).
         case "voice": pick = sorted.first { n in n.items.contains { $0.type == .audio && $0.file != nil } }
+        case "merge":
+            func pairs(_ n: Node, _ k: ItemMergeKind?) -> Bool {
+                let kinds = n.items.compactMap(\.mergeKind).filter { k == nil || $0 == k }
+                return Set(kinds).contains { kk in kinds.filter { $0 == kk }.count >= 2 }
+            }
+            pick = sorted.first { pairs($0, .gallery) } ?? sorted.first { pairs($0, nil) }
         default: pick = nil
         }
         guard let node = pick else { MacProofLog.note("4x", "open \(kind): none"); return }

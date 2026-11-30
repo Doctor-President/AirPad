@@ -26,6 +26,7 @@
 		05B10604308289E3B1B57BC2 /* EntryMigrationSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21B0049BD58E9FC905E20D61 /* EntryMigrationSelfTest.swift */; };
 		05FD14E104D9CDCA47A884EC /* MacDesktop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B75F1FFD1DCE98C8955DBFB /* MacDesktop.swift */; };
 		06BE785481E7CAB51C38A8BE /* WebEvidenceUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1C29C713D0DA9D291C4661 /* WebEvidenceUI.swift */; };
+		06F7C70235A5835CE9D6E331 /* ItemMerge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65D8EEB59B3524E1E5703D46 /* ItemMerge.swift */; };
 		072C318FBBF92597D680C186 /* PagedRestProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50239A55AA4D3422B7844644 /* PagedRestProbe.swift */; };
 		072DC09BF29115E7CB85AC94 /* Tag.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39E6876F450FCAC6F6B1A9CF /* Tag.swift */; };
 		07BB3A967E5BCDC6E3CB2B52 /* LibrarianState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B05B92C729C4833EC93C3A4A /* LibrarianState.swift */; };
@@ -781,6 +782,7 @@
 		64DE32F1BD5B9B909D92BB3B /* HDBSCAN.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HDBSCAN.swift; sourceTree = "<group>"; };
 		64F471EBF10E37239E168D8D /* AirPadUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = AirPadUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		657E5CF4617BD56734417E8F /* SubstrateClusterLabelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubstrateClusterLabelService.swift; sourceTree = "<group>"; };
+		65D8EEB59B3524E1E5703D46 /* ItemMerge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemMerge.swift; sourceTree = "<group>"; };
 		660AF7DAD1003932F59CCF23 /* CustomServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomServer.swift; sourceTree = "<group>"; };
 		6658362A7268EAA76A6AAF92 /* DashboardLavaLamp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardLavaLamp.swift; sourceTree = "<group>"; };
 		66610DC5B90AC2729F2B6F1D /* CanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasView.swift; sourceTree = "<group>"; };
@@ -1639,6 +1641,7 @@
 				ADDA79A05C807120913FCE5F /* CorpusStore.swift */,
 				C3FFA73288300E8E7B5FBA46 /* FeatureFlags.swift */,
 				48DBCBFAFA7298D82C3BB0FF /* FilterState.swift */,
+				65D8EEB59B3524E1E5703D46 /* ItemMerge.swift */,
 				0642041A7F8A258DF0FF065C /* QuarantineStore.swift */,
 			);
 			path = Store;
@@ -2445,6 +2448,7 @@
 				299AECA5A73FE92E7FB0378B /* ImageEntryBody.swift in Sources */,
 				944943AC122C424F12D0E8BA /* ImageOCRService.swift in Sources */,
 				9E5FA56AC337A7A5ADF61EE7 /* ImportIdeasSheet.swift in Sources */,
+				06F7C70235A5835CE9D6E331 /* ItemMerge.swift in Sources */,
 				5A4ACFE6BDA35A2F9B792DDD /* KeyboardDismissModifier.swift in Sources */,
 				6AD3038B45A504C93797875A /* KeychainHelper.swift in Sources */,
 				56FF31C7DDB4234E9A985259 /* LapackSVDSelfTest.swift in Sources */,

@@ -130,6 +130,22 @@ struct ContentView: View {
                         NSLog("%@", await MapPointerSelfTest.run(store: store, router: router))
                     }
                 }
+                // Sweep 2c · 3.3 — `-MergeTwoWay <entry id>` (the two-way check with 1.0, iPhone Simulator): in that entry, every
+                // second item of a kind is merged into the first of its kind, then the entry is printed as counts.
+                if let target = UserDefaults.standard.string(forKey: "MergeTwoWay"), !target.isEmpty {
+                    Task { @MainActor in
+                        for _ in 0..<240 where !store.nodes.contains(where: { $0.id == target }) { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        var merged = 0
+                        for kind in [ItemMergeKind.gallery, .documents, .links, .notes] {
+                            guard let n = store.nodes.first(where: { $0.id == target }) else { break }
+                            let same = n.items.filter { $0.mergeKind == kind }
+                            for s in same.dropFirst() where await store.mergeItems(sourceID: s.id, intoID: same[0].id, nodeID: target) != nil { merged += 1 }
+                        }
+                        let n = store.nodes.first(where: { $0.id == target })
+                        print("[Merge2Way] merged \(merged) · items \(n?.items.count ?? -1) · media \(n?.items.compactMap(\.mediaItems).joined().count ?? -1) · docs \(n?.items.compactMap(\.documentItems).joined().count ?? -1) · links \(n?.items.compactMap(\.linkItems).joined().count ?? -1) · notes \(n?.items.filter { $0.type == .text }.count ?? -1)")
+                    }
+                }
                 // Sweep 2c · 2.10 — `-GridPauseCheck -MapAutoPan`: the List's dots view off-window vs the Map's update rate.
                 if ProcessInfo.processInfo.arguments.contains("-GridPauseCheck") {
                     Task { @MainActor in

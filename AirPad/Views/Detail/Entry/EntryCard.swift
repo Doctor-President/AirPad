@@ -366,6 +366,8 @@ struct EntryCard: View {
         // title and to its siblings. Outer gutter only — the note's internal
         // text padding (TextEntryBody 22pt) is untouched.
         .padding(.horizontal, 0)
+        // Sweep 2c · 3.3 — the name row drags this item onto another to merge (Mac; `MacItemDragSource`).
+        .environment(\.entryItemRef, EntryItemRef(nodeID: nodeID, itemID: item.id, name: displayName))
         // SPIKE v3 — spine-type entries carry their OWN filled container (which
         // self-separates via fill + shadow), so the outer vertical padding is
         // dropped; the inter-container gap comes purely from the list spacing
@@ -536,8 +538,42 @@ struct EntryCard: View {
             Button("Backlink", systemImage: "link", action: onBacklink)
         }
         Button("Change type", action: {}).disabled(true)
+        mergeMenu
         Divider()
         Button("Delete", role: .destructive) { showDeleteConfirmation = true }
+    }
+
+    // MARK: - Merge into… (sweep 2c · 3.3)
+
+    @Environment(\.undoManager) private var undoManager
+
+    /// "Merge into…": the other items of the same kind in this entry (the keyboard's and the iPhone's way; the Mac also
+    /// merges by dragging the name row onto another item). Items that never merge (voice, rating, fields, chats) don't
+    /// show it.
+    @ViewBuilder
+    private var mergeMenu: some View {
+        if let kind = item.mergeKind {
+            let targets = ItemMerge.targets(for: item, in: store.nodes.first(where: { $0.id == nodeID }))
+            Menu("Merge into…", systemImage: "arrow.triangle.merge") {
+                if targets.isEmpty {
+                    Text(kind.noneLeft)
+                } else {
+                    ForEach(targets, id: \.id) { t in
+                        Button(Self.mergeTargetName(t)) {
+                            ItemMergeNote.shared.merge(item.id, into: t.id, nodeID: nodeID, store: store, undoManager: undoManager)
+                        }
+                    }
+                }
+            }
+            .accessibilityIdentifier("entryMergeInto")
+        }
+    }
+
+    /// A merge target's name: its name, else (a note) its first line, else its kind.
+    static func mergeTargetName(_ t: NodeItem) -> String {
+        if t.type == .text { return noteMenuName(t) }
+        if let n = t.displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+        return t.type.defaultDisplayName
     }
 
     /// The shared container for pure-content bodies (Links / Documents / Voice /
@@ -919,6 +955,10 @@ private struct EntryTitleRow: View {
 /// chevron rotates. Gallery media does NOT owe the text margin (full width).
 /// `trailing` = metadata riding in BOTH states (Gallery: 3-thumb stack + count;
 /// Note: empty). Grip is VISUAL ONLY (no menu, no reorder wiring).
+/// Sweep 2c · 3.3 — the item a card shows, for its name row's drag (merge) on the Mac.
+struct EntryItemRef: Equatable { let nodeID: String; let itemID: String; let name: String }
+extension EnvironmentValues { @Entry var entryItemRef: EntryItemRef? = nil }
+
 struct EntrySpineRow<Trailing: View>: View {
 
     let name: String
@@ -977,8 +1017,15 @@ struct EntrySpineRow<Trailing: View>: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
+                #if targetEnvironment(macCatalyst)
+                // Sweep 2c · 3.3 — on the Mac the name row also lifts the item (drag it onto another item to merge), so
+                // it hit-tests in both fold states; a click still only expands when collapsed.
+                .onTapGesture { if !isExpanded { onToggle() } }
+                .modifier(MacItemDragSource(disabled: reorderActive))
+                #else
                 .allowsHitTesting(!isExpanded)
                 .onTapGesture { if !isExpanded { onToggle() } }
+                #endif
 
             // Right-side metadata (Gallery thumbs + count; Note none).
             trailing()

@@ -1,0 +1,30 @@
+# Sweep 2c · 3.3 — merge items (T, 11-20): drag an item's NAME ROW onto another item of the same kind → the file drop's
+# highlight labelled "Merge into this gallery" (documents / links / note), let go → one item, a note "Merged … into …"
+# with Undo; ⌘Z also undoes. Mixed kinds: a dashed frame "Doesn't merge: …", let go → a note saying why, nothing
+# changes. Let go between items → nothing. For the lead (by day, the bench copy, Mac idle). Run with run.sh and
+#   EXTRA="-Sweep4Log YES -MacProofLog YES -Open4x merge -Open4xDelay 18"
+# (the first test-library entry with two galleries, else two items of one kind). The name row is left of the item's ···
+# button (entryOptions): `entryOptions#n@-220,14` is a point on item n's name row. A merged bench entry is put back
+# with Undo in the same run; if a row fails mid-way, ⌘Z until "undo merge" lines match the merges.
+# Grade from app.log: M1 "[4x] 3.3 item drag began <id>", "drag over <target>: merge(gallery)", "merged gallery <src>
+# into <tgt>"; a still mid-drag (the accent frame + "Merge into this gallery") and after (one gallery; the note).
+# U1 click the note's Undo (entryDropNoteUndo) → "undo merge <src>": both items back (still). Z1 merge again, ⌘Z → back.
+# X1 drag a gallery's row onto a note / documents → "drag over …: refuse(…)", the dashed frame (still), let go → the note
+# "… don't merge: only items of the same kind do." and the item count unchanged. G1 drag onto the gap between items →
+# "let go off an item: no merge". K1 the ··· menu → "Merge into…" lists only same-kind items (still), pick one → merged; Undo.
+# Rows need the source item BELOW the target (#2 onto #1): adjust the 60 pt step if the bench entry's items differ.
+open-wait      wait 22000
+m1-drag        drag2 entryOptions#2@-220,14 0 -60 0 -60 40
+rest           wait 2500
+u1-undo        click entryDropNoteUndo
+rest           wait 1500
+z1-drag        drag2 entryOptions#2@-220,14 0 -60 0 -60 40
+rest           wait 2000
+z1-cmdz        cmdkey 6
+rest           wait 1500
+x1-drag        drag2 entryOptions#2@-220,14 0 150 0 0 40
+rest           wait 2500
+g1-drag        drag entryOptions#2@-220,14 0 -30 30
+rest           wait 1500
+k1-menu        click entryOptions#2
+rest           wait 1200

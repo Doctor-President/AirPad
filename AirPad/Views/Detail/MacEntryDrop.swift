@@ -18,16 +18,39 @@ struct MacEntryItemDrop: ViewModifier {
     @Environment(\.undoManager) private var undoManager
     @State private var fits = false
     @State private var over = false
+    /// Sweep 2c · 3.3 — an item of this entry dragged over this one: what dropping it would do (nil: a file drag).
+    @State private var merge: ItemMerge.Verdict?
 
     func body(content: Content) -> some View {
+        #if DEBUG
+        // Self-test stills: the highlight drawn as a hovering drag would draw it (`MacMergeHighlightDebug`).
+        let forced = MacMergeHighlightDebug.shared.forced[item.id]
+        let over = forced != nil || self.over, merge = forced ?? self.merge
+        let fits = forced.map { if case .merge = $0 { true } else { false } } ?? self.fits
+        #endif
         content
             .overlay {
-                if over && fits {
+                if over, let merge, case .refuse = merge {
+                    // 3.3 — mixed kinds: the same frame, neutral, saying it won't merge.
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(AppearancePalette.ink.opacity(0.35), style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                        .overlay(alignment: .top) {
+                            Text("Doesn't merge: \(item.mergeNoun)")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(AppearancePalette.ink.opacity(0.85))
+                                .padding(.horizontal, 10).padding(.vertical, 4)
+                                .background(Capsule().fill(AppearancePalette.bgElevated))
+                                .overlay(Capsule().strokeBorder(AppearancePalette.ink.opacity(0.25), lineWidth: 0.5))
+                                .offset(y: -11)
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("entryMergeRefused-\(item.id)")
+                } else if over && fits {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .strokeBorder(Color.accentColor, lineWidth: 2.5)
                         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.accentColor.opacity(0.06)))
                         .overlay(alignment: .top) {
-                            Text(Self.label(for: item))
+                            Text(merge.flatMap { if case .merge(let k) = $0 { k.mergeLabel } else { nil } } ?? Self.label(for: item))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 10).padding(.vertical, 4)
@@ -35,13 +58,14 @@ struct MacEntryItemDrop: ViewModifier {
                                 .offset(y: -11)
                         }
                         .allowsHitTesting(false)
-                        .accessibilityIdentifier("entryDropInto-\(item.id)")
+                        .accessibilityIdentifier(merge == nil ? "entryDropInto-\(item.id)" : "entryMergeInto-\(item.id)")
                 }
             }
             // Sweep 1 · drop diagnosis: SwiftUI offers a drop only where something hit-testable is under the pointer — on a
             // card's empty space it fell through and was lost. The whole card frame takes it.
             .contentShape(Rectangle())
-            .onDrop(of: [.item], delegate: ItemDelegate(item: item, fits: $fits, over: $over, perform: perform))
+            .onDrop(of: [.item], delegate: ItemDelegate(item: item, nodeID: nodeID, store: store, fits: $fits, over: $over, merge: $merge, perform: perform,
+                                                        mergeHere: { MacItemDrag.drop(onto: item.id, nodeID: nodeID, store: store, undoManager: undoManager) }))
             #if DEBUG
             // The harness finds each item's frame by this marker (the card's own identifiers stay as they are).
             .background(Color.clear.accessibilityElement().accessibilityLabel("drop item").accessibilityIdentifier("entryDropItem-\(item.id)"))
@@ -63,11 +87,25 @@ struct MacEntryItemDrop: ViewModifier {
 
     private struct ItemDelegate: DropDelegate {
         let item: NodeItem
+        let nodeID: String
+        let store: CorpusStore
         @Binding var fits: Bool
         @Binding var over: Bool
+        @Binding var merge: ItemMerge.Verdict?
         let perform: ([NSItemProvider], CorpusStore.EntryDropPlacement) -> Void
+        let mergeHere: () -> Void
 
         func dropEntered(info: DropInfo) {
+            // Sweep 2c · 3.3 — one of this entry's items dragged onto this one: merge (same kind) or say it won't.
+            merge = MacItemDrag.verdict(onto: item, store: store)
+            if let m = merge {
+                fits = { if case .merge = m { return true } else { return false } }()
+                over = m != .same
+                let o = $over, mg = $merge
+                DropHighlightWatchdog.watch("item-\(item.id)") { o.wrappedValue = false; mg.wrappedValue = nil }
+                MacProofLog.note("3.3", "drag over \(item.id): \(m)")
+                return
+            }
             // 2c · 3.1 — one of this app's own attachments being dragged out: nothing to add here (no highlight).
             fits = MacAttachmentOut.outgoingDrag == nil && CorpusStore.entryDropFits(info.itemProviders(for: [.item]), into: item)
             over = true
@@ -75,9 +113,13 @@ struct MacEntryItemDrop: ViewModifier {
             let o = $over
             DropHighlightWatchdog.watch("item-\(item.id)") { o.wrappedValue = false }
         }
-        func dropExited(info: DropInfo) { over = false }
-        func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .copy) }
+        func dropExited(info: DropInfo) { over = false; merge = nil }
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            if let m = merge { if case .merge = m { return DropProposal(operation: .move) }; return DropProposal(operation: .forbidden) }
+            return DropProposal(operation: .copy)
+        }
         func performDrop(info: DropInfo) -> Bool {
+            if merge != nil { over = false; merge = nil; mergeHere(); return true }   // 3.3
             let providers = info.itemProviders(for: [.item])
             over = false
             // Sweep 1 · N5 — the hovered item takes what fits; the rest sorts (`dropIntoEntry`).
@@ -98,6 +140,51 @@ struct MacEntryItemDrop: ViewModifier {
     }
 }
 
+/// Sweep 2c · 3.3 — an item of the open entry being dragged (from its name row) to merge into another. The drop targets
+/// are the items' own (`MacEntryItemDrop`, the file drop's highlight); anywhere else it does nothing. Cleared when no
+/// mouse button is held.
+@MainActor enum MacItemDrag {
+    struct Ref: Equatable { let nodeID: String; let itemID: String }
+    static var current: Ref?
+    /// The type the drag carries (only to this app: the targets read `current`). A declared type, so SwiftUI's `.item`
+    /// drop targets see it; nothing in it is read.
+    nonisolated static let typeID = UTType.propertyList.identifier
+
+    static func provider(nodeID: String, itemID: String, name: String) -> NSItemProvider {
+        current = Ref(nodeID: nodeID, itemID: itemID)
+        MacProofLog.note("3.3", "item drag began \(itemID)")
+        DropHighlightWatchdog.watch("itemDrag") { MacItemDrag.current = nil }
+        let p = NSItemProvider()
+        p.suggestedName = name
+        p.registerDataRepresentation(forTypeIdentifier: typeID, visibility: .ownProcess) { done in
+            done(try? PropertyListSerialization.data(fromPropertyList: ["item": itemID], format: .binary, options: 0), nil); return nil
+        }
+        return p
+    }
+
+    /// What dropping the dragged item on `target` would do (nil: no item is being dragged, or it's another entry's).
+    static func verdict(onto target: NodeItem, store: CorpusStore) -> ItemMerge.Verdict? {
+        guard let ref = current,
+              let source = store.nodes.first(where: { $0.id == ref.nodeID })?.items.first(where: { $0.id == ref.itemID }),
+              store.nodes.first(where: { $0.id == ref.nodeID })?.items.contains(where: { $0.id == target.id }) == true else { return nil }
+        return ItemMerge.verdict(source, into: target)
+    }
+
+    static func drop(onto targetID: String, nodeID: String, store: CorpusStore, undoManager: UndoManager?) {
+        guard let ref = current, ref.nodeID == nodeID else { return }
+        current = nil
+        ItemMergeNote.shared.merge(ref.itemID, into: targetID, nodeID: nodeID, store: store, undoManager: undoManager)
+    }
+}
+
+#if DEBUG
+/// Self-test only: items whose merge highlight is drawn as if a drag hovered (stills of the highlight; no real drag).
+@MainActor @Observable final class MacMergeHighlightDebug {
+    static let shared = MacMergeHighlightDebug()
+    var forced: [String: ItemMerge.Verdict] = [:]
+}
+#endif
+
 /// One drop's undo target (see `MacEntryDrop.perform`).
 final class DropUndoToken {}
 
@@ -110,6 +197,11 @@ enum MacEntryDrop {
         // (dropping a photo back on its own gallery would copy it).
         if let out = MacAttachmentOut.outgoingDrag {
             MacProofLog.note("3.1", "drag-out \(out) let go inside the app: nothing added")
+            return
+        }
+        // Sweep 2c · 3.3 — an item dragged for a merge and let go off any item: nothing added, nothing moved.
+        if let ref = MacItemDrag.current {
+            MacProofLog.note("3.3", "item \(ref.itemID) let go off an item: no merge")
             return
         }
         Task { @MainActor in
@@ -156,7 +248,7 @@ struct MacEntryGapDrop: View {
             .accessibilityElement().accessibilityLabel("drop gap").accessibilityIdentifier("entryDropGapZone-\(insertAt)")   // the harness's aim
             #endif
             .overlay {
-                if on && MacAttachmentOut.outgoingDrag == nil {
+                if on && MacAttachmentOut.outgoingDrag == nil && MacItemDrag.current == nil {
                     Capsule().fill(Color.accentColor).frame(height: 3).padding(.horizontal, 6)
                         .accessibilityIdentifier("entryDropGap-\(insertAt)")
                 }
@@ -181,8 +273,10 @@ struct MacEntryGapDrop: View {
     @ObservationIgnored private var answer: CheckedContinuation<String?, Never>?
     @ObservationIgnored private var token = UUID()
 
-    func show(_ text: String, undo: @escaping () -> Void) {
-        message = text; self.undo = undo
+    /// `undo` nil (sweep 2c · 3.3, a refused merge): the note says why, with no Undo.
+    var hasUndo = true
+    func show(_ text: String, undo: (() -> Void)?) {
+        message = text; self.undo = undo; hasUndo = undo != nil
         let t = UUID(); token = t
         Task { try? await Task.sleep(for: .seconds(6)); if self.token == t { self.message = nil } }
     }
@@ -209,9 +303,11 @@ struct MacDropNoteView: View {
             if let m = note.message {
                 HStack(spacing: 12) {
                     Text(m).font(.system(size: 13)).foregroundStyle(AppearancePalette.ink).lineLimit(2)
-                    Button("Undo") { note.undo?(); note.message = nil }
-                        .buttonStyle(.plain).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.accentColor)
-                        .accessibilityIdentifier("entryDropNoteUndo")
+                    if note.hasUndo {
+                        Button("Undo") { note.undo?(); note.message = nil }
+                            .buttonStyle(.plain).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.accentColor)
+                            .accessibilityIdentifier("entryDropNoteUndo")
+                    }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 .background(Capsule().fill(.regularMaterial))
@@ -248,6 +344,26 @@ struct MacEntryAreaDrop: View {
                 MacEntryDrop.perform(providers, .at(index: .max), nodeID: nodeID, store: store, undoManager: undoManager)
                 return true
             }
+    }
+}
+#endif
+
+#if targetEnvironment(macCatalyst)
+/// Sweep 2c · 3.3 — the item's name row as a drag source: the item lifts, and an item of the same kind under the pointer
+/// lights as a file drop does ("Merge into this gallery"). The grip keeps its own hold-to-reorder.
+struct MacItemDragSource: ViewModifier {
+    let disabled: Bool
+    @Environment(\.entryItemRef) private var ref
+    func body(content: Content) -> some View {
+        if let ref, !disabled {
+            content
+                .onDrag { MacItemDrag.provider(nodeID: ref.nodeID, itemID: ref.itemID, name: ref.name) }
+                #if DEBUG
+                .background(Color.clear.accessibilityElement().accessibilityLabel("item drag").accessibilityIdentifier("entryItemDrag-\(ref.itemID)"))
+                #endif
+        } else {
+            content
+        }
     }
 }
 #endif

@@ -313,7 +313,173 @@ enum Sweep2cStep3SelfTest {
         await settle(0.5)
     }
 
-    static func part33(store: CorpusStore, router: AppRouter, window: UIWindow, t: Rec) async {}   // built in a later commit
+    static func part33(store: CorpusStore, router: AppRouter, window: UIWindow, t: Rec) async {
+        func row(_ n: String, _ ok: Bool, _ d: String = "") { t.row(n, ok, d) }
+        func info(_ s: String) { t.info(s) }
+        let fm = FileManager.default
+        // ── The rule (pure) ──
+        let now = Date()
+        func gal(_ n: Int) -> NodeItem {
+            var i = NodeItem(id: UUID().uuidString, type: .imageVideo, createdAt: now)
+            i.mediaItems = (0..<n).map { _ in let g = UUID().uuidString; return GalleryItem(id: g, mediaType: .image, file: "items/\(g).jpg", capturedAt: now) }
+            return i
+        }
+        var legacyLink = NodeItem(id: UUID().uuidString, type: .link, createdAt: now, url: "https://example.invalid/legacy")
+        legacyLink.title = "Legacy"
+        let note = NodeItem.text(content: "a note"), voice = NodeItem.audio(file: "items/v.m4a", transcript: "", duration: 1)
+        row("3.3 rule: a gallery onto a gallery merges", ItemMerge.verdict(gal(1), into: gal(2)) == .merge(.gallery))
+        row("3.3 rule: a link item made before multi-link (url only) merges as links", legacyLink.mergeKind == .links)
+        if case .refuse(let why) = ItemMerge.verdict(gal(1), into: note) {
+            row("3.3 rule: mixed kinds don't merge and say so", why.contains("don't merge"), why)
+        } else { row("3.3 rule: mixed kinds don't merge and say so", false) }
+        let voice2 = NodeItem.audio(file: "items/v2.m4a", transcript: "", duration: 1)
+        if case .refuse(let why) = ItemMerge.verdict(voice, into: voice2) { row("3.3 rule: voice notes don't merge (said so)", why.contains("voice note"), why) }
+        else { row("3.3 rule: voice notes don't merge (said so)", false) }
+        let g1 = gal(2), g2 = gal(1)
+        row("3.3 rule: an item dropped on itself does nothing", ItemMerge.verdict(g1, into: g1) == .same)
+        var n0 = Node(id: "s3c-pure", createdAt: now, updatedAt: now, title: "", summary: "", tags: [])
+        n0.items = [note, g2, g1, legacyLink]
+        n0.foldIndex = 2
+        if let m = ItemMerge.merged(n0, source: g2.id, into: g1.id) {
+            let t1 = m.items.first { $0.id == g1.id }
+            row("3.3 rule: the target keeps its id and gets the source's photos at its end, in order",
+                t1?.mediaItems?.map(\.id) == (g1.mediaItems! + g2.mediaItems!).map(\.id) && !m.items.contains { $0.id == g2.id })
+            row("3.3 rule: an authored fold above the source moves up by one (as a delete)", m.foldIndex == 1)
+        } else { row("3.3 rule: merged() ran", false) }
+        var n1 = n0; var l2 = NodeItem(id: UUID().uuidString, type: .link, createdAt: now)
+        l2.linkItems = [LinkItem(id: UUID().uuidString, url: "https://example.invalid/two", capturedAt: now)]
+        n1.items.append(l2)
+        let ml = ItemMerge.merged(n1, source: l2.id, into: legacyLink.id)?.items.first { $0.id == legacyLink.id }
+        row("3.3 rule: links onto an older single link keep the old one first (its url stays for 1.0)",
+            ml?.linkItems?.map(\.url) == ["https://example.invalid/legacy", "https://example.invalid/two"] && ml?.url == "https://example.invalid/legacy")
+        row("3.3 Merge into… lists only the entry's other items of the same kind", ItemMerge.targets(for: g2, in: n0).map(\.id) == [g1.id]
+            && ItemMerge.targets(for: voice, in: n0).isEmpty)
+
+        // ── A scratch entry: two galleries, two document items, two link items, two notes, a voice note ──
+        let nid = "s3c-" + UUID().uuidString.prefix(8)
+        await store.addNode(Node(id: nid, createdAt: now, updatedAt: now, title: "Threethree merge", summary: "", tags: []), position: .zero)
+        let src = tempDir("msrc")
+        var photoIDs: [String] = []
+        for (k, colors) in [[UIColor.systemTeal, .systemPink], [UIColor.systemYellow]].enumerated() {
+            var pend: [CorpusStore.PendingMediaItem] = []
+            for (i, c) in colors.enumerated() {
+                let u = src.appendingPathComponent("g\(k)-\(i).jpg"); jpeg(c, 320, 240, to: u)
+                let id = "s3c-m\(k)\(i)-" + UUID().uuidString.prefix(6); photoIDs.append(id)
+                pend.append(.init(itemID: id, mediaType: .image, sourceURL: u, fileExtension: "jpg"))
+            }
+            await store.addMediaItems(toNodeID: nid, mediaItems: pend, description: "", position: .zero)
+        }
+        for k in 0..<2 {
+            let u = src.appendingPathComponent("Doc \(k).txt"); try? Data("document \(k)".utf8).write(to: u)
+            _ = await store.addDocumentEntry(nodeID: nid, sourceURLs: [u])
+        }
+        for k in 0..<2 {
+            var l = NodeItem(id: "s3c-l\(k)-" + UUID().uuidString.prefix(6), type: .link, createdAt: now, url: "https://example.invalid/\(k)")
+            l.linkItems = [LinkItem(id: l.id, url: "https://example.invalid/\(k)", capturedAt: now)]
+            await store.appendItemToNode(nodeID: nid, item: l)
+        }
+        await store.appendItemToNode(nodeID: nid, item: NodeItem.text(content: "First note of three-three."))
+        await store.appendItemToNode(nodeID: nid, item: NodeItem.text(content: "Second note of three-three."))
+        let au = src.appendingPathComponent("a.m4a"); silence(to: au)
+        let vo = "s3c-vo-" + UUID().uuidString.prefix(6)
+        await store.appendItemToNodeWithAudio(nodeID: nid, item: NodeItem.audio(itemID: vo, file: "items/\(vo).m4a", transcript: "", duration: 0.5),
+                                              audioURL: au, audioItemID: vo)
+        guard let node = store.nodes.first(where: { $0.id == nid }) else { row("3.3 setup", false); return }
+        let galleries = node.items.filter { $0.type == .imageVideo }, docItems = node.items.filter { $0.type == .document }
+        let links = node.items.filter { $0.type == .link }, notes = node.items.filter { $0.type == .text }
+        row("3.3 setup: the scratch entry holds 2 galleries (2 + 1 photos), 2 document items, 2 link items, 2 notes, a voice note",
+            galleries.count == 2 && docItems.count == 2 && links.count == 2 && notes.count == 2)
+        guard galleries.count == 2, docItems.count == 2, links.count == 2, notes.count == 2,
+              let firstPhoto = galleries[0].mediaItems?.first, let fu = await store.resolveGalleryItemURL(firstPhoto, nodeID: nid, fallbackParentItem: galleries[0])
+        else { await store.deleteNode(id: nid); return }
+        let folder = fu.deletingLastPathComponent().deletingLastPathComponent()
+        router.pendingNodeNavigationID = nid
+        await settle(3.0)
+        let before = await waitStable(folder)
+        guard let start = store.nodes.first(where: { $0.id == nid }) else { return }
+        let keysBefore = jsonKeys(folder)
+
+        // ── The drag (Mac): the name row's drag, then a drop on an item of the same kind (the real drag is 2c-33.steps) ──
+        _ = MacItemDrag.provider(nodeID: nid, itemID: galleries[1].id, name: "Gallery")
+        let over = MacItemDrag.verdict(onto: galleries[0], store: store)
+        row("3.3 drag: a gallery dragged over the other gallery offers the merge (“\(ItemMergeKind.gallery.mergeLabel)”)", over == .merge(.gallery))
+        let overMixed = MacItemDrag.verdict(onto: docItems[0], store: store)
+        row("3.3 drag: over documents it says it won't merge", { if case .refuse = overMixed { return true } else { return false } }())
+        // The highlight as drawn (forced, as a hovering drag would set it) — stills light + dark.
+        MacMergeHighlightDebug.shared.forced = [galleries[0].id: .merge(.gallery)]
+        await settle(0.6)
+        let lit = !MacFixupSelfTest.elements(in: window) { _, i in i == "entryMergeInto-\(galleries[0].id)" }.isEmpty
+        row("3.3 drag: the target lights with the file drop's highlight, labelled for the merge", lit)
+        await stills("s3c-33-merge-highlight", window: window)
+        MacMergeHighlightDebug.shared.forced = [docItems[0].id: .refuse("x")]
+        await settle(0.6)
+        row("3.3 drag: mixed kinds draw the refusal frame (“Doesn't merge”)", !MacFixupSelfTest.elements(in: window) { _, i in i == "entryMergeRefused-\(docItems[0].id)" }.isEmpty)
+        await stills("s3c-33-merge-refused", window: window)
+        MacMergeHighlightDebug.shared.forced = [:]
+        // Let go over the gap / the margin: nothing happens.
+        let count0 = store.nodes.first(where: { $0.id == nid })?.items.count
+        MacEntryDrop.perform([NSItemProvider()], .at(index: 1), nodeID: nid, store: store, undoManager: nil)
+        await settle(0.8)
+        row("3.3 drag: let go off an item (a gap, the margin) — nothing added, nothing merged", store.nodes.first(where: { $0.id == nid })?.items.count == count0)
+        // Drop on the gallery: merged. (The drag is armed again: with no mouse button held, the watchdog clears a drag
+        // within ~0.6 s, and the stills above took longer. A real drag holds the button.)
+        _ = MacItemDrag.provider(nodeID: nid, itemID: galleries[1].id, name: "Gallery")
+        let um = UndoManager()
+        MacItemDrag.drop(onto: galleries[0].id, nodeID: nid, store: store, undoManager: um)
+        await settle(1.5)
+        let afterDrag = store.nodes.first(where: { $0.id == nid })
+        let mergedGallery = afterDrag?.items.first { $0.id == galleries[0].id }
+        row("3.3 drop: one gallery now, holding all 3 photos in order (target's, then the dropped one's)",
+            afterDrag?.items.filter { $0.type == .imageVideo }.count == 1 && mergedGallery?.mediaItems?.map(\.id) == photoIDs,
+            "\(mergedGallery?.mediaItems?.count ?? -1) photos")
+        row("3.3 drop: the note says what was merged, with Undo", MacDropNote.shared.message?.hasPrefix("Merged 1 photo into") == true && MacDropNote.shared.hasUndo,
+            MacDropNote.shared.message ?? "nil")
+        let disk = await store.debugReloadFromDisk(id: nid)
+        row("3.3 drop: node.json on disk holds the merged gallery", disk?.items.first { $0.id == galleries[0].id }?.mediaItems?.count == 3
+            && disk?.items.contains { $0.id == galleries[1].id } == false)
+        var resolved = 0
+        for g in mergedGallery?.mediaItems ?? [] { if let u = await store.resolveGalleryItemURL(g, nodeID: nid, fallbackParentItem: mergedGallery), fm.fileExists(atPath: u.path) { resolved += 1 } }
+        row("3.3 drop: every photo still resolves to its stored file (no file moved)", resolved == 3, "\(resolved)/3")
+        let mid = fingerprint(folder)
+        row("3.3 CONTROL: items/ is byte-identical after the merge (only node.json changed)", mid.items == before.items && mid.files == before.files && mid.nodeJSON != before.nodeJSON)
+        // Undo (the note's) — both galleries back exactly.
+        MacDropNote.shared.undo?()
+        await settle(1.5)
+        let undone = store.nodes.first(where: { $0.id == nid })
+        row("3.3 Undo puts both items back exactly as they were, in place", undone?.items == start.items && undone?.foldIndex == start.foldIndex)
+        // ⌘Z after the note's Undo: nothing more happens (its registration was taken off, and an undo of a merge whose
+        // source is back is a no-op).
+        if um.canUndo { um.undo() }
+        await settle(1.0)
+        row("3.3 … ⌘Z after the note's Undo changes nothing more", store.nodes.first(where: { $0.id == nid })?.items == start.items)
+
+        // ── Merge into… (the menu's action) for documents, links, notes; Undo through ⌘Z ──
+        let um2 = UndoManager()
+        ItemMergeNote.shared.merge(docItems[1].id, into: docItems[0].id, nodeID: nid, store: store, undoManager: um2); await settle(1.2)
+        ItemMergeNote.shared.merge(links[1].id, into: links[0].id, nodeID: nid, store: store, undoManager: um2); await settle(1.2)
+        ItemMergeNote.shared.merge(notes[1].id, into: notes[0].id, nodeID: nid, store: store, undoManager: um2); await settle(1.2)
+        let m2 = store.nodes.first(where: { $0.id == nid })
+        row("3.3 Merge into…: documents → one item with both", m2?.items.first { $0.id == docItems[0].id }?.documentItems?.count == 2
+            && m2?.items.filter { $0.type == .document }.count == 1)
+        row("3.3 Merge into…: links → one item with both", m2?.items.first { $0.id == links[0].id }?.linkItems?.map(\.url) == ["https://example.invalid/0", "https://example.invalid/1"])
+        row("3.3 Merge into…: notes → one note, the second's text after a blank line",
+            m2?.items.first { $0.id == notes[0].id }?.content == "First note of three-three.\n\nSecond note of three-three.")
+        ItemMergeNote.shared.merge(vo, into: notes[0].id, nodeID: nid, store: store, undoManager: um2); await settle(0.8)
+        row("3.3 a voice note onto a note: refused, said so, nothing changed", store.nodes.first(where: { $0.id == nid })?.items.contains { $0.id == vo } == true
+            && MacDropNote.shared.message?.contains("doesn't merge") == true && !MacDropNote.shared.hasUndo, MacDropNote.shared.message ?? "nil")
+        // The format rule: no key the entry didn't already use (the view-mode keys are the item's own, 1.0 writes them).
+        let keysAfter = jsonKeys(folder)
+        let newKeys = keysAfter.subtracting(keysBefore).subtracting(["view_mode", "document_view_mode", "link_view_mode"])
+        row("3.3 FORMAT RULE: a merged entry's node.json uses no new field", newKeys.isEmpty, newKeys.sorted().joined(separator: ","))
+        row("3.3 CONTROL: items/ still byte-identical after three more merges", fingerprint(folder).items == before.items)
+        for _ in 0..<3 { if um2.canUndo { um2.undo(); await settle(1.0) } }
+        row("3.3 ⌘Z three times: back to the entry as it was", store.nodes.first(where: { $0.id == nid })?.items == start.items)
+
+        router.perform(.back); await settle(0.8)
+        await store.deleteNode(id: nid)
+        try? fm.removeItem(at: src)
+        await settle(0.5)
+    }
 
     /// Every key used anywhere in the entry's node.json (nested), for the format rule.
     static func jsonKeys(_ folder: URL) -> Set<String> {

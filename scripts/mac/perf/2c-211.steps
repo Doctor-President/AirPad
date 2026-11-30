@@ -1,0 +1,26 @@
+# Sweep 2c · 2.11 — the walk-through's cosmetics (fixed ones), for the lead (by day, the bench copy, Mac idle). Run with
+# run.sh and EXTRA="-Sweep4Log YES". Stills by the lead (screencapture) in light and dark; CC's in-process stills are
+# build/cc-b/stills211e (selection bar, Settings › Library scrolled; -S2cStills on Sweep2cStep2SelfTest).
+# Rows: O1 View › Select Entries, pick a row → "Organize" sits in a capsule like Tag (light: it hides the row under it;
+# dark: #0D0D0D), click it → its menu opens (Add to… / a collection list) and Esc closes it · B1 ⌘, › Library, scroll
+# down → the back button sits on the bar's own ground, nothing scrolls under it · R1 Librarian: type a search with no
+# match (e.g. "zzqx") → "No matches" and NO empty "RELATED" header under it (the header shows only with related rows
+# or while they load) · M1 Settings › About, tap the version line 5 times → "Mac feel (testing)": no segment label is
+# cut off.
+open-wait      wait 8000
+o1-select      menu View Select
+rest           wait 1200
+o1-pick        click 560,330
+rest           wait 800
+o1-organize    click placeholder:Organize
+rest           wait 1200
+o1-esc         key 53
+rest           wait 800
+o1-done        key 53
+b1-settings    cmdkey 43
+rest           wait 1500
+b1-library     click settingsRow.Library
+rest           wait 1500
+b1-scroll      scroll 0 -6
+rest           wait 1500
+b1-close       key 53

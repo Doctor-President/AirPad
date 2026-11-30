@@ -1199,6 +1199,55 @@ struct BatchActionBar: View {
         if case .collection(let id) = scope { return id } else { return nil }
     }
 
+    /// The selection bar's Organize menu (Add to / Move to a collection).
+    private var organizeMenu: some View {
+        Menu {
+            if isCollectionScope {
+                Menu {
+                    CollectionPickerMenuContent(
+                        collections: collections,
+                        collectionLastUsedAt: collectionLastUsedAt,
+                        excludeIDs: currentCollectionID.map { Set([$0]) } ?? [],
+                        onPick: onAddToCollection
+                    )
+                } label: {
+                    Label("Add to…", systemImage: "plus")
+                }
+                Button {
+                    onRemoveFromCurrentCollection()
+                } label: {
+                    Label("Remove from current", systemImage: "minus")
+                }
+                Menu {
+                    CollectionPickerMenuContent(
+                        collections: collections,
+                        collectionLastUsedAt: collectionLastUsedAt,
+                        excludeIDs: currentCollectionID.map { Set([$0]) } ?? [],
+                        onPick: onMoveToCollection
+                    )
+                } label: {
+                    Label("Move to…", systemImage: "arrow.right")
+                }
+            } else {
+                CollectionPickerMenuContent(
+                    collections: collections,
+                    collectionLastUsedAt: collectionLastUsedAt,
+                    excludeIDs: [],
+                    onPick: onAddToCollection
+                )
+            }
+        } label: {
+            Text("Organize")
+                .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                .foregroundStyle(AppearancePalette.ink)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .background(AppearancePalette.bgElevated)
+                .clipShape(Capsule())
+        }
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             TagPickerButton(
@@ -1223,53 +1272,26 @@ struct BatchActionBar: View {
             .disabled(count == 0)
             .opacity(count == 0 ? 0.5 : 1.0)
 
-            Menu {
-                if isCollectionScope {
-                    Menu {
-                        CollectionPickerMenuContent(
-                            collections: collections,
-                            collectionLastUsedAt: collectionLastUsedAt,
-                            excludeIDs: currentCollectionID.map { Set([$0]) } ?? [],
-                            onPick: onAddToCollection
-                        )
-                    } label: {
-                        Label("Add to…", systemImage: "plus")
-                    }
-                    Button {
-                        onRemoveFromCurrentCollection()
-                    } label: {
-                        Label("Remove from current", systemImage: "minus")
-                    }
-                    Menu {
-                        CollectionPickerMenuContent(
-                            collections: collections,
-                            collectionLastUsedAt: collectionLastUsedAt,
-                            excludeIDs: currentCollectionID.map { Set([$0]) } ?? [],
-                            onPick: onMoveToCollection
-                        )
-                    } label: {
-                        Label("Move to…", systemImage: "arrow.right")
-                    }
-                } else {
-                    CollectionPickerMenuContent(
-                        collections: collections,
-                        collectionLastUsedAt: collectionLastUsedAt,
-                        excludeIDs: [],
-                        onPick: onAddToCollection
-                    )
-                }
-            } label: {
-                Text("Organize")
-                    .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
-                    .foregroundStyle(AppearancePalette.ink)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity)
-                    .background(AppearancePalette.bgElevated)
-                    .clipShape(Capsule())
-            }
-            .disabled(count == 0)
-            .opacity(count == 0 ? 0.5 : 1.0)
+            #if targetEnvironment(macCatalyst)
+            // Sweep 2c · 2.11 — Catalyst draws a Menu's label through UIKit and drops (or mis-sizes) any capsule given to
+            // the label or the Menu ("Organize" had none beside Tag / Delete; `.menuStyle(.button)` and a background on
+            // the Menu were tried 11-29 and stills showed no capsule in light): the capsule is a sized SwiftUI view of its
+            // own (the label's text and padding, invisible) with the Menu laid over it.
+            Text("Organize")
+                .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .opacity(0)
+                .background(AppearancePalette.bgElevated, in: Capsule())
+                .overlay { organizeMenu.menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).frame(maxWidth: .infinity, maxHeight: .infinity) }
+                .disabled(count == 0)
+                .opacity(count == 0 ? 0.5 : 1.0)
+            #else
+            organizeMenu
+                .disabled(count == 0)
+                .opacity(count == 0 ? 0.5 : 1.0)
+            #endif
 
             Button(action: onDelete) {
                 Text("Delete")

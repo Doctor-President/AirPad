@@ -1478,6 +1478,9 @@ struct LibrarianSurface: View {
                     }
                 }
 
+                // Sweep 2c · 2.11 — no empty "RELATED" header under "No matches": only with related rows, or while
+                // they are being looked for (the spinner).
+                if !related.isEmpty || librarian.searchSemanticInFlight {
                 HStack(spacing: 6) {
                     Text("RELATED")
                         .font(appFont.font(size: 11, weight: .semibold, relativeTo: .caption2))
@@ -1490,6 +1493,7 @@ struct LibrarianSurface: View {
                     }
                 }
                 .padding(.top, (!matches.isEmpty || !imageMatches.isEmpty) ? 8 : 4)
+                }
 
                 ForEach(related) { rel in
                     if let node = byID[rel.nodeID] {

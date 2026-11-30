@@ -310,6 +310,14 @@ struct SettingsView: View {
         }
         .background(AppearancePalette.bgBase.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
+        #if targetEnvironment(macCatalyst)
+        // Sweep 2c · 2.11 — the back button no longer floats over the content scrolled under it: a bar with the
+        // Settings ground behind it on every sub-screen (`.toolbarBackground(.visible)` alone left it clear, still
+        // 11-29) and a hard scroll edge under it.
+        .toolbarBackground(AppearancePalette.bgBase, for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        .scrollEdgeEffectStyle(.hard, for: .top)
+        #endif
     }
 
     /// iOS-General-style header card: a big tinted tile + title + one sentence.
@@ -1850,15 +1858,17 @@ private struct MacFeelSwitchesPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Mac feel (testing)").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
+            // Sweep 2c · 2.11 — short segment labels (the long ones were cut off in the column); B "click selects" =
+            // double-click / Return opens; A = a grid whose card is not resized.
             Picker("Entry open / close", selection: $instant) {
                 Text("Instant").tag(true)
-                Text("Slide (before)").tag(false)
+                Text("Slide (old)").tag(false)
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("macFeelEntryNav")
             Picker("Orb → card", selection: $morph) {
-                Text("Mac timing (0.22 s)").tag("mac")
-                Text("iPhone timing (0.37 s)").tag("iphone")
+                Text("Mac 0.22 s").tag("mac")
+                Text("iPhone 0.37 s").tag("iphone")
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("macFeelMorph")
@@ -1875,8 +1885,8 @@ private struct MacFeelSwitchesPanel: View {
             }
             Text("Entry hero (sweep 1 · N8)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
             Picker("Hero", selection: $heroFull) {
-                Text("Left, fading").tag(false)
-                Text("Full width (before)").tag(true)
+                Text("Left, fade").tag(false)
+                Text("Full (old)").tag(true)
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("macFeelHeroFull")
@@ -1903,27 +1913,27 @@ private struct MacFeelSwitchesPanel: View {
             Text("Cards spike (sweep 2b)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
             Picker("Cards engine", selection: $cardsEngine) {
                 Text("Today").tag("today")
-                Text("A: grid, card not resized").tag("A")
-                Text("B: collection view").tag("B")
+                Text("A: grid").tag("A")
+                Text("B: coll. view").tag("B")
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("macFeelCardsEngine")
             Picker("B: on a width change", selection: $cardsResize) {
                 Text("Re-lay out").tag("relayout")
-                Text("Scale, then settle").tag("scale")
+                Text("Scale, settle").tag("scale")
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("macFeelCardsResize")
             Picker("B: click", selection: $cardsClick) {
                 Text("Click opens").tag("open")
-                Text("Click selects (double-click / Return opens)").tag("select")
+                Text("Click selects").tag("select")
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("macFeelCardsClick")
             Text("Collection views (sweep 2c · 1.3; the spike's A / B win while on)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
             Picker("Cards / List / Recents", selection: $collectionViews) {
-                Text("New: collection view").tag("new")
-                Text("Old: SwiftUI (before)").tag("old")
+                Text("New").tag("new")
+                Text("Old (SwiftUI)").tag("old")
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("macFeelCollectionViews")

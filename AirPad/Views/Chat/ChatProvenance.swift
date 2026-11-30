@@ -153,6 +153,15 @@ enum ChatProvenanceSelfTest {
         row("app-notice-has-no-caption-or-divider", [atLaunch, afterAnswer].allSatisfy { $0.map(ChatTranscript.showsCaption) == false }
             && ChatProvenance.switches(in: s3.messages).isEmpty,
             "captions \([atLaunch, afterAnswer].map { $0?.provenance?.caption ?? "none" }) · dividers \(ChatProvenance.switches(in: s3.messages).count)")
+        // Sweep 2c · 2.11 — a notice saved by a build before dee809a3: the same 0/0 receipt but no appNotice provenance
+        // (nil at launch, or the previous answer's model). Its fixed wording keeps the line off.
+        let wording = LibrarianState.nothingFoundAnswer(subject: "Zorblax", roomName: "your notes", sampleCount: 0)
+        let oldNotice = ChatSession.Message(role: .assistant, text: wording, readReceipt: zero)
+        var oldNoticeAfter = oldNotice; oldNoticeAfter.provenance = qwen
+        let withSample = ChatSession.Message(role: .assistant, text: LibrarianState.nothingFoundAnswer(subject: "Bolex", roomName: "your notes", sampleCount: 2), readReceipt: zero)
+        row("old-format-notice-has-no-no-match-line", !ChatTranscript.showsNoMatchLine(oldNotice) && !ChatTranscript.showsNoMatchLine(oldNoticeAfter)
+            && !ChatTranscript.showsNoMatchLine(withSample) && ChatTranscript.showsNoMatchLine(legacyNM),
+            "control legacy no-match \(ChatTranscript.showsNoMatchLine(legacyNM))")
         row("app-notice-keeps-its-receipt", [atLaunch, afterAnswer].allSatisfy { $0?.readReceipt?.readInFull == 0 && $0?.readReceipt?.skimmed == 0 })
 
         let fails = rows.filter { !$0.1 }

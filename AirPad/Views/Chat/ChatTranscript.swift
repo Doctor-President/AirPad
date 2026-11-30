@@ -270,6 +270,7 @@ struct ChatTranscript: View {
     static func showsNoMatchLine(_ m: ChatSession.Message) -> Bool {
         guard m.role == .assistant, m.declined != true, m.provenance?.library != true,
               !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !LibrarianState.isNothingFoundNotice(m.text),   // sweep 2c · 2.11: a notice saved before dee809a3
               let r = m.readReceipt else { return false }
         return r.readInFull == 0 && r.skimmed == 0
     }

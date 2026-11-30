@@ -22,6 +22,10 @@ enum MapPointerSelfTest {
             row("rest/\(label) → paused (0 frames)", paused)
         }
 
+        // Sweep 2c · 2.11 — on a drifted shared scratch it failed silently ("no orb on screen"): say why instead.
+        guard ProcessInfo.processInfo.arguments.contains("-UITestLibraryFresh") else {
+            return "[MapPointerSelfTest] FAIL — needs -UITestLibraryFresh (a fresh Sample scratch; a drifted shared one leaves too few orbs on screen)"
+        }
         guard let scene = CorpusPhysicsScene.debugCurrent else { return "[MapPointerSelfTest] FAIL — no Map" }
         row("recognizers on the Map's view", scene.debugRecognizers.contains("pinch") && scene.debugRecognizers.contains("scroll")
             && scene.debugRecognizers.contains("hover"), scene.debugRecognizers)

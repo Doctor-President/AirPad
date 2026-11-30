@@ -157,6 +157,12 @@ extension LibrarianState {
 
     /// (b) The app's own answer when nothing in the searched room names the subject. Names where the entries are when
     /// the Sample Library holds some (T's own room is searched; the sample is a separate scope).
+    /// Sweep 2c · 2.11 (2b "Others") — the notice's fixed wording, so a notice saved by a build before dee809a3 (no
+    /// `appNotice` provenance: nil, or the previous answer's model) is still known as the app's own (no no-match line).
+    nonisolated static func isNothingFoundNotice(_ text: String) -> Bool {
+        text.range(of: #"^I couldn't find anything about .+ in .+ — no entry there mentions it\."#, options: .regularExpression) != nil
+    }
+
     nonisolated static func nothingFoundAnswer(subject: String, roomName: String, sampleCount: Int) -> String {
         var s = "I couldn't find anything about \(subject) in \(roomName) — no entry there mentions it."
         if sampleCount > 0 {

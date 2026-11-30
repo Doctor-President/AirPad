@@ -416,6 +416,35 @@ enum Sweep2cStep2SelfTest {
             try? fm.removeItem(at: probe)
         }
 
+        // ── 2.11 — stills of the Mac-visible cosmetic spots, light and dark (`-S2cStills`; drawn in-process: works locked) ──
+        if ProcessInfo.processInfo.arguments.contains("-S2cStills") {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let tag = style == .dark ? "dark" : "light"
+                window.overrideUserInterfaceStyle = style; await settle(0.8)
+                // Settings › Library scrolled: the back button over the bar's own background, not over content.
+                layout.openSettings(.library); await settle(1.5)
+                var scrolls: [UIScrollView] = []
+                func walk(_ v: UIView) { if let sv = v as? UIScrollView, let f = MacClickEndsFieldEditing.formRect,
+                                            f.intersects(sv.convert(sv.bounds, to: window)), sv.contentSize.height > sv.bounds.height { scrolls.append(sv) }
+                                         v.subviews.forEach(walk) }
+                walk(window)
+                if let sv = scrolls.last { sv.setContentOffset(CGPoint(x: 0, y: min(160, sv.contentSize.height - sv.bounds.height)), animated: false) }
+                await settle(0.8)
+                info("2.11 still settings-scrolled-\(tag): \(RunningOnMac.snapshot("s2c-211-settings-scrolled-\(tag)") ?? "nil")")
+                layout.closeSettings(); await settle(0.8)
+                // The selection bar: Organize with its capsule beside Tag / Delete.
+                router.entryMode = .sampleCanvas; await settle(0.8)
+                let sc = CanvasScope.nodeIDs(store.sampleNodeIDs)
+                var f2 = store.filterState(for: sc); f2.viewMode = .list; store.setFilterState(f2, for: sc); await settle(1.2)
+                selection.enter(scope: sc); await settle(0.6)
+                if let first = store.sampleNodeIDs.sorted().first { selection.toggle(first) }
+                await settle(0.8)
+                info("2.11 still selection-bar-\(tag): \(RunningOnMac.snapshot("s2c-211-selection-bar-\(tag)") ?? "nil")")
+                selection.exit(); await settle(0.6)
+            }
+            window.overrideUserInterfaceStyle = .unspecified
+        }
+
         let checks = rows.filter { !$0.hasPrefix("INFO") }.count
         return "[Sweep2cStep2SelfTest] \(fails == 0 ? "PASS" : "FAIL") \(checks - fails)/\(checks)\n" + rows.joined(separator: "\n")
     }

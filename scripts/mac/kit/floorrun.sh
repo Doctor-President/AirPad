@@ -35,9 +35,13 @@ trap "kill $P 2>/dev/null" EXIT
 if [[ -n ${POS:-} || $VIEW != cards ]]; then
   sleep 8; for i in $(seq 1 20); do [[ $($RC winpos $P) != *"0×0"* ]] && break; sleep 1; done
   [[ -n ${POS:-} ]] && $RC winmove $P 0 40 >/dev/null
-  # bring the copy to the front (an `open` launch from a background shell can stay behind another window)
-  for i in 1 2 3; do osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $P) to true" >/dev/null 2>&1; sleep 0.5
-    [[ $(osascript -e 'tell application "System Events" to get unix id of first application process whose frontmost is true' 2>/dev/null) == $P ]] && break; done
+  # bring the copy to the front (an `open` launch from a background shell can stay behind another window). No System
+  # Events / AppleScript (it raised an Automation prompt on T's screen, 2026-11-30): `open` without -n activates the
+  # running instance of the copy's unique bundle; the front app's pid is read with lsappinfo.
+  FRONTOK=0
+  for i in 1 2 3; do /usr/bin/open "$APP"; sleep 0.5
+    [[ $(lsappinfo info -only pid $(lsappinfo front) | tr -dc '0-9') == $P ]] && { FRONTOK=1; break }; done
+  (( FRONTOK )) || echo "front not verified"
   [[ $VIEW == recents || $VIEW == today ]] && { $RC click $P sidebar.$VIEW >/dev/null; sleep 1; echo "clicked sidebar.$VIEW: $($RC has $P sidebar.$VIEW)" }
   [[ $VIEW == list ]] && { $RC click $P toolbar.view.List >/dev/null; sleep 1; echo "clicked toolbar.view.List: $($RC has $P listCollectionView)" }
   sleep $((SETTLE - 9))

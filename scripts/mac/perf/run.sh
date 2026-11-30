@@ -75,9 +75,11 @@ sleep 8; for i in $(seq 1 30); do [[ $($R winpos $P) != *"0×0"* ]] && break; sl
 $R winmove $P 0 ${WINY:-40} >/dev/null; $R winsize $P ${=WIN:-1350 840} >/dev/null; sleep 1
 # Sweep 2b · 2.1: bring the copy to the front (a launch from a background shell can stay behind another app's window, and
 # then the real scrolls / drags land in THAT window and the screen capture sees nothing); refuse to run if it won't come.
+# No System Events / AppleScript (an Automation prompt on T's screen, 2026-11-30): `open` without -n activates the running
+# instance of the copy's unique bundle; the front app's pid is read with lsappinfo.
 for i in 1 2 3 4 5; do
-  osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $P) to true" >/dev/null 2>&1; sleep 1
-  FRONT=$(osascript -e 'tell application "System Events" to get unix id of first application process whose frontmost is true' 2>/dev/null)
+  /usr/bin/open "$APP"; sleep 1
+  FRONT=$(lsappinfo info -only pid $(lsappinfo front) | tr -dc '0-9')
   [[ $FRONT == $P ]] && break
 done
 [[ $FRONT != $P ]] && { echo "NOT FRONTMOST (front pid $FRONT): not running" | tee $OUT/setup.txt; kill $P; exit 4 }

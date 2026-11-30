@@ -277,6 +277,9 @@ enum Sweep2cStep2SelfTest {
             note.resignFirstResponder(); await settle(0.4)
         }
         router.perform(.back); await settle(1.0)
+        // The scratch library is shared by every self-test: leave no entry behind (276 → 287 entries over this sweep's
+        // runs pushed the List's only filed row off screen and failed MacCollection L8 / MacFixup B6).
+        await store.deleteNode(id: id); await settle(0.5)
 
         let checks = rows.filter { !$0.hasPrefix("INFO") }.count
         return "[Sweep2cStep2SelfTest] \(fails == 0 ? "PASS" : "FAIL") \(checks - fails)/\(checks)\n" + rows.joined(separator: "\n")

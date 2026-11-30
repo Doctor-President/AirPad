@@ -497,7 +497,102 @@ enum Sweep2cStep3SelfTest {
         AppearanceApplier.apply(.dark); await settle(1.2); RunningOnMac.snapshot("\(name)-dark")
         AppearanceApplier.apply(AppearanceOverride.current().uiStyle); await settle(0.8)
     }
-    static func part34(store: CorpusStore, router: AppRouter, window: UIWindow, t: Rec) async {}   // built in a later commit
+    static func part34(store: CorpusStore, router: AppRouter, window: UIWindow, t: Rec) async {
+        func row(_ n: String, _ ok: Bool, _ d: String = "") { t.row(n, ok, d) }
+        func info(_ s: String) { t.info(s) }
+        let fm = FileManager.default, d = UserDefaults.standard
+        // ── The placement rule (pure): pane 1350 pt, scale 2, band 412 pt (360 + the 52 pt toolbar) ──
+        let col = MacHeroPlacement.column(in: 1350)
+        let b = MacHeroPlacement.frame(for: .b, pixels: CGSize(width: 4032, height: 3024), scale: 2, width: 1350, band: 412)
+        row("3.4 rule B: a 4:3 phone photo keeps its aspect at the band's height, centred on the document column",
+            b.height == 412 && abs(b.width / b.height - 4.0 / 3.0) < 0.01 && abs(b.midX - col.centre) <= 1, "\(b)")
+        let c = MacHeroPlacement.frame(for: .c, pixels: CGSize(width: 4032, height: 3024), scale: 2, width: 1350, band: 412)
+        row("3.4 rule C: the same photo starts at the document's left edge (the title's)", c.minX == col.textLeft && c.size == b.size, "x \(c.minX) · text \(col.textLeft)")
+        let small = MacHeroPlacement.frame(for: .b, pixels: CGSize(width: 300, height: 200), scale: 2, width: 1350, band: 412)
+        row("3.4 rule: never above its pixel resolution (300 × 200 px at 2× → 150 × 100 pt)", small.size == CGSize(width: 150, height: 100), "\(small.size)")
+        let pano = MacHeroPlacement.frame(for: .b, pixels: CGSize(width: 6000, height: 1000), scale: 2, width: 1350, band: 412)
+        row("3.4 rule: a panorama wider than the pane shrinks to the pane's width (never strip-cropped, never full-bleed taller)",
+            pano.width == 1350 && pano.height == 225, "\(pano.size)")
+        let panoC = MacHeroPlacement.frame(for: .c, pixels: CGSize(width: 6000, height: 1000), scale: 2, width: 1350, band: 412)
+        row("3.4 rule C: … from the text's edge it fits the room right of it", panoC.maxX <= 1350 && panoC.minX == col.textLeft, "\(panoC)")
+        row("3.4 default placement is B", d.string(forKey: MacHeroPlacement.key) == nil ? MacHeroPlacement.current == .b : true)
 
+        // ── Live: an entry with a photo hero, one with a small one, one without (today's blob) ──
+        let src = tempDir("hero")
+        func pattern(_ w: CGFloat, _ h: CGFloat, to u: URL) {
+            let f = UIGraphicsImageRendererFormat(); f.scale = 1
+            let img = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: f).image { ctx in
+                let cols: [UIColor] = [UIColor(red: 0.11, green: 0.35, blue: 0.76, alpha: 1), UIColor(red: 0.91, green: 0.51, blue: 0.04, alpha: 1),
+                                       UIColor(red: 0, green: 0.75, blue: 1, alpha: 1)]
+                for i in 0..<12 { cols[i % 3].setFill(); ctx.fill(CGRect(x: CGFloat(i) * w / 12, y: 0, width: w / 12 + 1, height: h)) }
+                UIColor.white.setFill(); ctx.fill(CGRect(x: 0, y: h * 0.45, width: w, height: h * 0.1))
+            }
+            try? img.jpegData(compressionQuality: 0.85)?.write(to: u)
+        }
+        func heroEntry(_ title: String, _ w: CGFloat, _ h: CGFloat) async -> String {
+            let nid = "s3c-" + UUID().uuidString.prefix(8)
+            await store.addNode(Node(id: nid, createdAt: Date(), updatedAt: Date(), title: title, summary: "A synthetic entry for the hero stills.", tags: []), position: .zero)
+            let u = src.appendingPathComponent("\(nid).jpg"); pattern(w, h, to: u)
+            let gid = "s3c-hero-" + UUID().uuidString.prefix(6)
+            await store.addMediaItems(toNodeID: nid, mediaItems: [.init(itemID: gid, mediaType: .image, sourceURL: u, fileExtension: "jpg")], description: "", position: .zero)
+            await store.setCoverImage(relativePath: "items/\(gid).jpg", nodeID: nid)
+            return nid
+        }
+        func frameOf(_ id: String) -> CGRect? {
+            (MacFixupSelfTest.elements(in: window) { _, i in i == id }.first as? NSObject).map { ($0.value(forKey: "accessibilityFrame") as? CGRect) ?? .zero }
+        }
+        let big = await heroEntry("Threefour photo hero", 1600, 1200)
+        let low = await heroEntry("Threefour small hero", 300, 200)
+        let blob = "s3c-" + UUID().uuidString.prefix(8)
+        await store.addNode(Node(id: blob, createdAt: Date(), updatedAt: Date(), title: "Threefour blob hero", summary: "No photo: today's gradient.", tags: []), position: .zero)
+        await store.appendItemToNode(nodeID: blob, item: NodeItem.text(content: "A note under the blob hero."))
+        let placeWas = d.object(forKey: MacHeroPlacement.key)
+        let scale = window.screen.scale
+        for place in [MacHeroPlacement.b, .c] {
+            d.set(place.rawValue, forKey: MacHeroPlacement.key)
+            router.pendingNodeNavigationID = big
+            for _ in 0..<24 where frameOf("macHeroPhoto") == nil { await settle(0.25) }
+            await settle(1.0)
+            if let pane = frameOf("macHero-\(place.rawValue)"), let ph = frameOf("macHeroPhoto") {
+                let colL = MacHeroPlacement.column(in: pane.width)
+                let aspectOK = abs(ph.width / ph.height - 4.0 / 3.0) < 0.02
+                let placed = place == .b ? abs((ph.midX - pane.minX) - colL.centre) <= 2 : abs((ph.minX - pane.minX) - colL.textLeft) <= 2
+                row("3.4 \(place.rawValue.uppercased()): the photo hero is drawn at its own aspect, \(place == .b ? "centred on the column" : "from the text's edge")",
+                    aspectOK && placed, "pane \(Int(pane.width)) · photo \(Int(ph.minX - pane.minX))…\(Int(ph.maxX - pane.minX)) × \(Int(ph.height))")
+                row("3.4 \(place.rawValue.uppercased()): not full width", ph.width < pane.width - 100)
+            } else {
+                row("3.4 \(place.rawValue.uppercased()): the photo hero is on screen", false)
+            }
+            await stills("s3c-34-hero-\(place.rawValue)", window: window)
+            router.perform(.back); await settle(1.0)
+        }
+        d.set(MacHeroPlacement.b.rawValue, forKey: MacHeroPlacement.key)
+        router.pendingNodeNavigationID = low
+        for _ in 0..<24 where frameOf("macHeroPhoto") == nil { await settle(0.25) }
+        await settle(1.0)
+        if let ph = frameOf("macHeroPhoto") {
+            row("3.4 a 300 × 200 px photo is shown no larger than its pixels (\(Int(300 / scale)) × \(Int(200 / scale)) pt at \(Int(scale))×)",
+                ph.width <= 300 / scale + 1 && ph.height <= 200 / scale + 1, "\(Int(ph.width)) × \(Int(ph.height))")
+        } else { row("3.4 the small photo hero is on screen", false) }
+        await stills("s3c-34-hero-small", window: window)
+        router.perform(.back); await settle(1.0)
+        router.pendingNodeNavigationID = blob
+        for _ in 0..<24 where frameOf("macHeroBlobCentred") == nil { await settle(0.25) }
+        await settle(1.2)
+        let goodFlowOn = GoodFlowSettings.available && GoodFlowSettings.shared.lookOn
+        if goodFlowOn {
+            info("3.4 the Good Flow look is on in this copy: the blob entry shows Good Flow's own (untouched) detail image")
+        } else if let pane = frameOf("macHeroBlobCentred") {
+            // The box is centred in the pane by construction (`.frame(width:)` centres it); the still shows the colour.
+            row("3.4 today's-look blob hero: the centred hero is the one drawn (not the old left-anchored one)", pane.width > 0
+                && frameOf("macHeroLeft") == nil, "pane \(Int(pane.width))")
+        } else { row("3.4 the centred blob hero is on screen", false) }
+        await stills("s3c-34-hero-blob", window: window)
+        router.perform(.back); await settle(1.0)
+        if let placeWas { d.set(placeWas, forKey: MacHeroPlacement.key) } else { d.removeObject(forKey: MacHeroPlacement.key) }
+        for id in [big, low, blob] { await store.deleteNode(id: id) }
+        try? fm.removeItem(at: src)
+        await settle(0.5)
+    }
 }
 #endif

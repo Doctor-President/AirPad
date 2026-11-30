@@ -1,0 +1,13 @@
+# Sweep 2c · 3.4 — the hero on the Mac: a photo hero keeps near its own aspect (never above its pixels), square corners,
+# placed B (centred on the document column, fading both sides; the default) or C (from the text's left edge, fading
+# right) by Settings › About › Version ×5 › Mac feel (testing) › "Photo hero"; today's-look blob heroes centred; the
+# Good Flow detail image unchanged. For the lead (by day, the bench copy) — stills only, no timing. Run with run.sh and
+#   EXTRA="-Open4x hero -Open4xDelay 18"   (then `-Open4x blob` for the blob row)
+# at T's windows 1703 × 924 and 1534 × 920, Librarian open and closed, light and dark.
+# Rows: H1 B: the photo centred on the column (its centre = the title column's centre), both sides fade, square foot,
+# not full width · H2 C (switch in the panel, applies at once): the photo's left edge = the title's left edge, fading
+# right · H3 a small / low-resolution hero is shown small, not upscaled · H4 blob: the gradient's colour centred over the
+# column, fading both sides, square foot · H5 with Good Flow's look on (its testing switch) a no-photo entry shows Good
+# Flow's own detail image as before. The panel's "Copy values" lists "photo hero: B …". T rules B vs C at his check.
+open-wait      wait 24000
+h1-still       wait 2000

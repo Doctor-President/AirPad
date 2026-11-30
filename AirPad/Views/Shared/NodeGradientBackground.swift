@@ -804,8 +804,14 @@ struct BandGradientExpanded: View {
                           glassSurface: glass ? .entry : nil)
             .frame(height: totalHeight)
             .overlay(BandScrim(top: BandGradient.scrimTop, bottom: BandGradient.scrimBottom))
-            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 30, bottomTrailingRadius: 30, style: .continuous))
+            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: Self.footRadius, bottomTrailingRadius: Self.footRadius, style: .continuous))
     }
+    /// Sweep 2c · 3.4 (T, 11-20: "remove the hero's rounded bottom corners") — square on the Mac; the iPhone and iPad keep 30.
+    #if targetEnvironment(macCatalyst)
+    static let footRadius: CGFloat = 0
+    #else
+    static let footRadius: CGFloat = 30
+    #endif
 }
 
 /// The COLLAPSED pinned-band backdrop (`NodeDetailView` :1118, :3144). Blurred identity wash;

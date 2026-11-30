@@ -1839,11 +1839,10 @@ private struct MacFeelSwitchesPanel: View {
     @AppStorage(MacCardMorph.key) private var morph = "mac"
     @AppStorage(MacFeelSwitches.searchFadeStrengthKey) private var fadeStrength = MacFeelSwitches.searchFadeStrengthDefault
     @AppStorage(MacFeelSwitches.searchFadeHeightKey) private var fadeHeight = MacFeelSwitches.searchFadeHeightDefault
-    @AppStorage(MacFeelSwitches.heroFullKey) private var heroFull = false
-    @AppStorage(MacFeelSwitches.heroFadeStartKey) private var heroStart = MacFeelSwitches.heroFadeStartDefault
-    @AppStorage(MacFeelSwitches.heroFadeLengthKey) private var heroLength = MacFeelSwitches.heroFadeLengthDefault
-    @AppStorage(MacFeelSwitches.heroMaxWidthKey) private var heroMax = MacFeelSwitches.heroMaxWidthDefault
-    @AppStorage(MacFeelSwitches.heroGradientShiftKey) private var heroShift = MacFeelSwitches.heroGradientShiftDefault
+    // Sweep 2c · 3.4 — the photo hero's place (B / C), its side fade (the blob hero's too) and band height.
+    @AppStorage(MacHeroPlacement.key) private var heroPlacement = MacHeroPlacement.b.rawValue
+    @AppStorage(MacHeroPlacement.fadeKey) private var heroFade = MacHeroPlacement.fadeDefault
+    @AppStorage(MacHeroPlacement.heightKey) private var heroHeight = MacHeroPlacement.heightDefault
     // Sweep 2b · 2.2 — the Cards collection-view spike (MacCardsSpike.swift); the same keys are the bench's launch args.
     @AppStorage(MacCardsSpike.engineKey) private var cardsEngine = "today"
     @AppStorage(MacCardsSpike.resizeKey) private var cardsResize = "relayout"
@@ -1883,32 +1882,22 @@ private struct MacFeelSwitchesPanel: View {
                 Slider(value: $fadeHeight, in: 40...400, step: 10).accessibilityIdentifier("macFeelFadeHeight")
                 Text("\(Int(fadeHeight)) pt").monospacedDigit().frame(width: 50)
             }
-            Text("Entry hero (sweep 1 · N8)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
-            Picker("Hero", selection: $heroFull) {
-                Text("Left, fade").tag(false)
-                Text("Full (old)").tag(true)
+            Text("Entry hero (sweep 2c · 3.4)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
+            Picker("Photo hero", selection: $heroPlacement) {
+                Text("B: centred").tag(MacHeroPlacement.b.rawValue)
+                Text("C: text's edge").tag(MacHeroPlacement.c.rawValue)
             }
             .pickerStyle(.segmented)
-            .accessibilityIdentifier("macFeelHeroFull")
+            .accessibilityIdentifier("macFeelHeroPlacement")
             HStack {
-                Text("Fade start").frame(width: 70, alignment: .leading)
-                Slider(value: $heroStart, in: 0.2...0.9, step: 0.01).accessibilityIdentifier("macFeelHeroStart")
-                Text("\(Int(heroStart * 100)) %").monospacedDigit().frame(width: 50)
+                Text("Side fade").frame(width: 70, alignment: .leading)
+                Slider(value: $heroFade, in: 0.02...0.45, step: 0.01).accessibilityIdentifier("macFeelHeroFade")
+                Text("\(Int(heroFade * 100)) %").monospacedDigit().frame(width: 50)
             }
             HStack {
-                Text("Fade length").frame(width: 70, alignment: .leading)
-                Slider(value: $heroLength, in: 0.05...0.6, step: 0.01).accessibilityIdentifier("macFeelHeroLength")
-                Text("\(Int(heroLength * 100)) %").monospacedDigit().frame(width: 50)
-            }
-            HStack {
-                Text("Max width").frame(width: 70, alignment: .leading)
-                Slider(value: $heroMax, in: 0.3...1.0, step: 0.01).accessibilityIdentifier("macFeelHeroMax")
-                Text("\(Int(heroMax * 100)) %").monospacedDigit().frame(width: 50)
-            }
-            HStack {
-                Text("Gradient shift").frame(width: 70, alignment: .leading)
-                Slider(value: $heroShift, in: 0...0.5, step: 0.01).accessibilityIdentifier("macFeelHeroShift")
-                Text("\(Int(heroShift * 100)) %").monospacedDigit().frame(width: 50)
+                Text("Height").frame(width: 70, alignment: .leading)
+                Slider(value: $heroHeight, in: 200...560, step: 10).accessibilityIdentifier("macFeelHeroHeight")
+                Text("\(Int(heroHeight)) pt").monospacedDigit().frame(width: 50)
             }
             Text("Cards spike (sweep 2b)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
             Picker("Cards engine", selection: $cardsEngine) {
@@ -1954,11 +1943,9 @@ private struct MacFeelSwitchesPanel: View {
                     orb → card morph: \(morph == "mac" ? "Mac timing" : "iPhone timing")
                     search fade strength: \(String(format: "%.2f", fadeStrength))
                     search fade height: \(Int(fadeHeight)) pt
-                    hero: \(heroFull ? "full width" : "left, fading")
-                    hero fade start: \(Int(heroStart * 100)) % of the banner
-                    hero fade length: \(Int(heroLength * 100)) %
-                    hero max width: \(Int(heroMax * 100)) %
-                    hero gradient shift: \(Int(heroShift * 100)) %
+                    photo hero: \(heroPlacement == MacHeroPlacement.c.rawValue ? "C, from the text's edge, fading right" : "B, centred, fading both sides")
+                    hero side fade: \(Int(heroFade * 100)) % of the photo
+                    hero height: \(Int(heroHeight)) pt
                     cards engine: \(cardsEngine)
                     cards B width change: \(cardsResize)
                     cards B click: \(cardsClick)
@@ -1972,9 +1959,8 @@ private struct MacFeelSwitchesPanel: View {
                 Button("Reset") {
                     instant = true; morph = "mac"
                     fadeStrength = MacFeelSwitches.searchFadeStrengthDefault; fadeHeight = MacFeelSwitches.searchFadeHeightDefault
-                    heroFull = false; heroStart = MacFeelSwitches.heroFadeStartDefault
-                    heroLength = MacFeelSwitches.heroFadeLengthDefault; heroMax = MacFeelSwitches.heroMaxWidthDefault
-                    heroShift = MacFeelSwitches.heroGradientShiftDefault
+                    heroPlacement = MacHeroPlacement.b.rawValue; heroFade = MacHeroPlacement.fadeDefault
+                    heroHeight = MacHeroPlacement.heightDefault
                     cardsEngine = "today"; cardsResize = "relayout"; cardsClick = "open"
                     collectionViews = "new"
                     keepDownloaded = true

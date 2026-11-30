@@ -1253,9 +1253,17 @@ struct NodeDetailView: View {
                 .onAppear { onVisibleHeight(200) }
         } else {
         #if targetEnvironment(macCatalyst)
-        // Sweep 1 · N8 [T] — on the Mac the hero anchors LEFT and fades into the ground on the right (MacLeftHero).
-        MacLeftHero(width: width, gradientOnly: node.coverImageRelativePath == nil) { w in
-            heroVisual(node: node, topInset: topInset, width: w, onVisibleHeight: onVisibleHeight)
+        // Sweep 2c · 3.4 (T, 11-20; amend c §3) — on the Mac a PHOTO hero keeps near its own aspect, never above its pixel
+        // resolution, square corners, placed B (centred on the document column, fading both sides) or C (from the
+        // document's left edge, fading right) by the Mac feel switch; a blob hero (today's look) is centred on the column.
+        // (Was sweep 1 · N8's MacLeftHero: anchored left, which T found "unintentional" beside the centred document.)
+        if node.coverImageRelativePath != nil {
+            MacPhotoHero(node: node, topInset: topInset, width: width, onVisibleHeight: onVisibleHeight)
+                .id(node.coverImageRelativePath)
+        } else {
+            MacCentredBlobHero(width: width) { w in
+                heroVisual(node: node, topInset: topInset, width: w, onVisibleHeight: onVisibleHeight)
+            }
         }
         #else
         heroVisual(node: node, topInset: topInset, width: width, onVisibleHeight: onVisibleHeight)
@@ -3476,53 +3484,168 @@ enum PerfABModes {
 }
 
 #if targetEnvironment(macCatalyst)
-/// Sweep 1 · N8 [T] — the entry hero on the Mac: anchored LEFT, fading into the ground on the right, so a wide window
-/// neither stretches nor hard-crops it (an image keeps its own aspect ratio in the box). Fractions of the banner's
-/// width: opaque to the fade start, clear by start + length, the box at most `maxWidth`. Its own view so T's live
-/// sliders (Mac feel) redraw only the hero, not the entry.
-private struct MacLeftHero<Content: View>: View {
+/// Sweep 2c · 3.4 — where the photo hero sits on the Mac (Mac feel switch `macFeelHeroPlacement`; default B, Companion's
+/// and T's lean, 11-20). T rules B vs C at his check.
+enum MacHeroPlacement: String, CaseIterable {
+    /// Centred on the document column, fading out on both sides.
+    case b
+    /// Starting at the document's left edge (the title's edge), fading out to the right.
+    case c
+    static let key = "macFeelHeroPlacement"
+    static let fadeKey = "mac.hero.fade"
+    static let heightKey = "mac.hero.height"
+    static let fadeDefault = 0.18
+    static let heightDefault = 360.0
+    static var current: MacHeroPlacement {
+        #if DEBUG || DEVSWITCHES
+        return MacHeroPlacement(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .b
+        #else
+        return .b
+        #endif
+    }
+
+    /// The document column (`.macReadingColumn()` + the body's 20 pt padding) in a pane `width` wide: its centre and the
+    /// text's left edge.
+    static func column(in width: CGFloat) -> (centre: CGFloat, textLeft: CGFloat) {
+        let col = min(width, 720)
+        return (width / 2, (width - col) / 2 + 20)
+    }
+
+    /// The photo's frame in a pane `width` wide, for an image `pixels` (its stored pixel size) at `scale` pixels per point:
+    /// band height `band` (points, under the toolbar too), the width from the image's own aspect, never larger than its
+    /// pixels (÷ scale), never wider than the pane (C: than the pane right of the text's edge) — the image shrinks, it is
+    /// never strip-cropped. x is the image's left edge.
+    static func frame(for placement: MacHeroPlacement, pixels: CGSize, scale: CGFloat, width: CGFloat, band: CGFloat) -> CGRect {
+        guard pixels.width > 0, pixels.height > 0, width > 0 else { return .zero }
+        let aspect = pixels.width / pixels.height
+        var h = min(band, pixels.height / max(scale, 1))
+        var w = h * aspect
+        let col = column(in: width)
+        let room = placement == .b ? width : max(width - col.textLeft, 1)
+        if w > room { w = room; h = w / aspect }
+        let x = placement == .b ? col.centre - w / 2 : col.textLeft
+        return CGRect(x: x.rounded(), y: 0, width: w.rounded(), height: h.rounded())
+    }
+}
+
+/// Sweep 2c · 3.4 — the Mac photo hero (`MacHeroPlacement`): the whole picture at its own aspect, square corners, its sides
+/// fading into the page (B: both; C: the right), never drawn above its pixel resolution (a small photo stays small).
+/// The image decodes through the shared display cache as `HeroImageBanner` does; its stored pixel size is read from the
+/// file's header (the cache holds a downsampled decode).
+private struct MacPhotoHero: View {
+    let node: Node
+    let topInset: CGFloat
     let width: CGFloat
-    /// No cover image: the gradient keeps the banner's full width (its colour starts at the left edge, as before) and only
-    /// fades out on the right — drawn in a narrower box its blobs re-centred and left a plain strip on the left (proof 17/18).
-    var gradientOnly = false
-    @ViewBuilder let content: (CGFloat) -> Content
+    let onVisibleHeight: (CGFloat) -> Void
+    @Environment(CorpusStore.self) private var store
+    @Environment(\.displayScale) private var displayScale
+    @State private var image: UIImage?
+    @State private var pixels: CGSize = .zero
+    @State private var failed = false
     #if DEBUG || DEVSWITCHES
-    @AppStorage(MacFeelSwitches.heroFullKey) private var full = false
-    @AppStorage(MacFeelSwitches.heroFadeStartKey) private var start = MacFeelSwitches.heroFadeStartDefault
-    @AppStorage(MacFeelSwitches.heroFadeLengthKey) private var length = MacFeelSwitches.heroFadeLengthDefault
-    @AppStorage(MacFeelSwitches.heroMaxWidthKey) private var maxW = MacFeelSwitches.heroMaxWidthDefault
-    @AppStorage(MacFeelSwitches.heroGradientShiftKey) private var shift = MacFeelSwitches.heroGradientShiftDefault
+    @AppStorage(MacHeroPlacement.key) private var placementRaw = MacHeroPlacement.b.rawValue
+    @AppStorage(MacHeroPlacement.fadeKey) private var fade = MacHeroPlacement.fadeDefault
+    @AppStorage(MacHeroPlacement.heightKey) private var bandHeight = MacHeroPlacement.heightDefault
+    private var placement: MacHeroPlacement { MacHeroPlacement(rawValue: placementRaw) ?? .b }
     #else
-    private let full = false
-    private let start = MacFeelSwitches.heroFadeStartDefault
-    private let length = MacFeelSwitches.heroFadeLengthDefault
-    private let maxW = MacFeelSwitches.heroMaxWidthDefault
-    private let shift = MacFeelSwitches.heroGradientShiftDefault
+    private let placement = MacHeroPlacement.b
+    private let fade = MacHeroPlacement.fadeDefault
+    private let bandHeight = MacHeroPlacement.heightDefault
     #endif
 
     var body: some View {
-        if full {
-            content(width)
-        } else if gradientOnly {
-            let end = max(0.05, min(maxW, start + length))
-            content((width * (1 + shift)).rounded())
-                .offset(x: -(width * shift).rounded())
-                .frame(width: width, alignment: .leading)
-                .clipped()
-                .mask(LinearGradient(stops: [.init(color: .black, location: min(start, end - 0.01)), .init(color: .clear, location: end)],
-                                     startPoint: .leading, endPoint: .trailing))
-                .accessibilityIdentifier("macHeroLeft")
-        } else {
-            let frac = max(0.05, min(maxW, start + length))
-            let box = (width * frac).rounded()
-            let opaqueTo = min(start / frac, 0.999)
-            content(box)
-                .frame(width: box)
-                .mask(LinearGradient(stops: [.init(color: .black, location: opaqueTo), .init(color: .clear, location: 1)],
-                                     startPoint: .leading, endPoint: .trailing))
-                .frame(width: width, alignment: .leading)
-                .accessibilityIdentifier("macHeroLeft")
+        let band = CGFloat(bandHeight) + topInset
+        let f = MacHeroPlacement.frame(for: placement, pixels: pixels, scale: displayScale, width: width, band: band)
+        // The band is at least the gradient's 200 + inset (a small photo sits at its foot, centred or at the edge).
+        let total = max(f.height, 200 + topInset)
+        ZStack(alignment: .topLeading) {
+            Color.clear.frame(width: width, height: total)
+            if let image, f.width > 0 {
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: f.width, height: f.height)
+                    .mask(fadeMask)
+                    .offset(x: f.minX, y: total - f.height)
+                    .accessibilityIdentifier("macHeroPhoto")
+            } else if failed {
+                BandGradientExpanded(node: node, totalHeight: 200 + topInset, glass: false)
+                    .frame(width: width)
+            }
         }
+        .frame(width: width, height: total)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("macHero-\(placement.rawValue)")
+        .onChange(of: total, initial: true) { _, t in onVisibleHeight(max(200, t - topInset)) }
+        .task(id: node.coverImageRelativePath) {
+            image = nil; failed = false
+            guard let key = DisplayImageCache.coverKey(node), let url = await store.coverImageURL(for: node) else { failed = true; return }
+            let px = await Task.detached(priority: .userInitiated) { MacPhotoHero.pixelSize(url) }.value
+            pixels = px
+            // Decoded at the size it is shown at most (its own pixels, the band, the pane) — never upscaled.
+            let want = Int(min(max(px.width, px.height), max(width, CGFloat(bandHeight) + topInset) * displayScale))
+            let decoded: UIImage?
+            if let hit = DisplayImageCache.shared.image(path: key, atLeast: want) { decoded = hit }
+            else { decoded = await DisplayImageCache.shared.load(path: key, url: url, pixels: max(want, 1)) }
+            guard let decoded, decoded.size.height > 0 else { failed = true; return }
+            if px == .zero { pixels = CGSize(width: decoded.size.width * decoded.scale, height: decoded.size.height * decoded.scale) }
+            image = decoded
+            MacProofLog.note("3.4", "photo hero \(placement.rawValue): \(Int(pixels.width))×\(Int(pixels.height)) px → \(Int(f.width))×\(Int(f.height)) pt")
+        }
+    }
+
+    /// B: transparent → opaque over `fade` of the width on both sides; C: opaque until 1 − 2 × fade, clear at the right.
+    private var fadeMask: LinearGradient {
+        let fd = max(0.02, min(0.45, fade))
+        switch placement {
+        case .b:
+            return LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: fd),
+                                          .init(color: .black, location: 1 - fd), .init(color: .clear, location: 1)],
+                                  startPoint: .leading, endPoint: .trailing)
+        case .c:
+            return LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 1 - 2 * fd),
+                                          .init(color: .clear, location: 1)],
+                                  startPoint: .leading, endPoint: .trailing)
+        }
+    }
+
+    /// The stored image's pixel size from its header (orientation applied), zero when unreadable.
+    nonisolated static func pixelSize(_ url: URL) -> CGSize {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = p[kCGImagePropertyPixelWidth] as? CGFloat, let h = p[kCGImagePropertyPixelHeight] as? CGFloat else { return .zero }
+        let o = (p[kCGImagePropertyOrientation] as? Int) ?? 1
+        return o >= 5 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+    }
+}
+
+/// Sweep 2c · 3.4 — today's-look blob hero on the Mac, centred on the document column (T, 11-20: "it doesn't seem to make
+/// sense having it be off-center"). The gradient is drawn in a box centred on the column, fading out on both sides; drawn
+/// at the box's own width its colour sits in the middle (the stills: the left anchor's 25 % "gradient shift" put it on
+/// the left, so the centred hero has none). Square corners (`BandGradientExpanded` draws none on the Mac). The Good
+/// Flow look is untouched (its own `GoodFlowDetailHero`, already centred).
+private struct MacCentredBlobHero<Content: View>: View {
+    let width: CGFloat
+    @ViewBuilder let content: (CGFloat) -> Content
+    #if DEBUG || DEVSWITCHES
+    @AppStorage(MacHeroPlacement.fadeKey) private var fade = MacHeroPlacement.fadeDefault
+    #else
+    private let fade = MacHeroPlacement.fadeDefault
+    #endif
+
+    var body: some View {
+        // The box: the column and as much again (≤ the pane), centred on the column's centre (the pane's).
+        let box = min(width, 720 * 1.6).rounded()
+        let fd = max(0.02, min(0.45, fade))
+        content(box)
+            .frame(width: box)
+            .clipped()
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: fd * 1.6),
+                                         .init(color: .black, location: 1 - fd * 1.6), .init(color: .clear, location: 1)],
+                                 startPoint: .leading, endPoint: .trailing))
+            .frame(width: width)
+            .accessibilityIdentifier("macHeroBlobCentred")
     }
 }
 #endif
+

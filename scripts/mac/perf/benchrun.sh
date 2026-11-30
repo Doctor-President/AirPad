@@ -12,8 +12,8 @@ PREF=$C/Library/Preferences/com.doctorpresident.airpad.macA
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do defaults write $PREF com.airpad.callouts.$k -bool true; done
 pkill -f "AirPadMacA.app/Contents/MacOS/AirPad"; sleep 1
 rm -rf $C/Library/Caches/PerfRecordings; rm -f $C/Library/Caches/switch-bench.tsv
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES -PerfRecorder YES -PerfRecorderSeconds 900 -ProUnlocked YES -MacSwitchBench $N ${=EXTRA:-} > $OUT/app.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES -PerfRecorder YES -PerfRecorderSeconds 900 -ProUnlocked YES -MacSwitchBench $N ${=EXTRA:-}) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 echo "bench $N rounds · $(git -C $ROOT rev-parse --short HEAD)$(git -C $ROOT diff --quiet || echo +dirty) · powermode $(pmset -g | awk '/powermode/ {print $2}') · $(${ROOT}/build/kit/locked) · EXTRA ${EXTRA:-}" > $OUT/setup.txt
 X=
 if [[ -n ${PROFILE:-} ]]; then

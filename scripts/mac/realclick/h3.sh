@@ -10,8 +10,8 @@ D=${0:A:h:h:h:h}/build/mac-e/fixup3; mkdir -p $D
 APP=${1:?app}; OUT=${2:?out}; mkdir -p $OUT/stills
 R=$D/rclick
 caffeinate -d -u -w $$ &
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES ${=EXTRA:-} > $OUT/app.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES ${=EXTRA:-}) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 sleep 12; $R winmove $P 0 60 >/dev/null
 $R press $P sidebar.collection last >/dev/null; sleep 2
 print -r -- "title: $($R get $P toolbar.title AXDescription)" | tee $OUT/matrix.txt

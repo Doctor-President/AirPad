@@ -8,8 +8,8 @@ B=${0:A:h:h:h}/../build/mac-e; B=${B:A}; R=$B/fixup4/rclick
 APP=${1:?app}; OUT=${2:?out}; N=${3:-6}; TM=${4:-iphone}; mkdir -p $OUT; OUT=${OUT:A}
 caffeinate -u -t 2; [[ $($B/fixup5/locked) == "locked 1"* ]] && { echo LOCKED; exit 3 }
 caffeinate -d -u -w $$ &
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES -MacMorphLog -MacFrameLog -mac.cardMorph.timing $TM > $OUT/app.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES -MacMorphLog -MacFrameLog -mac.cardMorph.timing $TM) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 sleep 10; for i in $(seq 1 30); do [[ $($R winpos $P) != *"0×0"* ]] && break; sleep 1; done
 $R winmove $P 0 60 >/dev/null; $R winsize $P 1350 840 >/dev/null
 [[ $($R has $P sidebar.today) == no ]] && $R click $P toolbar.sidebar >/dev/null

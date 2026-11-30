@@ -16,8 +16,8 @@ for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode 
   defaults write $PREF com.airpad.callouts.$k -bool true
 done
 caffeinate -d -u -w $$ &
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES -MacLibrarian open -MacSidebar on ${=EXTRA:-} > $OUT/app.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES -MacLibrarian open -MacSidebar on ${=EXTRA:-}) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 sleep 12; $R winmove $P 0 160 >/dev/null; $R click $P sidebar.sample >/dev/null; sleep 2
 bar() { [[ $($R has $P inlineBar.style) == yes* ]] && print up || print gone }
 : > $OUT/matrix.txt

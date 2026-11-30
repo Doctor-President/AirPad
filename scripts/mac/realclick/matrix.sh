@@ -9,8 +9,8 @@ X=${R:h}/axids
 [[ -x $R && $R -nt ${0:A:h}/rclick.swift ]] || swiftc -O -o $R ${0:A:h}/rclick.swift || exit 2
 [[ -x $X ]] || swiftc -O -o $X ${0:A:h}/axids.swift || exit 2
 caffeinate -d -u -w $$ &
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES ${=EXTRA:-} > $OUT/app.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES ${=EXTRA:-}) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 sleep 12
 # Clear of the screen's top-right corner, where notification banners sit over the trailing controls (a banner took
 # the + once and opened its own app). rclick refuses any press another app covers.

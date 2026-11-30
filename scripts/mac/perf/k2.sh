@@ -9,8 +9,8 @@ C=~/Library/Containers/com.doctorpresident.airpad.macA/Data; PREF=$C/Library/Pre
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do defaults write $PREF com.airpad.callouts.$k -bool true; done
 defaults delete $PREF appearance.flutedGlass 2>/dev/null
 caffeinate -d -u -w $$ &
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES > $OUT/app.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 sleep 12; $R winmove $P 0 60 >/dev/null; $R winsize $P 1350 840 >/dev/null
 [[ $($R has $P sidebar.today) == no ]] && $R click $P toolbar.sidebar >/dev/null
 $R click $P sidebar.sample >/dev/null; sleep 1.5; $R click $P toolbar.view.Cards >/dev/null; sleep 2

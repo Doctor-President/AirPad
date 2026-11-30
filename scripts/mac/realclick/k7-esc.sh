@@ -6,8 +6,8 @@ set -u
 B=${0:A:h:h:h}/../build/mac-e; B=${B:A}; R=$B/fixup3/rclick
 APP=${1:?app}; OUT=${2:?out}; N=${3:-5}; mkdir -p $OUT
 caffeinate -d -u -w $$ &
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES > $OUT/app.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 sleep 13; $R winmove $P 0 60 >/dev/null; $R winsize $P 1350 840 >/dev/null
 [[ $($R has $P sidebar.today) == no ]] && $R click $P toolbar.sidebar >/dev/null
 $R click $P sidebar.sample >/dev/null; sleep 1.5; $R click $P toolbar.view.Map >/dev/null; sleep 4

@@ -13,6 +13,8 @@ tables, the T-check) goes to `Ops/design-refs/<round>/`, never raw logs or video
 | `selftests.sh <Debug app> <out>` | every Mac launch-arg self-test; `ONLY="A B"` to pick; summary in `<out>/summary.txt` |
 | `unlocked.sh` | exit 0 when the screen is unlocked AND this shell may post events; prints the state either way |
 | `prune.sh` | keep the newest 12 runs (called by build1.sh) |
+| `openapp.sh <app> <log> [args…]` | start the isolated copy through LaunchServices (`open -n`), print its pid. **Every launch goes through it** — never exec `…/Contents/MacOS/AirPad` (it killed two Claude sessions) |
+| `check_no_exec.sh` | fails if any script under `scripts/` still execs the app binary (pgrep / pkill patterns and comments are allowed) |
 
 Before any real-event step: `scripts/mac/kit/unlocked.sh` and hold `caffeinate -d -u` for the whole phase (the Mac
 locks on display sleep). One agent owns the mouse at a time. Never run on the real Library: the isolated copy has its

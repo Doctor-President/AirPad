@@ -10,7 +10,8 @@ PREF=~/Library/Containers/com.doctorpresident.airpad.macA/Data/Library/Preferenc
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do defaults write $PREF com.airpad.callouts.$k -bool true; done
 defaults delete $PREF mac.layout.settingsWidth.v1 2>/dev/null
 caffeinate -d -u -w $$ &
-launch() { $APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES ${=EXTRA:-} >> $OUT/app.log 2>&1 & P=$!; sleep 12; $R winmove $P 0 60 >/dev/null; $R winsize $P 1350 840 >/dev/null; [[ $($R has $P sidebar.today) == no ]] && $R click $P toolbar.sidebar >/dev/null; $R click $P sidebar.sample >/dev/null; sleep 1.5 }
+OPENAPP=${0:A:h:h}/kit/openapp.sh; NL=0   # through LaunchServices, never exec the binary; one log per launch
+launch() { NL=$((NL + 1)); P=$(zsh $OPENAPP $APP $OUT/app-$NL.log -ApplePersistenceIgnoreState YES ${=EXTRA:-}) || exit 1; sleep 12; $R winmove $P 0 60 >/dev/null; $R winsize $P 1350 840 >/dev/null; [[ $($R has $P sidebar.today) == no ]] && $R click $P toolbar.sidebar >/dev/null; $R click $P sidebar.sample >/dev/null; sleep 1.5 }
 trap 'kill $P 2>/dev/null' EXIT
 PASS=0; FAIL=0; : > $OUT/matrix.txt
 row() { if [[ $1 == 1 ]]; then PASS=$((PASS+1)); s=PASS; else FAIL=$((FAIL+1)); s=FAIL; fi; print -r -- "$s $2 — $3" | tee -a $OUT/matrix.txt }

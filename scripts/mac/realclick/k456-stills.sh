@@ -10,8 +10,8 @@ PREF=~/Library/Containers/com.doctorpresident.airpad.macA/Data/Library/Preferenc
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do defaults write $PREF com.airpad.callouts.$k -bool true; done
 defaults write $PREF appearance.override -string $TH 2>/dev/null
 caffeinate -d -u -w $$ &
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES -MacTodaySample YES -appearance.override $TH ${=EXTRA:-} > $OUT/app-$TH.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app-$TH.log -ApplePersistenceIgnoreState YES -MacTodaySample YES -appearance.override $TH ${=EXTRA:-}) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 sleep 12; $R winmove $P 0 60 >/dev/null
 size() { $R winsize $P $1 840 >/dev/null; sleep 1.2; W=$1 }
 shot() { $R hover $P toolbar.title >/dev/null; sleep 1.2; screencapture -x -R0,60,$W,840 $OUT/$1-$TH.png; print -r -- "still $1-$TH ($(${=2:-true}))" }

@@ -14,6 +14,7 @@ ROOT=${0:A:h:h:h:h}; H=$ROOT/scripts/mac/realclick; B=$ROOT/build/mac-perf
 C=~/Library/Containers/com.doctorpresident.airpad.macA/Data
 SEED=$C/Library/Caches/AirPadUITestScratch
 PREF=$C/Library/Preferences/com.doctorpresident.airpad.macA
+OPENAPP=${0:A:h:h}/kit/openapp.sh   # every launch goes through LaunchServices, never an exec of the binary
 for t in rclick rperf locked; do [[ $B/$t -nt $H/$t.swift ]] || swiftc -O -o $B/$t $H/$t.swift 2>/dev/null; done
 R=$B/rclick
 
@@ -25,7 +26,7 @@ if [[ ${1:-} == install && ${LIB:-} == realistic ]]; then
   APP=${2:?debug app}; mkdir -p $B $C/Library/Caches
   cp $ROOT/scripts/mac/perf/realistic-corpus.txt $C/Library/Caches/realistic-corpus.txt
   if [[ ! -f $SEED/realistic-library.done ]]; then
-    $APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES -UITestLibrary -UITestLibraryFresh -UITestSeedRealisticLibrary > $B/seed-realistic.log 2>&1 & S=$!
+    S=$(zsh $OPENAPP $APP $B/seed-realistic.log -ApplePersistenceIgnoreState YES -UITestLibrary -UITestLibraryFresh -UITestSeedRealisticLibrary) || exit 1
     for i in $(seq 1 900); do [[ -f $SEED/realistic-library.done ]] && break; sleep 1; done; sleep 2; kill $S 2>/dev/null
     [[ -f $SEED/realistic-library.done ]] || { echo "seeding failed (see $B/seed-realistic.log)"; exit 1 }
     for k in 0 1; do
@@ -36,14 +37,14 @@ if [[ ${1:-} == install && ${LIB:-} == realistic ]]; then
   [[ -d $C/Documents/AirPad.k3-backup ]] || mv $C/Documents/AirPad $C/Documents/AirPad.k3-backup
   rm -rf $C/Documents/AirPad; ditto $SEED $C/Documents/AirPad; rm -f $C/Documents/AirPad/*.done
   echo "installed $(ls $C/Documents/AirPad/nodes | wc -l | tr -d ' ') entries (realistic); $(du -sh $C/Documents/AirPad | cut -f1)"
-  REL=${3:-}; [[ -n $REL ]] && { $REL/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES > $B/warmup.log 2>&1 & W=$!; sleep ${WARM:-180}; kill $W; sleep 2 }
+  REL=${3:-}; [[ -n $REL ]] && { W=$(zsh $OPENAPP $REL $B/warmup.log -ApplePersistenceIgnoreState YES) || exit 1; sleep ${WARM:-180}; kill $W; sleep 2 }
   touch $C/Documents/AirPad/.k3-installed; echo realistic > $C/Documents/AirPad/.k3-library; exit
 fi
 if [[ ${1:-} == install ]]; then
   APP=${2:?debug app}
   if [[ ! -f $SEED/perf-heavy.done ]]; then
     FRESH=(); [[ -f $SEED/perf-library.done ]] || FRESH=(-UITestLibraryFresh)
-    $APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES -UITestLibrary $FRESH -UITestSeedPerfLibrary > $B/seed.log 2>&1 & S=$!
+    S=$(zsh $OPENAPP $APP $B/seed.log -ApplePersistenceIgnoreState YES -UITestLibrary $FRESH -UITestSeedPerfLibrary) || exit 1
     for i in $(seq 1 240); do [[ -f $SEED/perf-heavy.done ]] && break; sleep 1; done; sleep 2; kill $S 2>/dev/null
     [[ -f $SEED/perf-heavy.done ]] || { echo "seeding failed (see $B/seed.log)"; exit 1 }
     # The heavy entries' two videos (the seeder names them; ffmpeg draws them): 20 s, 1080p, a moving test card + tone.
@@ -58,7 +59,7 @@ if [[ ${1:-} == install ]]; then
   [[ -d $C/Documents/AirPad.k3-backup ]] || mv $C/Documents/AirPad $C/Documents/AirPad.k3-backup
   rm -rf $C/Documents/AirPad; ditto $SEED $C/Documents/AirPad; rm -f $C/Documents/AirPad/perf-*.done
   echo "installed $(ls $C/Documents/AirPad/nodes | wc -l | tr -d ' ') entries; warming up ${WARM:-180} s (cards, vectors, layout)"
-  REL=${3:-}; [[ -n $REL ]] && { $REL/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES > $B/warmup.log 2>&1 & W=$!; sleep ${WARM:-180}; kill $W; sleep 2 }
+  REL=${3:-}; [[ -n $REL ]] && { W=$(zsh $OPENAPP $REL $B/warmup.log -ApplePersistenceIgnoreState YES) || exit 1; sleep ${WARM:-180}; kill $W; sleep 2 }
   touch $C/Documents/AirPad/.k3-installed; exit
 fi
 
@@ -68,8 +69,8 @@ APP=${1:?app}; OUT=${2:?out}; STEPS=${3:?steps}; ROUNDS=${4:-1}; mkdir -p $OUT; 
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do defaults write $PREF com.airpad.callouts.$k -bool true; done
 pkill -f "AirPadMacA.app/Contents/MacOS/AirPad"; sleep 1
 rm -rf $C/Library/Caches/PerfRecordings
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES -PerfRecorder YES -PerfRecorderSeconds ${SECONDS_KEPT:-900} ${=EXTRA:-} > $OUT/app.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES -PerfRecorder YES -PerfRecorderSeconds ${SECONDS_KEPT:-900} ${=EXTRA:-}) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 sleep 8; for i in $(seq 1 30); do [[ $($R winpos $P) != *"0×0"* ]] && break; sleep 1; done
 $R winmove $P 0 ${WINY:-40} >/dev/null; $R winsize $P ${=WIN:-1350 840} >/dev/null; sleep 1
 # Sweep 2b · 2.1: bring the copy to the front (a launch from a background shell can stay behind another app's window, and

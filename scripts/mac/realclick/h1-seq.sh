@@ -6,8 +6,8 @@
 D=${0:A:h:h:h:h}/build/mac-e/fixup3; mkdir -p $D; for t in rclick rlat rframe; do [[ $D/$t -nt ${0:A:h}/$t.swift ]] || swiftc -O -o $D/$t ${0:A:h}/$t.swift 2>/dev/null; done; APP=${1:?app}; OUT=${2:?out}; N=${3:-3}; shift 3; mkdir -p $OUT
 R=$D/rclick
 caffeinate -d -u -w $$ &
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES ${=EXTRA:-} > $OUT/app.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES ${=EXTRA:-}) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 sleep 12; $R winmove $P 0 160 >/dev/null; { [[ $($R has $P sidebar.today) == no ]] && { $R click $P toolbar.sidebar >/dev/null; sleep 1 } }; $R click $P sidebar.sample >/dev/null; sleep 2
 for C in "$@"; do
   lost=0; tot=0

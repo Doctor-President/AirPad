@@ -17,7 +17,7 @@ if [[ ! -f $C/Documents/AirPad/.k3-installed ]]; then
   # Installed once, then warmed up (cards, vectors, layout) by one launch left idle WARM s (default 180), so every
   # measured run sees a processed library, as T's is.
   rm -rf $C/Documents/AirPad; ditto $SEED $C/Documents/AirPad; rm -f $C/Documents/AirPad/perf-library.done
-  $APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES > $OUT/warmup.log 2>&1 & W=$!
+  W=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/warmup.log -ApplePersistenceIgnoreState YES) || exit 1
   sleep ${WARM:-180}; kill $W; sleep 2; touch $C/Documents/AirPad/.k3-installed
 fi
 for t in rclick rperf; do [[ $B/$t -nt $H/$t.swift ]] || swiftc -O -o $B/$t $H/$t.swift 2>/dev/null; done; R=$B/rclick
@@ -28,8 +28,8 @@ caffeinate -d -u -w $$ &
 # wake it and refuse to run locked.
 caffeinate -u -t 2; L=${0:A:h:h:h:h}/build/mac-e/fixup5/locked
 [[ -x $L ]] && [[ $($L) == "locked 1"* ]] && { echo "LOCKED: not running" | tee $OUT/setup.txt; exit 3 }
-$APP/Contents/MacOS/AirPad -ApplePersistenceIgnoreState YES ${=EXTRA:-} > $OUT/app.log 2>&1 &
-P=$!; trap "kill $P 2>/dev/null" EXIT
+P=$(zsh ${0:A:h:h}/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES ${=EXTRA:-}) || exit 1   # through LaunchServices, never exec the binary (kit/openapp.sh)
+trap "kill $P 2>/dev/null" EXIT
 # E fix-up 5 — wait for the window (a fixed 15 s once found none: "window (0,0 0×0)" and an empty run).
 sleep 10; for i in $(seq 1 30); do [[ $($R winpos $P) != *"0×0"* ]] && break; sleep 1; done
 $R winmove $P 0 160 >/dev/null; $R winsize $P 1350 840 >/dev/null; sleep 1

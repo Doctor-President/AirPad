@@ -45,6 +45,8 @@ r14-return      key 36
 rest            wait 1500
 r14-back        cmdkey 33
 rest            wait 1500
+top             scroll recentsCollection 6000 30
+rest            wait 800
 r17-c1          click entryRow-*#0 cmd
 r17-c2          click entryRow-*#1 cmd
 r17-c3          click entryRow-*#2 cmd
@@ -57,6 +59,11 @@ rest            wait 800
 r18-close       esc
 rest            wait 500
 r18-esc         esc
+top             scroll recentsCollection 6000 30
+rest            wait 800
+r20-pick        click entryRow-*#3 cmd
+r20-ground      click entryRow-*#0@-10,10
+r20-esc         esc
 r22-cmd         click entryRow-*#1 cmd
 r22-return      key 36
 rest            wait 1500
@@ -68,8 +75,9 @@ r24-search      click toolbar.search
 r24-type        type zq
 r24-esc1        esc
 rest            wait 500
+r24-focus       focus
 r24-esc2        esc
 rest            wait 500
 r25-menu        menu View Select
-rest            wait 500
+rest            wait 1000
 r25-esc         esc

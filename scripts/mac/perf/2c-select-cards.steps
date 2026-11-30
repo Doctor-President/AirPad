@@ -4,7 +4,7 @@
 # then grade: python3 scripts/mac/perf/2c-select.py <out>   (app.log's MACSEL lines + rperf.txt; indices and counts only).
 # Labels r<row>-… are the table's rows; the grader keys on them. Cards are the n-th card in accessibility order
 # (cardTile-*#n). Empty space: cardsCollection@4,3 (the grid's left / top inset is never a card). Box drags start in the
-# top inset (cardsCollection@20,2) or 4 pt above a first-row card; sizes assume today's default card width (210 pt).
+# left gutter (cardsCollection@4,3; block 2: the top inset @20,2 reached nothing) — 0,1,5,6 = exactly 4 at 210 pt; sizes assume today's default card width (210 pt).
 # Keys: 123 ← 124 → 125 ↓ 126 ↑ 49 Space 36 ↩ 0 A 33 [ (⌘[ = Back). Needs rperf with `shiftkey`, `drag … cmd`, `drag2`.
 view-cards      click toolbar.view.Cards
 rest            wait 2500
@@ -52,17 +52,21 @@ r14-return      key 36
 rest            wait 1500
 r14-back        cmdkey 33
 rest            wait 1500
-r15-box         drag cardsCollection@20,2 300 420 30
+top             scroll cardsCollection 6000 30
+rest            wait 800
+r15-box         drag cardsCollection@4,3 300 420 30
 rest            wait 400
-r15-back        drag2 cardsCollection@20,2 300 420 -150 -250 30
+r15-back        drag2 cardsCollection@4,3 300 420 -150 -250 30
 rest            wait 400
-r15-again       drag cardsCollection@20,2 300 420 30
+r15-again       drag cardsCollection@4,3 300 420 30
 rest            wait 400
-r16-cmdbox      drag cardTile-*#2@10,-4 300 40 20 cmd
+r16-cmdbox      drag cardsCollection@4,600 300 40 20 cmd
 rest            wait 400
 r15e-edge       drag cardsCollection@4,3 300 1400 80
 rest            wait 600
 r16-esc         esc
+top             scroll cardsCollection 6000 30
+rest            wait 800
 r17-c1          click cardTile-*#0 cmd
 r17-c2          click cardTile-*#1 cmd
 r17-c3          click cardTile-*#2 cmd
@@ -94,8 +98,9 @@ r24-search      click toolbar.search
 r24-type        type zq
 r24-esc1        esc
 rest            wait 500
+r24-focus       focus
 r24-esc2        esc
 rest            wait 500
 r25-menu        menu View Select
-rest            wait 500
+rest            wait 1000
 r25-esc         esc

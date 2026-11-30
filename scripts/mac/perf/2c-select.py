@@ -19,7 +19,7 @@ steps = []   # (label, verb, time ms or None, raw line)
 for line in open(os.path.join(run, "rperf.txt"), encoding="utf-8", errors="replace"):
     m = re.match(r"(\S+) (\S+) visible \S+ settled \S+ frames \d+ at (\d+)", line)
     if m: steps.append((m[1], m[2], float(m[3]), line.strip())); continue
-    m = re.match(r"(\S+) (ax|reveal|front|focus) .* at (\d+)", line)
+    m = re.match(r"(\S+) (ax|reveal|front|focus|menu) .* at (\d+)", line)
     if m: steps.append((m[1], m[2], float(m[3]), line.strip())); continue
     if " NOT FOUND " in line or " menu " in line: steps.append((line.split()[0], "other", None, line.strip()))
 events = []  # (t, kind, dict, raw)

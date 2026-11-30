@@ -8,5 +8,5 @@ r23-ax          ax toolbar.select AXDescription
 r23-esc         esc
 rest            wait 500
 r25-menu        menu View Select
-rest            wait 500
+rest            wait 1000
 r25-esc         esc

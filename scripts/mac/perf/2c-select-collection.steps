@@ -1,6 +1,6 @@
 # Sweep 2c · 1.4 — the List in ONE COLLECTION (the first in the sidebar), and row 19 (Bar · Tag on 2 selected → the tag
 # on both, the mode ends: C30). Run and grade as 2c-select-cards.steps. The realistic library's tags are synthetic
-# ("music" is the corpus file's first). Row 19 really tags 2 entries of the bench copy's library (test data).
+# (block 2: the popover lists Idea / Work / …; its search field is an AXTextField "Search tags"). Row 19 really tags 2 entries of the bench copy's library (test data).
 place-coll      click sidebar.collection#0
 rest            wait 2000
 view-list       click toolbar.view.List
@@ -26,12 +26,12 @@ r19-esc         esc
 r19-c1          click listRow-*#0 cmd
 r19-c2          click listRow-*#1 cmd
 r19-tag         click Tag
-rest            wait 800
-r19-field       click placeholder:Search tags
-r19-type        type music
-rest            wait 400
-r19-pick        click music
+rest            wait 1200
+r19-field       click role:AXTextField
+r19-type        type work
+rest            wait 600
+r19-pick        click Work
 rest            wait 1500
 r25-menu        menu View Select
-rest            wait 500
+rest            wait 1000
 r25-esc         esc

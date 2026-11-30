@@ -6,6 +6,7 @@
 //   rperf <pid> <steps file>      → one line per step, then per-label p50/p95 and a CSV (RPERF_CSV=path)
 // Steps file, one per line (# comments):  <label> <verb> <args…>
 //   click <ax-id>[#n]        pointer onto it, 120 ms, press (n-th match); <ax-id> may be role:<AXRole>, placeholder:<text>,
+//                            label:<prefix> (title / description / placeholder starting with it, _ for a space; block 2),
 //                            or an id prefix ending in *
 //                            [cmd|shift] after the target holds that modifier (a real key down … up around the click);
 //                            <ax-id>@dx,dy = that point from the element's top-left instead of its centre (sweep 2b · 2.2)
@@ -32,6 +33,10 @@
 // RPERF_CONTINUOUS=1 (sweep 2b · 2.3a): no 150 ms pause before a step and no wait for the screen to settle after it, so
 //   input steps run back to back like a hand (each step's visible / settled then mean little; the intervals still count)
 //   focus                    sweep 2b · 4.1: prints the app's focused element: role · identifier
+//   shot <name> [screen]     sweep 2c block 2: a still of the app's window (or the whole screen) → $RPERF_SHOTS/<name>.png
+//   activate <bundle-id>     sweep 2c block 2: another app to the front (NSRunningApplication.activate; no System Events)
+//   axaction <ax-id>[#n] <name>  sweep 2c block 2: AXPerformAction (a custom action by its name, e.g. Open); lists them
+//   type also takes / . - digits and ⇧-typed ~ ? _ (paths for Go to Folder)
 //   pinch <ax-id|x,y> <total> [events=30] [ms=8]   sweep 2b · 2.3a: a trackpad pinch (magnify gesture), began · n changed
 //                            · ended; <total> = summed magnification (+ zooms in, − out), split smoothly over the events
 import AppKit
@@ -60,6 +65,11 @@ func find(_ key: String, _ n: Int = 0) -> AXUIElement? {
         let title = (a(e, kAXTitleAttribute) as? String) ?? (a(e, kAXDescriptionAttribute) as? String) ?? ""
         let hit: Bool
         if key.hasPrefix("role:") { hit = (a(e, kAXRoleAttribute) as? String) == String(key.dropFirst(5)) }
+        else if key.hasPrefix("label:") {   // sweep 2c block 2: title / description / placeholder STARTS WITH it; _ = space
+            let want = key.dropFirst(6).replacingOccurrences(of: "_", with: " ")
+            let ph = (a(e, kAXPlaceholderValueAttribute) as? String) ?? "", ds = (a(e, kAXDescriptionAttribute) as? String) ?? ""
+            hit = (!title.isEmpty && title.hasPrefix(want)) || (!ds.isEmpty && ds.hasPrefix(want)) || (!ph.isEmpty && ph.hasPrefix(want))
+        }
         else if key.hasPrefix("placeholder:") { hit = (a(e, kAXPlaceholderValueAttribute) as? String) == String(key.dropFirst(12)) }
         else { hit = id == key || title == key || (key.hasSuffix("*") && id.hasPrefix(key.dropLast())) }
         if hit { out.append(e) }
@@ -122,7 +132,11 @@ func scroll(_ p: CGPoint, _ dy: Int32, phase: Int64, momentum: Int64 = 0) {
 }
 let keycodes: [Character: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11,
     "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40,
-    "n": 45, "m": 46, " ": 49]
+    "n": 45, "m": 46, " ": 49,
+    // sweep 2c block 2: paths (Go to Folder) — / . - and digits; "~" "?" "_" are typed with ⇧ (shifted below)
+    "/": 44, ".": 47, "-": 27, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
+    "~": 50, "?": 44, "_": 27]
+let shifted: Set<Character> = ["~", "?", "_"]
 var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
 func now() -> Double { Double(mach_absolute_time()) * Double(tb.numer) / Double(tb.denom) / 1e6 }
 
@@ -316,7 +330,11 @@ for raw in script.split(separator: "\n") {
     case "type":
         for ch in rest.joined(separator: " ").lowercased() {
             guard let k = keycodes[ch] else { continue }
-            measure(label, "key", timeout: 800) { key(k) }
+            if shifted.contains(ch) {
+                measure(label, "key", timeout: 800) { holding("shift") { fl in
+                    for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: k, keyDown: down); e?.flags = fl; e?.post(tap: .cghidEventTap); usleep(30_000) }
+                } }
+            } else { measure(label, "key", timeout: 800) { key(k) } }
         }
     case "scroll":
         guard let p = point(rest[0]), let dy = Double(rest[1]), let n = Int(rest[2]) else { continue }
@@ -444,12 +462,36 @@ for raw in script.split(separator: "\n") {
               let top = kids(bar as! AXUIElement).first(where: { (a($0, kAXTitleAttribute) as? String) == rest[0] }),
               let it = kids(top).flatMap(kids).first(where: { ((a($0, kAXTitleAttribute) as? String) ?? "").hasPrefix(rest[1]) })
         else { print("\(label) menu NOT FOUND \(rest.joined(separator: " "))"); continue }
-        AXUIElementPerformAction(it, kAXPressAction as CFString); usleep(800_000); print("\(label) menu pressed \(rest[0]) › \(rest[1])")
+        // sweep 2c block 2: the press time is printed (`at`) so a grader can window the menu step like any other
+        let t0 = Int(Date().timeIntervalSince1970 * 1000)
+        AXUIElementPerformAction(it, kAXPressAction as CFString); usleep(800_000); print("\(label) menu pressed \(rest[0]) › \(rest[1]) at \(t0)")
     case "focus":
         if let f = a(app, kAXFocusedUIElementAttribute) {
             let e = f as! AXUIElement
             print("\(label) focus \(a(e, kAXRoleAttribute).map { "\($0)" } ?? "?") · \(a(e, "AXIdentifier").map { "\($0)" } ?? "-") at \(Int(Date().timeIntervalSince1970 * 1000))")
         } else { print("\(label) focus none at \(Int(Date().timeIntervalSince1970 * 1000))") }
+    case "shot":   // sweep 2c block 2: a still of the app's window (screencapture -R, no events) → $RPERF_SHOTS/<name>.png
+        let dir = ProcessInfo.processInfo.environment["RPERF_SHOTS"] ?? "/tmp"
+        let wf = ((a(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []).first.map(frame) ?? .zero
+        let r = rest.contains("screen") ? "" : "-R\(Int(wf.minX)),\(Int(wf.minY)),\(Int(wf.width)),\(Int(wf.height))"
+        let pr = Process(); pr.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        pr.arguments = ["-x"] + (r.isEmpty ? [] : [r]) + ["\(dir)/\(rest.first ?? label).png"]; try? pr.run(); pr.waitUntilExit()
+        print("\(label) shot \(rest.first ?? label) at \(Int(Date().timeIntervalSince1970 * 1000))")
+    case "activate":   // sweep 2c block 2: another app to the front (NSRunningApplication; no System Events)
+        let t0 = Int(Date().timeIntervalSince1970 * 1000)
+        if let o = NSRunningApplication.runningApplications(withBundleIdentifier: rest.first ?? "com.apple.finder").first { o.activate() }
+        usleep(700_000)
+        print("\(label) activate \(rest.first ?? "") front \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?") at \(t0)")
+    case "axaction":   // sweep 2c block 2: AXPerformAction <action> on an element (e.g. a custom "Open"); prints the names it has
+        let parts = rest[0].split(separator: "#"); let n = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+        guard let e = find(String(parts[0]), n) else { print("\(label) axaction NOT FOUND \(rest[0])"); continue }
+        var names: CFArray?; AXUIElementCopyActionNames(e, &names)
+        let all = (names as? [String]) ?? []
+        let want = rest.count > 1 ? rest[1...].joined(separator: " ") : "AXPress"
+        let act = all.first { $0 == want || $0.contains("Name:\(want)") } ?? want
+        let t0 = Int(Date().timeIntervalSince1970 * 1000)
+        let err = AXUIElementPerformAction(e, act as CFString)
+        print("\(label) axaction \(want) → \(err.rawValue) · actions \(all.map { $0.components(separatedBy: "\n").first ?? $0 }) at \(t0)")
     default: print("\(label) unknown verb \(verb)")
     }
 }

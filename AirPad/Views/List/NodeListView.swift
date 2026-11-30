@@ -37,6 +37,20 @@ struct NodeListView: View {
     @State private var sortKey: ListSort = .newest
 
     private let navHaptic = UIImpactFeedbackGenerator(style: .heavy)
+    #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
+    /// Sweep 2c · 1.3 — new (the shared Mac collection view, the default) | old (today's SwiftUI list). App Store: new.
+    @AppStorage(MacCollectionViews.key) private var collectionViews = "new"
+    #endif
+    /// Sweep 2c · 1.3 — the Mac List on the shared collection view (`MacEntryCollection`, `.list`).
+    private var macUsesCollection: Bool {
+        #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
+        return collectionViews != "old"
+        #elseif targetEnvironment(macCatalyst)
+        return true
+        #else
+        return false
+        #endif
+    }
 
     enum ListSort: Hashable { case newest, oldest, alphabetical }
 
@@ -55,9 +69,9 @@ struct NodeListView: View {
                     emptyState
                 } else if RunningOnMac.isMac && !perfAB("noisolate") {
                     // E fix-up 5 (L1) — not re-run by the stack's path; the key is every value of this view the rows read.
-                    PathIsolated(key: [scope, sortKey, keyIndex, colorScheme, appFont] as [AnyHashable]) { macList }.equatable()
+                    PathIsolated(key: [scope, sortKey, keyIndex, colorScheme, appFont, macUsesCollection] as [AnyHashable]) { macListBody }.equatable()
                 } else if RunningOnMac.isMac {
-                    macList   // Mac batch D4 — the desktop list (T asked for it)
+                    macListBody   // Mac batch D4 — the desktop list (T asked for it)
                 } else {
                     bucketList
                 }
@@ -244,31 +258,7 @@ struct NodeListView: View {
                     // menu are the list's, not 265 responders: SwiftUI hit-tested every row's hover / context-menu
                     // responder on each scroll event (a third of the main thread while scrolling).
                     VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 6) {
-                            Text("\(rows.count) \(rows.count == 1 ? "entry" : "entries") ·")
-                            Menu {
-                                Picker("Sort", selection: $sortKey) {
-                                    Text("Last edited").tag(ListSort.newest)
-                                    Text("Oldest first").tag(ListSort.oldest)
-                                    Text("Title, A – Z").tag(ListSort.alphabetical)
-                                }
-                                .pickerStyle(.inline)
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Text(sortLabel)
-                                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                                }
-                            }
-                            .menuStyle(.button)
-                            .buttonStyle(.plain)
-                            .fixedSize()
-                        }
-                        .font(appFont.font(size: 13, weight: .medium))
-                        .groundInk(0.55)
-                        .padding(.horizontal, 30)
-                        .padding(.top, 18)
-                        .padding(.bottom, 10)
-                        .accessibilityIdentifier("macListHeader")
+                        macListHeader(count: rows.count)
                         // D fix-up F1 — the rows sit on the app's panel, as the iPhone's rows do (dark: the frosted
                         // material; light: the warm elevated fill + its lift), not as bare text on the dot grid.
                         LazyVStack(alignment: .leading, spacing: 0) {
@@ -313,16 +303,63 @@ struct NodeListView: View {
                 .onFocusRequest { id in withAnimation { proxy.scrollTo(id, anchor: .center) } }
             }
         }
-        // D fix-up F4 — View › Sort List By.
-        .onChange(of: router.commandRequest) { _, request in
-            switch request?.command {
-            case .sortEdited?: sortKey = .newest
-            case .sortOldest?: sortKey = .oldest
-            case .sortTitle?: sortKey = .alphabetical
-            default: break
+        .modifier(MacListSortCommands(sortKey: $sortKey))
+    }
+
+    /// "N entries · Sorted by last edited ⌄" — the count, then the sort menu (parity L1). Today's list scrolls it with the
+    /// rows; on the shared collection view it sits above the rows.
+    private func macListHeader(count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text("\(count) \(count == 1 ? "entry" : "entries") ·")
+            Menu {
+                Picker("Sort", selection: $sortKey) {
+                    Text("Last edited").tag(ListSort.newest)
+                    Text("Oldest first").tag(ListSort.oldest)
+                    Text("Title, A – Z").tag(ListSort.alphabetical)
+                }
+                .pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 3) {
+                    Text(sortLabel)
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                }
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .fixedSize()
+        }
+        .font(appFont.font(size: 13, weight: .medium))
+        .groundInk(0.55)
+        .padding(.horizontal, 30)
+        .padding(.top, 18)
+        .padding(.bottom, 10)
+        .accessibilityIdentifier("macListHeader")
+    }
+
+    /// Sweep 2c · 1.3 — the Mac List: the shared collection view (`MacCollectionViews` new) or today's SwiftUI list (old).
+    @ViewBuilder private var macListBody: some View {
+        #if targetEnvironment(macCatalyst)
+        if macUsesCollection { macListCollection } else { macList }
+        #else
+        macList
+        #endif
+    }
+
+    #if targetEnvironment(macCatalyst)
+    /// Sweep 2c · 1.3 stage 2 — the header (count + sort, SwiftUI, parity L1–L3) above the shared collection view in
+    /// `.list` mode: one flat headerless section of today's rows on one panel (L4–L9); the collection view owns the
+    /// click (open; toggle in selection mode), the ↑ / ↓ / ↩ cursor, hover, right-click menu and the focus scroll.
+    private var macListCollection: some View {
+        let rows = sections.flatMap(\.nodes)
+        return VStack(alignment: .leading, spacing: 0) {
+            macListHeader(count: rows.count)
+            MacEntryCollection(mode: .list, nodes: rows, appFont: appFont) { node in
+                store.openAfterPrewarm(node) { macNavigate { navigationPath.append(node) } }
             }
         }
+        .modifier(MacListSortCommands(sortKey: $sortKey))
     }
+    #endif
 
     @State private var keyIndex: Int?
     /// K3 — the row under the pointer (one tracker for the list; the rows' frames aren't observed).
@@ -474,6 +511,22 @@ struct NodeListView: View {
     }
 }
 
+/// D fix-up F4 — View › Sort List By sets the List's local sort (parity L3).
+private struct MacListSortCommands: ViewModifier {
+    @Binding var sortKey: NodeListView.ListSort
+    @Environment(AppRouter.self) private var router
+    func body(content: Content) -> some View {
+        content.onChange(of: router.commandRequest) { _, request in
+            switch request?.command {
+            case .sortEdited?: sortKey = .newest
+            case .sortOldest?: sortKey = .oldest
+            case .sortTitle?: sortKey = .alphabetical
+            default: break
+            }
+        }
+    }
+}
+
 /// E fix-up 4 (K3) — which row the pointer is over: one continuous-hover tracker for the whole list, against the rows'
 /// frames in the list's space (reported once per layout, not observed), instead of one hover responder per row.
 /// The list's right-click menu: the entry menu for the row under the pointer (nothing elsewhere in the list).
@@ -519,10 +572,11 @@ private struct MacListRowMenu: View {
 /// Mac batch D4 — one row of the desktop list.
 /// E fix-up 3 (H1) — Equatable on what it draws (not the open action, a new closure every pass), so a width change (the
 /// Librarian or sidebar opening, animated) re-lays the rows out without re-running each row's body every frame.
-private struct MacListRow: View, Equatable {
+/// Sweep 2c · 1.3 — also the row inside the shared Mac collection view's List cells (`MacEntryListCell`).
+struct MacListRow: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.node == b.node && a.showCollection == b.showCollection && a.keyboardFocused == b.keyboardFocused && a.hover === b.hover
-            && a.appFont == b.appFont
+            && a.appFont == b.appFont && a.selectionMark == b.selectionMark
     }
     let node: Node
     let showCollection: Bool
@@ -530,6 +584,9 @@ private struct MacListRow: View, Equatable {
     /// K3 — the list's hover tracker (read in the body: only rows on screen re-draw when the hovered row changes).
     let hover: MacListHover
     let appFont: EntryBodyFont
+    /// Sweep 2c · 1.3 (§G-1) — the collection view's rows draw the shared selection mark on the thumbnail while View ›
+    /// Select Entries is on (today's SwiftUI Mac list drew none, L11). False on today's list.
+    var selectionMark = false
     let action: () -> Void
     @Environment(CorpusStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -548,6 +605,7 @@ private struct MacListRow: View, Equatable {
                 }
                 .frame(width: 40, height: 40)
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .modifier(MacListSelectionMark(on: selectionMark, nodeID: node.id))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(node.title.isEmpty ? "Untitled" : node.title)
                         .font(appFont.font(size: 14, weight: .semibold))
@@ -635,6 +693,23 @@ private struct MacListRow: View, Equatable {
         if s < 7 * 86_400 { return "\(Int(s / 86_400)) d" }
         if s < 60 * 86_400 { return "\(Int(s / (7 * 86_400))) wk" }
         return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+}
+
+/// Sweep 2c · 1.3 (§G-1: selection is new on the Mac List, so it gets a mark) — the shared `selectionHighlight` on the
+/// row's 40 pt thumbnail: while selecting, the check badge centred on it (an empty ring, or Klein `#1B59C2` with a
+/// check when picked) and the 3 pt Klein outline round the picked thumbnail. Nothing moves in the row.
+private struct MacListSelectionMark: ViewModifier {
+    let on: Bool
+    let nodeID: String
+    @Environment(SelectionService.self) private var selection
+    @ViewBuilder func body(content: Content) -> some View {
+        if on {
+            content.selectionHighlight(isSelecting: selection.isActive, isPicked: selection.isSelected(nodeID),
+                                       cornerRadius: 7, badgeAlignment: .center)
+        } else {
+            content
+        }
     }
 }
 

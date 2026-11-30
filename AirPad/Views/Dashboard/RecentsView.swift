@@ -22,6 +22,10 @@ struct RecentsView: View {
     @State private var sortKey: SortKey = .modified
     /// Mac perf audit — one hover tracker and one right-click menu for the whole list (as the List view, E fix-up 4).
     @State private var macHover = MacListHover()
+    #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
+    /// Sweep 2c · 1.3 — new (the shared Mac collection view, the default) | old (today's SwiftUI panes). App Store: new.
+    @AppStorage(MacCollectionViews.key) private var collectionViews = "new"
+    #endif
 
     enum SortKey: Hashable {
         case modified
@@ -140,7 +144,41 @@ struct RecentsView: View {
     /// mirroring the dashboard Collections list. `.thinMaterial` + adaptive `ink`
     /// carry the appearance, so this converges light and dark (dark shifts from
     /// the old inset-grouped List with `white@0.05` rows → frosted panes).
-    private var bucketList: some View {
+    /// Sweep 2c · 1.3 stage 2 — on the Mac the buckets are the shared collection view's `.recents` mode (one section per
+    /// bucket: the eyebrow a header view, the frosted pane a section background, today's rows in cells), unless
+    /// `MacCollectionViews` is old or `-MacPerfAB oldrecents` (today's panes below). iPhone / iPad: today's panes.
+    @ViewBuilder private var bucketList: some View {
+        #if targetEnvironment(macCatalyst)
+        if macUsesCollection && !perfAB("oldrecents") { macRecentsCollection } else { bucketPanes }
+        #else
+        bucketPanes
+        #endif
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private var macUsesCollection: Bool {
+        #if DEBUG || DEVSWITCHES
+        return collectionViews != "old"
+        #else
+        return true
+        #endif
+    }
+
+    private var macRecentsCollection: some View {
+        let bs = buckets
+        return MacEntryCollection(
+            mode: .recents(byCreated: sortKey == .created),
+            nodes: bs.flatMap(\.nodes),
+            buckets: bs.map { MacEntryBucket(label: $0.label, ids: $0.nodes.map(\.id)) },
+            appFont: appFont
+        ) { node in
+            // live-16 — decode its hero + first gallery photos now; an uncached hero holds the push ≤ 300 ms.
+            store.openAfterPrewarm(node) { onOpenNode(node) }
+        }
+    }
+    #endif
+
+    private var bucketPanes: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 24) {
                 ForEach(buckets, id: \.label) { bucket in
@@ -182,6 +220,11 @@ struct RecentsView: View {
     /// Section eyebrow ("TODAY" / "PREVIOUS 7 DAYS" …). Adaptive ink (dark
     /// `#FFFFFF@0.5` byte-identical; light dark-ink so it reads on parchment).
     private func sectionHeader(_ label: String) -> some View {
+        Self.eyebrow(label, appFont: appFont)
+    }
+
+    /// The eyebrow itself (also the Mac collection view's Recents section header, sweep 2c · 1.3).
+    static func eyebrow(_ label: String, appFont: EntryBodyFont) -> some View {
         Text(label)
             .font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1))
             .foregroundStyle(AppearancePalette.ink.opacity(0.5))

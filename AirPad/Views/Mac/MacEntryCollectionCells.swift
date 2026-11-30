@@ -1,15 +1,37 @@
 import SwiftUI
 import UIKit
 
-// Sweep 2c · 1.3 — the cells of `MacEntryCollection` (MacEntryCollection.swift). Stage 1: the card.
-// TODO(sweep 2c · 1.3 stages 2 / 3) — the List row cell and the Recents row cell join this file.
+// Sweep 2c · 1.3 — the cells of `MacEntryCollection` (MacEntryCollection.swift): the card (stage 1), the List row and
+// the Recents row, the Recents eyebrow (a header view) and the two panels (section background decorations) (stage 2).
 
 #if targetEnvironment(macCatalyst)
+
+/// A cell that draws the hover wash (the coordinator's one hover recogniser picks it).
+@MainActor protocol MacEntryHoverCell: UICollectionViewCell {
+    func setHover(_ on: Bool, animated: Bool)
+    var hoverShown: Bool { get }
+}
+
+/// Ink at `alpha`, resolved per appearance.
+private func inkColour(_ alpha: CGFloat) -> UIColor {
+    UIColor { tc in UIColor(AppearancePalette.ink).resolvedColor(with: tc).withAlphaComponent(alpha) }
+}
+
+/// The wash's fade: 0.12 s ease-out (parity C19 / L13 / R10, S12), or at once.
+@MainActor private func fade(_ v: UIView, to a: CGFloat, animated: Bool) {
+    guard v.alpha != a else { return }
+    if animated {
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) { v.alpha = a }
+    } else {
+        v.layer.removeAllAnimations()
+        v.alpha = a
+    }
+}
 
 /// One card. The SwiftUI card's content view is placed by hand (not the cell's `contentConfiguration` slot) so a width
 /// change can keep the card it has, at the size it was laid out at, under a transform until the width settles (the 2b
 /// spike's arm B, "scale"). The hover wash is a plain view over the card (parity C19), not SwiftUI state.
-final class MacEntryCardCell: UICollectionViewCell {
+final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
     weak var coordinator: MacEntryCollectionView.Coordinator?
     private(set) var node: Node?
     private var host: (UIView & UIContentView)?
@@ -162,6 +184,312 @@ private struct MacEntryCardContent: View {
         // S11 / §E — one tile per entry, findable by id; its children stay reachable.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cardTile-\(node.id)")
+    }
+}
+
+#endif
+
+#if targetEnvironment(macCatalyst)
+
+// MARK: - List (stage 2)
+
+/// One List row: today's `MacListRow` (thumb · title over a line of summary · [collection] · age, parity L6–L9) in a
+/// SwiftUI hosting view placed by hand. A width change only lays the row out again (the hosting view and its row stay);
+/// crossing the collection-column width, a font change or a new node configures it again. The hover wash (ink 5 %) and
+/// the keyboard cursor (ink 11 %) are plain views behind the row on its 9 pt rounded rect (L12 / L13), not SwiftUI state.
+final class MacEntryListCell: UICollectionViewCell, MacEntryHoverCell {
+    weak var coordinator: MacEntryCollectionView.Coordinator?
+    private(set) var node: Node?
+    private(set) var showCollection = false
+    private var host: (UIView & UIContentView)?
+    private var dirty = true
+    private var hoverOn = false
+    private(set) var cursorOn = false
+    private let wash = UIView()
+    private let cursor = UIView()
+    #if DEBUG
+    /// Self-test counters: hosting configurations set, and row bodies evaluated.
+    static var renders = 0
+    static var bodies = 0
+    #endif
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        for (v, a) in [(wash, 0.05), (cursor, 0.11)] as [(UIView, CGFloat)] {
+            v.isUserInteractionEnabled = false
+            v.backgroundColor = inkColour(a)
+            v.layer.cornerRadius = 9
+            v.layer.cornerCurve = .continuous
+            v.alpha = 0
+            contentView.addSubview(v)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var rowView: UIView? { host }
+
+    func show(_ n: Node, showCollection: Bool) {
+        node = n
+        self.showCollection = showCollection
+        dirty = true
+        setNeedsLayout()
+    }
+    func setShowCollection(_ on: Bool) {
+        guard on != showCollection else { return }
+        showCollection = on
+        dirty = true
+        setNeedsLayout()
+    }
+
+    /// The cursor's 11 % replaces the hover's 5 % on its row (today's one fill: cursor ? 0.11 : hover ? 0.05 : 0).
+    func setCursor(_ on: Bool) {
+        cursorOn = on
+        fade(cursor, to: on ? 1 : 0, animated: false)
+        fade(wash, to: hoverOn && !on ? 1 : 0, animated: false)
+    }
+    func setHover(_ on: Bool, animated: Bool) {
+        hoverOn = on
+        fade(wash, to: on && !cursorOn ? 1 : 0, animated: animated)
+    }
+    var hoverShown: Bool { wash.alpha > 0.5 }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = contentView.bounds
+        let rowRect = b.insetBy(dx: 10, dy: 0)   // the row's own 10 pt side padding: the wash hugs the row's rect
+        wash.frame = rowRect
+        cursor.frame = rowRect
+        guard node != nil, b.width > 1 else { return }
+        if dirty { render() }
+        host?.frame = b
+    }
+
+    private func render() {
+        guard let node, let coordinator, let store = coordinator.store,
+              let router = coordinator.router, let selection = coordinator.selection else { return }
+        #if DEBUG
+        Self.renders += 1
+        #endif
+        let config = UIHostingConfiguration {
+            MacListCellContent(node: node, showCollection: showCollection, appFont: coordinator.appFont) { [weak coordinator] in
+                coordinator?.activate(node)
+            }
+            .environment(store)
+            .environment(router)
+            .environment(selection)
+            .environment(\.appBodyFont, coordinator.appFont)
+        }
+        .margins(.all, 0)
+        if let host {
+            host.configuration = config
+        } else {
+            let v = config.makeContentView()
+            v.isUserInteractionEnabled = false   // the collection view takes the clicks
+            contentView.addSubview(v)            // over the wash and the cursor (today's fill is the row's background)
+            host = v
+        }
+        dirty = false
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        dirty = true
+        setHover(false, animated: false)
+        setCursor(false)
+    }
+}
+
+/// The List cell's SwiftUI: today's row (equatable), the selection mark on (§G-1), findable as `listRow-<id>` (a Button
+/// whose label joins title, summary, collection and age). `.id` = the entry: a reused cell starts the row's state afresh.
+private struct MacListCellContent: View {
+    let node: Node
+    let showCollection: Bool
+    let appFont: EntryBodyFont
+    let activate: () -> Void
+
+    var body: some View {
+        #if DEBUG
+        let _ = { MacEntryListCell.bodies += 1 }()
+        #endif
+        MacListRow(node: node, showCollection: showCollection, keyboardFocused: false,
+                   hover: MacEntryCollectionView.Coordinator.noHover, appFont: appFont, selectionMark: true, action: activate)
+            .equatable()
+            .accessibilityIdentifier("listRow-\(node.id)")
+            .id(node.id)
+    }
+}
+
+/// Parity L5 — the List's one panel (a section background): 14 pt continuous corners; dark the ultra-thin material,
+/// light the warm elevated fill with its lift (radius 26, y 11). Today's SwiftUI shape, hosted.
+final class MacListPanelView: UICollectionReusableView {
+    static let kind = "macListPanel"
+    private let host: UIView & UIContentView = UIHostingConfiguration { MacListPanelShape() }.margins(.all, 0).makeContentView()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        host.isUserInteractionEnabled = false
+        addSubview(host)
+        accessibilityIdentifier = "macListPanel"
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        host.frame = bounds
+    }
+}
+
+private struct MacListPanelShape: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var body: some View {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(colorScheme == .dark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(AppearancePalette.bgElevated))
+            .shadow(color: AppearancePalette.listRowLift, radius: 26, x: 0, y: 11)
+    }
+}
+
+// MARK: - Recents (stage 2)
+
+/// One Recents row: today's `RecentNodeRow` (dot · title · "<relative> ago", parity R8) as today's Button, in a hosting
+/// view placed by hand; the hover wash (ink 5 %, a rectangle, R10) a plain view over it; the 0.5 pt ink-8 % hairline under
+/// every row but the bucket's last (R7) — the layout makes such a row 0.5 pt taller.
+final class MacEntryRecentsCell: UICollectionViewCell, MacEntryHoverCell {
+    weak var coordinator: MacEntryCollectionView.Coordinator?
+    private(set) var node: Node?
+    private var byCreated = false
+    private var host: (UIView & UIContentView)?
+    private var dirty = true
+    private let wash = UIView()
+    private let hairline = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        wash.isUserInteractionEnabled = false
+        wash.backgroundColor = inkColour(0.05)
+        wash.alpha = 0
+        hairline.isUserInteractionEnabled = false
+        hairline.backgroundColor = inkColour(0.08)
+        contentView.addSubview(hairline)
+        contentView.addSubview(wash)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var hasHairline: Bool { !hairline.isHidden }
+
+    func show(_ n: Node, byCreated: Bool) {
+        node = n
+        self.byCreated = byCreated
+        dirty = true
+        setNeedsLayout()
+    }
+    func setHover(_ on: Bool, animated: Bool) { fade(wash, to: on ? 1 : 0, animated: animated) }
+    var hoverShown: Bool { wash.alpha > 0.5 }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = contentView.bounds
+        let rh = coordinator?.recentsRowHeight ?? b.height
+        let hair = b.height - rh > 0.25
+        let row = CGRect(x: 0, y: 0, width: b.width, height: hair ? rh : b.height)
+        wash.frame = row
+        hairline.frame = CGRect(x: 0, y: row.maxY, width: b.width, height: 0.5)
+        hairline.isHidden = !hair
+        guard node != nil, b.width > 1 else { return }
+        if dirty { render() }
+        host?.frame = row
+    }
+
+    private func render() {
+        guard let node, let coordinator, let store = coordinator.store else { return }
+        let config = UIHostingConfiguration {
+            MacRecentsCellContent(node: node, timestamp: byCreated ? node.createdAt : node.updatedAt,
+                                  appFont: coordinator.appFont) { [weak coordinator] in coordinator?.activate(node) }
+                .environment(store)
+                .environment(\.appBodyFont, coordinator.appFont)
+        }
+        .margins(.all, 0)
+        if let host {
+            host.configuration = config
+        } else {
+            let v = config.makeContentView()
+            v.isUserInteractionEnabled = false
+            contentView.insertSubview(v, belowSubview: wash)   // R10 — the wash is over the row, as today's overlay
+            host = v
+        }
+        dirty = false
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        dirty = true
+        setHover(false, animated: false)
+    }
+}
+
+/// The Recents cell's SwiftUI: today's row in today's Button, findable as `entryRow-<id>`.
+private struct MacRecentsCellContent: View {
+    let node: Node
+    let timestamp: Date
+    let appFont: EntryBodyFont
+    let activate: () -> Void
+    var body: some View {
+        Button(action: activate) {
+            RecentNodeRow(node: node, timestamp: timestamp, ink: AppearancePalette.ink, appFont: appFont)
+                .equatable()
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("entryRow-\(node.id)")
+        .id(node.id)
+    }
+}
+
+/// Parity R6 — a bucket's eyebrow (12 pt semibold, uppercase, tracking 0.8, ink 50 %), 4 pt in from the pane's edge and
+/// 10 pt above it (the view is that much taller; the first bucket's also holds today's 4 pt top padding).
+final class MacRecentsHeaderView: UICollectionReusableView {
+    private var host: (UIView & UIContentView)?
+    private(set) var label = ""
+    func show(_ label: String, appFont: EntryBodyFont, topPad: CGFloat) {
+        self.label = label
+        let config = UIHostingConfiguration {
+            RecentsView.eyebrow(label, appFont: appFont)
+                .padding(.horizontal, 4)
+                .padding(.top, topPad)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .margins(.all, 0)
+        if let host {
+            host.configuration = config
+        } else {
+            let v = config.makeContentView()
+            v.isUserInteractionEnabled = false
+            addSubview(v)
+            host = v
+        }
+        setNeedsLayout()
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        host?.frame = bounds
+    }
+}
+
+/// Parity R7 — a bucket's frosted pane (a section background): `dashboardPaneSurface` (the Dashboard's pane, radius 22,
+/// its rim; the lava lamp reads through), today's SwiftUI surface, hosted.
+final class MacRecentsPaneView: UICollectionReusableView {
+    static let kind = "macRecentsPane"
+    private let host: UIView & UIContentView = UIHostingConfiguration { Color.clear.dashboardPaneSurface() }.margins(.all, 0).makeContentView()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        host.isUserInteractionEnabled = false
+        addSubview(host)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        host.frame = bounds
     }
 }
 

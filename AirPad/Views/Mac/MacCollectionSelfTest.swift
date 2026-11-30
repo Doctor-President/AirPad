@@ -7,6 +7,12 @@ import UIKit
 /// ⌘+ / ⌘− change the columns by exactly one; the right-click menu has the entry menu's items for a card and none for a
 /// gap; a focus request centres the card; a click toggles the card while selection mode is on and opens it otherwise.
 /// With `-MacCollectionViews old`: no MacEntryCollection in the window (today's grid). Not a speed or real-event test.
+/// Stage 2 adds the List (`listCollectionView`: items, header, `listRow-<id>`, the panel fitted to the rows, the collection
+/// column across its width threshold and the rows' rebuild count on a width change, sort, ↓ ×3 + ↩, the menu, a focus
+/// request, a click in and out of selection mode) and Recents (`recentsCollection`: one section per non-empty bucket with
+/// its eyebrow, `entryRow-<id>`, the panes fitted to the rows, hairlines, the menu, a click and Back), and stills of both,
+/// light and dark (old: the same stills of today's views). Recents lists the user's entries only, so run it with a
+/// seeded library (`-UITestLibraryFresh -UITestSeedPerfLibrary`); with none it reports Recents empty.
 @MainActor
 enum MacCollectionSelfTest {
     static func run(store: CorpusStore, router: AppRouter, selection: SelectionService) async -> String {
@@ -20,8 +26,15 @@ enum MacCollectionSelfTest {
         }
         func settle(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
 
-        let scope = CanvasScope.nodeIDs(store.sampleNodeIDs)
-        router.entryMode = .sampleCanvas; await settle(1.0)   // the Sample Library (the scratch's own library has ~1 entry)
+        // The Sample Library (the shared scratch's own library has ~1 entry); with a seeded test library and no sample
+        // (`-UITestLibraryFresh -UITestSeedPerfLibrary`: the sample only seeds into an empty library) the Library itself.
+        // A seeded library takes a while to write and load (the perf library's photos: > 30 s): wait for it first.
+        for _ in 0..<240 where store.nodes.count < 10 { await settle(0.5) }
+        await settle(1.0)
+        let onSample = !store.sampleNodeIDs.isEmpty
+        let scope: CanvasScope = onSample ? .nodeIDs(store.sampleNodeIDs) : .corpus
+        let home: AppRouter.EntryMode = onSample ? .sampleCanvas : .canvas
+        router.entryMode = home; await settle(1.0)
         router.perform(.viewCards)   // View › Cards
         await settle(3.0)
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
@@ -34,16 +47,60 @@ enum MacCollectionSelfTest {
         let cv = windows.lazy.compactMap { find($0) }.first
         let filtered = store.filteredNodes(in: scope)
         let engine = MacCardsSpike.string(MacCardsSpike.engineKey, "today")
-        rows.append("INFO flag \(MacCollectionViews.useNew ? "new" : "old") · spike \(engine) · \(filtered.count) entries · view \(store.filterState(for: scope).viewMode.rawValue) · window \(Int(window.bounds.width))×\(Int(window.bounds.height))")
+        rows.append("INFO \(onSample ? "Sample Library" : "Library (no sample seeded)") · flag \(MacCollectionViews.useNew ? "new" : "old") · spike \(engine) · \(filtered.count) entries · view \(store.filterState(for: scope).viewMode.rawValue) · window \(Int(window.bounds.width))×\(Int(window.bounds.height))")
         func axIDs(_ prefix: String) -> [String] {
             MacFixupSelfTest.elements(in: window) { _, id in id?.hasPrefix(prefix) == true }
                 .compactMap { ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier ?? ($0.value(forKey: "accessibilityIdentifier") as? String) }
+        }
+
+        func findCV(_ id: String) -> MacEntryUICollectionView? {
+            func walk(_ v: UIView) -> MacEntryUICollectionView? {
+                if let c = v as? MacEntryUICollectionView, c.accessibilityIdentifier == id, c.window != nil { return c }
+                for s in v.subviews { if let c = walk(s) { return c } }
+                return nil
+            }
+            return windows.lazy.compactMap { walk($0) }.first
+        }
+        func stills(_ name: String) async {
+            AppearanceApplier.apply(.light); await settle(1.2); RunningOnMac.snapshot("\(name)-light")
+            AppearanceApplier.apply(.dark); await settle(1.2); RunningOnMac.snapshot("\(name)-dark")
+            AppearanceApplier.apply(AppearanceOverride.current().uiStyle); await settle(0.8)
+        }
+        // Recents' expected buckets, computed here from the store (today's rule: Today / Previous 7 Days / Previous 30
+        // Days / month [year], by last edit, newest first, empty ones left out).
+        func expectedBuckets() -> [(label: String, count: Int)] {
+            let cal = Calendar.current, now = Date(), start = cal.startOfDay(for: now)
+            let d7 = cal.date(byAdding: .day, value: -7, to: start)!, d30 = cal.date(byAdding: .day, value: -30, to: start)!
+            let mf = DateFormatter(); mf.dateFormat = "LLLL"
+            let myf = DateFormatter(); myf.dateFormat = "LLLL yyyy"
+            var out: [(label: String, count: Int)] = []
+            for n in store.userNodes.sorted(by: { $0.updatedAt > $1.updatedAt }) {
+                let d = n.updatedAt
+                let label = d >= start ? "Today" : d >= d7 ? "Previous 7 Days" : d >= d30 ? "Previous 30 Days"
+                    : (cal.component(.year, from: d) == cal.component(.year, from: now) ? mf.string(from: d) : myf.string(from: d))
+                if out.last?.label == label { out[out.count - 1].count += 1 } else { out.append((label, 1)) }
+            }
+            return out
         }
 
         guard MacCollectionViews.useNew, engine != "A", engine != "B" else {
             RunningOnMac.snapshot("collection-old")
             row("old: no MacEntryCollection in the window", cv == nil)
             row("old: today's grid shows cards (cardTile-<id>)", !axIDs("cardTile-").isEmpty, "\(Set(axIDs("cardTile-")).count) tiles")
+            router.perform(.viewList); await settle(2.5)
+            row("old List: no collection view (listCollectionView)", findCV("listCollectionView") == nil && windows.lazy.compactMap { find($0) }.first == nil)
+            row("old List: today's rows (listRow-<id>) and panel", !axIDs("listRow-").isEmpty && !axIDs("macListPanel").isEmpty,
+                "\(Set(axIDs("listRow-")).count) rows")
+            await stills("collection-list-old")
+            router.entryMode = .recents; await settle(2.5)
+            row("old Recents: no collection view (recentsCollection)", findCV("recentsCollection") == nil)
+            let users = store.userNodes.count
+            row("old Recents: today's rows (entryRow-<id>)", users == 0 || !axIDs("entryRow-").isEmpty, "\(Set(axIDs("entryRow-")).count) rows of \(users) entries")
+            let tagNames = Set(store.tags.map(\.name))
+            let top = store.userNodes.sorted { $0.updatedAt > $1.updatedAt }.prefix(11)
+            rows.append("INFO Recents newest 11 with a coloured tag dot: \(top.filter { $0.tags.first.map(tagNames.contains) == true }.count) (store tags \(tagNames.count))")
+            await stills("collection-recents-old")
+            router.entryMode = home; await settle(1.0)
             return result()
         }
         guard let cv, let coord = cv.coordinator else { row("the collection view is in the window", false); return result() }
@@ -175,7 +232,272 @@ enum MacCollectionSelfTest {
             await settle(1.2)
             row("back on the cards", !store.isInDetailView && cv.window != nil)
         }
+
+        // MARK: List (stage 2)
+        func listRows() async {
+            router.perform(.viewList)   // View › List
+            await settle(3.0)
+            guard let lcv = findCV("listCollectionView"), let lc = lcv.coordinator else { row("List: the collection view is in the window", false); return }
+            let ln = lcv.numberOfItems(inSection: 0)
+            row("List: one item per filtered entry, one section, UIKit selection off", ln == filtered.count && lcv.numberOfSections == 1 && !lcv.allowsSelection,
+                "\(ln) items, \(filtered.count) entries")
+            let lheader = "\(ln) \(ln == 1 ? "entry" : "entries") ·"
+            row("List: header count matches (macListHeader)", !MacFixupSelfTest.elements(in: window) { l, _ in l == lheader }.isEmpty && !axIDs("macListHeader").isEmpty,
+                "\"\(lheader)\"")
+            func listCells() -> [MacEntryListCell] { lcv.visibleCells.compactMap { $0 as? MacEntryListCell }.sorted { $0.frame.minY < $1.frame.minY } }
+            let rowsOn = Set(axIDs("listRow-"))
+            let lcells = listCells()
+            let unnamed = lcells.filter { !rowsOn.contains("listRow-\($0.node?.id ?? "-")") }.count
+            row("List: every visible row is listRow-<id>", !lcells.isEmpty && unnamed == 0, "\(lcells.count - unnamed) of \(lcells.count)")
+            let ip0 = IndexPath(item: 0, section: 0)
+            if let f0 = lcv.layoutAttributesForItem(at: ip0)?.frame, let fl = lcv.layoutAttributesForItem(at: IndexPath(item: ln - 1, section: 0))?.frame,
+               let panel = lcv.collectionViewLayout.layoutAttributesForDecorationView(ofKind: MacListPanelView.kind, at: ip0)?.frame {
+                rows.append(String(format: "INFO List geometry: width %.0f · row %.1f pt · first row x %.0f y %.0f w %.0f · panel x %.0f y %.0f w %.0f h %.0f · content %.0f",
+                                   lcv.bounds.width, f0.height, f0.minX, f0.minY, f0.width, panel.minX, panel.minY, panel.width, panel.height, lcv.contentSize.height))
+                row("List: one panel (16 pt sides, 6 pt padding, 24 pt under it) fitted to the rows",
+                    abs(panel.minX - 16) < 0.5 && abs(panel.minY - (f0.minY - 6)) < 0.5 && abs(panel.maxY - (fl.maxY + 6)) < 0.5
+                    && abs(lcv.contentSize.height - (panel.maxY + 24)) < 0.5 && abs(panel.width - (lcv.bounds.width - 32)) < 0.5)
+            }
+            row("List: macListPanel in the window", !axIDs("macListPanel").isEmpty)
+            // The stills from the top (a focus request made on Cards is answered again when the List appears, as today's).
+            lcv.setContentOffset(.zero, animated: false); lcv.layoutIfNeeded()
+            await stills("collection-list")
+
+            // The collection column across its threshold (window resized), and what a width change rebuilds.
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            if let scene = scenes.first, let r = scene.sizeRestrictions {
+                let keep = (r.minimumSize, r.maximumSize, window.bounds.size)
+                func resize(_ w: CGFloat) async {
+                    let size = CGSize(width: w, height: keep.2.height)
+                    r.minimumSize = size; r.maximumSize = size
+                    var origin = scene.effectiveGeometry.systemFrame.origin
+                    origin.x = max(0, min(origin.x, scene.screen.bounds.width - w))
+                    scene.requestGeometryUpdate(.Mac(systemFrame: CGRect(origin: origin, size: size)))
+                    await settle(1.6)
+                }
+                let w0 = lcv.bounds.width, col0 = lc.listCollectionColumn
+                // The column's own id is merged into the row Button's label (MacFixupSelfTest B6): count the filed rows on
+                // screen whose label names their collection.
+                func namedRows() -> (named: Int, filed: Int) {
+                    var named = 0, filed = 0
+                    for cell in listCells() {
+                        guard let node = cell.node,
+                              let c = store.collections.first(where: { !$0.isSystem && node.collectionIDs.contains($0.id) }) else { continue }
+                        filed += 1
+                        let label = MacFixupSelfTest.elements(in: window) { _, i in i == "listRow-\(node.id)" }.first?.accessibilityLabel ?? ""
+                        // The label ends "…, <collection>, <age>" only while the column shows (a title or summary can
+                        // hold the collection's name too).
+                        if label.hasSuffix("\(c.name), \(MacListRow.age(node.updatedAt))") { named += 1 }
+                    }
+                    return (named, filed)
+                }
+                let colIDs0 = namedRows()
+                // A small change that stays on the same side of the threshold: rows lay out again, nothing is rebuilt.
+                MacEntryListCell.renders = 0; MacEntryListCell.bodies = 0
+                let small: CGFloat = col0 ? 24 : -24
+                await resize(keep.2.width + small)
+                rows.append(String(format: "INFO List width %.0f → %.0f (same side): %d hosting configurations set, %d row bodies, %d rows on screen",
+                                   w0, lcv.bounds.width, MacEntryListCell.renders, MacEntryListCell.bodies, listCells().count))
+                row("List: a width change on one side of the threshold rebuilds no row", MacEntryListCell.renders == 0 && lcv.bounds.width != w0,
+                    "\(MacEntryListCell.renders) configurations, \(MacEntryListCell.bodies) bodies")
+                let widthsOK = listCells().allSatisfy { abs(($0.rowView?.frame.width ?? 0) - $0.bounds.width) < 0.5 && abs($0.bounds.width - (lcv.bounds.width - 32)) < 0.5 }
+                row("List: rows laid out at the new width", widthsOK)
+                // Across the threshold: the column comes / goes; each row on screen configured once.
+                let need = col0 ? (w0 - 32 - NodeListView.macCollectionColumnMinWidth) + 40 : (NodeListView.macCollectionColumnMinWidth + 32 - w0) + 40
+                MacEntryListCell.renders = 0; MacEntryListCell.bodies = 0
+                await resize(keep.2.width + (col0 ? -need : need))
+                let on1 = listCells().count
+                let colIDs1 = namedRows()
+                rows.append(String(format: "INFO List width → %.0f (crossed): column %@ → %@, rows naming their collection %d/%d → %d/%d; %d configurations, %d row bodies, %d rows on screen",
+                                   lcv.bounds.width, col0 ? "on" : "off", lc.listCollectionColumn ? "on" : "off", colIDs0.named, colIDs0.filed,
+                                   colIDs1.named, colIDs1.filed, MacEntryListCell.renders, MacEntryListCell.bodies, on1))
+                let (with, without) = col0 ? (colIDs0, colIDs1) : (colIDs1, colIDs0)
+                row("List: the collection column only at ≥ 660 pt of content (L8)", lc.listCollectionColumn != col0
+                    && lc.listCollectionColumn == (lcv.bounds.width - 32 >= NodeListView.macCollectionColumnMinWidth)
+                    && with.filed > 0 && with.named == with.filed && without.named == 0)
+                row("List: crossing it configures each row on screen at most once", MacEntryListCell.renders <= on1 + 2,
+                    "\(MacEntryListCell.renders) configurations for \(on1) rows")
+                RunningOnMac.snapshot("collection-list-\(lc.listCollectionColumn ? "column" : "nocolumn")")
+                r.minimumSize = keep.0; r.maximumSize = keep.1
+                await resize(keep.2.width)
+                r.minimumSize = keep.0; r.maximumSize = keep.1
+                await settle(0.6)
+            }
+
+            // Sort: View › Sort List By › Title puts the alphabetically-first entry first; back to Last Edited.
+            router.perform(.sortTitle); await settle(1.5)
+            // From the store now (the test library's entries can be enriched — retitled, re-dated — while the test runs).
+            let az = store.filteredNodes(in: scope).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+            let firstID = lc.node(at: ip0)?.id
+            let ordered = zip(lc.nodes, lc.nodes.dropFirst()).allSatisfy { $0.title.localizedCaseInsensitiveCompare($1.title) != .orderedDescending }
+            row("List: Sort › Title puts the alphabetically-first entry first (and orders the rest)", firstID != nil && firstID == az.first?.id && ordered
+                && lc.nodes.count == az.count)
+            router.perform(.sortEdited); await settle(1.5)
+            let newest = store.filteredNodes(in: scope).sorted { $0.updatedAt > $1.updatedAt }
+            row("List: Sort › Last Edited back to newest first", lc.node(at: ip0)?.id == newest.first?.id
+                && zip(lc.nodes, lc.nodes.dropFirst()).allSatisfy { $0.updatedAt >= $1.updatedAt })
+
+            // The menu: a row → the entry menu; the gutter beside the panel → none.
+            lcv.setContentOffset(.zero, animated: false); lcv.layoutIfNeeded()
+            if let f0 = lcv.layoutAttributesForItem(at: ip0)?.frame, let node0 = lc.node(at: ip0) {
+                let config = lc.collectionView(lcv, contextMenuConfigurationForItemsAt: [ip0], point: CGPoint(x: f0.midX, y: f0.midY))
+                let want = ["Open"] + (PrivateEntries.shared.available ? [node0.isPrivate ? "Make Not Private" : "Make Private"] : []) + ["Export…", "Delete…"]
+                let got = menuTitles(lc.entryMenu(nodeID: node0.id))
+                row("List: right-click on a row: the entry menu", (config?.identifier as? String) == node0.id && got == want, got.joined(separator: " · "))
+                let gap = CGPoint(x: 6, y: f0.midY)
+                row("List: right-click beside the rows: no menu", lcv.indexPathForItem(at: gap) == nil
+                    && lc.collectionView(lcv, contextMenuConfigurationForItemsAt: [], point: gap) == nil)
+            }
+
+            // Keys: ↓ ×3 then ↩ through the collection view's own key commands opens the 3rd row.
+            let keys = (lcv.keyCommands ?? []).compactMap(\.input)
+            row("List: ↓ / ↑ / ↩ are the collection view's key commands", lcv.canBecomeFirstResponder
+                && keys.contains(UIKeyCommand.inputDownArrow) && keys.contains(UIKeyCommand.inputUpArrow) && keys.contains("\r"))
+            if ln >= 3, let third = lc.node(at: IndexPath(item: 2, section: 0)) {
+                lcv.listKeyDown(); lcv.listKeyDown(); lcv.listKeyDown()
+                await settle(0.3)
+                let cursorCell = lcv.cellForItem(at: IndexPath(item: 2, section: 0)) as? MacEntryListCell
+                row("List: ↓ ×3 puts the cursor (ink 11 %) on the 3rd row", lc.keyIndex == 2 && cursorCell?.cursorOn == true
+                    && listCells().filter(\.cursorOn).count == 1)
+                RunningOnMac.snapshot("collection-list-cursor")
+                lcv.listKeyReturn()
+                await settle(1.5)
+                row("List: ↩ opens the 3rd row", store.isInDetailView && router.openEntryID == third.id)
+                router.dismissDetailRequest += 1
+                await settle(1.2)
+            }
+
+            // A focus request: a far row centred; the List draws no glow (L15).
+            if ln > 12 {
+                let ip = IndexPath(item: ln * 2 / 3, section: 0)
+                if let node = lc.node(at: ip) {
+                    router.requestFocus(node.id)
+                    await settle(1.6)
+                    let f = lcv.layoutAttributesForItem(at: ip)?.frame ?? .zero
+                    let inset = lcv.adjustedContentInset, h = lcv.bounds.height
+                    let want = min(max(f.midY - h / 2, -inset.top), max(-inset.top, lcv.contentSize.height + inset.bottom - h))
+                    row("List: focus request: the row scrolled to the centre", abs(lcv.contentOffset.y - want) < 2,
+                        String(format: "offset %.0f, want %.0f (item %d)", lcv.contentOffset.y, want, ip.item))
+                    RunningOnMac.snapshot("collection-list-focus")
+                    router.clearFocusHighlight()
+                }
+            }
+
+            // Selection mode toggles (and the row wears the mark); otherwise a click opens.
+            lcv.setContentOffset(.zero, animated: false); lcv.layoutIfNeeded()
+            if let f0 = lcv.layoutAttributesForItem(at: ip0)?.frame, let node0 = lc.node(at: ip0) {
+                let p = CGPoint(x: f0.midX, y: f0.midY)
+                selection.enter(scope: scope); await settle(0.4)
+                lc.click(at: p)
+                let on = selection.isSelected(node0.id)
+                await settle(0.5)
+                RunningOnMac.snapshot("collection-list-selected")
+                AppearanceApplier.apply(.dark); await settle(1.0); RunningOnMac.snapshot("collection-list-selected-dark")
+                AppearanceApplier.apply(AppearanceOverride.current().uiStyle); await settle(0.6)
+                lc.click(at: p)
+                let off = !selection.isSelected(node0.id)
+                row("List: selection mode: a click toggles the row (on, off), opens nothing", on && off && !store.isInDetailView)
+                selection.exit(); await settle(0.4)
+                lc.click(at: p); await settle(1.5)
+                row("List: a click opens the entry", store.isInDetailView && router.openEntryID == node0.id)
+                router.dismissDetailRequest += 1; await settle(1.2)
+                row("List: back on the list", !store.isInDetailView && lcv.window != nil)
+            }
+        }
+
+        // MARK: Recents (stage 2)
+        func recentsRows() async {
+            router.entryMode = .recents
+            await settle(3.0)
+            let expected = expectedBuckets()
+            let users = store.userNodes.count
+            guard users > 0 else {
+                rows.append("INFO Recents: the library has no user entries (sample only) — run with -UITestLibraryFresh -UITestSeedPerfLibrary")
+                row("Recents: empty state \"Nothing yet\"", !MacFixupSelfTest.elements(in: window) { l, _ in l == "Nothing yet" }.isEmpty)
+                router.entryMode = home; await settle(1.0)
+                return
+            }
+            guard let rcv = findCV("recentsCollection"), let rc = rcv.coordinator else { row("Recents: the collection view is in the window", false); return }
+            let sections = rcv.numberOfSections
+            let total = (0..<sections).reduce(0) { $0 + rcv.numberOfItems(inSection: $1) }
+            row("Recents: one item per user entry", total == users, "\(total) items, \(users) entries")
+            row("Recents: one section per non-empty bucket", sections == expected.count && (0..<sections).allSatisfy { rcv.numberOfItems(inSection: $0) == expected[$0].count },
+                "\(sections) sections, \(expected.count) buckets")
+            row("Recents: eyebrows in order", rc.buckets.map(\.label) == expected.map(\.label), rc.buckets.prefix(4).map(\.label).joined(separator: " · "))
+            let kind = UICollectionView.elementKindSectionHeader
+            let shownHeaders = rcv.indexPathsForVisibleSupplementaryElements(ofKind: kind).sorted { $0.section < $1.section }
+                .compactMap { (rcv.supplementaryView(forElementKind: kind, at: $0) as? MacRecentsHeaderView)?.label }
+            row("Recents: the eyebrows on screen are their sections' labels", !shownHeaders.isEmpty
+                && shownHeaders == Array(expected.map(\.label).prefix(shownHeaders.count)), shownHeaders.joined(separator: " · "))
+            row("Recents: id recentsCollection, UIKit selection off", rcv.accessibilityIdentifier == "recentsCollection" && !rcv.allowsSelection)
+            let entryIDs = Set(axIDs("entryRow-"))
+            let rcells = rcv.visibleCells.compactMap { $0 as? MacEntryRecentsCell }
+            let unnamed = rcells.filter { !entryIDs.contains("entryRow-\($0.node?.id ?? "-")") }.count
+            row("Recents: every visible row is entryRow-<id>", !rcells.isEmpty && unnamed == 0, "\(rcells.count - unnamed) of \(rcells.count)")
+            // Geometry: eyebrow 10 pt over its pane, panes fitted to their rows, 20 pt sides, 24 pt between buckets.
+            let layout = rcv.collectionViewLayout
+            var geo: [String] = [], geoOK = true
+            for s in 0..<min(sections, 3) {
+                let n = rcv.numberOfItems(inSection: s)
+                guard let h = layout.layoutAttributesForSupplementaryView(ofKind: kind, at: IndexPath(item: 0, section: s))?.frame,
+                      let pane = layout.layoutAttributesForDecorationView(ofKind: MacRecentsPaneView.kind, at: IndexPath(item: 0, section: s))?.frame,
+                      let f = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: s))?.frame,
+                      let l = layout.layoutAttributesForItem(at: IndexPath(item: n - 1, section: s))?.frame else { geoOK = false; continue }
+                geo.append(String(format: "s%d header x%.0f y%.1f w%.0f h%.1f · pane x%.0f y%.1f w%.0f h%.1f · row %.1f", s, h.minX, h.minY, h.width, h.height,
+                                  pane.minX, pane.minY, pane.width, pane.height, f.height))
+                geoOK = geoOK && abs(pane.minX - 20) < 0.5 && abs(pane.width - (rcv.bounds.width - 40)) < 0.5 && abs(h.minX - 20) < 0.5
+                    && abs(h.maxY - pane.minY) < 0.5 && abs(pane.minY - f.minY) < 0.5 && abs(pane.maxY - l.maxY) < 0.5
+                if s == 0 { geoOK = geoOK && abs(h.minY) < 0.5 }
+                if s > 0, let prev = layout.layoutAttributesForDecorationView(ofKind: MacRecentsPaneView.kind, at: IndexPath(item: 0, section: s - 1))?.frame {
+                    geo[geo.count - 1] += String(format: " · gap %.1f", h.minY - prev.maxY)
+                    geoOK = geoOK && abs(h.minY - prev.maxY - 24) < 0.5
+                }
+            }
+            rows.append("INFO Recents geometry: " + geo.joined(separator: " | "))
+            row("Recents: eyebrow 10 pt over its pane; panes fitted to their rows; 20 pt sides; 24 pt between buckets", geoOK)
+            let lastBottom = layout.layoutAttributesForDecorationView(ofKind: MacRecentsPaneView.kind, at: IndexPath(item: 0, section: sections - 1))?.frame.maxY ?? 0
+            row("Recents: 120 pt under the last pane", abs(rcv.contentSize.height - lastBottom - 120) < 0.5,
+                String(format: "content %.0f, last pane bottom %.0f", rcv.contentSize.height, lastBottom))
+            let hairOK = rcells.allSatisfy { c in
+                guard let ip = rcv.indexPath(for: c) else { return true }
+                return c.hasHairline == (ip.item < rcv.numberOfItems(inSection: ip.section) - 1)
+            }
+            row("Recents: a hairline under every row but each bucket's last", hairOK && !rcells.isEmpty)
+            let tagNames = Set(store.tags.map(\.name))
+            let coloured = rcells.filter { $0.node?.tags.first.map(tagNames.contains) == true }.count
+            rows.append("INFO Recents rows on screen with a coloured tag dot: \(coloured) of \(rcells.count) (store tags \(tagNames.count))")
+            await stills("collection-recents")
+            // The menu: a row → the entry menu; the gutter → none.
+            let ip0 = IndexPath(item: 0, section: 0)
+            if let f0 = layout.layoutAttributesForItem(at: ip0)?.frame, let node0 = rc.node(at: ip0) {
+                let config = rc.collectionView(rcv, contextMenuConfigurationForItemsAt: [ip0], point: CGPoint(x: f0.midX, y: f0.midY))
+                let want = ["Open"] + (PrivateEntries.shared.available ? [node0.isPrivate ? "Make Not Private" : "Make Private"] : []) + ["Export…", "Delete…"]
+                let got = menuTitles(rc.entryMenu(nodeID: node0.id))
+                row("Recents: right-click on a row: the entry menu", (config?.identifier as? String) == node0.id && got == want, got.joined(separator: " · "))
+                let gap = CGPoint(x: 8, y: f0.midY)
+                row("Recents: right-click beside the panes: no menu", rcv.indexPathForItem(at: gap) == nil
+                    && rc.collectionView(rcv, contextMenuConfigurationForItemsAt: [], point: gap) == nil)
+                // A click opens (even with selection mode on: Recents has none, R12); Back returns to Recents.
+                rc.click(at: CGPoint(x: f0.midX, y: f0.midY))
+                await settle(1.6)
+                row("Recents: a click opens the entry", store.isInDetailView && router.openEntryID == node0.id)
+                router.perform(.back)
+                await settle(1.4)
+                row("Recents: Back returns to Recents", !store.isInDetailView && router.entryMode == .recents && rcv.window != nil)
+            }
+            router.entryMode = home; await settle(1.0)
+        }
+
+        await listRows()
+        await recentsRows()
         return result()
+    }
+
+    private static func menuTitles(_ m: UIMenu) -> [String] {
+        m.children.flatMap { e -> [String] in
+            if let sub = e as? UIMenu { return menuTitles(sub) }
+            return [(e as? UIAction)?.title ?? "?"]
+        }
     }
 }
 #endif

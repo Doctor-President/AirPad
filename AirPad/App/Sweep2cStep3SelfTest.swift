@@ -20,9 +20,15 @@ enum Sweep2cStep3SelfTest {
         let only = ProcessInfo.processInfo.environment["S3C_ONLY"] ?? UserDefaults.standard.string(forKey: "S3cOnly") ?? ""
         func wants(_ part: String) -> Bool { only.isEmpty || only.split(separator: ",").contains(Substring(part)) }
 
+        // Enrichment (Apple Intelligence titles / summaries / the substrate pass) is held for this test's scratch entries
+        // (ids `s3c-…`) for the whole test: its storage controls then read only what the test's own actions wrote, and
+        // anything else that writes still fails them. (It used to land mid-check ~1 run in 2: folksonomy, embeddings.)
+        CorpusStore.debugEnrichmentHoldPrefix = "s3c-"; CorpusStore.debugEnrichmentHeld = 0
+        defer { CorpusStore.debugEnrichmentHoldPrefix = nil }
         if wants("31") { await part31(store: store, router: router, window: window, t: t) }
         if wants("33") { await part33(store: store, router: router, window: window, t: t) }
         if wants("34") { await part34(store: store, router: router, window: window, t: t) }
+        info("enrichment held for the scratch entries: \(CorpusStore.debugEnrichmentHeld) attempts")
 
         let rows = t.rows, fails = t.fails
         let head = "[Sweep2cStep3SelfTest] \(fails == 0 ? "PASS" : "FAIL") — \(rows.filter { $0.hasPrefix("PASS") }.count)/\(rows.filter { !$0.hasPrefix("INFO") }.count)"
@@ -65,6 +71,23 @@ enum Sweep2cStep3SelfTest {
             last = now
         }
         return last
+    }
+
+    /// Which fields of node.json differ (key paths, two levels into `items`) — names the writer when a control fails.
+    static func jsonDiff(_ a: Data, _ b: Data) -> String {
+        func obj(_ d: Data) -> [String: Any] { ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any]) ?? [:] }
+        let x = obj(a), y = obj(b)
+        var out: [String] = []
+        for k in Set(x.keys).union(y.keys).sorted() {
+            let l = x[k].map { "\($0)" }, r = y[k].map { "\($0)" }
+            guard l != r else { continue }
+            if k == "items", let li = x[k] as? [[String: Any]], let ri = y[k] as? [[String: Any]], li.count == ri.count {
+                for (i, (p, q)) in zip(li, ri).enumerated() {
+                    for f in Set(p.keys).union(q.keys).sorted() where p[f].map({ "\($0)" }) != q[f].map({ "\($0)" }) { out.append("items[\(i)].\(f)") }
+                }
+            } else { out.append(k) }
+        }
+        return "changed: " + (out.isEmpty ? "(bytes only: key order / formatting)" : out.joined(separator: ", "))
     }
 
     static func tempDir(_ tag: String) -> URL {
@@ -162,6 +185,7 @@ enum Sweep2cStep3SelfTest {
         row("3.1 every attachment (documents, photos, the video, the voice note) takes the keys (registered on screen)",
             ids.isSubset(of: Set(MacDocumentKeys.readingOrder)), "\(Set(MacDocumentKeys.readingOrder).intersection(ids).count) of \(ids.count)")
         let before = await waitStable(folder)
+        let beforeJSON = (try? Data(contentsOf: folder.appendingPathComponent("node.json"))) ?? Data()
         info("3.1 control: before = \(before.files) files in items/ · items \(before.items.prefix(12)) · node.json \(before.nodeJSON.prefix(12))")
 
         // The files and the names they must leave under.
@@ -293,7 +317,8 @@ enum Sweep2cStep3SelfTest {
         let after = fingerprint(folder)
         row("3.1 CONTROL: the entry's items/ folder is byte-identical after every action", after.items == before.items && after.files == before.files,
             "\(before.files) → \(after.files) files")
-        row("3.1 CONTROL: node.json is byte-identical after every action", after.nodeJSON == before.nodeJSON)
+        row("3.1 CONTROL: node.json is byte-identical after every action", after.nodeJSON == before.nodeJSON,
+            after.nodeJSON == before.nodeJSON ? "" : jsonDiff(beforeJSON, (try? Data(contentsOf: folder.appendingPathComponent("node.json"))) ?? Data()))
         // Positive control: the fingerprint does see a one-byte change (on a copy of the folder, never the library).
         let probe = tempDir("probe").appendingPathComponent("entry", isDirectory: true)
         try? fm.copyItem(at: folder, to: probe)

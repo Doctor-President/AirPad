@@ -4105,6 +4105,9 @@ final class CorpusStore {
     func enrichIfNeeded(nodeID: String, at moment: EnrichmentGate.Moment = .committed) async {
         enrichmentTasks[nodeID]?.cancel()
         enrichmentTasks[nodeID] = nil
+        #if DEBUG
+        if Self.debugHoldsEnrichment(nodeID) { return }
+        #endif
         guard nodes.contains(where: { $0.id == nodeID }) else { return }
         // Brief BQ4 — a capture's Done drops its untouched scaffold Note before naming, so the
         // named entry holds only real content. (BQ2's `meaningfulText` already keeps an empty
@@ -4700,6 +4703,21 @@ final class CorpusStore {
     }
     #endif
 
+    #if DEBUG
+    /// Sweep 2c fix-up · a self-test's scratch entries kept out of enrichment (titles, summaries, the substrate) for the
+    /// whole test, so a storage control reads only what the test's own actions wrote: Sweep2cStep3SelfTest's node.json
+    /// control failed ~1 run in 2 when the substrate pass (folksonomy, substrate summary, embeddings) landed mid-check.
+    /// Ids starting with the prefix are held at every entry point (schedule, enrichIfNeeded, processNodeWithAI, the
+    /// substrate backfill); `debugEnrichmentHeld` counts the held attempts. nil (the default) holds nothing. DEBUG only.
+    static var debugEnrichmentHoldPrefix: String?
+    static var debugEnrichmentHeld = 0
+    static func debugHoldsEnrichment(_ id: String) -> Bool {
+        guard let p = debugEnrichmentHoldPrefix, id.hasPrefix(p) else { return false }
+        debugEnrichmentHeld += 1
+        return true
+    }
+    #endif
+
     /// Debounced automatic enrichment for a single node. Coalesces rapid text
     /// commits (cancel + re-arm), then re-reads the node FRESH at fire time and
     /// only enriches when the gate says there is still work to do — so it never
@@ -4707,6 +4725,9 @@ final class CorpusStore {
     /// corpus-wide analysis (stays decoupled from the Analyze/idle territory pass).
     /// Quiet: no tag sheet.
     func scheduleEnrichment(nodeID: String, pieceLanded: Bool = false) {
+        #if DEBUG
+        if Self.debugHoldsEnrichment(nodeID) { return }
+        #endif
         bug17Log.notice("SCHEDULED node=\(nodeID, privacy: .public)")
         enrichmentTasks[nodeID]?.cancel()
         enrichmentTasks[nodeID] = Task(priority: .userInitiated) { @MainActor [weak self] in
@@ -8706,6 +8727,9 @@ final class CorpusStore {
                            // capture-Done callers pass `.resolve(for: .committedCapture, setting:)`.
                            posture: AuthorshipPosture = .propose,
                            aspects: Set<Proposal.Kind> = [.title, .summary]) async -> NodeAIFailure? {
+        #if DEBUG
+        if Self.debugHoldsEnrichment(nodeID) { return nil }
+        #endif
         print("[AI] processNodeWithAI called for \(nodeID) suppressTagSheet=\(suppressTagSheet) needsAuthorship=\(needsAuthorship) needsSubstrate=\(needsSubstrate) solicited=\(solicited)")
         // GAP 27 shape at the caller layer: DON'T bail here when FM is absent. `processNode` and
         // `runSubstratePipeline` route through ModelRouter, whose `.local` branch (the
@@ -9583,6 +9607,9 @@ final class CorpusStore {
         for (idx, node) in target.enumerated() {
             // Re-fetch from `nodes` so we never overwrite a concurrent update.
             guard var working = nodes.first(where: { $0.id == node.id }) else { continue }
+            #if DEBUG
+            if Self.debugHoldsEnrichment(node.id) { continue }
+            #endif
             await runSubstratePipeline(on: &working, aiSvc: aiSvc)
             await updateNode(working, origin: .background)
 

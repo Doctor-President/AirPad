@@ -274,6 +274,14 @@ struct ContentView: View {
                         NSLog("%@", await Sweep2bFixupSelfTest.run())
                     }
                 }
+                // Sweep 2c · step 2 — `-Sweep2cStep2SelfTest`: T's 2b-check findings, the headless half (2.1–2.12).
+                if ProcessInfo.processInfo.arguments.contains("-Sweep2cStep2SelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await Sweep2cStep2SelfTest.run(store: store, router: router, selection: selection))
+                    }
+                }
                 // Mac D fix-up — `-MacFixupSelfTest`: the fix-up's layout items (B4–F5) in the running app.
                 if ProcessInfo.processInfo.arguments.contains("-MacFixupSelfTest") {
                     Task { @MainActor in

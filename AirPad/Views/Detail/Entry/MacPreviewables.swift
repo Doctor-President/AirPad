@@ -104,6 +104,16 @@ extension View {
 
 // MARK: - Photos: the highlight, Space, Quick Look (4.3)
 
+/// Sweep 2c · 2.1 (T, 11-25) — what each gesture on a photo opens on the Mac: a click opens AirPad's lightbox
+/// (`GalleryFullscreenViewer`, as on the iPhone); Space on the hovered photo (and the right-click "Quick Look") opens
+/// Quick Look. Videos: Space has nothing to open in Quick Look, they go to the lightbox as a click does. The views ask
+/// here, so the rule is in one place (and the self-test reads the same rule the views use).
+enum MacPhotoRoute: Equatable {
+    case lightbox, quickLook
+    static func click(_ kind: GalleryItem.MediaType) -> MacPhotoRoute { .lightbox }
+    static func space(_ kind: GalleryItem.MediaType) -> MacPhotoRoute { kind == .image ? .quickLook : .lightbox }
+}
+
 /// Sweep 2b · 4.3 — an entry's photos handed to Quick Look: named copies (APFS clones, removed when the viewer closes;
 /// `DocumentHandoff`), opened on the clicked one. Quick Look gives zoom (pinch / double-click), ← / → between them
 /// (`MacViewerKeys`), Space closes.
@@ -159,7 +169,7 @@ extension View {
     }
 }
 
-/// A gallery / single photo on the Mac: the highlight, Space opens what a click opens (Quick Look), ⌘O opens a COPY in
+/// A gallery / single photo on the Mac: the highlight, Space opens Quick Look (`open`; a click opens the lightbox: 2c · 2.1), ⌘O opens a COPY in
 /// its default app (4.4), ⌘⇧R reveals it, and a right-click menu (Quick Look · Open a Copy with <App> · Reveal in
 /// Finder · Show in Viewer… — AirPad's own viewer keeps caption, Set as Hero, Share and Delete). Videos: unchanged.
 struct MacPhotoActionsModifier: ViewModifier {

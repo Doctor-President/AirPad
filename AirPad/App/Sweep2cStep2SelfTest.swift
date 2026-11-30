@@ -1,0 +1,156 @@
+#if DEBUG && targetEnvironment(macCatalyst)
+import UIKit
+
+/// Sweep 2c · step 2 — `-Sweep2cStep2SelfTest` (Sample Library scratch, `-MacWindowSize 1350x840`): the headless half of
+/// T's 2b check findings, one row per claim, in the running app. The real-event half is `scripts/mac/perf/2c-2<n>.steps`
+/// (the lead runs those by day). Rows touch only scratch entries this test makes (ids `s2c-…`) and temp folders.
+@MainActor
+enum Sweep2cStep2SelfTest {
+    static func run(store: CorpusStore, router: AppRouter, selection: SelectionService) async -> String {
+        var rows: [String] = [], fails = 0
+        func row(_ name: String, _ ok: Bool, _ detail: String = "") {
+            rows.append("\(ok ? "PASS" : "FAIL") \(name)" + (detail.isEmpty ? "" : " — \(detail)")); if !ok { fails += 1 }
+        }
+        func info(_ s: String) { rows.append("INFO \(s)") }
+        func settle(_ s: Double = 0.5) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows)
+            .first(where: \.isKeyWindow) ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first
+        else { return "[Sweep2cStep2SelfTest] FAIL — no window" }
+        info("window \(Int(window.bounds.width))×\(Int(window.bounds.height))")
+
+        func firstResponder() -> UIResponder? {
+            FirstResponderProbe.current = nil
+            UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
+            return FirstResponderProbe.current
+        }
+        /// Every text input in the window (one-line fields and text views), with its text.
+        func textInputs() -> [(view: UIView, text: String)] {
+            var out: [(UIView, String)] = []
+            func walk(_ v: UIView) {
+                if let f = v as? UITextField { out.append((f, f.text ?? "")) } else if let t = v as? UITextView { out.append((t, t.text ?? "")) }
+                v.subviews.forEach(walk)
+            }
+            walk(window)
+            return out
+        }
+        func input(containing marker: String) -> UIView? { textInputs().first { $0.text.contains(marker) }?.view }
+        func rect(_ v: UIView) -> CGRect { v.convert(v.bounds, to: window) }
+        /// A point in the window outside `avoid` where a click lands on no text input (the entry's margin, the content).
+        func outsidePoint(avoiding avoid: CGRect) -> CGPoint? {
+            let b = window.bounds
+            let candidates = [CGPoint(x: b.midX, y: b.maxY - 14), CGPoint(x: avoid.midX, y: min(b.maxY - 14, avoid.maxY + 160)),
+                              CGPoint(x: 14, y: b.maxY - 14), CGPoint(x: b.midX, y: 70)]
+            let inputs = textInputs().map { rect($0.view).insetBy(dx: -10, dy: -8) }
+            return candidates.first { p in
+                !avoid.insetBy(dx: -10, dy: -8).contains(p) && !inputs.contains { $0.contains(p) }
+                    && !(window.hitTest(p, with: nil) is UITextInput)
+            }
+        }
+        func disk(_ id: String) async -> Node? { await store.debugReloadFromDisk(id: id) }
+
+        // ── 2.1 — a click on a photo opens the lightbox; Space on a hovered photo opens Quick Look ───────────────────
+        // The views ask `MacPhotoRoute` (GalleryBody's three tile layouts, SingleMediaBody): the real click / Space are the
+        // lead's steps (2c-21.steps).
+        row("2.1 a click on a photo opens the lightbox", MacPhotoRoute.click(.image) == .lightbox)
+        row("2.1 Space on a hovered photo opens Quick Look", MacPhotoRoute.space(.image) == .quickLook)
+        row("2.1 videos: a click and Space both open the lightbox (no Quick Look for videos, unchanged)",
+            MacPhotoRoute.click(.video) == .lightbox && MacPhotoRoute.space(.video) == .lightbox)
+
+        // A scratch entry for the field rows (2.4, 2.12): a title, a summary, one note.
+        let id = "s2c-" + UUID().uuidString.prefix(8)
+        var n = Node(id: id, createdAt: Date(), updatedAt: Date(), title: "Twofour title", summary: "Twelve summary", tags: [])
+        let itemID = UUID().uuidString
+        n.items = [NodeItem(id: itemID, type: .text, createdAt: Date(), content: "Twelve note line")]
+        n.entrySchemaVersion = 1
+        n.titleSource = .user
+        n.summarySource = .user
+        await store.addNode(n, position: .zero)
+        router.pendingNodeNavigationID = id
+        await settle(2.5)
+
+        // ── 2.12 — typed text is saved when the window loses focus, without ending the edit ──────────────────────────
+        // The typing pause (`CorpusStore.typingPause`, 1.75 s) also saves: every disk check here is inside a second of the
+        // last key, and a control reads the disk BEFORE the window event (the word must not be there yet).
+        if let note = input(containing: "Twelve note line") as? UITextView {
+            info("2.12 note editor: \(type(of: note))")
+            note.becomeFirstResponder(); await settle(0.5)
+            note.selectedRange = NSRange(location: (note.text as NSString).length, length: 0)
+            note.insertText(" osprey"); await settle(0.3)
+            let before = await disk(id)?.items.first { $0.id == itemID }?.content ?? ""
+            row("2.12 control: 0.3 s after typing, the word is not on disk yet (the pause is 1.75 s)", !before.contains("osprey"))
+            NotificationCenter.default.post(name: UIWindow.didResignKeyNotification, object: window)
+            await settle(0.5)
+            let after = await disk(id)?.items.first { $0.id == itemID }?.content ?? ""
+            row("2.12 the window loses focus → the note's words are on disk within a second", after.contains("osprey"))
+            row("2.12 … once (nothing duplicated)", after.components(separatedBy: "osprey").count == 2)
+            row("2.12 … and the edit is not ended (the note still holds the keys)", note.isFirstResponder)
+            NotificationCenter.default.post(name: UIWindow.didBecomeKeyNotification, object: window)
+            note.resignFirstResponder(); await settle(0.4)
+        } else {
+            row("2.12 the scratch entry's note editor is on screen", false, "\(textInputs().count) text inputs")
+        }
+        if let summary = input(containing: "Twelve summary") {
+            info("2.12 summary field: \(type(of: summary))")
+            summary.becomeFirstResponder(); await settle(0.5)
+            (summary as? UITextInput)?.insertText(" plover"); await settle(0.3)
+            let before = await disk(id)?.summary ?? ""
+            row("2.12 control: the summary's word is not on disk yet", !before.contains("plover"))
+            NotificationCenter.default.post(name: UIWindow.didResignKeyNotification, object: window)
+            await settle(0.5)
+            let summaryOnDisk = await disk(id)?.summary ?? ""
+            row("2.12 the window loses focus → the summary's words are on disk within a second", summaryOnDisk.contains("plover"))
+            row("2.12 … and the summary is still being edited", summary.isFirstResponder)
+            NotificationCenter.default.post(name: UIWindow.didBecomeKeyNotification, object: window)
+            summary.resignFirstResponder(); await settle(0.6)
+        } else {
+            row("2.12 the scratch entry's summary field is on screen", false)
+        }
+
+        // ── 2.4 — a click outside the Title or Summary field ends editing and keeps the text ─────────────────────────
+        if let title = input(containing: "Twofour title") {
+            info("2.4 title field: \(type(of: title)) (a vertical TextField: \(title is UITextView ? "a text view" : "a one-line field"))")
+            title.becomeFirstResponder(); await settle(0.5)
+            row("2.4 setup: the title holds the keys", title.isFirstResponder)
+            let r = rect(title)
+            MacClickEndsFieldEditing.touchBegan(at: CGPoint(x: r.midX, y: r.midY), in: window); await settle(0.5)
+            row("2.4 control: a click inside the title keeps editing", title.isFirstResponder)
+            (title as? UITextInput)?.insertText(" kestrel"); await settle(0.3)
+            if let p = outsidePoint(avoiding: r) {
+                info("2.4 click outside at \(Int(p.x)),\(Int(p.y)) (title \(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))×\(Int(r.height)))")
+                MacClickEndsFieldEditing.touchBegan(at: p, in: window); await settle(0.8)
+                row("2.4 a click outside the title ends editing", !title.isFirstResponder)
+                row("2.4 … the keys go to the content, not another text input", !(firstResponder() is UITextInput),
+                    "first responder \(firstResponder().map { String(describing: type(of: $0)) } ?? "none")")
+                row("2.4 … the field still shows the word", (title as? UITextView)?.text.contains("kestrel") ?? (title as? UITextField)?.text?.contains("kestrel") ?? false)
+                await settle(0.8)
+                let titleOnDisk = await disk(id)?.title ?? ""
+                row("2.4 … and it is saved (store and disk)", store.nodes.first { $0.id == id }?.title.contains("kestrel") == true
+                    && titleOnDisk.contains("kestrel"))
+            } else {
+                row("2.4 a point outside every text input was found", false)
+            }
+        } else {
+            row("2.4 the scratch entry's title field is on screen", false, "\(textInputs().count) text inputs")
+        }
+        if let summary = input(containing: "Twelve summary") {
+            summary.becomeFirstResponder(); await settle(0.5)
+            if let p = outsidePoint(avoiding: rect(summary)) {
+                MacClickEndsFieldEditing.touchBegan(at: p, in: window); await settle(0.8)
+                row("2.4 a click outside the summary ends editing", !summary.isFirstResponder)
+            }
+        }
+        if let note = input(containing: "Twelve note line") {
+            note.becomeFirstResponder(); await settle(0.5)
+            if let p = outsidePoint(avoiding: rect(note)) {
+                MacClickEndsFieldEditing.touchBegan(at: p, in: window); await settle(0.8)
+                row("2.4 control: the note body keeps editing on a click outside it (never registered)", note.isFirstResponder)
+            }
+            note.resignFirstResponder(); await settle(0.4)
+        }
+        router.perform(.back); await settle(1.0)
+
+        let checks = rows.filter { !$0.hasPrefix("INFO") }.count
+        return "[Sweep2cStep2SelfTest] \(fails == 0 ? "PASS" : "FAIL") \(checks - fails)/\(checks)\n" + rows.joined(separator: "\n")
+    }
+}
+#endif

@@ -1,0 +1,39 @@
+# Sweep 2c · 2.1 — a click on a photo opens AirPad's lightbox; Space on a hovered photo opens Quick Look. For the lead
+# (by day, the bench copy, Mac idle). Run with run.sh and
+#   EXTRA="-Sweep4Log YES -Open4x gallery -Open4xDelay 18"   (the biggest gallery opens ~4 s into the steps)
+# then the 2b grader with Q4 INVERTED: python3 scripts/mac/perf/4x/grade4x.py <run dir> photos  (read Q4 as: a click
+# must NOT log "[4.3] viewer open items"; it must show the lightbox: the c1-has row prints galleryShare-* present).
+# Rows: C1 click → lightbox (no "viewer open" line) · C2 Esc closes the lightbox · S1 hover + Space → "[4.3] viewer open
+# items N" · S2 Space closes · then the same two in T's focus state (the toolbar search holding text) · Q1–Q5, O1 of
+# 2b-4x-photos.steps re-graded with Q4 inverted.
+open-wait      wait 8000
+c1-click       click galleryTile-*#1
+rest           wait 1500
+c1-has         ax galleryShare-* AXIdentifier
+c2-esc         esc
+rest           wait 1500
+c2-gone        ax galleryShare-* AXIdentifier
+s1-hover       move galleryTile-*#1 0 0 1
+rest           wait 600
+s1-space       key 49
+rest           wait 2500
+s2-space       key 49
+rest           wait 1500
+# T's focus state: the toolbar search holding text, then the same click and Space.
+search         click toolbar.search
+search-type    type light
+rest           wait 2000
+reveal         reveal galleryTile-*#2
+tc1-click      click galleryTile-*#2
+rest           wait 1500
+tc1-has        ax galleryShare-* AXIdentifier
+tc1-focus      focus
+tc2-esc        esc
+rest           wait 1500
+tc2-gone       ax galleryShare-* AXIdentifier
+ts1-hover      move galleryTile-*#0 0 0 1
+rest           wait 600
+ts1-space      key 49
+rest           wait 2500
+ts2-space      key 49
+rest           wait 1500

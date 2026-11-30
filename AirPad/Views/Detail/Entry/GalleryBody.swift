@@ -285,6 +285,7 @@ struct GalleryBody: View {
                     recordMeasured(itemID: itemID, aspect: aspect)
                 },
                 onTapTile: openViewer,
+                onQuickLook: quickLookHandler,
                 onShowInViewer: openCustomViewer
             )
         case .horizontalBento:
@@ -297,6 +298,7 @@ struct GalleryBody: View {
                     recordMeasured(itemID: itemID, aspect: aspect)
                 },
                 onTapTile: openViewer,
+                onQuickLook: quickLookHandler,
                 onShowInViewer: openCustomViewer
             )
         case .bento:
@@ -309,6 +311,7 @@ struct GalleryBody: View {
                     recordMeasured(itemID: itemID, aspect: aspect)
                 },
                 onTapTile: openViewer,
+                onQuickLook: quickLookHandler,
                 onShowInViewer: openCustomViewer
             )
         }
@@ -318,21 +321,33 @@ struct GalleryBody: View {
     /// the swipeable viewer at that position. No-op if the item isn't
     /// found (e.g., the gallery shrank between tap-emit and handler run);
     /// the viewer's init also clamps defensively.
+    /// Sweep 2c · 2.1 (T, 11-25) — a click is AirPad's lightbox on the Mac too (`MacPhotoRoute.click`); Space on a
+    /// hovered photo and the right-click "Quick Look" are Quick Look (`openQuickLook`). Until 2c a click was Quick Look.
     private func openViewer(_ tappedItem: GalleryItem) {
-        #if targetEnvironment(macCatalyst)
-        // Sweep 2b · 4.3 — click (and Space) on a photo = Quick Look on the Mac (T: click = Quick Look).
-        if tappedItem.mediaType == .image {
-            guard !openingPhotos, photoQuickLook == nil else { return }
-            openingPhotos = true
-            Task {
-                photoQuickLook = await store.macPhotoQuickLook(galleryItems, parent: item, nodeID: nodeID, start: tappedItem)
-                openingPhotos = false
-            }
-            return
-        }
-        #endif
         openCustomViewer(tappedItem)
     }
+
+    /// What Space and the right-click "Quick Look" open (the Mac): the entry's photos in Quick Look; nil elsewhere.
+    private var quickLookHandler: ((GalleryItem) -> Void)? {
+        #if targetEnvironment(macCatalyst)
+        return openQuickLook
+        #else
+        return nil
+        #endif
+    }
+
+    #if targetEnvironment(macCatalyst)
+    /// Sweep 2b · 4.3 — Space (and the menu's Quick Look) on a photo = Quick Look; a video opens AirPad's viewer.
+    private func openQuickLook(_ tappedItem: GalleryItem) {
+        guard MacPhotoRoute.space(tappedItem.mediaType) == .quickLook else { openCustomViewer(tappedItem); return }
+        guard !openingPhotos, photoQuickLook == nil else { return }
+        openingPhotos = true
+        Task {
+            photoQuickLook = await store.macPhotoQuickLook(galleryItems, parent: item, nodeID: nodeID, start: tappedItem)
+            openingPhotos = false
+        }
+    }
+    #endif
 
     /// AirPad's own swipeable viewer (the iPhone's tap; on the Mac: videos, and a photo's "Show in Viewer…").
     private func openCustomViewer(_ tappedItem: GalleryItem) {
@@ -433,6 +448,8 @@ private struct GalleryHorizontalBento: View {
     let aspectFor: (GalleryItem) -> Double
     let onMeasuredAspect: (_ itemID: String, _ aspect: Double) -> Void
     let onTapTile: (GalleryItem) -> Void
+    /// Sweep 2c · 2.1 — Space / the menu's Quick Look (the Mac); the click stays `onTapTile` (the lightbox).
+    var onQuickLook: ((GalleryItem) -> Void)? = nil
     var onShowInViewer: ((GalleryItem) -> Void)? = nil
 
     /// The fixed gallery band height (the retired carousel's `tileHeight`) — the
@@ -474,8 +491,8 @@ private struct GalleryHorizontalBento: View {
                             .contentShape(Rectangle())
                             .onTapGesture { onTapTile(galleryItem) }
                             #if targetEnvironment(macCatalyst)
-                            .macPhotoActions(galleryItem, nodeID: nodeID, parentItem: parentItem, cornerRadius: 10, open: { onTapTile(galleryItem) },
-                                             showInViewer: onShowInViewer.map { f in { f(galleryItem) } })   // sweep 2b · 4.2 / 4.3
+                            .macPhotoActions(galleryItem, nodeID: nodeID, parentItem: parentItem, cornerRadius: 10, open: { (onQuickLook ?? onTapTile)(galleryItem) },
+                                             showInViewer: onShowInViewer.map { f in { f(galleryItem) } })   // sweep 2b · 4.2 / 4.3 · 2c · 2.1: Space = Quick Look
                             #endif
                         }
                     }
@@ -502,6 +519,8 @@ private struct GalleryCarousel: View {
     let aspectFor: (GalleryItem) -> Double
     let onMeasuredAspect: (_ itemID: String, _ aspect: Double) -> Void
     let onTapTile: (GalleryItem) -> Void
+    /// Sweep 2c · 2.1 — Space / the menu's Quick Look (the Mac); the click stays `onTapTile` (the lightbox).
+    var onQuickLook: ((GalleryItem) -> Void)? = nil
     var onShowInViewer: ((GalleryItem) -> Void)? = nil
 
     /// Uniform tile height — matches the horizontal bento's band and the
@@ -529,8 +548,8 @@ private struct GalleryCarousel: View {
                     .contentShape(Rectangle())
                     .onTapGesture { onTapTile(galleryItem) }
                     #if targetEnvironment(macCatalyst)
-                    .macPhotoActions(galleryItem, nodeID: nodeID, parentItem: parentItem, cornerRadius: 10, open: { onTapTile(galleryItem) },
-                                             showInViewer: onShowInViewer.map { f in { f(galleryItem) } })   // sweep 2b · 4.2 / 4.3
+                    .macPhotoActions(galleryItem, nodeID: nodeID, parentItem: parentItem, cornerRadius: 10, open: { (onQuickLook ?? onTapTile)(galleryItem) },
+                                             showInViewer: onShowInViewer.map { f in { f(galleryItem) } })   // sweep 2b · 4.2 / 4.3 · 2c · 2.1: Space = Quick Look
                     #endif
                 }
             }
@@ -618,6 +637,8 @@ private struct GalleryBento: View {
     let aspectFor: (GalleryItem) -> Double
     let onMeasuredAspect: (_ itemID: String, _ aspect: Double) -> Void
     let onTapTile: (GalleryItem) -> Void
+    /// Sweep 2c · 2.1 — Space / the menu's Quick Look (the Mac); the click stays `onTapTile` (the lightbox).
+    var onQuickLook: ((GalleryItem) -> Void)? = nil
     var onShowInViewer: ((GalleryItem) -> Void)? = nil
 
     @State private var availableWidth: CGFloat = 0
@@ -656,8 +677,8 @@ private struct GalleryBento: View {
                         .contentShape(Rectangle())
                         .onTapGesture { onTapTile(galleryItem) }
                         #if targetEnvironment(macCatalyst)
-                        .macPhotoActions(galleryItem, nodeID: nodeID, parentItem: parentItem, cornerRadius: 10, open: { onTapTile(galleryItem) },
-                                             showInViewer: onShowInViewer.map { f in { f(galleryItem) } })   // sweep 2b · 4.2 / 4.3
+                        .macPhotoActions(galleryItem, nodeID: nodeID, parentItem: parentItem, cornerRadius: 10, open: { (onQuickLook ?? onTapTile)(galleryItem) },
+                                             showInViewer: onShowInViewer.map { f in { f(galleryItem) } })   // sweep 2b · 4.2 / 4.3 · 2c · 2.1: Space = Quick Look
                         #endif
                     }
                 }

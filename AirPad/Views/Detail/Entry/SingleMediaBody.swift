@@ -188,21 +188,24 @@ struct SingleMediaBody: View {
         }
     }
 
-    /// A click on the photo: AirPad's viewer on the iPhone; Quick Look on the Mac (sweep 2b · 4.3, T: click = Quick Look).
+    /// A click on the photo: AirPad's viewer (the lightbox) on the iPhone, the iPad and the Mac (sweep 2c · 2.1, T 11-25;
+    /// sweep 2b · 4.3 had made the Mac's click Quick Look).
     private func openPhoto() {
-        #if targetEnvironment(macCatalyst)
-        if let p = primaryItem, p.mediaType == .image {
-            guard !openingPhoto, photoQuickLook == nil else { return }
-            openingPhoto = true
-            Task {
-                photoQuickLook = await store.macPhotoQuickLook([p], parent: item, nodeID: nodeID, start: p)
-                openingPhoto = false
-            }
-            return
-        }
-        #endif
         viewerStart = GalleryViewerStart(index: 0)
     }
+
+    #if targetEnvironment(macCatalyst)
+    /// Space on the hovered photo and the right-click "Quick Look": Quick Look (sweep 2b · 4.3; 2c · 2.1).
+    private func quickLookPhoto() {
+        guard let p = primaryItem, MacPhotoRoute.space(p.mediaType) == .quickLook else { openPhoto(); return }
+        guard !openingPhoto, photoQuickLook == nil else { return }
+        openingPhoto = true
+        Task {
+            photoQuickLook = await store.macPhotoQuickLook([p], parent: item, nodeID: nodeID, start: p)
+            openingPhoto = false
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var imagePreview: some View {
@@ -211,7 +214,7 @@ struct SingleMediaBody: View {
                 .contentShape(Rectangle())
                 .onTapGesture { openPhoto() }
                 #if targetEnvironment(macCatalyst)
-                .modifier(MacSinglePhoto(item: primaryItem, nodeID: nodeID, parent: item, open: openPhoto, showInViewer: { viewerStart = GalleryViewerStart(index: 0) }))   // sweep 2b · 4.2 / 4.3
+                .modifier(MacSinglePhoto(item: primaryItem, nodeID: nodeID, parent: item, open: quickLookPhoto, showInViewer: { viewerStart = GalleryViewerStart(index: 0) }))   // sweep 2b · 4.2 / 4.3 · 2c · 2.1: `open` = Space
                 .macPhotoQuickLookSheet($photoQuickLook)
                 #endif
         } else {

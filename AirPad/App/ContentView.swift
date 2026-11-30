@@ -325,6 +325,14 @@ struct ContentView: View {
                         NSLog("%@", await Sweep2cStep3SelfTest.run(store: store, router: router, selection: selection))
                     }
                 }
+                // Sweep 2c · 5.2 amend e — `-GoodFlowMappingStills`: the mapping stills (today / A / B / C), Sample Library only.
+                if ProcessInfo.processInfo.arguments.contains("-GoodFlowMappingStills") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await GoodFlowMappingStills.run(store: store))
+                    }
+                }
                 // Mac D fix-up — `-MacFixupSelfTest`: the fix-up's layout items (B4–F5) in the running app.
                 if ProcessInfo.processInfo.arguments.contains("-MacFixupSelfTest") {
                     Task { @MainActor in

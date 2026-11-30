@@ -424,6 +424,7 @@
 		C43EA4F6274E0133B8C92A0A /* TitleInkRule.swift in Sources */ = {isa = PBXBuildFile; fileRef = A64E46FB41D72CA1748DFFE9 /* TitleInkRule.swift */; };
 		C476E58EFD2185BEE830A281 /* MacSettingsSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8B1D8BF348787D3FD1C2923 /* MacSettingsSelfTest.swift */; };
 		C4D73779A161C0EAE5B71D0F /* GoodFlowSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF048B4BF157852EFC6E2DED /* GoodFlowSelfTest.swift */; };
+		C53CDB46B098A9AF2CA3AED0 /* GoodFlowMappingStills.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5DAFE184F97FDA66ABAAE8E /* GoodFlowMappingStills.swift */; };
 		C5E56761FA8C6CFFC16F2BF9 /* ChatViewScopeUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = BACBABD0740D39E70240648D /* ChatViewScopeUI.swift */; };
 		C66E384AC4F49A5D119D3012 /* LibraryFormatGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63415948576B3EC6DC78941B /* LibraryFormatGuard.swift */; };
 		C705DEBC6BF45BA7A85AC37D /* BigShouldersDisplay-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = ECFED59D749E91B63D80BF73 /* BigShouldersDisplay-OFL.txt */; };
@@ -1050,6 +1051,7 @@
 		F3B14548B9E3EEA51AD548E6 /* HeroHeaderProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeroHeaderProbe.swift; sourceTree = "<group>"; };
 		F3D0F984EFB676B8DEF23CF1 /* Lora-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Lora-OFL.txt"; sourceTree = "<group>"; };
 		F54C024DEF9DD722EE7CB555 /* TwoDeviceHarness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TwoDeviceHarness.swift; sourceTree = "<group>"; };
+		F5DAFE184F97FDA66ABAAE8E /* GoodFlowMappingStills.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoodFlowMappingStills.swift; sourceTree = "<group>"; };
 		F65726013657CF58491EA8A5 /* GroundPickerRepro.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroundPickerRepro.swift; sourceTree = "<group>"; };
 		F66D3DA4639568EA375AC13E /* SourceSerif4-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "SourceSerif4-Bold.ttf"; sourceTree = "<group>"; };
 		F679D8EBA5FCBFD59FC1A7A8 /* EntrySyncViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntrySyncViews.swift; sourceTree = "<group>"; };
@@ -1724,6 +1726,7 @@
 				CDA822954C766B9A44196222 /* GoodFlowDetailViews.swift */,
 				569188878F386BB98B068599 /* GoodFlowFrameFit.swift */,
 				DE5975640103BC07769B88BB /* GoodFlowLook.swift */,
+				F5DAFE184F97FDA66ABAAE8E /* GoodFlowMappingStills.swift */,
 				0EA5BC19D0B0689134A864AC /* GoodFlowRenderer.swift */,
 				EF048B4BF157852EFC6E2DED /* GoodFlowSelfTest.swift */,
 				3D05BB13529C52B0A6B1A82F /* GoodFlowSettings.swift */,
@@ -2433,6 +2436,7 @@
 				D71708490BECB7FA8F0EE1ED /* GoodFlowDetailViews.swift in Sources */,
 				3B58FEF337161B36D02CB8AF /* GoodFlowFrameFit.swift in Sources */,
 				83FA85431087A94626AF3A8B /* GoodFlowLook.swift in Sources */,
+				C53CDB46B098A9AF2CA3AED0 /* GoodFlowMappingStills.swift in Sources */,
 				26233ACE57DB1E7236DC906B /* GoodFlowRenderer.swift in Sources */,
 				C4D73779A161C0EAE5B71D0F /* GoodFlowSelfTest.swift in Sources */,
 				053828FE203BC9EDC0303081 /* GoodFlowSettings.swift in Sources */,

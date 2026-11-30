@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Mac batch C1 — the menu bar on the Mac, and the same key commands on an iPad with a hardware keyboard (the ⌘-hold
 /// overlay and the iPad menu bar list them). Each item asks the router (`AppRouter.perform`); the view that owns the
-/// action answers (`commandRequest`): ContentView (entries, collections, views, Today, Settings, the Librarian),
+/// action answers (`.onAppCommand`, through `AppCommandBus`): ContentView (entries, collections, views, Today, Settings, the Librarian),
 /// LibrarianSurface (Find), the open entry (Export), the mounted NavigationStack (Back / Forward).
 /// ⌃⌘S (Toggle Sidebar) is reserved for batch D. Text formatting keys belong to the editor (C3).
 enum AppCommand: String, CaseIterable, Sendable {
@@ -215,11 +215,11 @@ struct NavigationHistory: ViewModifier {
                 restoring = false
                 publish()
             }
-            .onChange(of: router.commandRequest) { _, request in
-                switch request?.command {
-                case .back?:
+            .onAppCommand("NavigationHistory") { command in
+                switch command {
+                case .back:
                     if !path.isEmpty { macNavigate { path.removeLast() } }
-                case .forward?:
+                case .forward:
                     if let next = forward.popLast() { restoring = true; path = next }
                 default: break
                 }

@@ -104,8 +104,8 @@ final class AppRouter {
     /// lands UNDER a pushed detail view (invisible navigation) unless the detail
     /// is dismissed first. Each NavigationStack-owning surface observes this and
     /// clears its `navigationPath`. Monotonic so a repeat still fires.
-    var dismissDetailRequest: Int = 0
-    func requestDismissDetail() { dismissDetailRequest += 1 }
+    /// Sweep 2c · 1.3 speed — sent through `commands` (`.onDismissDetailRequest`), not an observed counter.
+    func requestDismissDetail() { commands.send(.dismissDetail) }
 
     /// #3 (search-navigates-by-view) — the ONE shared "focus a node in the
     /// user's CURRENT view" request. Whichever canvas view is mounted moves its
@@ -222,33 +222,17 @@ final class AppRouter {
 
     // MARK: - Mac batch C1 — menu bar / keyboard commands
 
-    /// One request per menu choice or key command, monotonic like `FocusRequest` (a repeat still fires). The view that
-    /// owns the action answers it (see `AppCommands`).
-    struct CommandRequest: Equatable {
-        let command: AppCommand
-        let token: Int
-    }
-    private(set) var commandRequest: CommandRequest? = nil
-    @ObservationIgnored private var commandCounter = 0
-    func perform(_ command: AppCommand) {
-        commandCounter += 1
-        commandRequest = CommandRequest(command: command, token: commandCounter)
-    }
+    /// One send per menu choice or key command; the views that own the action answer it (`.onAppCommand`, see
+    /// `AppCommands`). Sweep 2c · 1.3 speed: through `AppCommandBus`, called directly — no observed request value, so a
+    /// command invalidates no view body by itself.
+    @ObservationIgnored let commands = AppCommandBus()
+    func perform(_ command: AppCommand) { commands.send(.command(command)) }
     /// Published by the mounted NavigationStack (`NavigationHistory`) for Go › Back / Forward.
     var canGoBack = false
     var canGoForward = false
     /// Mac batch C5 — a right-click menu's choice on an entry (`EntryContextMenu`, the Map's orb menu), answered at the
-    /// root. Monotonic like the command request.
-    struct EntryActionRequest: Equatable {
-        let action: EntryAction
-        let nodeID: String
-        let token: Int
-    }
-    private(set) var entryAction: EntryActionRequest? = nil
-    func requestEntryAction(_ action: EntryAction, _ nodeID: String) {
-        commandCounter += 1
-        entryAction = EntryActionRequest(action: action, nodeID: nodeID, token: commandCounter)
-    }
+    /// root (`.onEntryActionRequest`), through `commands` like a menu command.
+    func requestEntryAction(_ action: EntryAction, _ nodeID: String) { commands.send(.entryAction(action, nodeID: nodeID)) }
     /// The entry the root's Export sheet / Delete confirmation is for.
     var exportEntryID: String? = nil
     var deleteEntryID: String? = nil

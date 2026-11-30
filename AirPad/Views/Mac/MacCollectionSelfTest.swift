@@ -366,7 +366,7 @@ enum MacCollectionSelfTest {
             row("a click opens the entry", store.isInDetailView)
             row("C12: an entry open pauses every card cell", !coord.placeShowing && cardCells().allSatisfy(\.play.paused),
                 "\(cardCells().filter { !$0.play.paused }.count) of \(cardCells().count) playing")
-            router.dismissDetailRequest += 1
+            router.requestDismissDetail()
             await settle(1.2)
             row("back on the cards", !store.isInDetailView && cv.window != nil)
             row("C12: back on the cards, the displayed cards play again", coord.placeShowing == scene
@@ -378,7 +378,7 @@ enum MacCollectionSelfTest {
                 await settle(1.5)
                 row("VoiceOver: a card's activate opens it (and it has an Open action)", ok && store.isInDetailView
                     && router.openEntryID == node0.id && named.contains("Open"), "actions \(named)")
-                router.dismissDetailRequest += 1
+                router.requestDismissDetail()
                 await settle(1.2)
             } else {
                 row("VoiceOver: the card's element found", false)
@@ -584,7 +584,7 @@ enum MacCollectionSelfTest {
                     !openKeys.contains("\r") && !lcv.keysLive && !lcv.isFirstResponder && store.detailViewDepth == depth
                     && router.openEntryID == third.id && lc.keyIndex == 2,
                     "depth \(depth) → \(store.detailViewDepth), \(openKeys.count) commands")
-                router.dismissDetailRequest += 1
+                router.requestDismissDetail()
                 await settle(1.2)
             }
 
@@ -620,7 +620,7 @@ enum MacCollectionSelfTest {
                     let ok = el.accessibilityActivate()
                     await settle(1.5)
                     row("VoiceOver: a row's activate opens it", ok && store.isInDetailView && router.openEntryID == n0.id)
-                    router.dismissDetailRequest += 1
+                    router.requestDismissDetail()
                     await settle(1.2)
                 }
             }
@@ -642,7 +642,7 @@ enum MacCollectionSelfTest {
                 selection.exit(); await settle(0.4)
                 lc.click(at: p); await settle(1.5)
                 row("List: a click opens the entry", store.isInDetailView && router.openEntryID == node0.id)
-                router.dismissDetailRequest += 1; await settle(1.2)
+                router.requestDismissDetail(); await settle(1.2)
                 row("List: back on the list", !store.isInDetailView && lcv.window != nil)
             }
         }

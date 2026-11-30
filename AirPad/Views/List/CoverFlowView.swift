@@ -116,9 +116,7 @@ struct CoverFlowView: View {
             }
             // §3 — search ROW tap pops the detail so the focus is visible.
             .navigationHistory($navigationPath)   // Mac batch C1 — Go › Back / Forward
-            .onChange(of: router.dismissDetailRequest) { _, _ in
-                navigationPath = NavigationPath()
-            }
+            .onDismissDetailRequest("CoverFlowView") { navigationPath = NavigationPath() }
             .onChange(of: router.pendingNodeNavigationID) { _, newValue in
                 guard let id = newValue,
                       let node = store.nodes.first(where: { $0.id == id })

@@ -257,7 +257,7 @@ enum MacHoverAliveSelfTest {
             await P.settle(1.5)
             let openOK = store.isInDetailView && coord.aliveID == nil && MacHoverAlive.running.isEmpty
             row("\(L): an entry open over Cards → not live", liveBeforeOpen && openOK, "open \(store.isInDetailView) · " + stateLine())
-            router.dismissDetailRequest += 1
+            router.requestDismissDetail()
             await P.settle(1.5)
             coord.setHover(nil); await P.settle(0.5)
 

@@ -486,15 +486,15 @@ struct CanvasChrome: View {
             EditMapSheet()
         }
         // Mac D0.7 — View › Edit Map… (the Map's own settings, as from the view menu).
-        .onChange(of: router.commandRequest) { _, request in
-            if request?.command == .editMap, store.filterState(for: scope).viewMode == .systemGraph { showEditMap = true }
+        .onAppCommand("CanvasChrome") { command in
+            if command == .editMap, store.filterState(for: scope).viewMode == .systemGraph { showEditMap = true }
             // D fix-up F4 — the ✓ ≡ pill's and ≡ drawer's tools from the View menu (this is the place on screen).
             guard RunningOnMac.isMac, !store.isInDetailView else { return }
-            switch request?.command {
+            switch command {
             // Sweep 2c · 1.4 — View › Select Entries is handled once for every Mac place (Recents too) by
             // `MacSelectionLifecycle` on the toolbar.
-            case .filter?: showFilterPanel = true
-            case .quarantine?: showQuarantineReview = true
+            case .filter: showFilterPanel = true
+            case .quarantine: showQuarantineReview = true
             default: break
             }
         }

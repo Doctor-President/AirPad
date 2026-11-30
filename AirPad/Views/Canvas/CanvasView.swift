@@ -838,9 +838,7 @@ struct CanvasView: View {
             // lands on the visible map (it flies UNDER a pushed detail otherwise).
             // No-op at root.
             .navigationHistory($navigationPath)   // Mac batch C1 — Go › Back / Forward
-            .onChange(of: router.dismissDetailRequest) { _, _ in
-                navigationPath = NavigationPath()
-            }
+            .onDismissDetailRequest("CanvasView") { navigationPath = NavigationPath() }
             .onChange(of: router.pendingNodeNavigationID) { _, newValue in
                 guard let id = newValue,
                       let node = store.nodes.first(where: { $0.id == id })
@@ -870,9 +868,9 @@ struct CanvasView: View {
             // Mac batch C2 — View › Zoom In / Out / to Fit (⌘+ ⌘− ⌘0; fix-up X10).
             .onAppear { router.mapShowing = true }
             .onDisappear { router.mapShowing = false }
-            .onChange(of: router.commandRequest) { _, request in
+            .onAppCommand("CanvasView.zoom") { c in
                 // G3 — strictly the Map's: only while the Map is the place's visible view (Cards owns ⌘+ ⌘− ⌘0 then).
-                guard let c = request?.command, [.zoomIn, .zoomOut, .zoomFit, .closePreview].contains(c), navigationPath.isEmpty,
+                guard [.zoomIn, .zoomOut, .zoomFit, .closePreview].contains(c), navigationPath.isEmpty,
                       store.filterState(for: scope).viewMode == .systemGraph else { return }
                 if c == .closePreview { canvasState.cardedNodeID = nil; return }
                 scene.keyboardZoom(c)

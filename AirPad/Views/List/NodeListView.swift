@@ -104,9 +104,7 @@ struct NodeListView: View {
             // §3 — Librarian search ROW tap pops the detail so the focus lands
             // on the visible surface (no-op at root).
             .navigationHistory($navigationPath)   // Mac batch C1 — Go › Back / Forward
-            .onChange(of: router.dismissDetailRequest) { _, _ in
-                navigationPath = NavigationPath()
-            }
+            .onDismissDetailRequest("NodeListView") { navigationPath = NavigationPath() }
             .onChange(of: router.pendingNodeNavigationID) { _, newValue in
                 guard let id = newValue,
                       let node = store.nodes.first(where: { $0.id == id })
@@ -520,13 +518,12 @@ struct NodeListView: View {
 /// D fix-up F4 — View › Sort List By sets the List's local sort (parity L3).
 private struct MacListSortCommands: ViewModifier {
     @Binding var sortKey: NodeListView.ListSort
-    @Environment(AppRouter.self) private var router
     func body(content: Content) -> some View {
-        content.onChange(of: router.commandRequest) { _, request in
-            switch request?.command {
-            case .sortEdited?: sortKey = .newest
-            case .sortOldest?: sortKey = .oldest
-            case .sortTitle?: sortKey = .alphabetical
+        content.onAppCommand("NodeListView.sort") { command in
+            switch command {
+            case .sortEdited: sortKey = .newest
+            case .sortOldest: sortKey = .oldest
+            case .sortTitle: sortKey = .alphabetical
             default: break
             }
         }

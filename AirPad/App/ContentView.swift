@@ -287,6 +287,14 @@ struct ContentView: View {
                         NSLog("%@", await MacMenuSelfTest.run(store: store, router: router))
                     }
                 }
+                // Sweep 2c · 1.3 speed — `-AppCommandDeliverySelfTest`: every command 25×, mixed, counted at the handlers.
+                if ProcessInfo.processInfo.arguments.contains("-AppCommandDeliverySelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await AppCommandDeliverySelfTest.run(store: store, router: router))
+                    }
+                }
                 // Mac D fix-up B1 — `-MacSettingsSelfTest`: Settings opened and closed 50× in a row.
                 if ProcessInfo.processInfo.arguments.contains("-MacSettingsSelfTest") {
                     Task { @MainActor in
@@ -686,9 +694,10 @@ struct ContentView: View {
                 .environment(selection)
                 .environment(quarantineStore)
         }
-        .onChange(of: router.commandRequest) { _, request in
-            if let command = request?.command { perform(command) }
-        }
+        .onAppCommand("ContentView") { perform($0) }
+        #if DEBUG
+        .modifier(LegacyCommandProbeModifier())   // `-AppCommandDeliverySelfTest`'s control only; inert otherwise
+        #endif
         #if targetEnvironment(macCatalyst)
         .onChange(of: router.showChatsList) { _, show in
             guard show else { return }
@@ -701,9 +710,7 @@ struct ContentView: View {
         }
         #endif
         // Mac batch C5 — an entry's right-click menu, wherever it was shown.
-        .onChange(of: router.entryAction) { _, request in
-            if let request { perform(request.action, on: request.nodeID) }
-        }
+        .onEntryActionRequest("ContentView") { perform($0, on: $1) }
         .appSheet(item: Binding(get: { router.exportEntryID.map(ExportTarget.init) }, set: { router.exportEntryID = $0?.id })) { t in
             EntryExportSheet(nodeID: t.id)
                 .environment(store)

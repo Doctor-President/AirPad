@@ -123,8 +123,8 @@ struct MacSelectionLifecycle: ViewModifier {
             }
             // View › Select Entries (D fix-up F4) — enters the mode, as the Select button (it was CanvasChrome's; Recents
             // has no CanvasChrome, so the one handler is here).
-            .onChange(of: router.commandRequest) { _, request in
-                guard request?.command == .selectEntries else { return }
+            .onAppCommand("MacSelection.select") { command in
+                guard command == .selectEntries else { return }
                 MacSelection.enter(router, store, selection, via: "menu")
             }
     }

@@ -197,9 +197,7 @@ struct NodeGridView: View {
             }
             // §3 — search ROW tap pops the detail so the focus is visible.
             .navigationHistory($navigationPath)   // Mac batch C1 — Go › Back / Forward
-            .onChange(of: router.dismissDetailRequest) { _, _ in
-                navigationPath = NavigationPath()
-            }
+            .onDismissDetailRequest("NodeGridView") { navigationPath = NavigationPath() }
             .onChange(of: router.pendingNodeNavigationID) { _, newValue in
                 guard let id = newValue,
                       let node = store.nodes.first(where: { $0.id == id })
@@ -252,14 +250,14 @@ struct NodeGridView: View {
         .padding(.horizontal, 20)
         .padding(.top, 14)
         .padding(.bottom, 6)
-        .onChange(of: router.commandRequest) { _, request in
+        .onAppCommand("NodeGridView.zoom") { command in
             // G3 — strictly Cards': only while the cards are the visible view (not under an open entry).
             let mode = store.filterState(for: scope).viewMode
             guard !store.isInDetailView, mode != .list, mode != .systemGraph else { return }
-            switch request?.command {
-            case .zoomIn?:  macCardWidth = macZoomedWidth(bigger: true)
-            case .zoomOut?: macCardWidth = macZoomedWidth(bigger: false)
-            case .zoomFit?: macCardWidth = Self.macCardWidthDefault
+            switch command {
+            case .zoomIn:  macCardWidth = macZoomedWidth(bigger: true)
+            case .zoomOut: macCardWidth = macZoomedWidth(bigger: false)
+            case .zoomFit: macCardWidth = Self.macCardWidthDefault
             default: break
             }
         }

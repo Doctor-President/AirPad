@@ -52,7 +52,7 @@ enum MacSelectionSelfTest {
         func opened() async { for _ in 0..<50 where !store.isInDetailView { await settle(0.1) }; await settle(0.6) }
         func esc() async -> Bool { let r = MacSelectionEscape.escape(); await settle(0.25); return r }
         func back() async {
-            router.dismissDetailRequest += 1; await settle(1.2)
+            router.requestDismissDetail(); await settle(1.2)
             if store.isInDetailView { router.perform(.back); await settle(1.2) }
         }
         func reset() async {

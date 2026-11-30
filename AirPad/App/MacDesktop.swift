@@ -1760,9 +1760,7 @@ struct MacToolbarTrailing: View {
         .fixedSize()
         .coordinateSpace(.named(MacToolbarProbe.space))
         // ⌘F focuses the search; typing shows the results in the Librarian (it opens if closed).
-        .onChange(of: router.commandRequest) { _, request in
-            if request?.command == .find { searchFocused = true }
-        }
+        .onAppCommand("MacToolbar.search") { if $0 == .find { searchFocused = true } }
         .onChange(of: librarian.searchText) { _, text in
             if !text.isEmpty, !layout.librarianShowing { layout.closeSettings(); layout.librarianOpen = true; router.librarianAtPeek = false }
         }

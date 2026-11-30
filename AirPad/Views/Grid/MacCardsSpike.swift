@@ -755,7 +755,7 @@ enum MacCardsSpikeSelfTest {
         cv.onKey?(.returnKey); await settle(1.5)
         row("Return opens the selected card", store.isInDetailView)
         RunningOnMac.snapshot("cards-\(arm)-open")
-        router.dismissDetailRequest += 1; await settle(1.2)
+        router.requestDismissDetail(); await settle(1.2)
         row("back on the cards", !store.isInDetailView && cv.window != nil)
         cv.onKey?(.escape)
         return "[MacCardsSpikeSelfTest] \(fails == 0 ? "PASS" : "FAIL") — \(rows.filter { !$0.hasPrefix("INFO") }.count - fails)/\(rows.filter { !$0.hasPrefix("INFO") }.count)\n" + rows.joined(separator: "\n")

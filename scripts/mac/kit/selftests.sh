@@ -13,7 +13,7 @@ TESTS=("MacClickSelfTest -UITestSeedChats -MacWindowSize 1350x840 -MacClickVia w
   "CaptureClickSelfTest" "EntryMenuSelfTest -OpenMap" "Sweep2bFixupSelfTest"
   "MacCollectionSelfTest -MacWindowSize 1350x840" "MacSelectionSelfTest -MacWindowSize 1350x840 -MacSelLog YES"
   "Sweep2cStep2SelfTest -MacWindowSize 1350x840 -MacSidebar on" "Sweep2cStep3SelfTest -MacWindowSize 1350x840 -MacSidebar on"
-  "MacHoverAliveSelfTest -MacWindowSize 1350x840")
+  "MacHoverAliveSelfTest -MacWindowSize 1350x840" "AppCommandDeliverySelfTest -MacWindowSize 1350x840 -MacSidebar on")
 for T in $TESTS; do
   set -- ${=T}; N=$1; shift
   [[ -n ${ONLY:-} && " $ONLY " != *" $N "* ]] && continue

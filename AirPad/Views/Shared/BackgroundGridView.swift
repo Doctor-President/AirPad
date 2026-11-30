@@ -58,6 +58,9 @@ struct BackgroundGridSKView: UIViewRepresentable {
         pushAppearance(to: grid)   // initial push, so frame 1 isn't the white default
 
         view.presentScene(scene)
+        #if DEBUG
+        GridPauseCheck.views.add(view)
+        #endif
         #if targetEnvironment(macCatalyst)
         // Sweep 2b · 2.1 — paused whenever it is not in a window: kept alive off-window after a switch to the Map, its
         // 10 fps held the on-screen Map's scene updates to 10 Hz (map-trackpad-cause.md §8).
@@ -140,3 +143,41 @@ struct BackgroundGridView: View {
         }
     }
 }
+
+#if DEBUG
+/// Sweep 2c · 2.10 — `-GridPauseCheck -MapAutoPan` (iPhone Simulator; also runs on the Mac): does the List's dots SKView
+/// (`BackgroundGridSKView`, 10 fps) stay alive and running OFF-window after a switch to the Map, and does it hold the
+/// Map's `update` to 10 Hz as it did on the Mac in 2b (map-trackpad-cause.md §8)? List → Map, then the Map's updates per
+/// second with the off-window dots views as they are, then with them paused by hand (the control: what the fix gives).
+@MainActor
+enum GridPauseCheck {
+    static let views = NSHashTable<SKView>.weakObjects()
+    static func run(store: CorpusStore, router: AppRouter) async -> String {
+        func settle(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+        func rate(_ seconds: Double) async -> Double {
+            let a = Perf.debugMapFrames; await settle(seconds); return Double(Perf.debugMapFrames &- a) / seconds
+        }
+        func census() -> (alive: Int, inWindow: Int, offRunning: Int) {
+            let all = views.allObjects
+            return (all.count, all.filter { $0.window != nil }.count, all.filter { $0.window == nil && !$0.isPaused }.count)
+        }
+        router.entryMode = .sampleCanvas; await settle(1.5)
+        let scope = CanvasScope.nodeIDs(store.sampleNodeIDs)
+        var fs = store.filterState(for: scope); fs.viewMode = .list; store.setFilterState(fs, for: scope); await settle(3)
+        let onList = census()
+        fs.viewMode = .systemGraph; store.setFilterState(fs, for: scope); await settle(4)
+        let onMap = census()
+        let withDots = await rate(5)
+        let offWindow = views.allObjects.filter { $0.window == nil && !$0.isPaused }
+        offWindow.forEach { $0.isPaused = true }
+        await settle(1)
+        let paused = await rate(5)
+        offWindow.forEach { $0.isPaused = false }
+        let fps = UIScreen.main.maximumFramesPerSecond
+        let holds = onMap.offRunning > 0 && withDots < 0.5 * paused
+        return "[GridPauseCheck] \(holds ? "HOLDS" : "DOES NOT HOLD") — on the List: dots views \(onList.alive) (in a window \(onList.inWindow)); "
+            + "on the Map: dots views alive \(onMap.alive), in a window \(onMap.inWindow), off-window and running \(onMap.offRunning); "
+            + "the Map's updates/s with them running \(String(format: "%.1f", withDots)), with them paused \(String(format: "%.1f", paused)) (display \(fps) Hz)"
+    }
+}
+#endif

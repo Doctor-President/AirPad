@@ -1,0 +1,11 @@
+# Sweep 2c · 2.10 — the iPhone's never-paused dots view: does it hold the phone's Map back (as it held the Mac's Map to
+# 10 Hz in 2b)? NOT a real-event file: the check is a launch-arg run on an iPhone Simulator (CC's own, e.g. "CC perf
+# parity"; never erase or touch another), DEBUG build (scripts/mac/kit/buildios.sh Debug <tag>):
+#   xcrun simctl launch --console-pty <udid> com.doctorpresident.airpad -GridPauseCheck -MapAutoPan \
+#       -UITestLibrary -UITestLibraryFresh -UITestSampleLibrary
+# It goes List → Map on the Sample Library, counts the dots SKViews (alive / in a window / off-window and running),
+# and the Map's updates per second over 5 s with any off-window dots view running, then with it paused by hand.
+# Grade: "[GridPauseCheck] HOLDS" (an off-window dots view runs AND the Map's rate is under half the paused rate) or
+# "DOES NOT HOLD". 2026-11-29 (CC, Debug, iPhone 17 Pro Max Simulator, 60 Hz): DOES NOT HOLD — on the List 1 dots view
+# in a window; on the Map 0 alive (SwiftUI released it), the Map at 43.2 / 46.0 updates/s with / without. A device
+# run is not needed (the symptom is a cadence; nothing is alive to hold it).

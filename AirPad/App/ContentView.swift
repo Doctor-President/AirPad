@@ -130,6 +130,14 @@ struct ContentView: View {
                         NSLog("%@", await MapPointerSelfTest.run(store: store, router: router))
                     }
                 }
+                // Sweep 2c · 2.10 — `-GridPauseCheck -MapAutoPan`: the List's dots view off-window vs the Map's update rate.
+                if ProcessInfo.processInfo.arguments.contains("-GridPauseCheck") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        NSLog("%@", await GridPauseCheck.run(store: store, router: router))
+                    }
+                }
                 #if targetEnvironment(macCatalyst)
                 // Mac fix-up X1 — `-MapPinchReplaySelfTest`: magnify events replayed through the real pinch recogniser.
                 if ProcessInfo.processInfo.arguments.contains("-MapPinchReplaySelfTest") {

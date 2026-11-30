@@ -54,8 +54,14 @@ enum Perf {
         return try work()
         #endif
     }
+    #if DEBUG
+    nonisolated(unsafe) static var debugMapFrames = 0
+    #endif
     /// One Map frame (the scene's `update`), with what its own work cost.
     @inline(__always) static func mapFrame(updateMs: Double) {
+        #if DEBUG
+        debugMapFrames &+= 1   // sweep 2c · 2.10 — GridPauseCheck counts the Map's updates
+        #endif
         #if DEBUG || DEVSWITCHES
         guard PerfRecorder.on else { return }
         PerfRecorder.shared.noteMapFrame(updateMs)

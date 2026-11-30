@@ -235,6 +235,7 @@ struct SettingsView: View {
                     }
                     .foregroundStyle(AppearancePalette.ink)
                     .fontWeight(.semibold)
+                    .accessibilityIdentifier("settingsDone")   // sweep 2c · 2.3 — the steps' "Done still closes"
                 }
             }
         }

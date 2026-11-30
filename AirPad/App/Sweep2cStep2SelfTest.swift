@@ -56,6 +56,47 @@ enum Sweep2cStep2SelfTest {
         row("2.1 videos: a click and Space both open the lightbox (no Quick Look for videos, unchanged)",
             MacPhotoRoute.click(.video) == .lightbox && MacPhotoRoute.space(.video) == .lightbox)
 
+        // ── 2.3 — Esc closes Settings; in a Settings field the first Esc leaves the field ──────────────────────────
+        // `MacSettingsEscape.escape()` is the Esc key monitor's body (the real key is 2c-23.steps).
+        let layout = MacLayout.shared
+        layout.openSettings(); await settle(1.2)
+        row("2.3 setup: Settings is open (the panel is in the window)", layout.settingsOpen && MacClickEndsFieldEditing.formRect != nil)
+        let took = MacSettingsEscape.escape(); await settle(0.6)
+        row("2.3 Esc closes Settings", took && !layout.settingsOpen)
+        row("2.3 control: with Settings closed, Esc is not Settings' (passes on)", !MacSettingsEscape.escape())
+        layout.openSettings(); await settle(1.2)
+        if let form = MacClickEndsFieldEditing.formRect {
+            // A one-line field placed inside the Settings column stands in for Settings' own fields (Web search's key
+            // field is T's: never typed into by a check, 2b step 7).
+            let f = UITextField(frame: CGRect(x: form.minX + 20, y: form.midY, width: 200, height: 24))
+            window.addSubview(f)
+            f.becomeFirstResponder(); f.insertText("ab"); await settle(0.4)
+            row("2.3 setup: a field inside Settings holds the keys", f.isFirstResponder)
+            let first = MacSettingsEscape.escape(); await settle(0.5)
+            row("2.3 in a Settings field, the first Esc leaves the field (Settings stays open)", first && !f.isFirstResponder && layout.settingsOpen)
+            row("2.3 … the keys go to the content (not a text input)", !(firstResponder() is UITextInput))
+            let second = MacSettingsEscape.escape(); await settle(0.6)
+            row("2.3 … the next Esc closes Settings", second && !layout.settingsOpen)
+            f.removeFromSuperview()
+        } else {
+            row("2.3 Settings column's frame known", false)
+        }
+        // With selection mode on: Settings takes the first Esc, the next ends selection.
+        router.entryMode = .sampleCanvas; await settle(1.0)
+        let scope = CanvasScope.nodeIDs(store.sampleNodeIDs)
+        var fs = store.filterState(for: scope); fs.viewMode = .list; store.setFilterState(fs, for: scope); await settle(1.2)
+        selection.enter(scope: scope); await settle(0.8)
+        layout.openSettings(); await settle(1.2)
+        let wired = MacSelectionEscape.exit != nil
+        let selFirst = MacSelectionEscape.escape()
+        row("2.3 selection on + Settings open: the selection monitor leaves the first Esc to Settings", wired && !selFirst && selection.isActive,
+            "selection's Esc wired \(wired)")
+        let setFirst = MacSettingsEscape.escape(); await settle(0.6)
+        row("2.3 … Settings' Esc closes Settings, selection stays", setFirst && !layout.settingsOpen && selection.isActive)
+        let selSecond = MacSelectionEscape.escape(); await settle(0.6)
+        row("2.3 … the next Esc ends selection", selSecond && !selection.isActive)
+        if selection.isActive { selection.exit() }
+
         // A scratch entry for the field rows (2.4, 2.12): a title, a summary, one note.
         let id = "s2c-" + UUID().uuidString.prefix(8)
         var n = Node(id: id, createdAt: Date(), updatedAt: Date(), title: "Twofour title", summary: "Twelve summary", tags: [])

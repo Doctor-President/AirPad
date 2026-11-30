@@ -477,6 +477,7 @@ struct MacSettingsColumn: View {
             .background(AppearancePalette.bgBase)
             .accessibilityIdentifier("macSettingsPanel")
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacClickEndsFieldEditing.formRect = $0 }
+            .onAppear { MacSettingsEscape.install() }   // sweep 2c · 2.3 — Esc closes it
             .onDisappear { MacClickEndsFieldEditing.formRect = nil }
     }
 }
@@ -1784,6 +1785,8 @@ struct MacToolbarTrailing: View {
     /// callable by the self-test (sweep 2c · 1.4).
     static func escape() -> Bool {
         guard let exit, !MacPresentation.somethingPresented(), !(blocked?() ?? false) else { return false }
+        // Sweep 2c · 2.3 — Settings open: its Esc first (it closes), the next Esc ends selection.
+        if MacSettingsEscape.takesEsc { MacProofLog.note("2.3", "esc goes to Settings first (selection stays)"); return false }
         if MacSearchEscape.active {
             if MacSearchEscape.hasText?() ?? true {                  // a search to clear first
                 MacProofLog.note("4.1", "esc clears the search first (typing in the search field)")
@@ -1816,6 +1819,56 @@ struct MacToolbarTrailing: View {
             return MainActor.assumeIsolated { escape() ? nil : event }
         }
         monitor = unsafeBitCast(method_getImplementation(m), to: Add.self)(cls, sel, 1 << 10, handler)
+    }
+}
+
+/// Sweep 2c · 2.3 (T, 11-25) — Esc closes Settings on the Mac; Done stays. Settings is a column in the main window (H4),
+/// not a sheet, so no system Esc closed it and none of the Esc monitors looked at it. Taken where AppKit first sees the key
+/// (a local monitor, as `MacSelectionEscape`):
+///   - a text input INSIDE the Settings column holds the keys → the first Esc leaves the field (the content takes the
+///     keys, as a click outside does: a bare resign did not hold in 2b); the next Esc closes Settings;
+///   - otherwise Esc closes the whole panel, a pushed sub-screen included (the ruling says closes).
+/// Left alone: a sheet / alert / popover up (it has its own Esc), an open Quick Look viewer, and the toolbar search while
+/// it is focused (its own Esc leaves or clears it, unchanged). With selection mode on, Settings takes the first Esc.
+@MainActor enum MacSettingsEscape {
+    /// Esc would be Settings' now.
+    static var takesEsc: Bool {
+        MacLayout.shared.settingsOpen && !MacPresentation.somethingPresented() && !MacViewerKeys.isOpen && !MacSearchEscape.active
+    }
+
+    /// Esc pressed: true = taken. The key monitor's body, callable by the self-test.
+    static func escape() -> Bool {
+        guard takesEsc else { return false }
+        FirstResponderProbe.current = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
+        if let field = FirstResponderProbe.current as? UIView, field is UITextInput, let window = field.window,
+           let form = MacClickEndsFieldEditing.formRect {
+            let r = field.convert(field.bounds, to: window)
+            if form.contains(CGPoint(x: r.midX, y: r.midY)) {
+                let resigned = field.resignFirstResponder()
+                let took = MacClickEndsFieldEditing.giveKeysToContent(in: window)
+                MacProofLog.note("2.3", "esc leaves the Settings field \(type(of: field)): resigned \(resigned) · content took the keys \(took)")
+                return true
+            }
+        }
+        MacLayout.shared.closeSettings()
+        MacProofLog.note("2.3", "esc closes Settings")
+        return true
+    }
+
+    private static var monitor: AnyObject?
+    static func install() {
+        guard monitor == nil, let cls: AnyClass = NSClassFromString("NSEvent") else { return }
+        let sel = NSSelectorFromString("addLocalMonitorForEventsMatchingMask:handler:")
+        guard let m = class_getClassMethod(cls, sel) else { return }
+        typealias Add = @convention(c) (AnyClass, Selector, UInt64, @escaping @convention(block) (AnyObject) -> AnyObject?) -> AnyObject?
+        let handler: @convention(block) (AnyObject) -> AnyObject? = { event in
+            guard (event.value(forKey: "keyCode") as? NSNumber)?.intValue == 53 else { return event }   // Esc
+            let flags = ((event.value(forKey: "modifierFlags") as? NSNumber)?.uintValue ?? 0) & (0xF << 17)
+            guard flags == 0 else { return event }
+            return MainActor.assumeIsolated { escape() ? nil : event }
+        }
+        monitor = unsafeBitCast(method_getImplementation(m), to: Add.self)(cls, sel, 1 << 10, handler)   // key down
     }
 }
 
@@ -1885,6 +1938,11 @@ struct MacToolbarTrailing: View {
         }
         return false
     }
+
+    /// The content takes first responder (the zero-size stand-in below): what a click outside a field does, also used
+    /// by Settings' Esc (2c · 2.3) and the header fields' click-away (2c · 2.4). True when it took the keys.
+    @discardableResult
+    static func giveKeysToContent(in window: UIWindow) -> Bool { sink(in: window)?.becomeFirstResponder() ?? false }
 
     /// The content's first-responder stand-in, one per window: a zero-size view at the back of the root view.
     private static var sinks: [ObjectIdentifier: FocusSink] = [:]

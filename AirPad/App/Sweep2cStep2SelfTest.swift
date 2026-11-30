@@ -119,6 +119,51 @@ enum Sweep2cStep2SelfTest {
         if let keepWas { UserDefaults.standard.set(keepWas, forKey: keepKey) } else { UserDefaults.standard.removeObject(forKey: keepKey) }
         layout.closeSettings(); await settle(0.8)
 
+        // ── 2.8 — opened copies don't pile up: ≤ 50 unedited copies + the 7-day rule; edited copies are never removed ──
+        // 60 copies in a temp folder shaped like Opened Copies: two edited (old, changed after they were made), five
+        // unedited and back-dated past a week, the rest unedited a minute apart. A clone keeps its source's modified
+        // date, so an unedited copy's file is dated BEFORE its folder.
+        func makeCopies() -> (URL, [URL], [URL], [URL]) {
+            let fm = FileManager.default
+            let root = fm.temporaryDirectory.appendingPathComponent("s2c-copies-\(UUID().uuidString)", isDirectory: true)
+            var all: [URL] = [], edited: [URL] = [], old: [URL] = []
+            let now = Date()
+            for i in 0..<60 {
+                let d = root.appendingPathComponent(String(format: "%02d", i), isDirectory: true)
+                try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+                let f = d.appendingPathComponent("copy.txt")
+                try? Data("copy \(i)".utf8).write(to: f)
+                var made = now.addingTimeInterval(-Double(i) * 60)
+                if i >= 55 { made = now.addingTimeInterval(-8 * 86_400 - Double(i) * 60); old.append(d) }
+                var fileDate = made.addingTimeInterval(-86_400)
+                if i == 10 || i == 40 { made = now.addingTimeInterval(-30 * 86_400); fileDate = now.addingTimeInterval(-86_400); edited.append(d) }
+                try? fm.setAttributes([.modificationDate: fileDate], ofItemAtPath: f.path)
+                try? fm.setAttributes([.creationDate: made], ofItemAtPath: d.path)
+                all.append(d)
+            }
+            return (root, all, edited, old)
+        }
+        do {
+            let fm = FileManager.default
+            let (ctl, _, _, _) = makeCopies()
+            let c = MacDocumentActions.purgeOldCopies(root: ctl, keep: .max)
+            row("2.8 control: the age rule alone (before 2c) leaves 53 unedited copies (no count limit)", c.keptUnedited == 53 && c.keptEdited == 2,
+                "kept \(c.keptUnedited) unedited + \(c.keptEdited) edited")
+            try? fm.removeItem(at: ctl)
+            let (root, all, edited, old) = makeCopies()
+            let r = MacDocumentActions.purgeOldCopies(root: root)
+            let left = Set(((try? fm.contentsOfDirectory(atPath: root.path)) ?? []))
+            row("2.8 the limit: 50 unedited + 2 edited remain of 60", r.keptUnedited == 50 && r.keptEdited == 2 && left.count == 52,
+                "kept \(r.keptUnedited) + \(r.keptEdited) · removed \(r.removed) · on disk \(left.count)")
+            row("2.8 … the five back-dated past a week are gone", old.allSatisfy { !left.contains($0.lastPathComponent) })
+            row("2.8 … both edited copies are kept (even a month old)", edited.allSatisfy { left.contains($0.lastPathComponent) })
+            let newest = all.filter { !edited.contains($0) && !old.contains($0) }.prefix(50).map(\.lastPathComponent)
+            row("2.8 … the unedited ones kept are the 50 newest", newest.allSatisfy { left.contains($0) })
+            row("2.8 the stated limit is 50 unedited copies and 7 days", MacDocumentActions.maxUneditedCopies == 50
+                && MacDocumentActions.maxUneditedAge == 7 * 86_400)
+            try? fm.removeItem(at: root)
+        }
+
         // A scratch entry for the field rows (2.4, 2.12): a title, a summary, one note.
         let id = "s2c-" + UUID().uuidString.prefix(8)
         var n = Node(id: id, createdAt: Date(), updatedAt: Date(), title: "Twofour title", summary: "Twelve summary", tags: [])

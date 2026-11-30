@@ -253,26 +253,51 @@ enum MacDocumentActions {
         }
         MacProofLog.note("4.4", "open a copy: .\(copy.pathExtension) in Opened Copies · stored file handed out: "
                          + "\(copy.standardizedFileURL.path == stored.standardizedFileURL.path ? "YES" : "no")")
+        Task.detached(priority: .utility) {   // 2c · 2.8 — the limit, after each new copy (this one is the newest: kept)
+            let r = purgeOldCopies()
+            MacProofLog.note("2.8", "opened copies: removed \(r.removed) · kept \(r.keptUnedited) unedited + \(r.keptEdited) edited")
+        }
         return copy
     }
 
-    /// Off the main thread (sweep 2b · 4.4: was a main-actor folder walk at launch).
-    nonisolated static func purgeOldCopies() {
+    /// Sweep 2c · 2.8 — THE LIMIT on opened copies (Application Support/Opened Copies), enforced by the app itself:
+    ///   1. a copy nobody edited is removed once it is older than 7 days (`maxUneditedAge`; sweep 1 · N4's rule);
+    ///   2. at most the newest 50 unedited copies are kept (`maxUneditedCopies`): the oldest beyond 50 go;
+    ///   3. an edited copy (changed after it was made) is never removed by the app.
+    /// Enforced at launch (AirPadApp) and after each new copy (`makeCopy`), off the main thread. Copies are APFS clones
+    /// (near zero disk until edited), so the limit is about clutter. Quick Look's named copies (tmp/DocumentHandoff) are
+    /// separate: removed when the viewer closes, and all of them at launch (`DocumentHandoff.purgeAll`).
+    nonisolated static let maxUneditedCopies = 50
+    nonisolated static let maxUneditedAge: TimeInterval = 7 * 24 * 3600
+
+    /// Off the main thread (sweep 2b · 4.4: was a main-actor folder walk at launch). `root` / `now` / `keep` for the
+    /// self-test; returns what it left (numbers only).
+    @discardableResult
+    nonisolated static func purgeOldCopies(root: URL = copiesRoot, now: Date = Date(), keep: Int = maxUneditedCopies)
+        -> (removed: Int, keptUnedited: Int, keptEdited: Int) {
         let fm = FileManager.default
-        guard let dirs = try? fm.contentsOfDirectory(at: copiesRoot, includingPropertiesForKeys: [.creationDateKey]) else { return }
-        let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
+        guard let dirs = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey]) else { return (0, 0, 0) }
+        let cutoff = now.addingTimeInterval(-maxUneditedAge)
+        var unedited: [(url: URL, made: Date)] = [], edited = 0, removed = 0
         // Only copies nobody changed (sweep 1 review: an edit saved into a copy must never vanish); not the system's Caches.
         for d in dirs {
             let made = (try? d.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
-            guard made < cutoff else { continue }
             let files = (try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
             // Edited = changed after the copy was made: against the FOLDER's creation (an editor that saves by writing a
             // new file and renaming it gives the file a fresh creation date — sweep 1 review).
-            let edited = files.contains { f in
+            let isEdited = files.contains { f in
                 ((try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) > made.addingTimeInterval(5)
             }
-            if !edited { try? fm.removeItem(at: d) }
+            if isEdited { edited += 1 } else { unedited.append((d, made)) }
         }
+        unedited.sort { $0.made > $1.made }   // newest first
+        var kept = 0
+        for (i, c) in unedited.enumerated() {
+            if c.made < cutoff || i >= keep {
+                if (try? fm.removeItem(at: c.url)) != nil { removed += 1 } else { kept += 1 }
+            } else { kept += 1 }
+        }
+        return (removed, kept, edited)
     }
 }
 

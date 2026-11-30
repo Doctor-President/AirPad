@@ -1,0 +1,24 @@
+# Sweep 2c · 2.8 — opened copies don't pile up. THE LIMIT (DocumentHandoff.swift, MacDocumentActions.purgeOldCopies):
+# an unedited copy goes after 7 days; at most the newest 50 unedited copies are kept; an edited copy is never removed
+# by the app. Enforced at launch and after each new copy. For the lead (by day, the bench copy, Mac idle). Run with
+# run.sh and EXTRA="-Sweep4Log YES -MacProofLog YES -Open4x gallery -Open4xDelay 18"; grade from app.log:
+# three "[4.4] open a copy" lines and three "[2.8] opened copies: removed 0 · kept N unedited …" lines with N rising,
+# then `ls ~/Library/Containers/com.doctorpresident.airpad.macA/Data/Library/Application\ Support/Opened\ Copies | wc -l`
+# before and after (+3), and again after a relaunch (still there: all younger than a week, fewer than 50).
+# Close each Preview window the copies open (the lead, by hand or ⌘W in Preview) before the next row.
+open-wait      wait 8000
+o1-hover       move galleryTile-*#0 0 0 1
+rest           wait 500
+o1-cmdO        cmdkey 31
+rest           wait 4000
+o1-front       front
+o2-hover       move galleryTile-*#1 0 0 1
+rest           wait 500
+o2-cmdO        cmdkey 31
+rest           wait 4000
+o2-front       front
+o3-hover       move galleryTile-*#2 0 0 1
+rest           wait 500
+o3-cmdO        cmdkey 31
+rest           wait 4000
+o3-front       front

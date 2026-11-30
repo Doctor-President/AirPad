@@ -14,6 +14,13 @@ source ${0:A:h:h}/gauntlet/safe_ollama.zsh
 OLL=${GAUNTLET_OLLAMA:-http://127.0.0.1:11500}; safe_ollama_or_die "$OLL"; BID=com.doctorpresident.airpad; PORT=8799; shift 5; EXTRA=("$@")   # extra launch args (e.g. -GauntletOnly 5)
 FIXTURE=~/Developer/fixtures/tom-corpus-2026-09-21
 mkdir -p $OUT; OUT=${OUT:A}
+# Sweep 2c 0.3 — reconcile the fixture scratch before scoring (the gauntlet launch never arms the reconcilers, so a
+# fresh Simulator reads no entry for OR8). GAUNTLET_WARM=0 skips it (to reproduce an unreconciled run on purpose).
+if [[ ${GAUNTLET_WARM:-1} == 1 ]]; then
+  xcrun simctl boot $SIM 2>/dev/null; xcrun simctl bootstatus $SIM -b >/dev/null; xcrun simctl install $SIM $APP || exit 1
+  zsh ${0:A:h:h}/gauntlet/warm_fixture.zsh $SIM $FIXTURE > $OUT/warm.log 2>&1 || { cat $OUT/warm.log; echo "fixture warm-up FAILED: not scoring on a stale index"; exit 3; }
+  tail -1 $OUT/warm.log
+fi
 ps_now() { curl -s -m 5 $OLL/api/ps | python3 -c 'import json,sys;[print(m["name"],m.get("context_length"),m.get("expires_at","")[:4]) for m in json.load(sys.stdin)["models"]]'; }
 ps_now > $OUT/before.txt; echo "BEFORE:"; cat $OUT/before.txt
 ( while true; do print -n "$(date +%T) "; curl -s -m 2 $OLL/api/ps | python3 -c 'import json,sys;print(",".join(m["name"]+"@"+str(m.get("context_length"))+"@"+m.get("expires_at","")[:4] for m in json.load(sys.stdin)["models"]))' 2>/dev/null || print; sleep 2; done ) > $OUT/ps.log 2>&1 &

@@ -388,7 +388,15 @@ struct NodeDetailView: View {
             #endif
             if let syncFlushToken { store.unregisterPendingFlush(nodeID: nodeID, token: syncFlushToken) }
         }
-        .onChange(of: privateScenePhase) { _, phase in if phase == .background { markedPrivateHere = false } }
+        .onChange(of: privateScenePhase) { _, phase in
+            if phase == .background { markedPrivateHere = false }
+            if phase != .active { saveHeaderOnLeaving() }   // sweep 2c · 2.12
+        }
+        #if targetEnvironment(macCatalyst)
+        // Sweep 2c · 2.12 — the Mac window losing focus or closing saves Title / Summary too (the edit goes on).
+        .onReceive(NotificationCenter.default.publisher(for: UIWindow.didResignKeyNotification)) { _ in saveHeaderOnLeaving() }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { _ in saveHeaderOnLeaving() }
+        #endif
         .appSheet(isPresented: $showExport) { EntryExportSheet(nodeID: nodeID) }   // 1.1-C (C5)
         // Mac batch C1 — this is the entry on screen (the top of the stack re-appears after a Back); File › Export Entry….
         .onAppear { router.openEntryID = nodeID }
@@ -1945,6 +1953,15 @@ struct NodeDetailView: View {
 
     private func saveIfChanged() {
         Task { await commitEditsIfChanged() }
+    }
+
+    /// Sweep 2c · 2.12 — AirPad leaves the front (or the Mac window loses focus / closes): an edited Title / Summary goes
+    /// to the library now, focus untouched (`NoteLeaveSave`). The store writes only a field that differs, so a leave with
+    /// nothing new writes nothing.
+    private func saveHeaderOnLeaving() {
+        guard titleEdited || summaryEdited else { return }
+        MacProofLog.note("2.12", "leave-save header \(nodeID.prefix(8))")
+        NoteLeaveSave.run { await commitEditsIfChanged() }
     }
 
     /// AWAITABLE commit of the header's live edits (title/summary/tags) into the store.

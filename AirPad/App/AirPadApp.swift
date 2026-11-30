@@ -39,6 +39,7 @@ struct AirPadApp: App {
         }
         // live-17 — a document's named hand-off copies (viewer / share) a crash left behind; none is in use at launch.
         Task.detached(priority: .utility) { DocumentHandoff.purgeAll() }
+        NoteLeaveSave.installTerminateFlush()   // sweep 2c · 2.12 — ⌘Q / termination: the typing drafts reach disk
         #if targetEnvironment(macCatalyst)
         Task.detached(priority: .utility) { MacDocumentActions.purgeOldCopies() }   // sweep 1 · N4 — opened copies older than a week (2b · 4.4: off the main thread)
         #endif
@@ -169,6 +170,7 @@ struct AirPadApp: App {
             // so a share taken while AirPad was suspended didn't appear until a cold relaunch). Boot is
             // already covered by `store.setup()` in `.task`; this adds every warm return to foreground.
             .onChange(of: scenePhase) { _, phase in
+                MacProofLog.note("2.12", "scene phase \(phase)")   // does Catalyst leave .active when the window loses focus?
                 if phase == .active {
                     Task { await store.refreshShareInbox() }
                     LibraryWatcher.rescanNow()   // Mac B1 — anything another device changed while we were away

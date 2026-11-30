@@ -92,13 +92,14 @@ enum LocalDrafts {
         }
     }
 
-    #if DEBUG
-    /// Synchronous write, for the harness's crash check (it kills the app right after typing).
+    /// Synchronous write: the harness's crash check (it kills the app right after typing) and, sweep 2c · 2.12, every
+    /// build when AirPad leaves the front or quits (`NoteLeaveSave`), so a kill within the 0.15 s coalescing window
+    /// after the last change still finds the draft.
     static func flushNow() {
         let snapshot = state.withLock { loaded(&$0) }
         guard let url else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if snapshot.isEmpty { try? FileManager.default.removeItem(at: url); return }
         if let data = try? JSONEncoder().encode(snapshot) { try? data.write(to: url, options: .atomic) }
     }
-    #endif
 }

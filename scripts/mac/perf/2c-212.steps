@@ -1,0 +1,29 @@
+# Sweep 2c · 2.12 — typed text is saved when AirPad leaves the front (Mac: the window loses focus or closes), without
+# ending the edit. For the lead (by day, the bench copy, Mac idle). Run with run.sh and
+#   EXTRA="-Sweep4Log YES -MacProofLog YES -Open4x single -Open4xDelay 18"
+# Grade from app.log: "[4x] 2.12 leave-save note …" / "leave-save header …" within 1 s of the away step, and
+# "[4x] 2.12 scene phase …" (answers whether Catalyst leaves .active when the window loses focus); and the bench
+# library's node.json for the opened entry (id from the "[4x] 4x open single <id>" line) holding the word.
+# The away step needs another app in front: rperf has no verb for that, so the lead runs, in a second shell during
+# the a1-wait row: `open -a Finder` (then the f1 rows bring AirPad back with `front`).
+# NOTE_TARGET: the note editor has no accessibility id; the lead opens an entry with a note (-Open4x single may have
+# none: pick one in the bench library) and replaces NOTE_TARGET with a point inside the note (x,y) before the run.
+# Rows: N1 click into the note, type kestrel, Finder to the front → within 1 s node.json holds "kestrel" once ·
+# N2 back in front: the note still holds the keys (focus = the note's AXTextArea), typing goes on ("x" lands after the
+# word) · N3 `kill -9 <pid>` right after N2's typing + Finder in front, relaunch → the words are there, once ·
+# H1 the same for titleField (plover) · W1 ⌘W the window (or quit with ⌘Q) after typing → relaunch: the word is there
+# (the drafts file at ⌘Q, recovered as a user edit). Then the iPhone / iPad half on an erased Simulator: the ported
+# TypedTextLeavesForegroundUI (ws-1.0-widget) with -SyncNoDraftsForControl as the positive control.
+open-wait      wait 8000
+n1-click       click NOTE_TARGET
+n1-type        type kestrel
+a1-wait        wait 4000
+f1-front       front
+n2-focus       focus
+n2-type        type x
+h1-click       click titleField
+h1-type        type plover
+a2-wait        wait 4000
+f2-front       front
+h1-focus       focus
+h1-val         ax titleField AXValue

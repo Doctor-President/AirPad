@@ -214,6 +214,27 @@ enum Sweep2cStep2SelfTest {
             row("2.12 the scratch entry's summary field is on screen", false)
         }
 
+        // 2.12 — the mechanism (widget fix-up 1's unit rows, ported): when it saves; save → drafts → time given back once.
+        let trim: (String) -> String = { $0.hasPrefix("\n") ? String($0.drop { $0 == "\n" }) : $0 }
+        row("2.12 needsSave: typed words yes; the display-trimmed stored text no; the same text twice no",
+            NoteLeaveSave.needsSave(editing: "a b", stored: "a", lastSaved: nil, displayed: trim)
+            && !NoteLeaveSave.needsSave(editing: "a", stored: "\na", lastSaved: nil, displayed: trim)
+            && !NoteLeaveSave.needsSave(editing: "a b", stored: "a", lastSaved: "a b", displayed: trim))
+        do {
+            var order: [String] = [], ended = 0
+            let fake = NoteLeaveSave.BackgroundTime(begin: { _ in UIBackgroundTaskIdentifier(rawValue: 7) }, end: { _ in ended += 1 })
+            NoteLeaveSave.run({ try? await Task.sleep(nanoseconds: 50_000_000); order.append("save") },
+                              then: { order.append("flush") }, time: fake)
+            await settle(0.3)
+            row("2.12 run: the save lands, then the drafts flush, then the time is given back once", order == ["save", "flush"] && ended == 1,
+                "\(order) · ended \(ended)")
+        }
+        LocalDrafts.set("s2c-probe", node: "s2c-probe", text: "plover-draft")
+        LocalDrafts.flushNow()
+        let draftsOnDisk = LocalDrafts.url.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        row("2.12 the drafts file is written synchronously (flushNow, every build)", draftsOnDisk.contains("plover-draft"))
+        LocalDrafts.clear("s2c-probe"); LocalDrafts.flushNow()
+
         // ── 2.4 — a click outside the Title or Summary field ends editing and keeps the text ─────────────────────────
         if let title = input(containing: "Twofour title") {
             info("2.4 title field: \(type(of: title)) (a vertical TextField: \(title is UITextView ? "a text view" : "a one-line field"))")

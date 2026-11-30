@@ -38,7 +38,10 @@ struct TextEntryBody: View {
 
     @Environment(CorpusStore.self) private var store
     @Environment(AppRouter.self) private var router
+    @Environment(\.scenePhase) private var scenePhase   // sweep 2c · 2.12 (widget fix-up 1's hook)
     @State private var editingText = ""
+    /// Sweep 2c · 2.12 — the text the last leave-save wrote (not the same text twice across .inactive / .background).
+    @State private var lastLeaveSave: String? = nil
     @State private var didConsumeAutoFocus = false
 
     // Brief AZ4 — the app-wide "Default font" (shared with the Settings Appearance
@@ -117,6 +120,21 @@ struct TextEntryBody: View {
             store.scheduleCaptureLiveCommit(itemID: item.id, nodeID: nodeID, text: newValue,
                                             pieceLanded: added > CorpusStore.pieceLandingChars)
         }
+        // Sweep 2c · 2.12 (ported from ws-1.0-widget fix-up 1, `NoteLeaveSave`'s name and shape) — typed text is saved
+        // when AirPad leaves the foreground (`.inactive`: the app switcher, Home, a call; `.background` again as a
+        // backstop), WITHOUT ending the edit: nothing resigns first responder, so the caret, the keyboard and undo are as
+        // they were on return. On the Mac also when the window loses focus or closes (Catalyst's scene phase need not
+        // change then). iOS can end AirPad in the background without another word; ws-mac's local draft (F2) already
+        // brought the words back at the next launch, but only then — now they reach the library on leaving.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase != .active else { lastLeaveSave = nil; return }   // back in front: a new leave saves anew
+            saveOnLeavingForeground()
+        }
+        #if targetEnvironment(macCatalyst)
+        .onReceive(NotificationCenter.default.publisher(for: UIWindow.didResignKeyNotification)) { _ in saveOnLeavingForeground() }
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { _ in saveOnLeavingForeground() }
+        .onReceive(NotificationCenter.default.publisher(for: UIWindow.didBecomeKeyNotification)) { _ in lastLeaveSave = nil }
+        #endif
         .onAppear {
             // DISPLAY-TRIM leading blank lines so the first non-empty line (the
             // styled title) sits at line 1 and the chevron/grip overlays align to it.
@@ -125,6 +143,23 @@ struct TextEntryBody: View {
                 didConsumeAutoFocus = true
                 store.pendingAutoFocusItemID = nil
             }
+        }
+    }
+
+    /// Sweep 2c · 2.12 — the save when AirPad leaves the foreground / the Mac window loses focus (see the hooks above).
+    /// The same store call `onEndEditing` makes; enrichment only while composing (as the typing pause), so a window
+    /// switch on the Mac never starts a model pass on a re-opened entry.
+    private func saveOnLeavingForeground() {
+        let text = editingText
+        guard NoteLeaveSave.needsSave(editing: text, stored: item.content, lastSaved: lastLeaveSave,
+                                      displayed: Self.trimmingLeadingBlankLines) else { return }
+        lastLeaveSave = text
+        store.mirrorPendingItemEdit(itemID: item.id, text: text, nodeID: nodeID)   // the draft holds exactly this text
+        let store = store, itemID = item.id, nodeID = nodeID
+        let enrich = store.isComposing(nodeID: nodeID)
+        MacProofLog.note("2.12", "leave-save note \(itemID.prefix(8)) chars \(text.count)")
+        NoteLeaveSave.run {
+            await store.updateTextItem(itemID: itemID, newContent: text, nodeID: nodeID, enrich: enrich)
         }
     }
 
@@ -392,6 +427,69 @@ struct TextEntryBody: View {
             let newText = trimmed.isEmpty ? token : editingText + "\n\n" + token
             editingText = newText
             await store.updateTextItem(itemID: item.id, newContent: newText, nodeID: nodeID)
+        }
+    }
+}
+
+// MARK: - Sweep 2c · 2.12 — the save when AirPad leaves the foreground (widget fix-up 1's `NoteLeaveSave`, ported)
+
+/// When AirPad leaves the foreground (or, on the Mac, the window loses focus or closes), typed text is saved through the
+/// store's existing saves (`CorpusStore.updateTextItem` for a note, `commitHeaderEdits` for Title / Summary) without
+/// ending the edit, inside a background task so the write reaches disk before iOS suspends AirPad. Same name and shape
+/// as ws-1.0-widget's (2245df6c + 8e4ce65a) so a later merge of 1.1 into ws-mac meets the same code; on ws-mac there is
+/// no Pinned Entry widget, so `then` writes the local drafts file instead (F2), and the drafts are also written
+/// synchronously first. Nothing here touches how the store writes or syncs; no library file gains a field.
+@MainActor
+enum NoteLeaveSave {
+    /// Save only words the user typed: not text that only differs from the stored note by the leading blank lines the
+    /// editor trims for display (`displayed`), and not the same text twice (`.inactive` then `.background`).
+    static func needsSave(editing: String, stored: String?, lastSaved: String?,
+                          displayed: (String) -> String) -> Bool {
+        let stored = stored ?? ""
+        guard editing != stored, editing != displayed(stored) else { return false }
+        return editing != lastSaved
+    }
+
+    /// The finite time iOS allows after leaving the foreground (`beginBackgroundTask`), injectable for tests.
+    struct BackgroundTime {
+        var begin: (_ onExpire: @escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier
+        var end: (UIBackgroundTaskIdentifier) -> Void
+
+        static let system = BackgroundTime(
+            begin: { onExpire in
+                UIApplication.shared.beginBackgroundTask(withName: "AirPad.noteLeaveSave") {
+                    MainActor.assumeIsolated { onExpire() }
+                }
+            },
+            end: { UIApplication.shared.endBackgroundTask($0) })
+    }
+
+    /// Save, then write the drafts file, then give the time back (once, even if iOS calls time first). The drafts file is
+    /// written synchronously BEFORE the save too, so a kill during the save still finds the words at the next launch.
+    static func run(_ save: @escaping @MainActor () async -> Void,
+                    then flush: @escaping @MainActor () -> Void = { LocalDrafts.flushNow() },
+                    time: BackgroundTime = .system) {
+        LocalDrafts.flushNow()
+        final class Token { var id: UIBackgroundTaskIdentifier = .invalid; var ended = false }
+        let token = Token()
+        let finish: @MainActor () -> Void = {
+            guard !token.ended else { return }
+            token.ended = true
+            if token.id != .invalid { time.end(token.id) }
+        }
+        token.id = time.begin { finish() }
+        Task { @MainActor in
+            await save()
+            flush()
+            finish()
+        }
+    }
+
+    /// ⌘Q on the Mac / termination: no time for an async save, so the drafts file is written synchronously (recovered as
+    /// a user edit at the next launch: `CorpusStore.recoverDrafts`). Installed once at launch.
+    static func installTerminateFlush() {
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            LocalDrafts.flushNow()
         }
     }
 }

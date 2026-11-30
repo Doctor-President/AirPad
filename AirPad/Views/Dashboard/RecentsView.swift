@@ -349,6 +349,9 @@ struct RecentNodeRow: View, Equatable {
     /// data is unchanged — so a live Font switch wouldn't repaint the title. The parent
     /// reads `@Environment(\.appBodyFont)` and passes it in; it's now in `==`.
     var appFont: EntryBodyFont = .fallback
+    /// Sweep 2c · 1.3 fix-up (R8) — the Mac collection view's Recents rows sit OVER the pane's glass (a section background),
+    /// not inside it, so the untagged grey dot gets the blend the glass gave it there. `.normal` everywhere else.
+    var untaggedDotBlend: BlendMode = .normal
 
     // Commit 3 — targeted re-render. Diff on exactly what this row renders:
     // the title, the tag that drives the color dot, and the timestamp. `Node.==`
@@ -360,15 +363,17 @@ struct RecentNodeRow: View, Equatable {
         l.node.title == r.node.title &&
         l.node.tags == r.node.tags &&
         l.timestamp == r.timestamp &&
-        l.appFont == r.appFont
+        l.appFont == r.appFont &&
+        l.untaggedDotBlend == r.untaggedDotBlend
     }
 
     var body: some View {
         let _ = Perf.body(Self.self)   // perf recorder (P6): counts this rebuild
         HStack(spacing: 12) {
             Circle()
-                .fill(nodeColor)
+                .fill(nodeColor ?? .gray)
                 .frame(width: 10, height: 10)
+                .blendMode(nodeColor == nil ? untaggedDotBlend : .normal)
             VStack(alignment: .leading, spacing: 2) {
                 Text(node.title)
                     .font(appFont.font(size: 15, weight: .medium, relativeTo: .subheadline))
@@ -382,11 +387,12 @@ struct RecentNodeRow: View, Equatable {
         }
     }
 
-    private var nodeColor: Color {
+    /// The tag's colour; nil = untagged (drawn `.gray`).
+    private var nodeColor: Color? {
         guard let tag = node.tags.first,
               let storeTag = store.tags.first(where: { $0.name == tag })
-        else { return .gray }
-        return Color(hex: storeTag.colorHex) ?? .gray
+        else { return nil }
+        return Color(hex: storeTag.colorHex)
     }
 }
 

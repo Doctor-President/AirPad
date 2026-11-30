@@ -13,6 +13,11 @@ import UIKit
 /// its eyebrow, `entryRow-<id>`, the panes fitted to the rows, hairlines, the menu, a click and Back), and stills of both,
 /// light and dark (old: the same stills of today's views). Recents lists the user's entries only, so run it with a
 /// seeded library (`-UITestLibraryFresh -UITestSeedPerfLibrary`); with none it reports Recents empty.
+/// 1.3 fix-up: a duplicated id fed to Cards and Recents (kept once, no raise); the cards' play state (displayed and the
+/// place showing → playing; prepared-not-shown or an entry open → paused); no card cell (visible or prepared) left scaled
+/// after a settle; after a scroll every mounted card picture is its cell's entry; VoiceOver's activate opens a card and a
+/// row; the List header is the section's header (the panel's lift has room above it); `macListPanel` / `macListHeader`
+/// are SwiftUI accessibility elements; an edit shows in its row at once; with an entry open ↩ opens nothing.
 @MainActor
 enum MacCollectionSelfTest {
     static func run(store: CorpusStore, router: AppRouter, selection: SelectionService) async -> String {
@@ -48,6 +53,49 @@ enum MacCollectionSelfTest {
         let filtered = store.filteredNodes(in: scope)
         let engine = MacCardsSpike.string(MacCardsSpike.engineKey, "today")
         rows.append("INFO \(onSample ? "Sample Library" : "Library (no sample seeded)") · flag \(MacCollectionViews.useNew ? "new" : "old") · spike \(engine) · \(filtered.count) entries · view \(store.filterState(for: scope).viewMode.rawValue) · window \(Int(window.bounds.width))×\(Int(window.bounds.height))")
+        /// The elements whose identifier is `id`, and whether each is a SwiftUI accessibility node (not a UIView: the tree
+        /// the hosting views hand the Mac's AX bridge, not a view found by walking subviews).
+        /// The view an element lives in (itself, or up its accessibility containers), and whether that view is shown: not
+        /// hidden itself or by an ancestor (a reused / discarded cell is kept hidden in the collection view; the Mac's AX
+        /// bridge leaves hidden views out, the in-process walk doesn't).
+        func hostView(_ e: NSObject) -> UIView? {
+            var o: Any? = e
+            for _ in 0..<30 {
+                if let v = o as? UIView { return v }
+                o = (o as? NSObject)?.value(forKey: "accessibilityContainer")
+            }
+            return nil
+        }
+        func isShown(_ e: NSObject) -> Bool {
+            guard var v = hostView(e), v.window != nil else { return false }
+            while true {
+                if v.isHidden || v.alpha < 0.01 { return false }
+                guard let s = v.superview else { return true }
+                v = s
+            }
+        }
+        func axNodes(_ id: String, all: Bool = false) -> [NSObject] {
+            var seen = Set<ObjectIdentifier>()   // the walk can reach one element by more than one path
+            return MacFixupSelfTest.elements(in: window) { _, i in i == id }.filter { seen.insert(ObjectIdentifier($0)).inserted && (all || isShown($0)) }
+        }
+        /// `e` is reachable from `root` through the accessibility API / subviews.
+        func underView(_ e: NSObject, _ root: NSObject) -> Bool {
+            var found = false
+            func walk(_ o: NSObject, _ d: Int) {
+                guard !found, d < 40 else { return }
+                if o === e { found = true; return }
+                if let v = o as? UIView { v.subviews.forEach { walk($0, d + 1) } }
+                let n = o.accessibilityElementCount()
+                if n != NSNotFound, n > 0 { for i in 0..<n { if let x = o.accessibilityElement(at: i) as? NSObject { walk(x, d + 1) } } }
+                (o.accessibilityElements as? [NSObject])?.forEach { walk($0, d + 1) }
+            }
+            walk(root, 0)
+            return found
+        }
+        func describe(_ els: [NSObject]) -> String {
+            els.prefix(4).map { e in let f = e.accessibilityFrame; return "\(type(of: e)) \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))×\(Int(f.height))" }
+                .joined(separator: "; ") + (els.count > 4 ? " … (\(els.count))" : "")
+        }
         func axIDs(_ prefix: String) -> [String] {
             MacFixupSelfTest.elements(in: window) { _, id in id?.hasPrefix(prefix) == true }
                 .compactMap { ($0 as? UIAccessibilityIdentification)?.accessibilityIdentifier ?? ($0.value(forKey: "accessibilityIdentifier") as? String) }
@@ -128,6 +176,28 @@ enum MacCollectionSelfTest {
         let missing = c0.filter { !tiles.contains("cardTile-\($0.id)") }.count
         row("each visible card is cardTile-<id>", missing == 0, "\(c0.count - missing) of \(c0.count)")
 
+        // 1.3 fix-up 1 — a duplicated id: kept once (the first), no raise, a count of what was dropped.
+        let feed0 = coord.nodes
+        if let first = feed0.first {
+            coord.debugFeed(feed0 + [first] + feed0.prefix(3), buckets: [])
+            let dupN = cv.numberOfItems(inSection: 0)
+            row("a duplicated id: kept once, the view survives", dupN == feed0.count && coord.lastDuplicatesDropped == 4,
+                "\(dupN) items for \(feed0.count + 4) fed, \(coord.lastDuplicatesDropped) dropped")
+            coord.debugFeed(feed0, buckets: [])
+        }
+
+        // 1.3 fix-up 7 — the play state: displayed + place showing → playing; prepared-not-shown → paused.
+        func cardCells() -> [MacEntryCardCell] { cv.subviews.compactMap { $0 as? MacEntryCardCell } }
+        let scene = window.windowScene?.activationState == .foregroundActive
+        let shown = Set(cv.visibleCells.map(ObjectIdentifier.init))
+        let prepared = cardCells().filter { !shown.contains(ObjectIdentifier($0)) && $0.node != nil }
+        let visCards = cv.visibleCells.compactMap { $0 as? MacEntryCardCell }
+        rows.append("INFO play: scene \(scene ? "active" : "not active") · place \(coord.placeShowing ? "showing" : "hidden") · \(visCards.count) displayed, \(prepared.count) prepared-not-shown (\(prepared.filter(\.onScreen).count) marked on screen)")
+        row("C12: the place is showing (no entry open, scene active, in a window) iff it should", coord.placeShowing == (scene && !store.isInDetailView))
+        row("C12: displayed cards play while the place shows; prepared-not-shown cards are paused",
+            visCards.allSatisfy { $0.play.paused == !coord.placeShowing } && prepared.allSatisfy { $0.play.paused && !$0.onScreen },
+            "\(visCards.filter { !$0.play.paused }.count) of \(visCards.count) playing, \(prepared.filter(\.play.paused).count) of \(prepared.count) prepared paused")
+
         // A width change: the sidebar toggled; caught on the first pass at the new width.
         let layout = MacLayout.shared
         let side0 = layout.sidebarVisible, w0 = cv.bounds.width
@@ -142,6 +212,11 @@ enum MacCollectionSelfTest {
         row("settled: identity, card = cell", !coord.scaling && !after.isEmpty
             && after.allSatisfy { $0.identity && abs($0.cell.width - $0.card.width) < 0.5 },
             after.first.map { "\($0.cell) / \($0.card)" } ?? "-")
+        // 1.3 fix-up 8 — every card cell the view holds (prepared-not-shown too) is unscaled after the settle.
+        let held = cardCells().filter { $0.cardView != nil }
+        let scaled = held.filter { !($0.cardView?.transform.isIdentity ?? true) }.count
+        row("settled: no card cell in the view (visible or prepared) stays scaled", scaled == 0 && !held.isEmpty,
+            "\(scaled) of \(held.count) cells scaled")
         layout.sidebarVisible = side0
         await settle(1.0)
 
@@ -166,6 +241,18 @@ enum MacCollectionSelfTest {
         await settle(1.0)
         let after2 = cards()
         row("after the zoom steps: cards settled at the cell's size", !after2.isEmpty && after2.allSatisfy { $0.identity && abs($0.cell.width - $0.card.width) < 0.5 })
+
+        // 1.3 fix-up 5 (C11) — scroll a few pages (cells reused), then every mounted card picture is its cell's entry.
+        for k in 1...6 {
+            cv.setContentOffset(CGPoint(x: 0, y: min(CGFloat(k) * cv.bounds.height * 0.9, max(0, cv.contentSize.height - cv.bounds.height))), animated: false)
+            cv.layoutIfNeeded(); await settle(0.25)
+        }
+        await settle(0.8)
+        let cellIDs = Set(cardCells().compactMap(\.node?.id))
+        let mountedIDs = MacCardCoverage.mountedIDs
+        let stray = mountedIDs.subtracting(cellIDs)
+        row("C11: after a scroll every mounted card picture belongs to its cell's entry", stray.isEmpty,
+            "\(MacCardCoverage.mounted) pictures mounted, \(stray.count) not of a cell's entry, \(cellIDs.count) cells")
 
         // The right-click menu: a card → the entry menu; a gap → none.
         cv.setContentOffset(CGPoint(x: 0, y: -cv.adjustedContentInset.top), animated: false)
@@ -228,9 +315,25 @@ enum MacCollectionSelfTest {
             coord.click(at: p)
             await settle(1.5)
             row("a click opens the entry", store.isInDetailView)
+            row("C12: an entry open pauses every card cell", !coord.placeShowing && cardCells().allSatisfy(\.play.paused),
+                "\(cardCells().filter { !$0.play.paused }.count) of \(cardCells().count) playing")
             router.dismissDetailRequest += 1
             await settle(1.2)
             row("back on the cards", !store.isInDetailView && cv.window != nil)
+            row("C12: back on the cards, the displayed cards play again", coord.placeShowing == scene
+                && cv.visibleCells.compactMap { $0 as? MacEntryCardCell }.allSatisfy { $0.play.paused == !scene })
+            // 1.3 fix-up 10 — VoiceOver's activate (and its "Open" action) on a card opens it.
+            if let el = axNodes("cardTile-\(node0.id)").first {
+                let named = (el.accessibilityCustomActions ?? []).map(\.name)
+                let ok = el.accessibilityActivate()
+                await settle(1.5)
+                row("VoiceOver: a card's activate opens it (and it has an Open action)", ok && store.isInDetailView
+                    && router.openEntryID == node0.id && named.contains("Open"), "actions \(named)")
+                router.dismissDetailRequest += 1
+                await settle(1.2)
+            } else {
+                row("VoiceOver: the card's element found", false)
+            }
         }
 
         // MARK: List (stage 2)
@@ -258,7 +361,34 @@ enum MacCollectionSelfTest {
                     abs(panel.minX - 16) < 0.5 && abs(panel.minY - (f0.minY - 6)) < 0.5 && abs(panel.maxY - (fl.maxY + 6)) < 0.5
                     && abs(lcv.contentSize.height - (panel.maxY + 24)) < 0.5 && abs(panel.width - (lcv.bounds.width - 32)) < 0.5)
             }
-            row("List: macListPanel in the window", !axIDs("macListPanel").isEmpty)
+            // 1.3 fix-up 2 — the header is the section's header: above the panel, scrolling with the rows, and the panel's
+            // light lift (radius 26, y 11 → ~15 pt above the panel) has that room inside the content. From the top (a focus
+            // request made on Cards is answered again when the List appears).
+            lcv.setContentOffset(.zero, animated: false); lcv.layoutIfNeeded()
+            await settle(0.4)
+            let hk = MacListHeaderView.kind
+            let headAttr = lcv.collectionViewLayout.layoutAttributesForSupplementaryView(ofKind: hk, at: ip0)?.frame
+            let headView = lcv.supplementaryView(forElementKind: hk, at: ip0)
+            if let hf = headAttr, let f0 = lcv.layoutAttributesForItem(at: ip0)?.frame,
+               let panel = lcv.collectionViewLayout.layoutAttributesForDecorationView(ofKind: MacListPanelView.kind, at: ip0)?.frame {
+                rows.append(String(format: "INFO List header x %.0f y %.0f w %.0f h %.1f · panel y %.1f · first row y %.1f", hf.minX, hf.minY, hf.width, hf.height, panel.minY, f0.minY))
+                row("List: the header is the section's header, over the panel, with ≥ 15 pt for the lift above the panel",
+                    headView?.isDescendant(of: lcv) == true && abs(hf.minY) < 0.5 && abs(hf.maxY - f0.minY) < 0.5 && panel.minY >= 15
+                    && abs(hf.minX - 16) < 0.5 && abs(hf.width - (lcv.bounds.width - 32)) < 0.5)
+            } else {
+                row("List: the header is the section's header", false)
+            }
+            // 1.3 fix-up 3 — macListPanel and macListHeader are SwiftUI accessibility elements (the tree the hosting views
+            // hand the AX bridge), the header's inside the header view's frame.
+            let panelEls = axNodes("macListPanel"), headerEls = axNodes("macListHeader")
+            let headScreen = headView.map { UIAccessibility.convertToScreenCoordinates($0.bounds, in: $0) } ?? .null
+            row("List: macListPanel is an accessibility element (not a view), around the collection view",
+                panelEls.count == 1 && !(panelEls[0] is UIView)
+                && panelEls[0].accessibilityFrame.insetBy(dx: -1, dy: -1).contains(UIAccessibility.convertToScreenCoordinates(lcv.bounds, in: lcv)),
+                describe(panelEls) + " · cv " + String(describing: UIAccessibility.convertToScreenCoordinates(lcv.bounds, in: lcv)))
+            // (The id is on the header's row, so SwiftUI hands it to both its elements: the count and the sort menu.)
+            row("List: macListHeader is an accessibility element inside the header view", !headerEls.isEmpty
+                && headerEls.allSatisfy { !($0 is UIView) && headScreen.insetBy(dx: -1, dy: -1).contains($0.accessibilityFrame) }, describe(headerEls) + " · header view " + String(describing: headScreen))
             // The stills from the top (a focus request made on Cards is answered again when the List appears, as today's).
             lcv.setContentOffset(.zero, animated: false); lcv.layoutIfNeeded()
             await stills("collection-list")
@@ -278,16 +408,24 @@ enum MacCollectionSelfTest {
                 let w0 = lcv.bounds.width, col0 = lc.listCollectionColumn
                 // The column's own id is merged into the row Button's label (MacFixupSelfTest B6): count the filed rows on
                 // screen whose label names their collection.
+                var namedMiss: [String] = []
                 func namedRows() -> (named: Int, filed: Int) {
                     var named = 0, filed = 0
+                    namedMiss = []
                     for cell in listCells() {
                         guard let node = cell.node,
                               let c = store.collections.first(where: { !$0.isSystem && node.collectionIDs.contains($0.id) }) else { continue }
                         filed += 1
-                        let label = MacFixupSelfTest.elements(in: window) { _, i in i == "listRow-\(node.id)" }.first?.accessibilityLabel ?? ""
+                        let els = axNodes("listRow-\(node.id)", all: true)
+                        let label = els.first(where: isShown)?.accessibilityLabel ?? ""
                         // The label ends "…, <collection>, <age>" only while the column shows (a title or summary can
                         // hold the collection's name too).
-                        if label.hasSuffix("\(c.name), \(MacListRow.age(node.updatedAt))") { named += 1 }
+                        if label.hasSuffix("\(c.name), \(MacListRow.age(node.updatedAt))") {
+                            named += 1
+                            let inCell = els.map { e in cell.rowView.map { underView(e, $0) } ?? false }
+                            namedMiss.append("\(els.count) els, column \(cell.showCollection), row \(Int(cell.frame.minY)), ends \(label.suffix(24)); labels "
+                                + els.enumerated().map { "\(inCell[$0.offset] ? "cell" : "other") \(isShown($0.element) ? "shown" : "hidden") host \(hostView($0.element).map { "\(type(of: $0))" } ?? "-") …\(($0.element.accessibilityLabel ?? "").suffix(16))" }.joined(separator: " / "))
+                        }
                     }
                     return (named, filed)
                 }
@@ -314,9 +452,24 @@ enum MacCollectionSelfTest {
                 let (with, without) = col0 ? (colIDs0, colIDs1) : (colIDs1, colIDs0)
                 row("List: the collection column only at ≥ 660 pt of content (L8)", lc.listCollectionColumn != col0
                     && lc.listCollectionColumn == (lcv.bounds.width - 32 >= NodeListView.macCollectionColumnMinWidth)
-                    && with.filed > 0 && with.named == with.filed && without.named == 0)
+                    && with.filed > 0 && with.named == with.filed && without.named == 0, namedMiss.joined(separator: " | "))
                 row("List: crossing it configures each row on screen at most once", MacEntryListCell.renders <= on1 + 2,
                     "\(MacEntryListCell.renders) configurations for \(on1) rows")
+                // A row's element appears once among the SHOWN views; a reused / discarded cell keeps its last row, hidden
+                // (the walk finds it; the AX bridge leaves hidden views out).
+                var hiddenDup = 0, shownDup = 0
+                for cell in listCells() {
+                    guard let id = cell.node?.id else { continue }
+                    let all = axNodes("listRow-\(id)", all: true)
+                    let vis = all.filter(isShown)
+                    if vis.count > 1 { shownDup += 1 }
+                    if all.count > vis.count { hiddenDup += 1 }
+                }
+                rows.append("INFO List rows on screen with a copy of their element in a hidden (reused) cell: \(hiddenDup)")
+                row("List: each row on screen has exactly one shown element", shownDup == 0, "\(shownDup) with more than one")
+                let rowCells = lcv.subviews.compactMap { $0 as? MacEntryListCell }.filter { $0.node != nil }
+                row("List: every row cell the view holds (prepared too) follows the column", rowCells.allSatisfy { $0.showCollection == lc.listCollectionColumn },
+                    "\(rowCells.filter { $0.showCollection == lc.listCollectionColumn }.count) of \(rowCells.count)")
                 RunningOnMac.snapshot("collection-list-\(lc.listCollectionColumn ? "column" : "nocolumn")")
                 r.minimumSize = keep.0; r.maximumSize = keep.1
                 await resize(keep.2.width)
@@ -350,8 +503,9 @@ enum MacCollectionSelfTest {
             }
 
             // Keys: ↓ ×3 then ↩ through the collection view's own key commands opens the 3rd row.
+            lcv.becomeFirstResponder()   // a click does this (the keys are offered only to the first responder)
             let keys = (lcv.keyCommands ?? []).compactMap(\.input)
-            row("List: ↓ / ↑ / ↩ are the collection view's key commands", lcv.canBecomeFirstResponder
+            row("List: ↓ / ↑ / ↩ are the collection view's key commands", lcv.canBecomeFirstResponder && lcv.isFirstResponder
                 && keys.contains(UIKeyCommand.inputDownArrow) && keys.contains(UIKeyCommand.inputUpArrow) && keys.contains("\r"))
             if ln >= 3, let third = lc.node(at: IndexPath(item: 2, section: 0)) {
                 lcv.listKeyDown(); lcv.listKeyDown(); lcv.listKeyDown()
@@ -363,6 +517,15 @@ enum MacCollectionSelfTest {
                 lcv.listKeyReturn()
                 await settle(1.5)
                 row("List: ↩ opens the 3rd row", store.isInDetailView && router.openEntryID == third.id)
+                // 1.3 fix-up 6 — with the entry open the List's keys are gone: no commands, ↩ opens nothing more.
+                let depth = store.detailViewDepth
+                let openKeys = (lcv.keyCommands ?? []).compactMap(\.input)
+                lcv.listKeyDown(); lcv.listKeyReturn()
+                await settle(1.2)
+                row("List: with an entry open ↩ opens no second entry (keys off, not first responder)",
+                    !openKeys.contains("\r") && !lcv.keysLive && !lcv.isFirstResponder && store.detailViewDepth == depth
+                    && router.openEntryID == third.id && lc.keyIndex == 2,
+                    "depth \(depth) → \(store.detailViewDepth), \(openKeys.count) commands")
                 router.dismissDetailRequest += 1
                 await settle(1.2)
             }
@@ -380,6 +543,27 @@ enum MacCollectionSelfTest {
                         String(format: "offset %.0f, want %.0f (item %d)", lcv.contentOffset.y, want, ip.item))
                     RunningOnMac.snapshot("collection-list-focus")
                     router.clearFocusHighlight()
+                }
+            }
+
+            // 1.3 fix-up 9 — an edit shows in its row at once (the row compares what it draws, not the id).
+            lcv.setContentOffset(.zero, animated: false); lcv.layoutIfNeeded()
+            let feedL = lc.nodes
+            if let n0 = lc.node(at: ip0) {
+                var edited = n0; edited.title = "Fixup edit \(Int.random(in: 1000...9999))"
+                lc.debugFeed(feedL.map { $0.id == n0.id ? edited : $0 }, buckets: [])
+                await settle(0.6)
+                let label = axNodes("listRow-\(n0.id)").first?.accessibilityLabel ?? ""
+                row("List: an edit shows in its row at once", label.contains(edited.title), "label starts \(label.prefix(18))…")
+                lc.debugFeed(feedL, buckets: [])
+                await settle(0.6)
+                // 1.3 fix-up 10 — VoiceOver's activate on a row opens it (the row is a Button wired to the same path).
+                if let el = axNodes("listRow-\(n0.id)").first {
+                    let ok = el.accessibilityActivate()
+                    await settle(1.5)
+                    row("VoiceOver: a row's activate opens it", ok && store.isInDetailView && router.openEntryID == n0.id)
+                    router.dismissDetailRequest += 1
+                    await settle(1.2)
                 }
             }
 
@@ -430,6 +614,17 @@ enum MacCollectionSelfTest {
             row("Recents: the eyebrows on screen are their sections' labels", !shownHeaders.isEmpty
                 && shownHeaders == Array(expected.map(\.label).prefix(shownHeaders.count)), shownHeaders.joined(separator: " · "))
             row("Recents: id recentsCollection, UIKit selection off", rcv.accessibilityIdentifier == "recentsCollection" && !rcv.allowsSelection)
+            // 1.3 fix-up 1 — an id in two buckets (and twice in one): kept once, the first; the emptied bucket left out.
+            let feedR = rc.nodes, bucketsR = rc.buckets
+            if let b0 = bucketsR.first, let id0 = b0.ids.first, let n0 = feedR.first(where: { $0.id == id0 }) {
+                rc.debugFeed(feedR + [n0], buckets: [MacEntryBucket(label: b0.label, ids: b0.ids + [id0])] + bucketsR.dropFirst()
+                                + [MacEntryBucket(label: "Duplicate", ids: [id0])])
+                let total2 = (0..<rcv.numberOfSections).reduce(0) { $0 + rcv.numberOfItems(inSection: $1) }
+                row("Recents: a duplicated id: kept once, the view survives", total2 == users && rcv.numberOfSections == sections
+                    && rc.lastDuplicatesDropped == 2, "\(total2) items, \(rcv.numberOfSections) sections, \(rc.lastDuplicatesDropped) dropped")
+                rc.debugFeed(feedR, buckets: bucketsR)
+                await settle(0.5)
+            }
             let entryIDs = Set(axIDs("entryRow-"))
             let rcells = rcv.visibleCells.compactMap { $0 as? MacEntryRecentsCell }
             let unnamed = rcells.filter { !entryIDs.contains("entryRow-\($0.node?.id ?? "-")") }.count

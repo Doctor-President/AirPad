@@ -28,6 +28,22 @@ private func inkColour(_ alpha: CGFloat) -> UIColor {
     }
 }
 
+/// A card's play state (1.3 fix-up 7, parity C12): its photo-card shader runs only while the cell has been displayed
+/// (`willDisplay`, not merely prepared) AND the place is showing (no entry open, the app active, the view in a window —
+/// the coordinator's signal, not `\.scenePhase` read inside a hosting view). Read by one small view only
+/// (`MacCardPlayGate`), so a flip re-evaluates the environment, not the card. `activate` = the accessibility "Open".
+@MainActor @Observable final class MacCardPlay {
+    var paused = true
+    @ObservationIgnored var activate: () -> Void = {}
+}
+
+/// Sets the card's shader pause from its play state (the only reader of `paused`).
+private struct MacCardPlayGate<Content: View>: View {
+    let play: MacCardPlay
+    let content: Content
+    var body: some View { content.environment(\.blobFieldPaused, play.paused) }
+}
+
 /// One card. The SwiftUI card's content view is placed by hand (not the cell's `contentConfiguration` slot) so a width
 /// change can keep the card it has, at the size it was laid out at, under a transform until the width settles (the 2b
 /// spike's arm B, "scale"). The hover wash is a plain view over the card (parity C19), not SwiftUI state.
@@ -37,8 +53,11 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
     private var host: (UIView & UIContentView)?
     private(set) var rendered: CGSize = .zero
     private var nodeDirty = true
-    private var stateDirty = false
-    private var onScreen = true
+    /// Displayed (`willDisplay` … `didEndDisplaying`). A cell prepared ahead (prefetch) starts NOT on screen (C12).
+    private(set) var onScreen = false
+    /// The coordinator's "place showing" (no entry open, the app active, in a window).
+    private var placeShowing = false
+    let play = MacCardPlay()
     private let wash = UIView()
 
     /// Parity C19 — ink at 5 %, 14 pt continuous corners.
@@ -52,6 +71,10 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
         wash.layer.cornerCurve = .continuous
         wash.alpha = 0
         contentView.addSubview(wash)
+        play.activate = { [weak self] in
+            guard let self, let node = self.node else { return }
+            self.coordinator?.activate(node)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -63,11 +86,12 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
         nodeDirty = true
         setNeedsLayout()
     }
-    func markDirty() { stateDirty = true; setNeedsLayout() }
-    func setOnScreen(_ on: Bool) {
-        guard on != onScreen else { return }
-        onScreen = on
-        markDirty()
+    /// C12 — no reconfigure: only the gate's environment changes.
+    func setOnScreen(_ on: Bool) { onScreen = on; updatePlay() }
+    func setPlaceShowing(_ on: Bool) { placeShowing = on; updatePlay() }
+    private func updatePlay() {
+        let p = !(onScreen && placeShowing)
+        if play.paused != p { play.paused = p }
     }
 
     /// The wash on / off: 0.12 s ease-out (parity C19), or at once (a cell being configured).
@@ -90,14 +114,13 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
         guard node != nil, size.width > 1, size.height > 1 else { return }
         if (coordinator?.scaling ?? false) && !nodeDirty && rendered != .zero {
             // Scale, then settle: keep the card laid out at `rendered`, scaled to the cell.
-            if stateDirty { render(rendered) }
             guard let host else { return }
             host.transform = .identity
             host.bounds = CGRect(origin: .zero, size: rendered)
             host.center = CGPoint(x: size.width / 2, y: size.height / 2)
             host.transform = CGAffineTransform(scaleX: size.width / rendered.width, y: size.height / rendered.height)
         } else {
-            if nodeDirty || stateDirty || rendered != size { render(size) }
+            if nodeDirty || rendered != size { render(size) }
             guard let host else { return }
             host.transform = .identity
             host.frame = CGRect(origin: .zero, size: size)
@@ -109,11 +132,11 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
               let router = coordinator.router, let selection = coordinator.selection else { return }
         Perf.interval("entryCollection.cell") {
             let config = UIHostingConfiguration {
-                MacEntryCardContent(node: node, size: size, onScreen: onScreen)
+                MacCardPlayGate(play: play, content: MacEntryCardContent(node: node, size: size, play: play)
                     .environment(store)
                     .environment(router)
                     .environment(selection)
-                    .environment(\.appBodyFont, coordinator.appFont)
+                    .environment(\.appBodyFont, coordinator.appFont))
             }
             .margins(.all, 0)
             if let host {
@@ -127,12 +150,12 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
         }
         rendered = size
         nodeDirty = false
-        stateDirty = false
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         nodeDirty = true
+        setOnScreen(false)
         setHover(false, animated: false)
     }
 }
@@ -140,14 +163,15 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
 /// The cell's SwiftUI: today's card and its grid dressing exactly as `NodeGridView.gridContent` draws it (parity C10–C13):
 /// the editorial card at the 205 pt design width scaled to the cell, the 14 pt clip, selection badge, sheen, lift
 /// shadow, rim, emboss; then the focus glow (C24). Selection and the focus glow are read here from `SelectionService` /
-/// `AppRouter`, so only the cards whose look depends on a change redraw.
+/// `AppRouter`, so only the cards whose look depends on a change redraw. `.id` = the entry (C11, 1.3 fix-up 5): a reused
+/// cell starts the card's state afresh, so it never shows the previous entry's photo (`GridTileHeroImage`) or picture
+/// (`MacCardPicture`) for a frame. The shader's pause comes from `MacCardPlayGate` around it (C12).
 private struct MacEntryCardContent: View {
     let node: Node
     let size: CGSize
-    let onScreen: Bool
-    @Environment(CorpusStore.self) private var store
+    /// Not read for `paused` here (the gate reads it); only its `activate` (VoiceOver's Open).
+    let play: MacCardPlay
     @Environment(SelectionService.self) private var selection
-    @Environment(\.scenePhase) private var phase
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -165,8 +189,6 @@ private struct MacEntryCardContent: View {
         .frame(width: size.width, height: size.height)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .selectionHighlight(isSelecting: selection.isActive, isPicked: selection.isSelected(node.id), cornerRadius: 14)
-        // C12 — a card's shader (photo cards / bench) is paused off screen, under an open entry, or with the app inactive.
-        .environment(\.blobFieldPaused, !(onScreen && !store.isInDetailView && phase == .active))
         .allowsHitTesting(false)
         .overlay(NodeGridView.tileSheen)
         .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -184,6 +206,11 @@ private struct MacEntryCardContent: View {
         // S11 / §E — one tile per entry, findable by id; its children stay reachable.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cardTile-\(node.id)")
+        // 1.3 fix-up 10 — VoiceOver opens the card (a click's path: toggles in selection mode).
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { play.activate() }
+        .accessibilityAction(named: "Open") { play.activate() }
+        .id(node.id)
     }
 }
 
@@ -329,7 +356,8 @@ final class MacListPanelView: UICollectionReusableView {
         isUserInteractionEnabled = false
         host.isUserInteractionEnabled = false
         addSubview(host)
-        accessibilityIdentifier = "macListPanel"
+        // 1.3 fix-up 3 — `macListPanel` is on the SwiftUI wrapper of the List's collection view (NodeListView), where an
+        // external AX walk finds it; a decoration view is not an accessibility child of the collection view.
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layoutSubviews() {
@@ -344,6 +372,33 @@ private struct MacListPanelShape: View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
             .fill(colorScheme == .dark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(AppearancePalette.bgElevated))
             .shadow(color: AppearancePalette.listRowLift, radius: 26, x: 0, y: 11)
+    }
+}
+
+/// The List's header (count + sort menu, today's SwiftUI `macListHeader`), the section's header view (1.3 fix-up 2: it
+/// scrolls with the rows as today, and the panel's lift has room above the panel). Interactive: the sort menu is clicked.
+final class MacListHeaderView: UICollectionReusableView {
+    static let kind = "macListHeaderSection"
+    private var host: (UIView & UIContentView)?
+    func show(_ header: AnyView, appFont: EntryBodyFont) {
+        let config = UIHostingConfiguration {
+            header
+                .environment(\.appBodyFont, appFont)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .margins(.all, 0)
+        if let host {
+            host.configuration = config
+        } else {
+            let v = config.makeContentView()
+            addSubview(v)
+            host = v
+        }
+        setNeedsLayout()
+    }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        host?.frame = bounds
     }
 }
 
@@ -431,9 +486,24 @@ private struct MacRecentsCellContent: View {
     let timestamp: Date
     let appFont: EntryBodyFont
     let activate: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage(DashboardSurfaceChoice.storageKey(dark: true)) private var darkRaw = DashboardSurfaceChoice.legacyRaw
+    @AppStorage(DashboardSurfaceChoice.storageKey(dark: false)) private var lightRaw = DashboardSurfaceChoice.legacyRaw
+    /// The glass surfaces (Glass, Clear glass) made their content's grey vibrant; Frosted and Solid did not.
+    private var dotBlend: BlendMode {
+        let dark = scheme == .dark
+        switch DashboardSurface.drawn(pickedRaw: dark ? darkRaw : lightRaw) {
+        case .glass, .clear: return dark ? .screen : .multiply
+        case .thin, .panel: return .normal
+        }
+    }
     var body: some View {
         Button(action: activate) {
-            RecentNodeRow(node: node, timestamp: timestamp, ink: AppearancePalette.ink, appFont: appFont)
+            // R8 (1.3 fix-up 4) — the pane's glass is a section background here, so the row is no longer the glass's
+            // content: the untagged grey dot takes the treatment the glass gave it (stills: light ≈ multiply over the
+            // pane, dark ≈ screen). Title, timestamp and hairlines measured the same without it.
+            RecentNodeRow(node: node, timestamp: timestamp, ink: AppearancePalette.ink, appFont: appFont,
+                          untaggedDotBlend: dotBlend)
                 .equatable()
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)

@@ -82,6 +82,8 @@ struct MacEntryCollection: View {
     let nodes: [Node]
     /// Recents only: the time buckets, in order (their ids together = `nodes`).
     var buckets: [MacEntryBucket] = []
+    /// List only: the header (count + sort), the section's header view, so it scrolls with the rows (L1, L5).
+    var listHeader: AnyView? = nil
     var scrubberMode: ScrubMode? = nil
     var spacing: CGFloat = 10
     var topInset: CGFloat = 6
@@ -98,7 +100,7 @@ struct MacEntryCollection: View {
     var body: some View {
         let _ = Perf.body(Self.self)
         MacEntryCollectionView(
-            mode: mode, nodes: nodes, buckets: buckets, spacing: spacing, topInset: topInset, bottomInset: bottomInset, appFont: appFont,
+            mode: mode, nodes: nodes, buckets: buckets, listHeader: listHeader, spacing: spacing, topInset: topInset, bottomInset: bottomInset, appFont: appFont,
             store: store, router: router, selection: selection, handle: handle,
             onGridWidth: onGridWidth, onOpen: onOpen
         )
@@ -125,6 +127,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
     let mode: MacEntryCollectionMode
     let nodes: [Node]
     let buckets: [MacEntryBucket]
+    let listHeader: AnyView?
     let spacing: CGFloat
     let topInset: CGFloat
     let bottomInset: CGFloat
@@ -142,6 +145,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
         let c = context.coordinator
         c.apply(self)
         c.measureRows(nodes)
+        c.measureListHeader()
         let cv = MacEntryUICollectionView(frame: .zero, collectionViewLayout: c.makeLayout())
         c.attach(cv)
         handle.coordinator = c
@@ -156,6 +160,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
 
     static func dismantleUIView(_ cv: MacEntryUICollectionView, coordinator: Coordinator) {
         coordinator.settleWork?.cancel()
+        NotificationCenter.default.removeObserver(coordinator)
     }
 
     @MainActor
@@ -196,11 +201,23 @@ struct MacEntryCollectionView: UIViewRepresentable {
         private(set) var recentsRowHeight: CGFloat = 62.5
         private(set) var recentsHeaderHeight: CGFloat = 15
         private var measuredFont: EntryBodyFont?
+        /// List: the header (count + sort) as the section's header view, its height (measured per font, + the panel's
+        /// 6 pt top padding) and the view showing it.
+        private(set) var listHeader: AnyView?
+        private(set) var listHeaderHeight: CGFloat = 44
+        private var headerFont: EntryBodyFont?
+        weak var listHeaderView: MacListHeaderView?
+        /// C12 (1.3 fix-up 7) — the place is showing: in a window, no entry open, the window's scene active. Driven here
+        /// (scene notifications + an observation of `store.isInDetailView`) and pushed to the card cells.
+        private(set) var placeShowing = false
+        private var sceneActive = false
+        private var observingPlace = false
 
         func apply(_ v: MacEntryCollectionView) {
             mode = v.mode; spacing = v.spacing; topInset = v.topInset; bottomInset = v.bottomInset
             appFont = v.appFont; store = v.store; router = v.router; selection = v.selection
             onGridWidth = v.onGridWidth; onOpen = v.onOpen
+            listHeader = v.mode.isList ? v.listHeader : nil
         }
 
         // MARK: Layout
@@ -220,7 +237,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
             case let .cards(targetWidth, railLane):
                 return cardsSection(width: w, targetWidth: targetWidth, railLane: railLane)
             case .list:
-                return listSection()
+                return listSection(width: w)
             case .recents:
                 return recentsSection(index, width: w)
             }
@@ -228,14 +245,24 @@ struct MacEntryCollectionView: UIViewRepresentable {
 
         /// Parity L5 — one panel: rows full width inside it (each row keeps today's 10 pt inner side padding), 16 pt side
         /// padding, 6 pt panel padding top and bottom, 24 pt under the panel. The panel is the section background
-        /// (`MacEntryLayout` fits it to the rows ± 6 pt).
-        private func listSection() -> NSCollectionLayoutSection {
+        /// (`MacEntryLayout` fits it to the rows ± 6 pt). L1 (1.3 fix-up 2) — the header (count + sort) is the section's
+        /// header, over the panel as today (18 pt over its text, 10 pt under it), so it scrolls with the rows and the
+        /// panel's lift (radius 26, y 11: ~15 pt above the panel) is drawn inside the content, not clipped at y 0.
+        private func listSection(width w: CGFloat) -> NSCollectionLayoutSection {
             let h = listRowHeight
             let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(h)))
             let group = NSCollectionLayoutGroup.vertical(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(h)), subitems: [item])
             let section = NSCollectionLayoutSection(group: group)
             section.contentInsetsReference = .none
-            section.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 16, bottom: 6 + 24, trailing: 16)
+            section.supplementaryContentInsetsReference = .none
+            let withHeader = listHeader != nil
+            section.contentInsets = NSDirectionalEdgeInsets(top: withHeader ? 0 : 6, leading: 16, bottom: 6 + 24, trailing: 16)
+            if withHeader {
+                // The header view is that much taller than the header: the panel's 6 pt top padding sits under it.
+                section.boundarySupplementaryItems = [NSCollectionLayoutBoundarySupplementaryItem(
+                    layoutSize: .init(widthDimension: .absolute(max(1, w - 32)), heightDimension: .absolute(listHeaderHeight + 6)),
+                    elementKind: MacListHeaderView.kind, alignment: .top, absoluteOffset: .zero)]
+            }
             let panel = NSCollectionLayoutDecorationItem.background(elementKind: MacListPanelView.kind)
             panel.zIndex = -1
             section.decorationItems = [panel]
@@ -297,6 +324,15 @@ struct MacEntryCollectionView: UIViewRepresentable {
             }
         }
 
+        /// The List header's height at the current font (one line; the count and the sort label never wrap).
+        func measureListHeader() {
+            guard let listHeader, headerFont != appFont else { return }
+            headerFont = appFont
+            let hc = UIHostingController(rootView: listHeader.environment(\.appBodyFont, appFont))
+            let h = hc.sizeThatFits(in: CGSize(width: 700, height: CGFloat.greatestFiniteMagnitude)).height
+            if h > 1 { listHeaderHeight = h }
+        }
+
         /// The List rows' hover tracker stays idle in the cells (the collection view draws the wash).
         static let noHover = MacListHover()
 
@@ -338,6 +374,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 guard let self, let node = self.byID[id] else { return }
                 cell.coordinator = self
                 cell.show(node)
+                cell.setPlaceShowing(self.placeShowing)
                 cell.setHover(self.hoveredID == id || PointerHover<RoundedRectangle>.forced, animated: false)
             }
             #if DEBUG || PERFLOG
@@ -379,8 +416,15 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 view.show(ip.section < self.buckets.count ? self.buckets[ip.section].label : "", appFont: self.appFont,
                           topPad: ip.section == 0 ? 4 : 0)
             }
+            // The List's header (count + sort).
+            let listHead = UICollectionView.SupplementaryRegistration<MacListHeaderView>(elementKind: MacListHeaderView.kind) { [weak self] view, _, _ in
+                guard let self, let h = self.listHeader else { return }
+                view.show(h, appFont: self.appFont)
+                self.listHeaderView = view
+            }
             dataSource?.supplementaryViewProvider = { cv, kind, ip in
-                cv.dequeueConfiguredReusableSupplementary(using: header, for: ip)
+                if kind == MacListHeaderView.kind { return cv.dequeueConfiguredReusableSupplementary(using: listHead, for: ip) }
+                return cv.dequeueConfiguredReusableSupplementary(using: header, for: ip)
             }
 
             // The click: observes the press, never takes the touch from anyone (the window's focus-glow observer, the
@@ -396,7 +440,50 @@ struct MacEntryCollectionView: UIViewRepresentable {
             cv.addGestureRecognizer(hover)
 
             cv.onWidth = { [weak self] w in self?.widthChanged(w) }
+            for name in [UIScene.didActivateNotification, UIScene.willDeactivateNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(sceneActivity(_:)), name: name, object: nil)
+            }
+            observePlace()
             applySnapshot()
+        }
+
+        // MARK: Place showing (C12)
+
+        @objc private func sceneActivity(_ n: Notification) {
+            guard let scene = n.object as? UIScene, scene === collectionView?.window?.windowScene else { return }
+            sceneActive = n.name == UIScene.didActivateNotification
+            refreshPlace()
+        }
+
+        /// `store.isInDetailView`, observed (re-armed after each change; read on the next runloop, after the change).
+        private func observePlace() {
+            guard let store, !observingPlace else { return }
+            observingPlace = true
+            withObservationTracking { _ = store.isInDetailView } onChange: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.observingPlace = false
+                    self?.refreshPlace()
+                    self?.observePlace()
+                }
+            }
+        }
+
+        /// The view joined / left a window, or the scene's activity or the open entry changed: recompute and push.
+        func windowChanged() {
+            sceneActive = collectionView?.window?.windowScene?.activationState == .foregroundActive
+            refreshPlace()
+        }
+
+        func refreshPlace() {
+            guard let cv = collectionView else { return }
+            let open = store?.isInDetailView ?? false
+            let showing = cv.window != nil && sceneActive && !open
+            // Keys (1.3 fix-up 6): an entry opened over the List takes them away.
+            if open, cv.isFirstResponder { cv.resignFirstResponder() }
+            guard showing != placeShowing else { return }
+            placeShowing = showing
+            Perf.mark("entry collection place \(showing ? "showing" : "hidden")")
+            for case let cell as MacEntryCardCell in cv.subviews { cell.setPlaceShowing(showing) }
         }
 
         func update(_ v: MacEntryCollectionView) {
@@ -404,7 +491,8 @@ struct MacEntryCollectionView: UIViewRepresentable {
             apply(v)
             guard let cv = collectionView else { return }
             let fontChanged = appFont != oldFont
-            if fontChanged { measureRows(v.nodes) }
+            if fontChanged { measureRows(v.nodes); measureListHeader() }
+            if let h = listHeader { listHeaderView?.show(h, appFont: appFont) }   // the count, the sort label
             if mode != oldMode || fontChanged {
                 if mode.isCards { widthChanged(cv.bounds.width, force: true) }
                 cv.collectionViewLayout.invalidateLayout()
@@ -416,7 +504,8 @@ struct MacEntryCollectionView: UIViewRepresentable {
 
         /// Parity C14 — a card / row is configured again only when a field it draws changed (`reconfigureItems`); an order
         /// or membership change applies a new snapshot without animation (C27).
-        private func nodesChanged(_ new: [Node], buckets newBuckets: [MacEntryBucket], bucketsChanged: Bool, reconfigureAll: Bool) {
+        private func nodesChanged(_ given: [Node], buckets givenBuckets: [MacEntryBucket], bucketsChanged: Bool, reconfigureAll: Bool) {
+            let (new, newBuckets) = uniqued(given, givenBuckets)
             let ids = new.map(\.id)
             let oldIDs = nodes.map(\.id)
             var changed: [String] = []
@@ -435,6 +524,34 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 dataSource?.apply(snap, animatingDifferences: false)
             }
         }
+
+        /// Risk 1 (1.3 fix-up 1) — a duplicated id would raise in the diffable data source (today's `ForEach` only warned):
+        /// keep the first of each id, as `byID` does; a Perf mark counts the dropped ones (the A3 check still sees them).
+        private func uniqued(_ given: [Node], _ givenBuckets: [MacEntryBucket]) -> ([Node], [MacEntryBucket]) {
+            var seen = Set<String>(minimumCapacity: given.count)
+            let nodes = given.filter { seen.insert($0.id).inserted }
+            var dropped = given.count - nodes.count
+            var buckets = givenBuckets
+            if mode.isRecents {
+                var seenB = Set<String>(minimumCapacity: given.count)
+                buckets = givenBuckets.map { MacEntryBucket(label: $0.label, ids: $0.ids.filter { seenB.insert($0).inserted }) }
+                dropped = max(dropped, givenBuckets.reduce(0) { $0 + $1.ids.count } - buckets.reduce(0) { $0 + $1.ids.count })
+            }
+            if dropped > 0 {
+                Perf.mark("entry collection duplicate ids dropped \(dropped)")
+                #if DEBUG
+                lastDuplicatesDropped = dropped
+                #endif
+            }
+            return (nodes, buckets)
+        }
+        #if DEBUG
+        private(set) var lastDuplicatesDropped = 0
+        /// Self-test: feed nodes (and buckets) as an update would.
+        func debugFeed(_ nodes: [Node], buckets: [MacEntryBucket]) {
+            nodesChanged(nodes, buckets: buckets, bucketsChanged: true, reconfigureAll: false)
+        }
+        #endif
 
         private func applySnapshot() {
             byID = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -496,7 +613,8 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 let column = w - 32 >= NodeListView.macCollectionColumnMinWidth
                 if column != listCollectionColumn {
                     listCollectionColumn = column
-                    for case let cell as MacEntryListCell in collectionView?.visibleCells ?? [] { cell.setShowCollection(column) }
+                    // Every row cell the view holds, prepared-not-shown ones too (1.3 fix-up 8); `willDisplay` checks again.
+                    for case let cell as MacEntryListCell in collectionView?.subviews ?? [] { cell.setShowCollection(column) }
                 }
                 return
             case .recents:
@@ -515,7 +633,9 @@ struct MacEntryCollectionView: UIViewRepresentable {
             scaling = false
             Perf.mark("entry collection settle")
             Perf.interval("entryCollection.settle") {
-                for cell in cv.visibleCells { cell.setNeedsLayout() }
+                // Every card cell the view holds — prepared-not-shown ones too (1.3 fix-up 8): one laid out while scaling
+                // would keep its transform. `willDisplay` lays a cell out again as well.
+                for case let cell as MacEntryCardCell in cv.subviews { cell.setNeedsLayout(); cell.layoutIfNeeded() }
                 cv.layoutIfNeeded()
             }
             // C20 — the wash lands on the card now under a still pointer.
@@ -684,9 +804,17 @@ struct MacEntryCollectionView: UIViewRepresentable {
         // MARK: Cells on / off screen (a card's shader animates only on screen)
 
         func collectionView(_ cv: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt ip: IndexPath) {
-            (cell as? MacEntryCardCell)?.setOnScreen(true)
-            // A row configured before a hover / cursor change that happened while it was off screen.
-            if let c = cell as? MacEntryListCell { c.setCursor(keyIndex == ip.item) }
+            if let c = cell as? MacEntryCardCell {
+                c.setPlaceShowing(placeShowing)
+                c.setOnScreen(true)
+                // A cell prepared (and laid out) while the width was scaling: laid out again at its size (1.3 fix-up 8).
+                if !scaling { c.setNeedsLayout() }
+            }
+            // A row configured before a hover / cursor / column change that happened while it was off screen.
+            if let c = cell as? MacEntryListCell {
+                c.setCursor(keyIndex == ip.item)
+                c.setShowCollection(listCollectionColumn)
+            }
         }
 
         /// Recents: the row is the last of its bucket (no hairline under it, R7).
@@ -715,10 +843,24 @@ final class MacEntryUICollectionView: UICollectionView {
         super.layoutSubviews()
     }
 
-    override var canBecomeFirstResponder: Bool { coordinator?.mode.isList ?? false }
+    /// 1.3 fix-up 6 — the List's keys are live only while the view is in a window and no entry is open over it; and its
+    /// commands are offered only while it is itself first responder (a focused text field — the Librarian, search, an
+    /// editor — holds first responder, so the keys stay the field's).
+    var keysLive: Bool {
+        guard let c = coordinator, c.mode.isList, window != nil else { return false }
+        return !(c.store?.isInDetailView ?? false)
+    }
+
+    override var canBecomeFirstResponder: Bool { keysLive }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil, isFirstResponder { resignFirstResponder() }
+        coordinator?.windowChanged()
+    }
 
     override var keyCommands: [UIKeyCommand]? {
-        guard coordinator?.mode.isList ?? false else { return super.keyCommands }
+        guard keysLive, isFirstResponder else { return super.keyCommands }
         func key(_ input: String, _ action: Selector) -> UIKeyCommand {
             let k = UIKeyCommand(input: input, modifierFlags: [], action: action)
             k.wantsPriorityOverSystemBehavior = true   // the scroll view's own arrow scrolling yields
@@ -727,9 +869,9 @@ final class MacEntryUICollectionView: UICollectionView {
         return [key(UIKeyCommand.inputDownArrow, #selector(listKeyDown)), key(UIKeyCommand.inputUpArrow, #selector(listKeyUp)),
                 key("\r", #selector(listKeyReturn))]
     }
-    @objc func listKeyDown() { coordinator?.moveKey(+1) }
-    @objc func listKeyUp() { coordinator?.moveKey(-1) }
-    @objc func listKeyReturn() { coordinator?.returnKey() }
+    @objc func listKeyDown() { if keysLive { coordinator?.moveKey(+1) } }
+    @objc func listKeyUp() { if keysLive { coordinator?.moveKey(-1) } }
+    @objc func listKeyReturn() { if keysLive { coordinator?.returnKey() } }
 }
 
 /// The compositional layout with its panels fitted to their rows: a section background (the List's panel, a Recents

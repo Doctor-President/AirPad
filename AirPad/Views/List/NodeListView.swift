@@ -28,6 +28,9 @@ struct NodeListView: View {
     @Environment(\.colorScheme) private var colorScheme
     /// Brief BF — bucket headers + empty state follow the app-wide Font; the sort icon stays SF.
     @Environment(\.appBodyFont) private var appFont
+    /// 1.1-B — the header's ink floor on a custom background; handed to the Mac collection view's hosted header, which
+    /// doesn't inherit this view's environment (sweep 2c · 1.3 fix-up 2).
+    @Environment(\.groundInkFloor) private var groundInkFloor
 
     @State private var navigationPath = NavigationPath()
     /// Node ID at the top of the nav stack after a router-driven push —
@@ -69,7 +72,7 @@ struct NodeListView: View {
                     emptyState
                 } else if RunningOnMac.isMac && !perfAB("noisolate") {
                     // E fix-up 5 (L1) — not re-run by the stack's path; the key is every value of this view the rows read.
-                    PathIsolated(key: [scope, sortKey, keyIndex, colorScheme, appFont, macUsesCollection] as [AnyHashable]) { macListBody }.equatable()
+                    PathIsolated(key: [scope, sortKey, keyIndex, colorScheme, appFont, macUsesCollection, groundInkFloor] as [AnyHashable]) { macListBody }.equatable()
                 } else if RunningOnMac.isMac {
                     macListBody   // Mac batch D4 — the desktop list (T asked for it)
                 } else {
@@ -306,9 +309,10 @@ struct NodeListView: View {
         .modifier(MacListSortCommands(sortKey: $sortKey))
     }
 
-    /// "N entries · Sorted by last edited ⌄" — the count, then the sort menu (parity L1). Today's list scrolls it with the
-    /// rows; on the shared collection view it sits above the rows.
-    private func macListHeader(count: Int) -> some View {
+    /// "N entries · Sorted by last edited ⌄" — the count, then the sort menu (parity L1). It scrolls with the rows: in
+    /// today's list inside the scroll view, on the shared collection view as the section's header (1.3 fix-up 2), where
+    /// the section's 16 pt sides already hold 16 of the 30 (`sidePad` 14).
+    private func macListHeader(count: Int, sidePad: CGFloat = 30) -> some View {
         HStack(spacing: 6) {
             Text("\(count) \(count == 1 ? "entry" : "entries") ·")
             Menu {
@@ -330,7 +334,7 @@ struct NodeListView: View {
         }
         .font(appFont.font(size: 13, weight: .medium))
         .groundInk(0.55)
-        .padding(.horizontal, 30)
+        .padding(.horizontal, sidePad)
         .padding(.top, 18)
         .padding(.bottom, 10)
         .accessibilityIdentifier("macListHeader")
@@ -346,17 +350,19 @@ struct NodeListView: View {
     }
 
     #if targetEnvironment(macCatalyst)
-    /// Sweep 2c · 1.3 stage 2 — the header (count + sort, SwiftUI, parity L1–L3) above the shared collection view in
-    /// `.list` mode: one flat headerless section of today's rows on one panel (L4–L9); the collection view owns the
-    /// click (open; toggle in selection mode), the ↑ / ↓ / ↩ cursor, hover, right-click menu and the focus scroll.
+    /// Sweep 2c · 1.3 stage 2 — the shared collection view in `.list` mode: one flat section of today's rows on one panel
+    /// (L4–L9), the header (count + sort, SwiftUI, L1–L3) the section's header so it scrolls with the rows as today and
+    /// the panel's light-mode lift has room above it (L5, 1.3 fix-up 2); the collection view owns the click (open; toggle
+    /// in selection mode), the ↑ / ↓ / ↩ cursor, hover, right-click menu and the focus scroll. `macListPanel` (§E) is
+    /// this wrapper, an accessibility container an external AX walk finds (1.3 fix-up 3).
     private var macListCollection: some View {
         let rows = sections.flatMap(\.nodes)
-        return VStack(alignment: .leading, spacing: 0) {
-            macListHeader(count: rows.count)
-            MacEntryCollection(mode: .list, nodes: rows, appFont: appFont) { node in
-                store.openAfterPrewarm(node) { macNavigate { navigationPath.append(node) } }
-            }
+        return MacEntryCollection(mode: .list, nodes: rows, listHeader: AnyView(macListHeader(count: rows.count, sidePad: 14).environment(\.groundInkFloor, groundInkFloor)),
+                                  appFont: appFont) { node in
+            store.openAfterPrewarm(node) { macNavigate { navigationPath.append(node) } }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("macListPanel")
         .modifier(MacListSortCommands(sortKey: $sortKey))
     }
     #endif
@@ -575,8 +581,15 @@ private struct MacListRowMenu: View {
 /// Sweep 2c · 1.3 — also the row inside the shared Mac collection view's List cells (`MacEntryListCell`).
 struct MacListRow: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
-        a.node == b.node && a.showCollection == b.showCollection && a.keyboardFocused == b.keyboardFocused && a.hover === b.hover
+        sameDrawn(a.node, b.node) && a.showCollection == b.showCollection && a.keyboardFocused == b.keyboardFocused && a.hover === b.hover
             && a.appFont == b.appFont && a.selectionMark == b.selectionMark
+    }
+    /// Sweep 2c · 1.3 fix-up 9 — what the row draws (`Node.==` is id-only, so an edit waited for the row's reuse): the
+    /// title, summary, cover (the thumb), first tag (the gradient thumb), age, collection / journal day.
+    static func sameDrawn(_ l: Node, _ r: Node) -> Bool {
+        l.id == r.id && l.title == r.title && l.summary == r.summary && l.coverImageRelativePath == r.coverImageRelativePath
+            && l.tags.first == r.tags.first && l.updatedAt == r.updatedAt && l.collectionIDs == r.collectionIDs
+            && l.journalDate == r.journalDate
     }
     let node: Node
     let showCollection: Bool

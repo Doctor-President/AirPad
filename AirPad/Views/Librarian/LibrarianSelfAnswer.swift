@@ -43,9 +43,10 @@ enum LibrarianSelfAnswer {
     }
 
     /// `apple`: Apple Intelligence answers (its own line); otherwise `modelName` (the model's friendly name).
-    /// `otherOptionExists`: more than one usable brain on this device (`LibrarianState.brainOptionCount` > 1).
-    static func text(apple: Bool, modelName: String, web: Web, otherOptionExists: Bool) -> String {
-        let model = (apple ? appleModelLine : modelLine(modelName)) + (otherOptionExists ? " " + strongerBrain : "")
+    /// `strongerExists`: a brain STRONGER than the one answering is available on this device (sweep 2c · 2.6, ruling 6:
+    /// `BrainStrength.strongerAvailable`; until 2c it was "more than one brain", so it showed on a 9B with Apple there).
+    static func text(apple: Bool, modelName: String, web: Web, strongerExists: Bool) -> String {
+        let model = (apple ? appleModelLine : modelLine(modelName)) + (strongerExists ? " " + strongerBrain : "")
         return [intro, webLine(web), model].joined(separator: "\n\n")
     }
 
@@ -54,6 +55,67 @@ enum LibrarianSelfAnswer {
     /// probe; an unprobed claim never counts).
     static let cantSearchLine = "This model can't search the web. Switch brains in Settings → Models."
     static func cantSearch(_ m: CatalogModel?) -> Bool { m.map { $0.toolsMeasured && !$0.supportsTools } ?? false }
+}
+
+/// Sweep 2c · 2.6 (ruling 6) — the order of strength the app uses for "You can give me a stronger brain": ONE function.
+/// Strength = the model's size in billions of parameters; Apple Intelligence is counted as `appleIntelligenceB`.
+///
+/// | Brain                                         | Strength used           | Where the number comes from                   |
+/// |-----------------------------------------------|-------------------------|-----------------------------------------------|
+/// | Apple Intelligence (on-device)                | `appleIntelligenceB` (3)| fixed: Apple's on-device model is about 3B    |
+/// | Host model (Qwen3 4B, Qwen3.5 9B, Qwen3 30B)  | 4 / 9 / 30              | the size in the tag, else the display name    |
+/// | Own-server model (Ollama / LM Studio)         | the size in its tag     | as above ("gemma3:12b" → 12, "smollm:360m" → 0.36) |
+/// | Mixture of experts ("qwen3:30b-a3b")          | the total (30)          | the first plain size token; "a3b" is not one  |
+/// | A model whose size can't be read ("phi4")     | unknown                 | never counted as stronger                     |
+///
+/// Rule: the line shows when some brain available on THIS device (Apple Intelligence when it runs here, each model
+/// installed on the paired Host, each on the user's reachable server) is STRICTLY larger than the one answering. Ties
+/// (two 9B models) never show it; an unknown size never shows it, on either side (answering unknown → no claim).
+/// To change the order T rules, change `appleIntelligenceB` (the one judgement in it) — one line.
+enum BrainStrength {
+    /// T confirms at the check: where Apple Intelligence sits among sized models (3 = between Qwen3 1.7B and Qwen3 4B).
+    static let appleIntelligenceB: Double = 3
+
+    /// The size in billions read from a tag or a name ("qwen3:4b-instruct-2507-q4_K_M" → 4, "Qwen3.5 9B" → 9,
+    /// "qwen3:30b-a3b" → 30, "smollm2:360m" → 0.36); nil when none can be read.
+    static func billions(_ s: String) -> Double? {
+        var t = s.lowercased()
+        if t.hasPrefix("hf.co/") { t = String(t.split(separator: "/").last ?? Substring(t)) }
+        let tokens = t.split { !($0.isLetter || $0.isNumber || $0 == ".") }.map(String.init)
+        for tok in tokens {
+            guard tok.range(of: #"^\d+(\.\d+)?[bm]$"#, options: .regularExpression) != nil, let v = Double(tok.dropLast()) else { continue }
+            return tok.hasSuffix("m") ? v / 1000 : v
+        }
+        return nil
+    }
+    /// A model's strength: its tag first, then its display name.
+    static func of(tag: String, display: String = "") -> Double? { billions(tag) ?? billions(display) }
+
+    /// The whole rule (pure): a STRICTLY larger known strength among `available` than `answering`.
+    static func strongerAvailable(answering: Double?, available: [Double?]) -> Bool {
+        guard let a = answering else { return false }
+        return available.contains { ($0 ?? 0) > a }
+    }
+
+    #if DEBUG
+    /// The self-test table (LibrarianSelfAnswerSelfTest and Sweep2cStep2SelfTest read it): (case, answering, available,
+    /// line expected). Strengths come through `of` / `appleIntelligenceB` exactly as the live path builds them.
+    static var cases: [(String, Double?, [Double?], Bool)] {
+        let apple = appleIntelligenceB
+        return [
+            ("9B answering, Apple Intelligence available → no line", of(tag: "qwen3.5:9b"), [apple, of(tag: "qwen3.5:9b")], false),
+            ("Apple answering, a Host 4B installed → line", apple, [apple, of(tag: "qwen3:4b-instruct-2507-q4_K_M")], true),
+            ("9B answering, a 30B installed → line", of(tag: "qwen3.5:9b"), [of(tag: "qwen3.5:9b"), of(tag: "qwen3:30b-a3b")], true),
+            ("two 9B models (a tie) → no line", of(tag: "qwen3.5:9b"), [of(tag: "qwen3.5:9b"), of(tag: "x:9b", display: "Other 9B")], false),
+            ("Apple only → no line", apple, [apple], false),
+            ("Apple answering, a Host 1.7B → no line", apple, [apple, of(tag: "qwen3:1.7b")], false),
+            ("4B answering, an unknown-size model installed → no line", of(tag: "qwen3:4b"), [of(tag: "qwen3:4b"), of(tag: "phi4:latest")], false),
+            ("an unknown-size model answering, Apple available → no line (no claim)", of(tag: "phi4:latest"), [apple], false),
+            ("own server 12B answering, the same server has 27B → line", of(tag: "gemma3:12b"), [of(tag: "gemma3:12b"), of(tag: "gemma3:27b")], true),
+            ("size from the display name when the tag has none", of(tag: "custom-model", display: "Custom 14B"), [apple], false),
+        ]
+    }
+    #endif
 }
 
 #if DEBUG
@@ -84,13 +146,24 @@ enum LibrarianSelfAnswerSelfTest {
         let key = "Web search needs a Brave Search key. [Add one in Settings → Web search.](airpad-settings://websearch)"
         let qwen = "I'm running on Qwen3.5 9B, which is good with your notes and with general knowledge."
         let cases: [(String, String, String)] = [
-            ("apple-on-only", LibrarianSelfAnswer.text(apple: true, modelName: "", web: .on, otherOptionExists: false), [intro, on, apple].joined(separator: "\n\n")),
-            ("apple-off-other", LibrarianSelfAnswer.text(apple: true, modelName: "", web: .off, otherOptionExists: true), [intro, off, apple + brain].joined(separator: "\n\n")),
-            ("apple-needs-key", LibrarianSelfAnswer.text(apple: true, modelName: "", web: .needsKey("Brave Search"), otherOptionExists: false), [intro, key, apple].joined(separator: "\n\n")),
-            ("host-on-other", LibrarianSelfAnswer.text(apple: false, modelName: "Qwen3.5 9B", web: .on, otherOptionExists: true), [intro, on, qwen + brain].joined(separator: "\n\n")),
-            ("server-off-only", LibrarianSelfAnswer.text(apple: false, modelName: "Qwen3.5 9B", web: .off, otherOptionExists: false), [intro, off, qwen].joined(separator: "\n\n")),
+            ("apple-on-only", LibrarianSelfAnswer.text(apple: true, modelName: "", web: .on, strongerExists: false), [intro, on, apple].joined(separator: "\n\n")),
+            ("apple-off-other", LibrarianSelfAnswer.text(apple: true, modelName: "", web: .off, strongerExists: true), [intro, off, apple + brain].joined(separator: "\n\n")),
+            ("apple-needs-key", LibrarianSelfAnswer.text(apple: true, modelName: "", web: .needsKey("Brave Search"), strongerExists: false), [intro, key, apple].joined(separator: "\n\n")),
+            ("host-on-other", LibrarianSelfAnswer.text(apple: false, modelName: "Qwen3.5 9B", web: .on, strongerExists: true), [intro, on, qwen + brain].joined(separator: "\n\n")),
+            ("server-off-only", LibrarianSelfAnswer.text(apple: false, modelName: "Qwen3.5 9B", web: .off, strongerExists: false), [intro, off, qwen].joined(separator: "\n\n")),
         ]
         for c in cases { row("answer-\(c.0)", c.1 == c.2, c.1 == c.2 ? "" : c.1.replacingOccurrences(of: "\n", with: "⏎")) }
+
+        // Sweep 2c · 2.6 — the order of strength (`BrainStrength`): one row per case of its table.
+        for c in BrainStrength.cases {
+            let got = BrainStrength.strongerAvailable(answering: c.1, available: c.2)
+            row("stronger-brain: \(c.0)", got == c.3, "answering \(c.1.map { "\($0)" } ?? "unknown") · available \(c.2.map { $0.map { "\($0)" } ?? "?" })")
+        }
+        row("stronger-brain: sizes read", BrainStrength.billions("qwen3:4b-instruct-2507-q4_K_M") == 4 && BrainStrength.billions("Qwen3.5 9B") == 9
+            && BrainStrength.billions("qwen3:30b-a3b") == 30 && BrainStrength.billions("smollm2:360m") == 0.36
+            && BrainStrength.billions("hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M") == 8 && BrainStrength.billions("phi4:latest") == nil
+            && BrainStrength.billions("Apple Intelligence") == nil)
+        row("stronger-brain: Apple Intelligence counted as 3B", BrainStrength.appleIntelligenceB == 3)
 
         // 1f — the measured no-tools model, and nothing else, can't search.
         func cm(tools: Bool, measured: Bool) -> CatalogModel {
@@ -108,7 +181,7 @@ enum LibrarianSelfAnswerSelfTest {
         // parser + inline renderer (the bubble), the one-line label (the chat list), the math pass. Each must give ONE
         // link run to airpad-settings://websearch and never a literal "[" / "](".
         let linkLines = [ChatSession.noWebNewsLine + " " + off, off, key, ChatSession.noWebNewsLine + " " + key,
-                         LibrarianSelfAnswer.text(apple: true, modelName: "", web: .off, otherOptionExists: true)]
+                         LibrarianSelfAnswer.text(apple: true, modelName: "", web: .off, strongerExists: true)]
         for (i, line) in linkLines.enumerated() {
             let blocks = MarkdownBlockParser.parse(line)
             var links = 0, shown = ""

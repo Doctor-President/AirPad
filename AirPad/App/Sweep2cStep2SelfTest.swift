@@ -164,6 +164,17 @@ enum Sweep2cStep2SelfTest {
             try? fm.removeItem(at: root)
         }
 
+        // ── 2.6 — "You can give me a stronger brain" only when a stronger brain is available (ruling 6) ────────────────
+        // The table is `BrainStrength.cases` (also LibrarianSelfAnswerSelfTest's rows, which run on the iPhone Simulator).
+        for c in BrainStrength.cases {
+            row("2.6 \(c.0)", BrainStrength.strongerAvailable(answering: c.1, available: c.2) == c.3)
+        }
+        let wrongBefore = BrainStrength.cases.filter { ($0.2.count > 1) != $0.3 }.count
+        row("2.6 control (before): 2b's rule (more than one brain) is wrong in 4 of the table's cases", wrongBefore == 4, "\(wrongBefore)")
+        row("2.6 the answer carries the line only when told a stronger brain exists",
+            LibrarianSelfAnswer.text(apple: true, modelName: "", web: .on, strongerExists: true).hasSuffix(LibrarianSelfAnswer.strongerBrain)
+            && !LibrarianSelfAnswer.text(apple: false, modelName: "Qwen3.5 9B", web: .on, strongerExists: false).contains(LibrarianSelfAnswer.strongerBrain))
+
         // A scratch entry for the field rows (2.4, 2.12): a title, a summary, one note.
         let id = "s2c-" + UUID().uuidString.prefix(8)
         var n = Node(id: id, createdAt: Date(), updatedAt: Date(), title: "Twofour title", summary: "Twelve summary", tags: [])

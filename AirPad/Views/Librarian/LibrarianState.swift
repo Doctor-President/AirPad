@@ -1051,19 +1051,25 @@ final class LibrarianState {
     /// key, and whether another brain exists on this device.
     func selfAnswerText() async -> String {
         let route = ModelRouter.active
-        var apple = false, name = ""
+        var apple = false, name = "", answering: Double?
         switch route {
         case .foundationModel:
             apple = true
+            answering = BrainStrength.appleIntelligenceB
         case .host:
             let tag = await ModelRouter.resolveActiveModelName()   // the resident (else first) model's tag
             name = tag == ModelRouter.remoteRestingName ? tag : ChatProvenance.displayName(route: .host, model: tag)
+            answering = tag == ModelRouter.remoteRestingName ? nil : BrainStrength.of(tag: tag, display: name)
         case .ollama, .local:
             name = await ModelRouter.resolveActiveModelName()       // already the friendly name
+            answering = name == ModelRouter.remoteRestingName ? nil : BrainStrength.of(tag: HostCatalog.server.chosen?.tag ?? "", display: name)
         }
         let web: LibrarianSelfAnswer.Web = !WebSearchBackend.isEnabled ? .off
             : WebSearchBackend.hasKey ? .on : .needsKey(WebSearchBackend.provider.keyName)
-        return LibrarianSelfAnswer.text(apple: apple, modelName: name, web: web, otherOptionExists: Self.brainOptionCount() > 1)
+        let available = Self.brainStrengths()
+        let stronger = BrainStrength.strongerAvailable(answering: answering, available: available)
+        MacProofLog.note("2.6", "stronger brain: answering \(answering.map { "\($0)" } ?? "unknown") · available \(available.map { $0.map { "\($0)" } ?? "?" }) → line \(stronger)")
+        return LibrarianSelfAnswer.text(apple: apple, modelName: name, web: web, strongerExists: stronger)
     }
 
     /// Sweep 2b · 1f — the catalog row of the model answering now (the Host's resident model / the server's chosen one)
@@ -1076,14 +1082,15 @@ final class LibrarianState {
         }
     }
 
-    /// How many brains this device can use: Apple Intelligence when it runs here, each installed model on a paired Mac
-    /// (at least one), each installed model on the user's own server (at least one). "You can give me a stronger brain"
-    /// shows only when this is more than one.
-    static func brainOptionCount() -> Int {
-        var n = ModelRouter.onDeviceAvailable ? 1 : 0
-        if HostPairing.load() != nil { n += max(1, HostCatalog.shared.installed.count) }
-        if ModelRouter.configuredEndpoint != nil { n += max(1, HostCatalog.server.installed.count) }
-        return n
+    /// Sweep 2c · 2.6 — the strength of every brain this device can use (`BrainStrength`; nil = size unknown): Apple
+    /// Intelligence when it runs here, each installed model on the paired Mac, each installed model on the user's own
+    /// server. Read from the catalogs the app already holds: nothing here asks a server. (Replaces 2b's
+    /// `brainOptionCount`, a count with no order: the line showed whenever there were two brains.)
+    static func brainStrengths() -> [Double?] {
+        var out: [Double?] = ModelRouter.onDeviceAvailable ? [BrainStrength.appleIntelligenceB] : []
+        if HostPairing.load() != nil { out += HostCatalog.shared.installed.map { BrainStrength.of(tag: $0.tag, display: $0.display) } }
+        if ModelRouter.configuredEndpoint != nil { out += HostCatalog.server.installed.map { BrainStrength.of(tag: $0.tag, display: $0.display) } }
+        return out
     }
 
     /// live-29 (B5) — one Apple Intelligence turn grounded in the active provider's top results (`AppleWebGrounding`).

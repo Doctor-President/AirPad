@@ -1,0 +1,17 @@
+# Sweep 2c · 2.6 — "You can give me a stronger brain in Settings → Models." only when a STRONGER brain is available on
+# this device (ruling 6; the order is BrainStrength in LibrarianSelfAnswer.swift: size in billions, Apple Intelligence
+# counted as 3). For the lead (by day, the bench copy, Mac idle). Run with run.sh and
+#   EXTRA="-Sweep4Log YES -MacProofLog YES"
+# Grade from app.log: "[4x] 2.6 stronger brain: answering A · available [..] → line true/false", and the answer bubble.
+# The bench copy has no paired Host and no own server (never pair it, never point it at T's PC / LM Studio / Ollama):
+# on Apple Intelligence alone the expected line is "answering 3.0 · available [3.0] → line false" and the bubble ends
+# at "…isn't from your notes." with NO "stronger brain" sentence. (Before 2c, Apple alone also had no line: the
+# changed cases — a 9B with Apple there, ties, unknown sizes — need a Host or a server, so they are the self-test
+# table's rows: LibrarianSelfAnswerSelfTest "stronger-brain: …" on the iPhone Simulator and Sweep2cStep2SelfTest "2.6 …".)
+# Rows: S1 the log line as above · S2 the bubble has no "stronger brain" (a screencapture still by the lead; rperf has no still verb).
+open-wait      wait 8000
+ask-click      click placeholder:Ask
+ask-type       type What can you do?
+ask-send       key 36
+rest           wait 4000
+s2-rest        wait 2000

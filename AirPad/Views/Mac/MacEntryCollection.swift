@@ -167,6 +167,8 @@ struct MacEntryCollectionView: UIViewRepresentable {
 
     static func dismantleUIView(_ cv: MacEntryUICollectionView, coordinator: Coordinator) {
         coordinator.settleWork?.cancel()
+        // 1.3 speed — Cards gone (a switch to the List, Recents, another place): its idle face work stops with it.
+        if coordinator.mode.isCards { coordinator.cancelWarm(); MacCardFaces.shared.dropWarm() }
         // 1.4 — gone (a switch to the Map, another place): no longer the view on screen.
         if Coordinator.current === coordinator { Coordinator.current = nil }
         if MacSelLog.source === coordinator { MacSelLog.source = nil }
@@ -408,6 +410,8 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 cell.setPlaceShowing(self.placeShowing)
                 cell.setAlive(self.aliveID == id)
                 cell.setHover(self.hoveredID == id || PointerHover<RoundedRectangle>.forced, animated: false)
+                let d = self.decor(id)
+                cell.setDecor(selecting: d.selecting, picked: d.picked, glow: d.glow, animated: false)
             }
             #if DEBUG || PERFLOG
             // Sweep 2c · 1.2 floor bench — `-MacCardsEmpty cells`: bare cells (no SwiftUI, no shadow), two flat colours.
@@ -482,7 +486,10 @@ struct MacEntryCollectionView: UIViewRepresentable {
             }
             observePlace()
             observeMode()
+            observeDecor()
+            MacCardFaces.shared.listen(self)
             applySnapshot()
+            scheduleWarm(after: 0.6)
         }
 
         /// 1.4 — the mode ending (Esc, Done, a batch action, an open, another place) forgets the anchor: the next ⇧-click
@@ -581,7 +588,9 @@ struct MacEntryCollectionView: UIViewRepresentable {
             if ids != oldIDs || (mode.isRecents && bucketsChanged) {
                 applySnapshot()
                 if mode.isRecents { refreshHeaders() }
+                scheduleWarm()
             }
+            for id in changed { MacCardFaces.shared.invalidate(id) }   // 1.3 speed: an edit makes the card's face stale
             if reconfigureAll { changed = ids }   // a live Font switch repaints every card / row
             if !changed.isEmpty, var snap = dataSource?.snapshot() {
                 snap.reconfigureItems(changed.filter { snap.indexOfItem($0) != nil })
@@ -712,6 +721,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
             }
             // C20 — the wash lands on the card now under a still pointer.
             if let p = pointerInWindow, let window = cv.window { pickHover(at: cv.convert(p, from: window)) }
+            scheduleWarm()
         }
 
         // MARK: Selection (1.4) — every gesture lands in one of these; `SelectionService` holds the set.
@@ -1015,6 +1025,121 @@ struct MacEntryCollectionView: UIViewRepresentable {
         func scrollViewDidScroll(_ sv: UIScrollView) {
             // Content moving under a still pointer: the wash goes until the pointer moves (C19).
             if hoveredID != nil { setHover(nil) }
+            // 1.3 speed — faces for the next screen in the direction of travel, ahead of it (one a turn).
+            guard mode.isCards else { return }
+            let now = CACurrentMediaTime(), y = sv.contentOffset.y
+            let down = y >= lastScrollY
+            lastScrollY = y
+            lastScrollAt = now
+            if now - lastAheadAt > 0.1 { lastAheadAt = now; requestAhead(down: down) }
+        }
+
+        // MARK: Card faces (1.3 speed fix-up, MacCardFace.swift)
+
+        private var lastScrollY: CGFloat = 0
+        private var lastScrollAt = 0.0
+        private var lastAheadAt = 0.0
+        private var warmWork: DispatchWorkItem?
+        private var observingDecor = false
+
+        /// What a face render needs (the environment the cards' SwiftUI had).
+        var faceContext: MacCardFaces.Context? {
+            guard let store, let router, let selection else { return nil }
+            return MacCardFaces.Context(store: store, router: router, selection: selection, font: appFont)
+        }
+
+        /// Scrolling (in the last 250 ms) or scaling: the faces' idle work waits.
+        var facesBusy: Bool { scaling || bandActive || CACurrentMediaTime() - lastScrollAt < 0.25 }
+
+        /// A face was made: the cells of its entry show it if it is the one they want.
+        func faceLanded(_ f: MacCardFaces.Face) {
+            guard mode.isCards, let cv = collectionView else { return }
+            for case let cell as MacEntryCardCell in cv.subviews where cell.node?.id == f.key.id { cell.faceLanded(f) }
+        }
+
+        /// A setting every card reads changed: every card picks its face again, then the scope is warmed again.
+        func styleChanged() {
+            guard mode.isCards, let cv = collectionView else { return }
+            for case let cell as MacEntryCardCell in cv.subviews { cell.restyle() }
+            scheduleWarm()
+        }
+
+        /// The next screen in the direction of a scroll: its missing faces, queued ahead of it.
+        private func requestAhead(down: Bool) {
+            guard let cv = collectionView, let ctx = faceContext else { return }
+            let b = cv.bounds
+            let r = CGRect(x: b.minX, y: down ? b.maxY : b.minY - b.height, width: b.width, height: b.height)
+            let F = MacCardFaces.shared
+            let dark = cv.traitCollection.userInterfaceStyle == .dark, scale = cv.traitCollection.displayScale
+            for a in cv.collectionViewLayout.layoutAttributesForElements(in: r) ?? [] where a.representedElementCategory == .cell {
+                guard let id = dataSource?.itemIdentifier(for: a.indexPath), let n = byID[id] else { continue }
+                let k = F.key(n, size: a.size, dark: dark, scale: scale, font: appFont)
+                if !F.has(k) { F.request(k, node: n, ctx: ctx, priority: .ahead) }
+            }
+        }
+
+        func cancelWarm() { warmWork?.cancel(); warmWork = nil }
+
+        /// The rest of the scope's faces at the cards' size, nearest the visible cards first, in idle turns.
+        func scheduleWarm(after: Double = 0.4) {
+            guard mode.isCards else { return }
+            warmWork?.cancel()
+            let w = DispatchWorkItem { [weak self] in self?.warm() }
+            warmWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + after, execute: w)
+        }
+
+        private func warm() {
+            guard mode.isCards, let cv = collectionView, cv.window != nil, let ctx = faceContext, !order.isEmpty else { return }
+            #if DEBUG || PERFLOG
+            if MacCardsFloor.empty == "cells" { return }
+            #endif
+            if scaling { scheduleWarm(); return }
+            guard let size = cv.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.size, size.width > 1 else { return }
+            let F = MacCardFaces.shared
+            F.dropWarm()
+            let dark = cv.traitCollection.userInterfaceStyle == .dark, scale = cv.traitCollection.displayScale
+            let vis = cv.indexPathsForVisibleItems.map(\.item)
+            let mid = vis.isEmpty ? 0 : (vis.min()! + vis.max()!) / 2
+            let idx = order.indices.sorted { abs($0 - mid) < abs($1 - mid) }
+            var asked = 0
+            for i in idx {
+                guard let n = byID[order[i]] else { continue }
+                let k = F.key(n, size: size, dark: dark, scale: scale, font: appFont)
+                if !F.has(k) { F.request(k, node: n, ctx: ctx, priority: .warm); asked += 1 }
+            }
+            Perf.mark("cardface warm \(asked) of \(order.count)")
+        }
+
+        /// The overlays a card shows: the mode's badge, picked, the focus glow.
+        func decor(_ id: String) -> (selecting: Bool, picked: Bool, glow: Bool) {
+            let on = selection?.isActive ?? false
+            return (on, on && (selection?.isSelected(id) ?? false), router?.focusedHighlightNodeID == id)
+        }
+
+        /// The selection and the focus glow, observed (re-armed after each change) and pushed to every card cell.
+        private func observeDecor() {
+            guard let selection, let router, !observingDecor else { return }
+            observingDecor = true
+            withObservationTracking {
+                _ = selection.isActive; _ = selection.selected; _ = router.focusedHighlightNodeID
+            } onChange: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.observingDecor = false
+                    self.refreshDecor(animated: true)
+                    self.observeDecor()
+                }
+            }
+        }
+
+        private func refreshDecor(animated: Bool) {
+            guard mode.isCards, let cv = collectionView else { return }
+            for case let cell as MacEntryCardCell in cv.subviews {
+                guard let id = cell.node?.id else { continue }
+                let d = decor(id)
+                cell.setDecor(selecting: d.selecting, picked: d.picked, glow: d.glow, animated: animated && cell.window != nil)
+            }
         }
 
         // MARK: Right-click (parity C21 / C22, §G-4)
@@ -1181,7 +1306,14 @@ final class MacEntryUICollectionView: UICollectionView {
         super.didMoveToWindow()
         if window == nil, isFirstResponder { resignFirstResponder() }
         coordinator?.windowChanged()
+        if window != nil { coordinator?.scheduleWarm() }
     }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { coordinator?.scheduleWarm() }
+    }
+
 
     override var keyCommands: [UIKeyCommand]? {
         guard keysLive, isFirstResponder, let c = coordinator else { return super.keyCommands }

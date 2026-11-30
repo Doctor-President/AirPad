@@ -678,6 +678,10 @@ struct GridTileHeroImage: View, Equatable {   // internal: the Mac Today tiles u
 
     @Environment(CorpusStore.self) private var store
     @State private var image: UIImage? = nil
+    #if targetEnvironment(macCatalyst)
+    /// Sweep 2c · 1.3 speed fix-up — set while a Mac card's face is rendered: a photo not yet decoded is noted there.
+    @Environment(\.macCardFaceProbe) private var faceProbe
+    #endif
 
     // `Node.==` is id-only → a heroCrop / cover-path change on the same node
     // wouldn't re-render this child (framing stale until navigating away + back).
@@ -697,6 +701,9 @@ struct GridTileHeroImage: View, Equatable {   // internal: the Mac Today tiles u
 
     var body: some View {
         let _ = Perf.body(Self.self)   // perf recorder (P6): counts this rebuild
+        #if targetEnvironment(macCatalyst)
+        let _ = noteMissing()
+        #endif
         Group {
             if let image = shown {
                 // #7 — apply the node's hero crop so the tile framing matches
@@ -730,6 +737,18 @@ struct GridTileHeroImage: View, Equatable {   // internal: the Mac Today tiles u
             if let decoded { image = decoded }
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    /// A face render (the probe set) before this photo is decoded: note how to decode it (the `.task` below, once).
+    private func noteMissing() {
+        guard let probe = faceProbe, image == nil, shown == nil, node.coverImageRelativePath != nil else { return }
+        let store = self.store, node = self.node
+        probe.loads.append {
+            guard let url = await store.coverImageURL(for: node), let key = DisplayImageCache.coverKey(node) else { return }
+            _ = await DisplayImageCache.shared.load(path: key, url: url, pixels: DisplaySize.tile)
+        }
+    }
+    #endif
 
     /// #7 — cover cropped by the node's hero offset (mirror of
     /// `CardHeroImage.croppedFill`; shared math in `HeroCrop.clampedPointOffset`).

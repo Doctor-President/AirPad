@@ -56,12 +56,15 @@ enum MacHoverAliveProbe {
         return (c, cv)
     }
     static func cardCells(_ cv: UICollectionView) -> [MacEntryCardCell] { cv.subviews.compactMap { $0 as? MacEntryCardCell } }
-    /// Visible cards without a photo whose picture shows its exact still, top to bottom.
+    /// Visible cards without a photo showing their exact still, top to bottom: the exact face (1.3 speed fix-up: a card
+    /// is a cached picture until it comes alive), or a live card whose picture shows its exact still.
     static func stillCards(_ cv: UICollectionView) -> [MacEntryCardCell] {
         cv.visibleCells.compactMap { $0 as? MacEntryCardCell }
             .filter { c in
-                guard let n = c.node, n.coverImageRelativePath == nil, let h = MacCardCoverage.held(for: n.id) else { return false }
-                return h.exact && h.image != nil && cv.bounds.contains(c.frame)
+                guard let n = c.node, n.coverImageRelativePath == nil, cv.bounds.contains(c.frame) else { return false }
+                if !c.live { return c.showsExactFace }
+                guard let h = MacCardCoverage.held(for: n.id) else { return false }
+                return h.exact && h.image != nil
             }
             .sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
     }
@@ -115,7 +118,10 @@ enum MacHoverAliveSelfTest {
         for look in ["today", "goodflow"] {
             if look == "goodflow" {
                 GoodFlowSettings.shared.lookOnStored = true
-                for _ in 0..<40 { await P.settle(0.25); if MacCardPictures.shared.pending == 0 && MacCardCoverage.missing == 0 { break } }
+                for _ in 0..<40 {
+                    await P.settle(0.25)
+                    if MacCardPictures.shared.pending == 0 && MacCardCoverage.missing == 0 && P.stillCards(cv).count >= 2 { break }
+                }
                 await P.settle(1.0)
             }
             let L = look == "today" ? "today's look" : "Good Flow look"
@@ -125,16 +131,19 @@ enum MacHoverAliveSelfTest {
             }
             let cards = P.stillCards(cv)
             rows.append("INFO \(L): \(cards.count) visible cards without a photo showing their still; window \(Int(cv.window?.bounds.width ?? 0))×\(Int(cv.window?.bounds.height ?? 0))")
-            guard cards.count >= 2, let A = cards[0].node, let B = cards[1].node,
-                  let hA = MacCardCoverage.held(for: A.id), let hB = MacCardCoverage.held(for: B.id) else {
+            guard cards.count >= 2, let A = cards[0].node, let B = cards[1].node else {
                 row("\(L): two cards without a photo on screen", false); continue
             }
             let cellA = cards[0]
 
-            // 1 · On screen, the clock held at the first frame: the card before ↔ its first live frame ↔ the hand-back.
+            // 1 · On screen, the clock held at the first frame: the card before (its face, a cached picture) ↔ its first
+            // live frame (today's live SwiftUI card, mounted on hover) ↔ the hand-back.
             MacHoverAlive.holdClock = true
             let before = cellA.cardView.flatMap(P.shot)
             coord.setHover(A.id); await P.settle(0.8)
+            guard let hA = MacCardCoverage.held(for: A.id) else {
+                row("\(L): the hovered card's live card mounted", false); MacHoverAlive.holdClock = false; coord.setHover(nil); continue
+            }
             let held = cellA.cardView.flatMap(P.shot)
             let mountedLive = hA.liveMode == .live && (look == "today" || hA.surface != nil)
             coord.setHover(nil)
@@ -186,6 +195,9 @@ enum MacHoverAliveSelfTest {
 
             // 3 · Move to B → A hands back a still at its last frame, B live; still one.
             coord.setHover(B.id); await P.settle(1.0)
+            guard let hB = MacCardCoverage.held(for: B.id) else {
+                row("\(L): the second hovered card's live card mounted", false); coord.setHover(nil); continue
+            }
             let keyA = hA.key
             row("\(L): move to another card → the first back to a still, the second live, one live",
                 hA.liveMode == .off && hA.handBackImage != nil && hA.handBackKey == keyA && hB.liveMode == .live

@@ -201,6 +201,7 @@
 		5AFB3DA829E4D444AE74108C /* MacEnrichServerSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C97F56B3D096A0F537DDB8B /* MacEnrichServerSelfTest.swift */; };
 		5CD70F9ED21F5825BDDC232A /* Batch11CSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A3ABF607037DDACE164CCDA /* Batch11CSelfTest.swift */; };
 		5DA34D8F82456B890694DBE4 /* DocumentReextractSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A48FA73530D4DCADC394E232 /* DocumentReextractSelfTest.swift */; };
+		5DB1169AF3834A2C6789720E /* MacCardFace.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA5D817B15B405D845D8335A /* MacCardFace.swift */; };
 		5E5D595A3C1F9CA4851D05A1 /* LibrarianSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6005A33A7E6D6D1064AE551C /* LibrarianSurface.swift */; };
 		5F47CFE478E04D9CE08B6B67 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 0A34A4DFFDC9B2517FDF2431 /* PrivacyInfo.xcprivacy */; };
 		5F8E37E87E6B3DAC5C0E38A9 /* Lora-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 46B2E50D5AC047E8D52B2013 /* Lora-Regular.ttf */; };
@@ -963,6 +964,7 @@
 		C8376D171BB956C6EA17E5F9 /* CaptureIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureIntent.swift; sourceTree = "<group>"; };
 		C9E7CD2C583E1D7E60A3126A /* FoundationModels.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FoundationModels.framework; path = System/Library/Frameworks/FoundationModels.framework; sourceTree = SDKROOT; };
 		CA44132CD96DC6E2560940ED /* BacklinkPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BacklinkPickerSheet.swift; sourceTree = "<group>"; };
+		CA5D817B15B405D845D8335A /* MacCardFace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCardFace.swift; sourceTree = "<group>"; };
 		CAB00D11EDA08830EC33C8EC /* Lato-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Lato-OFL.txt"; sourceTree = "<group>"; };
 		CB4204EBBDB6AEFAC59BB313 /* SubstrateCoord2D.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubstrateCoord2D.swift; sourceTree = "<group>"; };
 		CB533693BAEAB8B5A5A69BC9 /* TestFlightRestore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestFlightRestore.swift; sourceTree = "<group>"; };
@@ -1935,6 +1937,7 @@
 		F5114A2CF71EB0E493D03AE3 /* Mac */ = {
 			isa = PBXGroup;
 			children = (
+				CA5D817B15B405D845D8335A /* MacCardFace.swift */,
 				3DA94A95EFD8F3B34F7953E4 /* MacCollectionSelfTest.swift */,
 				0B064B5B05C0EEE1A64713A5 /* MacEntryCollection.swift */,
 				73B5046260D98BFCBB98A155 /* MacEntryCollectionCells.swift */,
@@ -2496,6 +2499,7 @@
 				BB9BDB30E58DC2856238105B /* MSDFLabel.swift in Sources */,
 				468DE498EEA3D172C04C0726 /* MacAttachmentOut.swift in Sources */,
 				8D357FA2CB55E52BD3C5E6B6 /* MacBatchESelfTest.swift in Sources */,
+				5DB1169AF3834A2C6789720E /* MacCardFace.swift in Sources */,
 				6562D6BB7E6A3A901026B5A2 /* MacCardPicture.swift in Sources */,
 				2ADAAD0101BC21DE83503598 /* MacCardsFloorBench.swift in Sources */,
 				2E0C140188E043C20A7F3D40 /* MacCardsSpike.swift in Sources */,

@@ -50,15 +50,33 @@ private struct MacCardPlayGate<Content: View>: View {
     }
 }
 
-/// One card. The SwiftUI card's content view is placed by hand (not the cell's `contentConfiguration` slot) so a width
-/// change can keep the card it has, at the size it was laid out at, under a transform until the width settles (the 2b
-/// spike's arm B, "scale"). The hover wash is a plain view over the card (parity C19), not SwiftUI state.
+/// One card (1.3 speed fix-up): its FACE — today's SwiftUI card rendered once into a cached picture (`MacCardFaces`,
+/// MacCardFace.swift) — in a plain layer, the shared lift shadow under it, and over it the layers for what changes
+/// without the entry changing: the selection outline and badge (C30 / 1.4), the focus glow (C24), the hover wash (C19)
+/// and the keyboard ring (1.4). `card` is the card's frame: its bounds are the size of the picture it shows, and a
+/// transform scales it to the cell while the width moves or until the exact picture lands (scale, then settle; ⌘±).
+/// The hovered card that comes alive (1.5) swaps in today's live SwiftUI card, kept until the cell is reused (its
+/// hand-back still stays on it, as today). The cell is the accessibility element `cardTile-<id>` (S11).
 final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
     weak var coordinator: MacEntryCollectionView.Coordinator?
     private(set) var node: Node?
+    /// The card's frame (scaled as one: the shadow, the face or live card, the outline, the badge, the glow).
+    private let card = UIView()
+    private let shadowView = UIView()
+    private let faceView = UIView()
+    private let outlineView = UIImageView()
+    private let badgeView = UIImageView()
+    private let glowView = UIImageView()
+    /// 1.5 — today's live SwiftUI card, while this cell's card is (or was, since it was configured) the live one.
     private var host: (UIView & UIContentView)?
+    private(set) var live = false
+    /// The face shown, and the one this cell's size and look want (its exact face).
+    private(set) var face: MacCardFaces.Face?
+    private(set) var wantKey: MacCardFaces.Key?
+    /// The size (pt) of what `card` shows: = the cell's size once the exact face (or the live card) is in.
     private(set) var rendered: CGSize = .zero
     private var nodeDirty = true
+    private var liveDirty = false
     /// Displayed (`willDisplay` … `didEndDisplaying`). A cell prepared ahead (prefetch) starts NOT on screen (C12).
     private(set) var onScreen = false
     /// The coordinator's "place showing" (no entry open, the app active, in a window).
@@ -68,12 +86,28 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
     /// 1.4 — the keyboard cursor: a 2 pt ring of ink 55 %, 3 pt outside the card (a shape, not a colour: T is colourblind).
     private let ring = UIView()
     private(set) var cursorOn = false
+    /// The overlays' state (C30 / C24): in the mode, this card picked, its focus glow on.
+    private(set) var selecting = false, picked = false, glowing = false
+    #if DEBUG || PERFLOG
+    /// Self-test / bench counters: faces put in a cell (exact, stand-in), faces rendered on the spot for a cell.
+    static var shownExact = 0, shownStandIn = 0, madeForCell = 0
+    #endif
 
     /// Parity C19 — ink at 5 %, 14 pt continuous corners.
     private static let washColour = UIColor { tc in UIColor(AppearancePalette.ink).resolvedColor(with: tc).withAlphaComponent(0.05) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        for v in [card, shadowView, faceView, outlineView, badgeView, glowView] as [UIView] { v.isUserInteractionEnabled = false }
+        contentView.addSubview(card)
+        card.addSubview(shadowView)
+        card.addSubview(faceView)
+        card.addSubview(outlineView)
+        card.addSubview(badgeView)
+        card.addSubview(glowView)
+        outlineView.alpha = 0
+        badgeView.alpha = 0
+        glowView.alpha = 0
         wash.isUserInteractionEnabled = false
         wash.backgroundColor = Self.washColour
         wash.layer.cornerRadius = 14
@@ -90,27 +124,68 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
             guard let self, let node = self.node else { return }
             self.coordinator?.activate(node)
         }
+        accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Open") { [weak self] _ in
+            self?.play.activate(); return true
+        }]
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    /// The card view inside (for the self-test: its size and transform).
-    var cardView: UIView? { host }
+    /// The card's frame (the self-test reads its size and transform).
+    var cardView: UIView? { node == nil ? nil : card }
+    /// The face picture shown (nil in live mode or before one is made).
+    var faceImage: CGImage? { live ? nil : face?.image }
+    /// The exact face is in (not a stand-in, not partial).
+    var showsExactFace: Bool { !live && face != nil && face?.key == wantKey && (face?.complete ?? false) }
 
     func show(_ n: Node) {
         node = n
         nodeDirty = true
+        accessibilityIdentifier = "cardTile-\(n.id)"
+        accessibilityLabel = Self.label(n)
         setNeedsLayout()
     }
+
+    /// The card's words, joined (title · summary when shown · tags), for VoiceOver.
+    private static func label(_ n: Node) -> String {
+        let title = !n.title.isEmpty ? n.title : (n.untitledDisplayText ?? "Untitled")
+        var parts = [title]
+        if n.descriptionOnCard && !n.summary.isEmpty { parts.append(MarkdownPlain.label(n.summary)) }
+        if !n.tags.isEmpty { parts.append(n.tags.prefix(3).joined(separator: ", ")) }
+        parts.append(n.relativeTimestamp)
+        return parts.joined(separator: ", ")
+    }
+
+    // MARK: accessibility (S11, 1.3 fix-up 10, 1.4)
+
+    override var isAccessibilityElement: Bool { get { node != nil } set {} }
+    override var accessibilityTraits: UIAccessibilityTraits {
+        get { selecting && picked ? [.button, .selected] : .button }
+        set {}
+    }
+    override func accessibilityActivate() -> Bool { play.activate(); return true }
+
+    // MARK: play (C12), alive (1.5)
+
     /// C12 — no reconfigure: only the gate's environment changes.
     func setOnScreen(_ on: Bool) { onScreen = on; updatePlay() }
-    /// Sweep 2c · 1.5 — this card's field runs (the coordinator's one hovered card); its picture hands back a still when off.
-    func setAlive(_ on: Bool) { if play.alive != on { play.alive = on } }
+    /// Sweep 2c · 1.5 — this card's field runs (the coordinator's one hovered card): the live card comes in.
+    func setAlive(_ on: Bool) {
+        if play.alive != on { play.alive = on }
+        if on && !live {
+            live = true
+            liveDirty = true
+            setNeedsLayout()
+            layoutIfNeeded()
+        }
+    }
     var isAlive: Bool { play.alive && !play.paused }
     func setPlaceShowing(_ on: Bool) { placeShowing = on; updatePlay() }
     private func updatePlay() {
         let p = !(onScreen && placeShowing)
         if play.paused != p { play.paused = p }
     }
+
+    // MARK: hover, cursor
 
     /// The wash on / off: 0.12 s ease-out (parity C19), or at once (a cell being configured).
     func setHover(_ on: Bool, animated: Bool) {
@@ -133,7 +208,61 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
         if cursorOn { setCursor(true) }
+        if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle || previous?.displayScale != traitCollection.displayScale {
+            nodeDirty = true   // another face (light / dark, scale); the live card follows its environment itself
+            setNeedsLayout()
+        }
     }
+
+    // MARK: the overlays (C30 selection, C24 focus glow)
+
+    /// The mode on (badge shown), this card picked (badge checked, Klein outline), its focus glow (0.25 s fade).
+    func setDecor(selecting s: Bool, picked p: Bool, glow g: Bool, animated: Bool) {
+        let size = rendered == .zero ? contentView.bounds.size : rendered
+        let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
+        let F = MacCardFaces.shared
+        if s != selecting || p != picked || badgeView.image == nil && s {
+            let wasSelecting = selecting, wasPicked = picked
+            selecting = s; picked = p
+            if s, let img = F.badge(picked: p, scale: scale) {
+                let ui = UIImage(cgImage: img, scale: scale, orientation: .up)
+                if animated && wasSelecting && wasPicked != p {
+                    UIView.transition(with: badgeView, duration: 0.18, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.badgeView.image = ui }
+                } else {
+                    badgeView.image = ui
+                }
+            }
+            if s && p && (outlineView.image == nil || outlineView.bounds.size != size), let img = F.outline(size, scale: scale) {
+                outlineView.image = UIImage(cgImage: img, scale: scale, orientation: .up)
+            }
+            let badgeA: CGFloat = s ? 1 : 0, outlineA: CGFloat = s && p ? 1 : 0
+            let changes = {
+                self.badgeView.alpha = badgeA
+                self.badgeView.transform = s ? .identity : CGAffineTransform(scaleX: 0.8, y: 0.8)
+                self.outlineView.alpha = outlineA
+            }
+            if animated {
+                if s && !wasSelecting { badgeView.transform = CGAffineTransform(scaleX: 0.8, y: 0.8) }
+                UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction], animations: changes)
+            } else {
+                changes()
+            }
+            setNeedsLayout()
+        }
+        if g != glowing {
+            glowing = g
+            if g, let img = F.glow(size, scale: scale) { glowView.image = UIImage(cgImage: img, scale: scale, orientation: .up) }
+            let a: CGFloat = g ? 1 : 0
+            if animated {
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction]) { self.glowView.alpha = a }
+            } else {
+                glowView.alpha = a
+            }
+            setNeedsLayout()
+        }
+    }
+
+    // MARK: layout
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -141,31 +270,119 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
         wash.frame = contentView.bounds
         ring.frame = contentView.bounds.insetBy(dx: -3, dy: -3)
         guard node != nil, size.width > 1, size.height > 1 else { return }
-        if (coordinator?.scaling ?? false) && !nodeDirty && rendered != .zero {
-            // Scale, then settle: keep the card laid out at `rendered`, scaled to the cell.
-            guard let host else { return }
-            host.transform = .identity
-            host.bounds = CGRect(origin: .zero, size: rendered)
-            host.center = CGPoint(x: size.width / 2, y: size.height / 2)
-            host.transform = CGAffineTransform(scaleX: size.width / rendered.width, y: size.height / rendered.height)
+        let scaling = coordinator?.scaling ?? false
+        if live {
+            // Scale, then settle (as before): keep the live card at its size while the width moves.
+            if liveDirty || nodeDirty || (rendered != size && !scaling) || host == nil { renderLive(size) }
         } else {
-            if nodeDirty || rendered != size { render(size) }
-            guard let host else { return }
-            host.transform = .identity
-            host.frame = CGRect(origin: .zero, size: size)
+            pickFace(size, scaling: scaling)
         }
+        place(size)
     }
 
-    private func render(_ size: CGSize) {
+    /// The face for this cell's size and look: the cached exact one; else (the same card in the same look at another
+    /// size — what it shows now, or the newest made) scaled, its exact one queued; else rendered now.
+    private func pickFace(_ size: CGSize, scaling: Bool) {
+        guard let node, let c = coordinator, let ctx = c.faceContext else { return }
+        let F = MacCardFaces.shared
+        let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
+        let k = F.key(node, size: size, dark: traitCollection.userInterfaceStyle == .dark, scale: scale, font: c.appFont)
+        if !nodeDirty, face?.key == k { return }
+        wantKey = k
+        if let f = F.cached(k) {
+            put(f, exact: true, size: size)
+            return
+        }
+        // While the width moves, the card keeps what it shows (scaled); its exact face is asked for at the settle.
+        if !nodeDirty, let f = face, f.key.look == k.look {
+            if !scaling { F.request(k, node: node, ctx: ctx, priority: .visible) }
+            rendered = f.size
+            return
+        }
+        if let f = F.standIn(for: k) {
+            put(f, exact: false, size: size)
+            if !scaling { F.request(k, node: node, ctx: ctx, priority: .visible) }
+            return
+        }
+        #if DEBUG || PERFLOG
+        Self.madeForCell += 1
+        #endif
+        if let f = F.renderNow(k, node: node, ctx: ctx) { put(f, exact: true, size: size) }
+    }
+
+    private func put(_ f: MacCardFaces.Face, exact: Bool, size: CGSize) {
+        face = f
+        nodeDirty = false
+        faceView.layer.contents = f.image
+        faceView.isHidden = false
+        rendered = exact ? size : f.size
+        #if DEBUG || PERFLOG
+        if exact { Self.shownExact += 1 } else { Self.shownStandIn += 1 }
+        #endif
+    }
+
+    /// A (complete) face landed (the coordinator passes the ones of this cell's entry): shown if it's the one wanted.
+    func faceLanded(_ f: MacCardFaces.Face) {
+        guard !live, f.key == wantKey else { return }
+        put(f, exact: true, size: contentView.bounds.size)
+        setNeedsLayout()
+    }
+
+    /// The style changed (a setting every card reads): pick the face again.
+    func restyle() { nodeDirty = true; setNeedsLayout() }
+
+    /// Places the card's layers for `rendered`, scaled to the cell.
+    private func place(_ size: CGSize) {
+        let r = rendered == .zero ? size : rendered
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
+        card.transform = .identity
+        card.bounds = CGRect(origin: .zero, size: r)
+        card.center = CGPoint(x: size.width / 2, y: size.height / 2)
+        if abs(r.width - size.width) > 0.01 || abs(r.height - size.height) > 0.01 {
+            card.transform = CGAffineTransform(scaleX: size.width / r.width, y: size.height / r.height)
+        }
+        let b = CGRect(origin: .zero, size: r)
+        faceView.frame = b
+        host?.frame = b
+        let m = MacCardFaces.shadowMargin(r, dark: dark)
+        let sf = b.insetBy(dx: -m, dy: -m)
+        if shadowView.frame != sf || shadowDark != dark || shadowView.layer.contents == nil || shadowStyle != MacCardFaces.shared.styleGeneration {
+            shadowView.frame = sf
+            shadowView.layer.contents = MacCardFaces.shared.shadow(r, dark: dark, scale: scale)
+            shadowDark = dark
+            shadowStyle = MacCardFaces.shared.styleGeneration
+        }
+        outlineView.frame = b
+        if picked && selecting, outlineView.image.map({ abs($0.size.width - r.width) > 0.5 }) ?? true,
+           let img = MacCardFaces.shared.outline(r, scale: scale) {
+            outlineView.image = UIImage(cgImage: img, scale: scale, orientation: .up)
+        }
+        let bm = MacCardFaces.badgeMargin
+        badgeView.bounds = CGRect(x: 0, y: 0, width: 26 + 2 * bm, height: 26 + 2 * bm)
+        badgeView.center = CGPoint(x: r.width - 8 - 13, y: 8 + 13)
+        let gm = MacCardFaces.glowMargin
+        glowView.frame = b.insetBy(dx: -gm, dy: -gm)
+        if glowing, glowView.image.map({ abs($0.size.width - r.width - 2 * gm) > 0.5 }) ?? true,
+           let img = MacCardFaces.shared.glow(r, scale: scale) {
+            glowView.image = UIImage(cgImage: img, scale: scale, orientation: .up)
+        }
+    }
+    private var shadowDark = false
+    private var shadowStyle = -1
+
+    /// 1.5 — today's live card (the face's SwiftUI in the play gate) at `size`.
+    private func renderLive(_ size: CGSize) {
         guard let node, let coordinator, let store = coordinator.store,
               let router = coordinator.router, let selection = coordinator.selection else { return }
         Perf.interval("entryCollection.cell") {
             let config = UIHostingConfiguration {
-                MacCardPlayGate(play: play, content: MacEntryCardContent(node: node, size: size, play: play)
+                MacCardPlayGate(play: play, content: MacCardFaceContent(node: node, size: size)
                     .environment(store)
                     .environment(router)
                     .environment(selection)
-                    .environment(\.appBodyFont, coordinator.appFont))
+                    .environment(\.appBodyFont, coordinator.appFont)
+                    .id(node.id))
             }
             .margins(.all, 0)
             if let host {
@@ -173,77 +390,28 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
             } else {
                 let v = config.makeContentView()
                 v.isUserInteractionEnabled = false   // the collection view takes the clicks; nothing in the card is hit-tested (C17)
-                contentView.insertSubview(v, belowSubview: wash)
+                v.accessibilityElementsHidden = true // the cell is the card's element
+                card.insertSubview(v, aboveSubview: faceView)
                 host = v
             }
         }
         rendered = size
         nodeDirty = false
+        liveDirty = false
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         nodeDirty = true
+        if live {
+            live = false
+            host?.removeFromSuperview()
+            host = nil
+        }
         setOnScreen(false)
         setAlive(false)
         setHover(false, animated: false)
         setCursor(false)
-    }
-}
-
-/// The cell's SwiftUI: today's card and its grid dressing exactly as `NodeGridView.gridContent` draws it (parity C10–C13):
-/// the editorial card at the 205 pt design width scaled to the cell, the 14 pt clip, selection badge, sheen, lift
-/// shadow, rim, emboss; then the focus glow (C24). Selection and the focus glow are read here from `SelectionService` /
-/// `AppRouter`, so only the cards whose look depends on a change redraw. `.id` = the entry (C11, 1.3 fix-up 5): a reused
-/// cell starts the card's state afresh, so it never shows the previous entry's photo (`GridTileHeroImage`) or picture
-/// (`MacCardPicture`) for a frame. The shader's pause comes from `MacCardPlayGate` around it (C12).
-private struct MacEntryCardContent: View {
-    let node: Node
-    let size: CGSize
-    /// Not read for `paused` here (the gate reads it); only its `activate` (VoiceOver's Open).
-    let play: MacCardPlay
-    @Environment(SelectionService.self) private var selection
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let _ = Perf.body(Self.self)
-        let dark = colorScheme == .dark
-        let shadowScale = min(size.width / 360, 1)
-        NodeGridTile(
-            node: node,
-            cellWidth: size.width,
-            cellHeight: size.height,
-            animateGradient: !perfAB("cardstatic"),
-            columnCount: 2,
-            designWidth: NodeGridView.macCardDesignWidth
-        )
-        .frame(width: size.width, height: size.height)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .selectionHighlight(isSelecting: selection.isActive, isPicked: selection.isSelected(node.id), cornerRadius: 14)
-        .allowsHitTesting(false)
-        .overlay(NodeGridView.tileSheen)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .shadow(color: AppearancePalette.cardShadow,
-                radius: CardSurfaceResolved.shadowRadius(dark: dark) * shadowScale,
-                x: 0,
-                y: CardSurfaceResolved.shadowY(dark: dark) * shadowScale)
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(CardSurfaceResolved.rimGradient(dark: dark), lineWidth: CardSurfaceResolved.rimWidth(dark: dark))
-                .allowsHitTesting(false)
-        )
-        .overlay(CardEmbossOverlay(cornerRadius: 14))
-        .focusHighlight(nodeID: node.id, cornerRadius: 14)
-        // S11 / §E — one tile per entry, findable by id; its children stay reachable.
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("cardTile-\(node.id)")
-        // 1.3 fix-up 10 — VoiceOver opens the card (a click's path: toggles in selection mode).
-        .accessibilityAddTraits(.isButton)
-        // 1.4 — the selected state in the accessibility tree (the real-click grader reads it).
-        .accessibilityAddTraits(selection.isActive && selection.isSelected(node.id) ? .isSelected : [])
-        .accessibilityAction { play.activate() }
-        .accessibilityAction(named: "Open") { play.activate() }
-        .id(node.id)
     }
 }
 

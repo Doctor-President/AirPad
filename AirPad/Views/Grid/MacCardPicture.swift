@@ -435,6 +435,9 @@ struct MacCardPicture<Today: View>: View {
     /// Sweep 2c · 1.5 — this is the hovered card that comes alive (`MacHoverAlive`; false everywhere else).
     @Environment(\.macCardAlive) private var alive
     @State private var liveMode: MacCardLiveMode = .off
+    /// Sweep 2c · 1.3 speed fix-up — set while the card's face is being rendered (`MacCardFaces`): a missing picture is
+    /// noted there with how to fetch it, so the face is drawn again once it lands.
+    @Environment(\.macCardFaceProbe) private var faceProbe
 
     /// Today's tile ground under the colour field: the dark ground, or the parchment.
     static func ground(dark: Bool) -> Color {
@@ -461,6 +464,7 @@ struct MacCardPicture<Today: View>: View {
                                       hPx: Int((size.height * displayScale).rounded()), dark: dark)
         let _ = landed
         let hit = MacCardPictures.shared.cached(key).map { keep(key, $0) }
+        let _ = noteMissing(hit == nil, key)
         // The exact picture, else the previous one of the same look and appearance (a size change), else the ground.
         let shown: UIImage? = hit ?? (held.key == key || key.sameLook(held.key) ? held.image : nil)
         #if DEBUG || PERFLOG
@@ -550,6 +554,28 @@ struct MacCardPicture<Today: View>: View {
         }
     }
 
+    /// A face render (the probe set) without this card's picture: note how to fetch it.
+    private func noteMissing(_ missing: Bool, _ key: MacCardPictures.Key) {
+        guard missing, let probe = faceProbe else { return }
+        let size = self.size, scale = displayScale, scheme = self.scheme, draw = drawToday
+        probe.loads.append {
+            _ = await MacCardPictures.shared.picture(key, size: size, scale: scale) {
+                Self.drawer(key, scheme: scheme, scale: scale, drawToday: draw)
+            }
+        }
+    }
+
+    /// How `key`'s picture is drawn (today's gradient as a still, or Good Flow's).
+    private static func drawer(_ key: MacCardPictures.Key, scheme: ColorScheme, scale: CGFloat,
+                               drawToday: () -> Today) -> MacCardPictures.Drawer {
+        switch key.look {
+        case .today:
+            return .view(AnyView(drawToday().environment(\.colorScheme, scheme)))
+        case .goodFlow(let s):
+            return .goodFlow(s.uniforms(wPx: key.wPx, hPx: key.hPx, scale: Double(scale)), s.variant)
+        }
+    }
+
     @discardableResult
     private func keep(_ key: MacCardPictures.Key, _ img: UIImage) -> UIImage {
         held.key = key; held.image = img
@@ -566,12 +592,7 @@ struct MacCardPicture<Today: View>: View {
         let size = self.size, scale = displayScale, scheme = self.scheme
         for attempt in 0..<2 {
             let img = await MacCardPictures.shared.picture(key, size: size, scale: scale) {
-                switch key.look {
-                case .today:
-                    return .view(AnyView(drawToday().environment(\.colorScheme, scheme)))
-                case .goodFlow(let s):
-                    return .goodFlow(s.uniforms(wPx: key.wPx, hPx: key.hPx, scale: Double(scale)), s.variant)
-                }
+                Self.drawer(key, scheme: scheme, scale: scale, drawToday: drawToday)
             }
             if Task.isCancelled { return }
             if let img {

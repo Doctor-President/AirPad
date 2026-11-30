@@ -1,5 +1,6 @@
 #if DEBUG && targetEnvironment(macCatalyst)
 import UIKit
+import SwiftUI
 
 /// Sweep 2c · 1.3 — `-MacCollectionSelfTest` (Sample Library, `-MacWindowSize 1350x840`): Cards on the shared collection
 /// view, headless. The collection view is up with one item per filtered entry and the header says the same count; every
@@ -176,6 +177,48 @@ enum MacCollectionSelfTest {
         let missing = c0.filter { !tiles.contains("cardTile-\($0.id)") }.count
         row("each visible card is cardTile-<id>", missing == 0, "\(c0.count - missing) of \(c0.count)")
 
+        // 1.3 speed fix-up — every visible card shows its exact face (one cached picture), and a face = today's card: the
+        // same card's live SwiftUI (the cell's own content, hosted over the face for the shot), drawn on screen, light and dark.
+        let exactFaces = cv.visibleCells.compactMap { $0 as? MacEntryCardCell }.filter(\.showsExactFace).count
+        row("1.3 speed: every visible card shows its exact face", exactFaces == cv.visibleCells.count && exactFaces > 0,
+            "\(exactFaces) of \(cv.visibleCells.count) · \(MacCardFaces.shared.summary)")
+        func liveShot(_ cell: MacEntryCardCell) async -> CGImage? {
+            guard let card = cell.cardView, let node = cell.node, let ctx = coord.faceContext else { return nil }
+            let size = card.bounds.size
+            let v = UIHostingConfiguration {
+                MacCardFaceContent(node: node, size: size).environment(ctx.store).environment(ctx.router)
+                    .environment(ctx.selection).environment(\.appBodyFont, ctx.font).environment(\.blobFieldPaused, true)
+            }.margins(.all, 0).makeContentView()
+            v.isUserInteractionEnabled = false
+            v.frame = card.bounds
+            card.insertSubview(v, at: 2)
+            await settle(0.8)
+            let img = MacHoverAliveProbe.shot(card)
+            v.removeFromSuperview()
+            return img
+        }
+        let ap0 = AppearanceOverride.current().uiStyle
+        for (name, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
+            AppearanceApplier.apply(style); await settle(1.6)
+            RunningOnMac.snapshot("collection-cards-\(name)")
+            let vis = cv.visibleCells.compactMap { $0 as? MacEntryCardCell }.filter { cv.bounds.contains($0.frame) }
+                .sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+            var pick = Array(vis.filter { $0.node?.coverImageRelativePath == nil }.prefix(3))
+            if let photo = vis.first(where: { $0.node?.coverImageRelativePath != nil }) { pick.append(photo) }
+            var worst = 0.0, worstMax = 0, sum = 0.0, nShots = 0, allExact = true
+            for cell in pick {
+                allExact = allExact && cell.showsExactFace
+                guard let face = cell.cardView.flatMap(MacHoverAliveProbe.shot), let live = await liveShot(cell) else { continue }
+                let d = MacHoverAliveProbe.diff(face, live)
+                sum += d.mean; nShots += 1; worst = max(worst, d.mean); worstMax = max(worstMax, d.max)
+            }
+            row("1.3 speed: a card's face = its live SwiftUI card on screen, \(name) (mean ≤ 1.0 of 255 each)",
+                nShots == pick.count && nShots >= 1 && worst <= 1.0 && allExact,
+                String(format: "%d cards (%d with a photo), mean %.3f, worst %.3f, max %d", nShots,
+                       pick.filter { $0.node?.coverImageRelativePath != nil }.count, nShots > 0 ? sum / Double(nShots) : -1, worst, worstMax))
+        }
+        AppearanceApplier.apply(ap0); await settle(1.2)
+
         // 1.3 fix-up 1 — a duplicated id: kept once (the first), no raise, a count of what was dropped.
         let feed0 = coord.nodes
         if let first = feed0.first {
@@ -335,6 +378,14 @@ enum MacCollectionSelfTest {
                 row("VoiceOver: the card's element found", false)
             }
         }
+
+        // 1.3 speed fix-up — after the zooms and scrolls: every face kept is a whole one (its picture / photo in it), and
+        // every visible card shows its exact face again.
+        for _ in 0..<40 where MacCardFaces.shared.pending > 0 { await settle(0.25) }
+        let visNow = cv.visibleCells.compactMap { $0 as? MacEntryCardCell }
+        row("1.3 speed: no face kept without its picture or photo; the visible cards on their exact faces",
+            MacCardFaces.shared.gaveUp == 0 && !visNow.isEmpty && visNow.allSatisfy(\.showsExactFace),
+            "\(visNow.filter(\.showsExactFace).count) of \(visNow.count) exact · \(MacCardFaces.shared.summary)")
 
         // MARK: List (stage 2)
         func listRows() async {

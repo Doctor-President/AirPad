@@ -27,3 +27,6 @@ a2-wait        wait 4000
 f2-front       front
 h1-focus       focus
 h1-val         ax titleField AXValue
+# Sweep 2c · 2.12 proofs (11-30, CC): the iPhone half ran on the CC perf parity Simulator, fresh installs:
+# AirPadUITests/TypedTextLeavesForegroundUI (testTypedTextSurvivesEndingTheApp, …Quickly, testReturnKeepsTheEdit),
+# S2C_ARGS via TEST_RUNNER_S2C_ARGS; the red control is `-SyncNoDraftsForControl -NoLeaveSaveForControl` on …Quickly.

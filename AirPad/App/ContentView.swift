@@ -411,7 +411,9 @@ struct ContentView: View {
                 // live-28 (5) — `-OpenEntryTitled <title>`: push that entry's detail (the Sample Library attribute stills).
                 if let title = UserDefaults.standard.string(forKey: "OpenEntryTitled"), !title.isEmpty {
                     Task { @MainActor in
-                        for _ in 0..<40 where !store.nodes.contains(where: { $0.title == title }) {
+                        // Sweep 2c · 2.12 — up to 60 s (was 10): a fresh Debug install on the Simulator seeds the Sample
+                        // Library slower than that, and the UI test's entry never opened.
+                        for _ in 0..<240 where !store.nodes.contains(where: { $0.title == title }) {
                             try? await Task.sleep(nanoseconds: 250_000_000)
                         }
                         try? await Task.sleep(nanoseconds: 1_000_000_000)

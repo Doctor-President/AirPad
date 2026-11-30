@@ -150,6 +150,7 @@ struct TextEntryBody: View {
     /// The same store call `onEndEditing` makes; enrichment only while composing (as the typing pause), so a window
     /// switch on the Mac never starts a model pass on a re-opened entry.
     private func saveOnLeavingForeground() {
+        guard !NoteLeaveSave.offForControl else { return }
         let text = editingText
         guard NoteLeaveSave.needsSave(editing: text, stored: item.content, lastSaved: lastLeaveSave,
                                       displayed: Self.trimmingLeadingBlankLines) else { return }
@@ -441,6 +442,16 @@ struct TextEntryBody: View {
 /// synchronously first. Nothing here touches how the store writes or syncs; no library file gains a field.
 @MainActor
 enum NoteLeaveSave {
+    /// DEBUG `-NoLeaveSaveForControl` — the UI test's positive control (with `-SyncNoDraftsForControl`: main's
+    /// behaviour, the words lost): the note's leave-save does nothing.
+    static let offForControl: Bool = {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("-NoLeaveSaveForControl")
+        #else
+        return false
+        #endif
+    }()
+
     /// Save only words the user typed: not text that only differs from the stored note by the leading blank lines the
     /// editor trims for display (`displayed`), and not the same text twice (`.inactive` then `.background`).
     static func needsSave(editing: String, stored: String?, lastSaved: String?,

@@ -172,7 +172,7 @@ final class AppCommandDeliverySelfTest: AppCommandBus.Tap {
             case .find: expect(layout.librarianOpen, "librarian not open")
             case .zoomFit:
                 if cardsShowing {
-                    expect(UserDefaults.standard.double(forKey: NodeGridView.macCardWidthKey) == NodeGridView.macCardWidthDefault, "card width not default")
+                    expect(NodeGridView.macCardWidthStore.double(forKey: NodeGridView.macCardWidthKey) == NodeGridView.macCardWidthDefault, "card width not default")
                 }
             default: break
             }

@@ -265,8 +265,8 @@ enum MacCollectionSelfTest {
 
         // ⌘+ / ⌘− through the router (the View menu's path): one column fewer / more per press.
         let widthKey = NodeGridView.macCardWidthKey
-        let stored = UserDefaults.standard.object(forKey: widthKey)
-        UserDefaults.standard.set(NodeGridView.macCardWidthDefault, forKey: widthKey)
+        let stored = NodeGridView.macCardWidthStore.object(forKey: widthKey)
+        NodeGridView.macCardWidthStore.set(NodeGridView.macCardWidthDefault, forKey: widthKey)
         await settle(1.0)
         let cols0 = coord.columns
         router.perform(.zoomIn); await settle(1.0)
@@ -280,7 +280,7 @@ enum MacCollectionSelfTest {
         row("⌘+ removes exactly one column", cols1 == cols0 - 1, "\(cols0) → \(cols1)")
         row("⌘− adds exactly one column (twice)", cols2 == cols1 + 1 && cols3 == cols2 + 1, "\(cols1) → \(cols2) → \(cols3)")
         row("⌘0 back to the default width", cols4 == cols0, "\(cols4)")
-        if let stored { UserDefaults.standard.set(stored, forKey: widthKey) } else { UserDefaults.standard.removeObject(forKey: widthKey) }
+        if let stored { NodeGridView.macCardWidthStore.set(stored, forKey: widthKey) } else { NodeGridView.macCardWidthStore.removeObject(forKey: widthKey) }
         await settle(1.0)
         let after2 = cards()
         row("after the zoom steps: cards settled at the cell's size", !after2.isEmpty && after2.allSatisfy { $0.identity && abs($0.cell.width - $0.card.width) < 0.5 })

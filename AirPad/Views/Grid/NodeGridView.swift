@@ -59,7 +59,9 @@ struct NodeGridView: View {
     static let macCardWidthKey = "mac.cards.width.v1"
     /// The iPhone's 2-column card width (a 440 pt screen: (440 − 3 × 10) / 2), the size the card is designed at.
     static let macCardDesignWidth: CGFloat = 205
-    @AppStorage(NodeGridView.macCardWidthKey) private var macCardWidth: Double = NodeGridView.macCardWidthDefault
+    /// Sweep 2c · 1.3 speed — in `QuietDefaults` (a ⌘± press no longer re-evaluates every `@AppStorage` view).
+    static var macCardWidthStore: UserDefaults { QuietDefaults.store }
+    @AppStorage(NodeGridView.macCardWidthKey, store: QuietDefaults.store) private var macCardWidth: Double = NodeGridView.macCardWidthDefault
     /// E fix-up 6 (M4) — the card under the pointer: one tracker for the grid (the List's K3 fix), not a hover and a
     /// right-click responder per card.
     @State private var macHover = MacListHover()

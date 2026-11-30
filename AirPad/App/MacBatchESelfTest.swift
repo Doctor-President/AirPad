@@ -77,11 +77,11 @@ enum MacBatchESelfTest {
 
         // E4 — Cards default 210 (a remembered size wins).
         let key = NodeGridView.macCardWidthKey
-        UserDefaults.standard.removeObject(forKey: key)
+        NodeGridView.macCardWidthStore.removeObject(forKey: key)
         row("E4 Cards default 210", NodeGridView.macCardWidthDefault == 210)
-        UserDefaults.standard.set(330.0, forKey: key)
-        row("E4 a remembered size wins", UserDefaults.standard.double(forKey: key) == 330)
-        UserDefaults.standard.removeObject(forKey: key)
+        NodeGridView.macCardWidthStore.set(330.0, forKey: key)
+        row("E4 a remembered size wins", NodeGridView.macCardWidthStore.double(forKey: key) == 330)
+        NodeGridView.macCardWidthStore.removeObject(forKey: key)
 
         // E5 — the open entry's + never meets the Librarian (column or floating) or the window edge.
         if let entry = store.nodes.first(where: { !$0.isPrivate && !$0.title.isEmpty }) {

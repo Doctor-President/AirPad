@@ -228,7 +228,7 @@ enum FilterStates {
     fileprivate static let udKey = "com.airpad.filterStates"
 
     static func load() -> [String: FilterState] {
-        if let data = UserDefaults.standard.data(forKey: udKey),
+        if let data = QuietDefaults.store.data(forKey: udKey),
            let dict = try? JSONDecoder().decode([String: FilterState].self, from: data) {
             return normalize(dict)
         }
@@ -257,7 +257,7 @@ enum FilterStates {
 
     static func save(_ states: [String: FilterState]) {
         if let data = try? JSONEncoder().encode(states) {
-            UserDefaults.standard.set(data, forKey: udKey)
+            QuietDefaults.store.set(data, forKey: udKey)   // sweep 2c · 1.3 speed: not the standard store (QuietDefaults)
         }
     }
 }

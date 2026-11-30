@@ -355,6 +355,7 @@
 		A52E27E44371802AA6F21B1A /* ComputedFactsSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F3E8A865C93E644AEFCF299 /* ComputedFactsSelfTest.swift */; };
 		A579DC32BB72BD0625C36EE8 /* DocumentNaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13209372046A2ACD8BAB1789 /* DocumentNaming.swift */; };
 		A5BA279013A717CC6026D717 /* AnswerCap.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEA4AFE38DA4FFBCF4A88C9E /* AnswerCap.swift */; };
+		A707168EDF0CEE18669B0CE9 /* QuietDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58FAE5A62341B0FD930A0648 /* QuietDefaults.swift */; };
 		A795741744098AF3B305335B /* CardBlurTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = B65719255B960A7B6876EC2A /* CardBlurTest.swift */; };
 		A82F67B951F127ECCD91D8DD /* ChatScrollLiveUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91FC3333B755E31454E8075 /* ChatScrollLiveUI.swift */; };
 		A859CCDDA5AEF40491043CDA /* UMAPFuzzySet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B05C305C5A28D74F771BA11 /* UMAPFuzzySet.swift */; };
@@ -763,6 +764,7 @@
 		56CD028FECD6CBB2BB00A054 /* ShareShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareShared.swift; sourceTree = "<group>"; };
 		579FF08E333E57A78D8A5C84 /* GalleryBody.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryBody.swift; sourceTree = "<group>"; };
 		586FC4429B40614A3F7EBDC6 /* TagPillRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagPillRail.swift; sourceTree = "<group>"; };
+		58FAE5A62341B0FD930A0648 /* QuietDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuietDefaults.swift; sourceTree = "<group>"; };
 		592EF17AD51166EAA3E577F2 /* CanvasScope.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasScope.swift; sourceTree = "<group>"; };
 		59706866FD48AC8400BD377E /* AppearanceTuning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceTuning.swift; sourceTree = "<group>"; };
 		598F6B9C98A19CB9790BC2D7 /* ChatScrollTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatScrollTrace.swift; sourceTree = "<group>"; };
@@ -1719,6 +1721,7 @@
 				3773385430F4EE5C69E66E12 /* MacMenuSelfTest.swift */,
 				D8B1D8BF348787D3FD1C2923 /* MacSettingsSelfTest.swift */,
 				F9B25219BFD45C5CD8068AFC /* MacWebKeySelfTest.swift */,
+				58FAE5A62341B0FD930A0648 /* QuietDefaults.swift */,
 				79694583DE4ADDFCDD62B5F6 /* SceneDelegate.swift */,
 				F095B31BD0F59A7A8DD9D0E4 /* Sweep2cStep2SelfTest.swift */,
 				DD913B6A93A23035364B240D /* Sweep2cStep3SelfTest.swift */,
@@ -2578,6 +2581,7 @@
 				3C1C7C69B23FACE57AAD1E4D /* QRScannerView.swift in Sources */,
 				9453BD22FBCF63BB83151ABE /* QuarantineReviewSheet.swift in Sources */,
 				99570B5D8F06DF317DEB07A5 /* QuarantineStore.swift in Sources */,
+				A707168EDF0CEE18669B0CE9 /* QuietDefaults.swift in Sources */,
 				E3407B345AD8EB8E5775944D /* QuikCaptureView.swift in Sources */,
 				128BD8D7EEBF8F107B575D9B /* RecentsView.swift in Sources */,
 				35958F41DB8243254BB82AEE /* RecorderDeviceBench.swift in Sources */,

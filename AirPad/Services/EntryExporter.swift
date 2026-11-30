@@ -55,6 +55,7 @@ enum EntryExporter {
     /// (`assetPrefix`) and skips names already in its attachments folder (`taken`, " 2").
     static func markdown(for node: Node, withAssets: Bool, assetDir: String = "assets", assetPrefix: String = "",
                          taken: (String) -> Bool = { _ in false },
+                         docFileFor: (DocumentItem) -> URL? = { _ in nil },
                          fileFor: (NodeItem, GalleryItem?) -> URL?) -> (text: String, assets: [Asset]) {
         var out: [String] = []
         var assets: [Asset] = []
@@ -110,9 +111,23 @@ enum EntryExporter {
                     out.append(g.mediaType == .video ? "[Video](\(link))" : "![](\(link))")
                 }
             case .link:
-                guard let url = item.url, !url.isEmpty else { continue }
-                let label = (item.title?.isEmpty == false ? item.title! : url).replacingOccurrences(of: "]", with: "\\]")
-                out.append("[\(label)](\(url))")
+                // Sweep 2c · 3.1 — every link of the item (the older single-link field held only the first: export-sheet.md).
+                let links: [(url: String, title: String?)] = (item.linkItems?.isEmpty == false)
+                    ? item.linkItems!.map { ($0.url, $0.title) } : (item.url.map { [($0, item.title)] } ?? [])
+                for (url, t) in links where !url.isEmpty {
+                    let label = (t?.isEmpty == false ? t! : url).replacingOccurrences(of: "]", with: "\\]")
+                    out.append("[\(label)](\(url))")
+                }
+            case .document where item.documentItems?.isEmpty == false:
+                // Sweep 2c · 3.1 — every document of the item, under its real name (`AttachmentName`; the older single-file
+                // fields held only the first, named "Document").
+                for d in item.documentItems! {
+                    let name = AttachmentName.clean(AttachmentName.base(for: d))
+                    let url = docFileFor(d) ?? (d.id == item.id ? fileFor(item, nil) : nil)
+                    if let link = addFile(url, base: name, fallbackExt: d.fileType.isEmpty ? "pdf" : d.fileType.lowercased()) {
+                        out.append("[\(name.replacingOccurrences(of: "]", with: "\\]"))](\(link))")
+                    }
+                }
             case .document, .audio:
                 let name = (item.description?.isEmpty == false ? item.description! : (item.type == .audio ? "Recording" : "Document"))
                 if let link = addFile(fileFor(item, nil), base: (name as NSString).deletingPathExtension,
@@ -165,6 +180,9 @@ enum EntryExporter {
             } else if item.file != nil {
                 files[item.id] = await store.itemFileURL(for: item, nodeID: node.id)
             }
+            for d in item.documentItems ?? [] {   // sweep 2c · 3.1 — every document, not only the first
+                files[d.id] = await store.documentFileURL(for: d, nodeID: node.id)
+            }
         }
         return files
     }
@@ -174,19 +192,20 @@ enum EntryExporter {
     static func save(_ node: Node, toFolder folder: URL, store: CorpusStore) async throws -> String {
         let files = await resolveFiles(node, store: store)
         return try PickedFolder.write(into: folder) { dir in
-            try writeNote(node, into: dir) { item, g in files[g?.id ?? item.id] }
+            try writeNote(node, into: dir, docFile: { files[$0.id] }) { item, g in files[g?.id ?? item.id] }
         }
     }
 
     /// The folder export's file work, given folder access (also run by the self-test on a scratch folder).
-    static func writeNote(_ node: Node, into dir: URL, fileFor: (NodeItem, GalleryItem?) -> URL?) throws -> String {
+    static func writeNote(_ node: Node, into dir: URL, docFile: (DocumentItem) -> URL? = { _ in nil },
+                          fileFor: (NodeItem, GalleryItem?) -> URL?) throws -> String {
         let fm = FileManager.default
         func exists(_ u: URL) -> Bool { fm.fileExists(atPath: u.path) }
         let mdName = PickedFolder.freeName(baseName(node), ext: "md") { exists(dir.appendingPathComponent($0)) }
         let att = dir.appendingPathComponent("attachments", isDirectory: true)
         let built = markdown(for: node, withAssets: true, assetDir: "attachments",
                              assetPrefix: (mdName as NSString).deletingPathExtension + " ",
-                             taken: { exists(att.appendingPathComponent($0)) }, fileFor: fileFor)
+                             taken: { exists(att.appendingPathComponent($0)) }, docFileFor: { docFile($0) }, fileFor: fileFor)
         try built.text.write(to: dir.appendingPathComponent(mdName), atomically: true, encoding: .utf8)
         let copies = built.assets.filter { $0.source != nil }
         if !copies.isEmpty {
@@ -199,7 +218,7 @@ enum EntryExporter {
     /// Writes the export into a fresh temp folder and returns the URL to share.
     static func write(_ node: Node, format: Format, store: CorpusStore) async throws -> URL {
         let files = await resolveFiles(node, store: store)
-        let built = markdown(for: node, withAssets: format != .markdown) { item, g in files[g?.id ?? item.id] }
+        let built = markdown(for: node, withAssets: format != .markdown, docFileFor: { files[$0.id] }) { item, g in files[g?.id ?? item.id] }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let name = baseName(node)

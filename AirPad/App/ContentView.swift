@@ -290,6 +290,14 @@ struct ContentView: View {
                         NSLog("%@", await Sweep2cStep2SelfTest.run(store: store, router: router, selection: selection))
                     }
                 }
+                // Sweep 2c · step 3 — `-Sweep2cStep3SelfTest`: names on the way out (3.1), merge items (3.3), the hero (3.4).
+                if ProcessInfo.processInfo.arguments.contains("-Sweep2cStep3SelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await Sweep2cStep3SelfTest.run(store: store, router: router, selection: selection))
+                    }
+                }
                 // Mac D fix-up — `-MacFixupSelfTest`: the fix-up's layout items (B4–F5) in the running app.
                 if ProcessInfo.processInfo.arguments.contains("-MacFixupSelfTest") {
                     Task { @MainActor in
@@ -580,6 +588,9 @@ struct ContentView: View {
         // that entry. (A drop on the open note's text lands at the drop point: the editor takes it.)
         .onDrop(of: [.item], isTargeted: $dropTargeted) { providers in
             guard router.entryMode != .quikCapture else { return false }
+            #if targetEnvironment(macCatalyst)
+            if MacAttachmentOut.outgoingDrag != nil { return false }   // sweep 2c · 3.1 — our own attachment, dragged out
+            #endif
             let target = store.isInDetailView ? router.openEntryID : nil
             #if targetEnvironment(macCatalyst)
             if let target {   // sweep 1 · N5 — anywhere in an open entry: sorted like a drop on the entry itself

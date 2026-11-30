@@ -55,25 +55,16 @@ struct DocumentHandoff: Identifiable, Equatable {
 
     static let root = FileManager.default.temporaryDirectory.appendingPathComponent("DocumentHandoff", isDirectory: true)
 
-    /// `<display name>.<ext>` safe for a file name: no path separators or control characters, no leading dot, whitespace
-    /// collapsed, at most 200 UTF-8 bytes before the extension, "Document" when nothing is left. A name that already
-    /// ends with the extension keeps it once.
+    /// `<display name>.<ext>` safe for a file name. Sweep 2c · 3.1 — the ONE naming function now (`AttachmentName`: `:` and
+    /// `/` → " - ", no `\ ? * | " < >` or control characters, no leading dot, no trailing dot or space, 200 UTF-8 bytes,
+    /// NFC); "Document" when nothing is left. A name that already ends with the extension keeps it once.
     static func fileName(_ display: String, ext: String) -> String {
-        let banned = CharacterSet(charactersIn: "/\\:").union(.controlCharacters).union(.newlines)
-        var base = display.components(separatedBy: banned).joined(separator: " ")
-            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        while base.hasPrefix(".") { base.removeFirst() }
-        while base.utf8.count > 200 { base.removeLast() }
-        base = base.trimmingCharacters(in: .whitespaces)
-        if base.isEmpty { base = "Document" }
-        let e = ext.lowercased()
-        if e.isEmpty || base.lowercased().hasSuffix("." + e) { return base }
-        return base + "." + e
+        AttachmentName.fileName(display, ext: ext, fallback: "Document")
     }
 
     static func make(for doc: DocumentItem, storedURL: URL) async -> DocumentHandoff {
         await make(id: doc.id, title: doc.displayName, ext: doc.fileType.isEmpty ? storedURL.pathExtension : doc.fileType,
-                   storedURL: storedURL)
+                   storedURL: storedURL, fileBase: AttachmentName.base(for: doc))
     }
 
     /// live-18 (0b) — a photo's or video's name when it leaves the gallery viewer: its own file name (the Photos picker's
@@ -89,11 +80,14 @@ struct DocumentHandoff: Identifiable, Equatable {
     /// live-18 (0b) — T (live-17 report): a photo shared from the gallery viewer went out as `<UUID>.jpg`. Now as
     /// `<displayName(for:)>.<stored ext>`, the same named-copy hand-off as a document.
     static func make(for item: GalleryItem, storedURL: URL) async -> DocumentHandoff {
-        await make(id: item.id, title: displayName(for: item), ext: storedURL.pathExtension, storedURL: storedURL)
+        await make(id: item.id, title: displayName(for: item), ext: storedURL.pathExtension, storedURL: storedURL,
+                   fileBase: AttachmentName.base(for: item))
     }
 
-    static func make(id: String, title: String, ext: String, storedURL: URL) async -> DocumentHandoff {
-        let name = fileName(title, ext: ext)
+    /// `fileBase` (sweep 2c · 3.1): the file's own name when it differs from the viewer's title (an item with no name of
+    /// its own: the title reads "Photo · 30 Nov 2026", the file "Photo 2026-11-30.jpg").
+    static func make(id: String, title: String, ext: String, storedURL: URL, fileBase: String? = nil) async -> DocumentHandoff {
+        let name = fileName(fileBase ?? title, ext: ext)
         let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let copy = folder.appendingPathComponent(name)
         let ok: Bool = await Task.detached(priority: .userInitiated) {
@@ -314,7 +308,8 @@ enum MacDocumentActions {
 /// lets go (the focus clears, the key passes on).
 @MainActor
 enum MacDocumentKeys {
-    struct Actions { let quickLook: () -> Void; let open: () -> Void; let reveal: () -> Void }
+    /// `saveCopy` (sweep 2c · 3.1): ⌘⇧R, which was Reveal in Finder.
+    struct Actions { let quickLook: () -> Void; let open: () -> Void; let saveCopy: () -> Void }
     private static var hovered: (id: String, actions: Actions)?
     private static var monitor: AnyObject?
     /// Sweep 2b · 4.3 — while a Quick Look viewer is open (`MacViewerKeys`) the item under it doesn't take Space / ⌘O
@@ -423,9 +418,10 @@ enum MacDocumentKeys {
             guard !viewerOpen, let h = target else { return false }     // (an open viewer: `MacViewerKeys`)
             MacProofLog.note("4.1", "cmd-O opens a copy of \(h.id)")
             h.actions.open(); return true
-        case (15, cmd | shift):                                         // ⌘⇧R
+        case (15, cmd | shift):                                         // ⌘⇧R — Save a Copy… (2c · 3.1)
             guard !viewerOpen, let h = target else { return false }
-            h.actions.reveal(); return true
+            MacProofLog.note("3.1", "cmd-shift-R saves a copy of \(h.id)")
+            h.actions.saveCopy(); return true
         case (48, 0), (48, shift):                                      // 2.7 — Tab / ⇧Tab
             guard keyboardMayWalk() else { return false }
             let order = readingOrder
@@ -478,18 +474,32 @@ enum MacDocumentKeys {
     }
 }
 
-/// The stored file and its default app for one document item (the menus read it; resolved off the menu, on appear).
+/// The stored file and its default app for one attachment (the menus read it; resolved off the menu, on appear).
+/// Sweep 2c · 3.1 — `outBase` is the name the file leaves under (`AttachmentName`): ⌘O's copy, Save a Copy… and the drag.
 @MainActor @Observable
 final class MacDocumentState {
     var url: URL?
     var appName: String?
     var title = ""
     var ext = ""
-    func open() { guard let url else { return }; Task { await MacDocumentActions.openCopy(of: url, named: title, ext: ext) } }
-    func reveal() { if let url { MacDocumentActions.reveal(url) } }
+    var id = ""
+    var kind: MacOutFile.Kind = .document
+    var outBase = ""
+    /// What leaves AirPad (nil until the stored file is resolved).
+    var outFile: MacOutFile? {
+        guard let url, !id.isEmpty else { return nil }
+        return MacOutFile(id: id, kind: kind, stored: url, base: outBase.isEmpty ? title : outBase)
+    }
+    func open() {
+        guard let url else { return }
+        let name = outBase.isEmpty ? title : outBase
+        Task { await MacDocumentActions.openCopy(of: url, named: name, ext: ext) }
+    }
+    /// 3.1 — Save a Copy… (it replaced Reveal in Finder, which showed the stored `<id>.<ext>`).
+    func saveCopy() { if let f = outFile { MacAttachmentOut.saveCopy(f) } }
 }
 
-/// "Open a Copy with <App>" and "Reveal in Finder", for a document item's ··· menu and right-click menu.
+/// "Open a Copy with <App>" and "Save a Copy…", for an attachment's ··· menu and right-click menu.
 struct MacDocumentMenuItems: View {
     let state: MacDocumentState
     var body: some View {
@@ -497,8 +507,9 @@ struct MacDocumentMenuItems: View {
             Label(state.appName.map { "Open a Copy with \($0)" } ?? "Open a Copy", systemImage: "arrow.up.forward.app")
         }
         .disabled(state.url == nil)
-        Button { state.reveal() } label: { Label("Reveal in Finder", systemImage: "folder") }
+        Button { state.saveCopy() } label: { Label("Save a Copy…", systemImage: "square.and.arrow.down") }
             .disabled(state.url == nil)
+            .accessibilityIdentifier("attachmentSaveCopy")
     }
 }
 
@@ -526,6 +537,7 @@ private struct MacDocumentActionsModifier: ViewModifier {
                 state.url = url
                 state.title = doc.displayName
                 state.ext = doc.fileType.isEmpty ? url.pathExtension : doc.fileType
+                state.id = doc.id; state.kind = .document; state.outBase = AttachmentName.base(for: doc)   // 2c · 3.1
                 state.appName = MacDocumentActions.defaultAppName(for: url)
             }
             // Actions.quickLook runs only for Space (a click has its own gesture): it counts toward the ␣ hint.
@@ -533,12 +545,13 @@ private struct MacDocumentActionsModifier: ViewModifier {
                 MacSpaceHint.noteUsed()
                 MacProofLog.note("4.2", "space opens document \(doc?.id ?? "-")")
                 quickLook()
-            }, open: { state.open() }, reveal: { state.reveal() }))
+            }, open: { state.open() }, saveCopy: { state.saveCopy() }))
+            .macAttachmentOut(state.outFile, id: doc?.id)   // 2c · 3.1 — drag-out under the real name; "Downloading…"
             .contextMenu {
                 Button { quickLook() } label: { Label("Quick Look", systemImage: "eye") }
                 MacDocumentMenuItems(state: state)
             }
-            .help("Space: Quick Look · ⌘O: Open a Copy · ⌘⇧R: Reveal in Finder")
+            .help("Space: Quick Look · ⌘O: Open a Copy · ⌘⇧R: Save a Copy…")
     }
 }
 #endif

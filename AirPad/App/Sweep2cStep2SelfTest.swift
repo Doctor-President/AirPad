@@ -347,7 +347,7 @@ enum Sweep2cStep2SelfTest {
                     && MacAttachmentFocus.shared.id == order[0])
                 f.resignFirstResponder(); f.removeFromSuperview(); await settle(0.3)
                 // The pointer moving onto another photo takes over from the keyboard.
-                let noop = MacDocumentKeys.Actions(quickLook: {}, open: {}, reveal: {})
+                let noop = MacDocumentKeys.Actions(quickLook: {}, open: {}, saveCopy: {})
                 MacDocumentKeys.hover(order[3], noop, true); await settle(0.3)
                 row("2.7 the pointer onto another photo takes over: the keyboard focus clears", MacAttachmentFocus.shared.id == nil && lit().isEmpty)
                 MacDocumentKeys.hover(order[3], noop, false)

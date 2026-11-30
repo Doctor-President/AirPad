@@ -68,7 +68,8 @@ struct MacEntryItemDrop: ViewModifier {
         let perform: ([NSItemProvider], CorpusStore.EntryDropPlacement) -> Void
 
         func dropEntered(info: DropInfo) {
-            fits = CorpusStore.entryDropFits(info.itemProviders(for: [.item]), into: item)
+            // 2c · 3.1 — one of this app's own attachments being dragged out: nothing to add here (no highlight).
+            fits = MacAttachmentOut.outgoingDrag == nil && CorpusStore.entryDropFits(info.itemProviders(for: [.item]), into: item)
             over = true
             MacEntryDragState.shared.began()
             let o = $over
@@ -105,6 +106,12 @@ enum MacEntryDrop {
 
     @MainActor static func perform(_ providers: [NSItemProvider], _ placement: CorpusStore.EntryDropPlacement, nodeID: String,
                                    store: CorpusStore, undoManager: UndoManager?) {
+        // Sweep 2c · 3.1 — an attachment of this app dragged out and let go inside the entry is not imported a second time
+        // (dropping a photo back on its own gallery would copy it).
+        if let out = MacAttachmentOut.outgoingDrag {
+            MacProofLog.note("3.1", "drag-out \(out) let go inside the app: nothing added")
+            return
+        }
         Task { @MainActor in
             guard let undo = await store.dropIntoEntry(providers, nodeID: nodeID, placement: placement,
                                                        choose: { kind, items in await MacDropNote.shared.ask(kind, items) })
@@ -149,7 +156,7 @@ struct MacEntryGapDrop: View {
             .accessibilityElement().accessibilityLabel("drop gap").accessibilityIdentifier("entryDropGapZone-\(insertAt)")   // the harness's aim
             #endif
             .overlay {
-                if on {
+                if on && MacAttachmentOut.outgoingDrag == nil {
                     Capsule().fill(Color.accentColor).frame(height: 3).padding(.horizontal, 6)
                         .accessibilityIdentifier("entryDropGap-\(insertAt)")
                 }

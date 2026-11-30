@@ -42,6 +42,7 @@ struct AirPadApp: App {
         NoteLeaveSave.installTerminateFlush()   // sweep 2c · 2.12 — ⌘Q / termination: the typing drafts reach disk
         #if targetEnvironment(macCatalyst)
         Task.detached(priority: .utility) { MacDocumentActions.purgeOldCopies() }   // sweep 1 · N4 — opened copies older than a week (2b · 4.4: off the main thread)
+        Task.detached(priority: .utility) { MacAttachmentOut.purgeAll() }   // sweep 2c · 3.1 — staged named copies (Save a Copy, drag-out)
         #endif
         #if DEBUG
         // 1.1-A (8) test — `-ResetHostAccess YES` forgets the switch, as on a phone upgrading from 1.0, so the migration runs.

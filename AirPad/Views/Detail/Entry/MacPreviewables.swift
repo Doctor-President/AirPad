@@ -240,8 +240,10 @@ extension View {
 }
 
 /// A gallery / single photo on the Mac: the highlight, Space opens Quick Look (`open`; a click opens the lightbox: 2c · 2.1), ⌘O opens a COPY in
-/// its default app (4.4), ⌘⇧R reveals it, and a right-click menu (Quick Look · Open a Copy with <App> · Reveal in
-/// Finder · Show in Viewer… — AirPad's own viewer keeps caption, Set as Hero, Share and Delete). Videos: unchanged.
+/// its default app (4.4), ⌘⇧R saves a copy (2c · 3.1, was Reveal), and a right-click menu (Quick Look · Open a Copy with
+/// <App> · Save a Copy… · Show in Viewer… — AirPad's own viewer keeps caption, Set as Hero, Share and Delete).
+/// Sweep 2c · 3.1 — videos get the same actions (Space opens the lightbox for them, 2.1's rule) and every photo and video
+/// drags out as a file under its real name.
 struct MacPhotoActionsModifier: ViewModifier {
     let galleryItem: GalleryItem
     let nodeID: String
@@ -253,31 +255,32 @@ struct MacPhotoActionsModifier: ViewModifier {
     @Environment(CorpusStore.self) private var store
 
     func body(content: Content) -> some View {
-        if galleryItem.mediaType == .image {
-            content
-                .task(id: galleryItem.id) {
-                    guard let url = await store.resolveGalleryItemURL(galleryItem, nodeID: nodeID, fallbackParentItem: parentItem) else { return }
-                    state.url = url
-                    state.title = DocumentHandoff.displayName(for: galleryItem)
-                    state.ext = url.pathExtension
-                    state.appName = MacDefaultApp.name(for: url)
+        let isPhoto = galleryItem.mediaType == .image
+        content
+            .task(id: galleryItem.id) {
+                guard let url = await store.resolveGalleryItemURL(galleryItem, nodeID: nodeID, fallbackParentItem: parentItem) else { return }
+                state.url = url
+                state.title = DocumentHandoff.displayName(for: galleryItem)
+                state.ext = url.pathExtension
+                state.id = galleryItem.id; state.kind = isPhoto ? .photo : .video
+                state.outBase = AttachmentName.base(for: galleryItem)
+                state.appName = MacDefaultApp.name(for: url)
+            }
+            .macSpaceHighlight(cornerRadius: cornerRadius, probe: "\(isPhoto ? "photo" : "video") \(galleryItem.id)", id: galleryItem.id, actions: .init(quickLook: {
+                MacSpaceHint.noteUsed()
+                MacProofLog.note("4.2", "space opens \(isPhoto ? "photo" : "video") \(galleryItem.id)")
+                // 2c · 2.1 — Space: Quick Look for a photo, the lightbox for a video (`MacPhotoRoute`).
+                if MacPhotoRoute.space(galleryItem.mediaType) == .quickLook { open() } else { (showInViewer ?? open)() }
+            }, open: { state.open() }, saveCopy: { state.saveCopy() }))
+            .macAttachmentOut(state.outFile, id: galleryItem.id)   // 2c · 3.1
+            .contextMenu {
+                if isPhoto { Button { open() } label: { Label("Quick Look", systemImage: "eye") } }
+                MacDocumentMenuItems(state: state)
+                if let showInViewer {
+                    Divider()
+                    Button { showInViewer() } label: { Label("Show in Viewer…", systemImage: isPhoto ? "photo" : "play.rectangle") }
                 }
-                .macSpaceHighlight(cornerRadius: cornerRadius, probe: "photo \(galleryItem.id)", id: galleryItem.id, actions: .init(quickLook: {
-                    MacSpaceHint.noteUsed()
-                    MacProofLog.note("4.2", "space opens photo \(galleryItem.id)")
-                    open()
-                }, open: { state.open() }, reveal: { state.reveal() }))
-                .contextMenu {
-                    Button { open() } label: { Label("Quick Look", systemImage: "eye") }
-                    MacDocumentMenuItems(state: state)
-                    if let showInViewer {
-                        Divider()
-                        Button { showInViewer() } label: { Label("Show in Viewer…", systemImage: "photo") }
-                    }
-                }
-        } else {
-            content
-        }
+            }
     }
 }
 
@@ -413,6 +416,8 @@ enum Proof4x {
             pick = sorted.filter(leadPhotos).max { photos($0) < photos($1) }
         case "single": pick = sorted.first { n in n.items.contains { $0.type == .imageVideo && ($0.mediaItems ?? []).count == 1 && $0.mediaItems?.first?.mediaType == .image } }
         case "document": pick = sorted.first { n in n.items.contains { $0.type == .document } }
+        // Sweep 2c · 3.1 — a voice note.
+        case "voice": pick = sorted.first { n in n.items.contains { $0.type == .audio && $0.file != nil } }
         default: pick = nil
         }
         guard let node = pick else { MacProofLog.note("4x", "open \(kind): none"); return }
@@ -421,4 +426,67 @@ enum Proof4x {
     }
 }
 #endif
+#endif
+
+#if targetEnvironment(macCatalyst)
+// MARK: - Voice notes: the same actions as a document (sweep 2c · 3.1)
+
+/// Sweep 2c · 3.1 — "photos, videos and voice notes get the same actions as documents": the hover / keyboard highlight,
+/// Space = Quick Look (a named copy; Quick Look plays it), ⌘O = Open a Copy, ⌘⇧R = Save a Copy…, the right-click menu,
+/// and drag-out under the real name ("Recording 2026-05-03" unless the person named it).
+struct MacVoiceActions: ViewModifier {
+    let item: NodeItem
+    let nodeID: String
+    @State private var state = MacDocumentState()
+    @State private var viewer: MacPhotoQuickLookSet?
+    @Environment(CorpusStore.self) private var store
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: item.file) {
+                guard let url = await store.itemFileURL(for: item, nodeID: nodeID) else { return }
+                state.url = url
+                state.title = AttachmentName.base(forVoice: item)
+                state.ext = url.pathExtension
+                state.id = item.id; state.kind = .voice; state.outBase = AttachmentName.base(forVoice: item)
+                state.appName = MacDefaultApp.name(for: url)
+            }
+            .macSpaceHighlight(cornerRadius: 12, probe: "voice \(item.id)", id: item.id, actions: .init(quickLook: {
+                MacSpaceHint.noteUsed()
+                MacProofLog.note("4.2", "space opens voice \(item.id)")
+                quickLook()
+            }, open: { state.open() }, saveCopy: { state.saveCopy() }))
+            .modifier(MacDownloadingBadge(id: item.id))
+            // The waveform scrubs on a drag (unchanged), so the voice note drags out from its trailing end (the duration).
+            .overlay(alignment: .trailing) {
+                Color.clear.frame(width: 64).contentShape(Rectangle())
+                    .onDrag {
+                        guard let f = state.outFile else { return NSItemProvider() }
+                        MacAttachmentOut.noteDragBegan(f)
+                        return MacAttachmentOut.itemProvider(f)
+                    }
+                    .accessibilityIdentifier("voiceDragHandle-\(item.id)")
+            }
+            .contextMenu {
+                Button { quickLook() } label: { Label("Quick Look", systemImage: "eye") }
+                MacDocumentMenuItems(state: state)
+            }
+            .help("Space: Quick Look · ⌘O: Open a Copy · ⌘⇧R: Save a Copy…")
+            .macPhotoQuickLookSheet($viewer)
+    }
+
+    private func quickLook() {
+        guard let url = state.url else { return }
+        Task {
+            let h = await DocumentHandoff.make(id: item.id, title: state.title, ext: url.pathExtension, storedURL: url,
+                                               fileBase: state.outBase)
+            guard h.folder != nil else { return }   // only a named copy goes to Quick Look (never the stored file)
+            viewer = MacPhotoQuickLookSet(handoffs: [h], start: 0)
+        }
+    }
+}
+
+extension View {
+    func macVoiceActions(_ item: NodeItem, nodeID: String) -> some View { modifier(MacVoiceActions(item: item, nodeID: nodeID)) }
+}
 #endif

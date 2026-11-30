@@ -1,0 +1,337 @@
+#if DEBUG && targetEnvironment(macCatalyst)
+import UIKit
+import CryptoKit
+import AVFoundation
+import UniformTypeIdentifiers
+
+/// Sweep 2c · step 3 — `-Sweep2cStep3SelfTest` (Sample Library scratch, `-MacWindowSize 1350x840`): the headless half of
+/// 3.1 (attachments leave under their real names), 3.3 (merge items) and 3.4 (the hero), one row per claim, in the
+/// running app. The real-event half is `scripts/mac/perf/2c-3<n>.steps` (the lead runs those by day). Rows touch only
+/// scratch entries this test makes (ids `s3c-…`, removed at the end) and temp folders in this copy's own container.
+@MainActor
+enum Sweep2cStep3SelfTest {
+    static func run(store: CorpusStore, router: AppRouter, selection: SelectionService) async -> String {
+        let t = Rec()
+        func info(_ s: String) { t.info(s) }
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows)
+            .first(where: \.isKeyWindow) ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows).first
+        else { return "[Sweep2cStep3SelfTest] FAIL — no window" }
+        info("window \(Int(window.bounds.width))×\(Int(window.bounds.height))")
+        let only = ProcessInfo.processInfo.environment["S3C_ONLY"] ?? UserDefaults.standard.string(forKey: "S3cOnly") ?? ""
+        func wants(_ part: String) -> Bool { only.isEmpty || only.split(separator: ",").contains(Substring(part)) }
+
+        if wants("31") { await part31(store: store, router: router, window: window, t: t) }
+        if wants("33") { await part33(store: store, router: router, window: window, t: t) }
+        if wants("34") { await part34(store: store, router: router, window: window, t: t) }
+
+        let rows = t.rows, fails = t.fails
+        let head = "[Sweep2cStep3SelfTest] \(fails == 0 ? "PASS" : "FAIL") — \(rows.filter { $0.hasPrefix("PASS") }.count)/\(rows.filter { !$0.hasPrefix("INFO") }.count)"
+        return ([head] + rows).joined(separator: "\n")
+    }
+
+    /// The rows so far (each part appends to it).
+    final class Rec {
+        var rows: [String] = [], fails = 0
+        func row(_ name: String, _ ok: Bool, _ detail: String = "") {
+            rows.append("\(ok ? "PASS" : "FAIL") \(name)" + (detail.isEmpty ? "" : " — \(detail)")); if !ok { fails += 1 }
+        }
+        func info(_ s: String) { rows.append("INFO \(s)") }
+    }
+    static func settle(_ s: Double = 0.5) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+
+    // MARK: - Shared helpers
+
+    /// A fingerprint of an entry's folder as stored: every file under `items/` (name + bytes) and `node.json`.
+    static func fingerprint(_ folder: URL) -> (items: String, nodeJSON: String, files: Int) {
+        let fm = FileManager.default
+        let items = folder.appendingPathComponent("items", isDirectory: true)
+        var h = SHA256(), n = 0
+        for name in ((try? fm.contentsOfDirectory(atPath: items.path)) ?? []).sorted() {
+            h.update(data: Data(name.utf8))
+            h.update(data: (try? Data(contentsOf: items.appendingPathComponent(name))) ?? Data([0xFF])); n += 1
+        }
+        let nj = (try? Data(contentsOf: folder.appendingPathComponent("node.json"))) ?? Data()
+        func hex(_ d: some Sequence<UInt8>) -> String { d.map { String(format: "%02x", $0) }.joined() }
+        return (hex(h.finalize()), hex(SHA256.hash(data: nj)), n)
+    }
+
+    /// Waits until the entry's folder stops changing (extraction, schema migration, the first render's writes).
+    static func waitStable(_ folder: URL) async -> (items: String, nodeJSON: String, files: Int) {
+        var last = fingerprint(folder)
+        for _ in 0..<20 {
+            await settle(1.5)
+            let now = fingerprint(folder)
+            if now.items == last.items && now.nodeJSON == last.nodeJSON { return now }
+            last = now
+        }
+        return last
+    }
+
+    static func tempDir(_ tag: String) -> URL {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("s3c-\(tag)-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    static func jpeg(_ c: UIColor, _ w: CGFloat, _ h: CGFloat, to u: URL) {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }())
+            .image { ctx in c.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h)) }
+        try? img.jpegData(compressionQuality: 0.8)?.write(to: u)
+    }
+
+    /// Half a second of silence as AAC in an .m4a (a real file for the voice item).
+    static func silence(to u: URL) {
+        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: 22050, channels: 1),
+              let file = try? AVAudioFile(forWriting: u, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 22050,
+                                                                   AVNumberOfChannelsKey: 1]),
+              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 11025) else { return }
+        buf.frameLength = 11025
+        try? file.write(from: buf)
+    }
+
+    // MARK: - 3.1 · attachments leave AirPad under their real names
+
+    static func part31(store: CorpusStore, router: AppRouter, window: UIWindow, t: Rec) async {
+        func row(_ n: String, _ ok: Bool, _ d: String = "") { t.row(n, ok, d) }
+        func info(_ s: String) { t.info(s) }
+        // ── The naming function (pure) ──────────────────────────────────────────────────────────────────────────
+        row("3.1 name: “:” and “/” become “ - ”, the banned characters a space", AttachmentName.fileName("Recipe: bread/rye?*", ext: "pdf") == "Recipe - bread - rye.pdf",
+            AttachmentName.fileName("Recipe: bread/rye?*", ext: "pdf"))
+        row("3.1 name: no leading dot, no trailing dot or space", AttachmentName.fileName(" ..hidden. ", ext: "txt") == "hidden.txt")
+        row("3.1 name: line breaks and quotes are spaces, runs collapse", AttachmentName.fileName("a\n\"b\"  <c>", ext: "md") == "a b c.md")
+        row("3.1 name: only separators left → the fallback", AttachmentName.fileName("  /  ", ext: "pdf", fallback: "Document") == "Document.pdf")
+        let cjk = AttachmentName.fileName(String(repeating: "潮", count: 150), ext: "pdf")
+        row("3.1 name: 200 UTF-8 bytes at most, cut at a whole character", cjk.utf8.count <= 204 && cjk.hasSuffix(".pdf")
+            && (cjk as NSString).deletingPathExtension.allSatisfy { $0 == "潮" }, "\(cjk.utf8.count) bytes")
+        row("3.1 name: a name already ending in its extension keeps it once", AttachmentName.fileName("Report.PDF", ext: "pdf") == "Report.PDF")
+        let nfd = "Cafe\u{301}.txt", nfc = "Caf\u{E9}.txt"
+        row("3.1 name: NFC (two ways of writing “é” give one name)", AttachmentName.fileName("Cafe\u{301}", ext: "txt") == nfc)
+        row("3.1 clash: “Report” and “report”, NFC and NFD, count as the same name → “(2)”",
+            AttachmentName.uniqued(["Report.pdf", "report.pdf", nfc, nfd]) == ["Report.pdf", "report (2).pdf", nfc, "Cafe\u{301} (2).txt"],
+            "\(AttachmentName.uniqued(["Report.pdf", "report.pdf", nfc, nfd]))")
+        row("3.1 clash: never “ 2” (iCloud's conflict copies), “(3)” after “(2)”",
+            AttachmentName.uniqued(["a.jpg", "a.jpg", "a.jpg"]) == ["a.jpg", "a (2).jpg", "a (3).jpg"])
+        let day = AttachmentName.isoDay(Date())
+        row("3.1 dated names read 2026-05-03 in every country", day.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil, day)
+        var voice = NodeItem.audio(file: "items/x.m4a", transcript: "", duration: 1)
+        voice.displayName = "Voice 2"
+        row("3.1 a voice note's default name (“Voice 2”) is not a name → “Recording <date>”", AttachmentName.base(forVoice: voice) == "Recording \(day)")
+        voice.displayName = "Interview"
+        row("3.1 … a name the person gave it is kept", AttachmentName.base(forVoice: voice) == "Interview")
+
+        // ── A scratch entry: two documents in one item, a named photo, a nameless photo, a video, a voice note, two links ──
+        let fm = FileManager.default
+        let nid = "s3c-" + UUID().uuidString.prefix(8)
+        await store.addNode(Node(id: nid, createdAt: Date(), updatedAt: Date(), title: "Threeone names", summary: "", tags: []), position: .zero)
+        let src = tempDir("src")
+        let docA = src.appendingPathComponent("Tide notes: draft?.txt")
+        let docB = src.appendingPathComponent("6F9619FF-8B86-D011-B42D-00C04FC964FF.txt")
+        try? Data("tide notes, the first document".utf8).write(to: docA)
+        try? Data("the second document of the same item".utf8).write(to: docB)
+        let docItem = await store.addDocumentEntry(nodeID: nid, sourceURLs: [docA, docB])
+        let p1 = src.appendingPathComponent("p1.jpg"), p2 = src.appendingPathComponent("p2.jpg"), v1 = src.appendingPathComponent("v1.mov")
+        jpeg(.systemTeal, 400, 300, to: p1); jpeg(.systemOrange, 300, 400, to: p2)
+        try? Data((0..<4096).map { UInt8($0 % 251) }).write(to: v1)
+        let ph1 = "s3c-ph1-" + UUID().uuidString.prefix(6), ph2 = "s3c-ph2-" + UUID().uuidString.prefix(6), vid = "s3c-vid-" + UUID().uuidString.prefix(6)
+        await store.addMediaItems(toNodeID: nid, mediaItems: [
+            .init(itemID: ph1, mediaType: .image, sourceURL: p1, fileExtension: "jpg", originalName: "IMG_4012.jpg"),
+            .init(itemID: ph2, mediaType: .image, sourceURL: p2, fileExtension: "jpg"),
+            .init(itemID: vid, mediaType: .video, sourceURL: v1, fileExtension: "mov"),
+        ], description: "", position: .zero)
+        let au = src.appendingPathComponent("a.m4a"); silence(to: au)
+        let vo = "s3c-vo-" + UUID().uuidString.prefix(6)
+        await store.appendItemToNodeWithAudio(nodeID: nid, item: NodeItem.audio(itemID: vo, file: "items/\(vo).m4a", transcript: "", duration: 0.5),
+                                              audioURL: au, audioItemID: vo)
+        let now = Date()
+        var link = NodeItem(id: "s3c-lk-" + UUID().uuidString.prefix(6), type: .link, createdAt: now, url: "https://example.invalid/first")
+        link.linkItems = [LinkItem(id: link.id, url: "https://example.invalid/first", capturedAt: now),
+                          LinkItem(id: UUID().uuidString, url: "https://example.invalid/second", capturedAt: now)]
+        await store.appendItemToNode(nodeID: nid, item: link)
+
+        guard let node = store.nodes.first(where: { $0.id == nid }), let docItem, let docs = node.items.first(where: { $0.id == docItem.id })?.documentItems,
+              docs.count == 2, let gallery = node.items.first(where: { $0.type == .imageVideo })?.mediaItems, gallery.count == 3
+        else { row("3.1 setup: the scratch entry holds 2 documents, 3 photos/videos, a voice note, 2 links", false); await store.deleteNode(id: nid); return }
+        row("3.1 setup: the scratch entry holds 2 documents in one item, 2 photos + a video, a voice note, 2 links", true)
+        guard let firstDocURL = await store.documentFileURL(for: docs[0], nodeID: nid) else { row("3.1 setup: stored files resolve", false); return }
+        let folder = firstDocURL.deletingLastPathComponent().deletingLastPathComponent()
+
+        // Open it (the UI rows need its views; the first render's own writes settle before the "before" fingerprint).
+        router.pendingNodeNavigationID = nid
+        let ids = Set(docs.map(\.id) + gallery.map(\.id) + [vo])
+        for _ in 0..<40 where !ids.isSubset(of: Set(MacDocumentKeys.readingOrder)) { await settle(0.25) }
+        row("3.1 every attachment (documents, photos, the video, the voice note) takes the keys (registered on screen)",
+            ids.isSubset(of: Set(MacDocumentKeys.readingOrder)), "\(Set(MacDocumentKeys.readingOrder).intersection(ids).count) of \(ids.count)")
+        let before = await waitStable(folder)
+        info("3.1 control: before = \(before.files) files in items/ · items \(before.items.prefix(12)) · node.json \(before.nodeJSON.prefix(12))")
+
+        // The files and the names they must leave under.
+        guard let fresh = store.nodes.first(where: { $0.id == nid }) else { return }
+        let fDocs = fresh.items.first(where: { $0.id == docItem.id })?.documentItems ?? docs
+        var outs: [MacOutFile] = []
+        for d in fDocs { if let u = await store.documentFileURL(for: d, nodeID: nid) { outs.append(MacOutFile(id: d.id, kind: .document, stored: u, base: AttachmentName.base(for: d))) } }
+        let gParent = fresh.items.first(where: { $0.type == .imageVideo })
+        for g in gParent?.mediaItems ?? [] {
+            if let u = await store.resolveGalleryItemURL(g, nodeID: nid, fallbackParentItem: gParent) {
+                outs.append(MacOutFile(id: g.id, kind: g.mediaType == .video ? .video : .photo, stored: u, base: AttachmentName.base(for: g)))
+            }
+        }
+        if let v = fresh.items.first(where: { $0.id == vo }), let u = await store.itemFileURL(for: v, nodeID: nid) {
+            outs.append(MacOutFile(id: vo, kind: .voice, stored: u, base: AttachmentName.base(forVoice: v)))
+        }
+        let expected: [String: String] = [
+            fDocs[0].id: "Tide notes - draft.txt", fDocs[1].id: "TXT \(day).txt",
+            ph1: "IMG_4012.jpg", ph2: "Photo \(day).jpg", vid: "Video \(day).mov", vo: "Recording \(day).m4a",
+        ]
+        row("3.1 the six attachments resolve to their stored files", outs.count == 6, "\(outs.count)")
+        for f in outs {
+            row("3.1 \(f.kind.rawValue) leaves as “\(expected[f.id] ?? "?")” (stored as <id>.\(f.stored.pathExtension))",
+                f.name == expected[f.id] && f.stored.lastPathComponent.hasPrefix(f.id), f.name)
+        }
+
+        // ── Save a Copy… (the panel's copy made directly into a scratch folder; the panel itself has its own row) ──
+        let dest = tempDir("saved")
+        MacAttachmentOut.debugDestination = dest
+        for f in outs {
+            let saved = await MacAttachmentOut.saveCopy(f).value
+            let same = saved.flatMap { try? Data(contentsOf: $0) } == (try? Data(contentsOf: f.stored))
+            row("3.1 Save a Copy: \(f.kind.rawValue) → “\(saved?.lastPathComponent ?? "nil")”, the same bytes", saved?.lastPathComponent == f.name && same)
+        }
+        if let photo = outs.first(where: { $0.id == ph2 }) {
+            let again = await MacAttachmentOut.saveCopy(photo).value
+            row("3.1 Save a Copy twice into one folder → “(2)”", again?.lastPathComponent == "Photo \(day) (2).jpg", again?.lastPathComponent ?? "nil")
+        }
+        // ⌘⇧R on the attachment the keyboard is on (the key monitor's body; the real keys are 2c-31.steps).
+        MacAttachmentFocus.shared.id = nil
+        let cmdShift: UInt = (1 << 20) | (1 << 17)
+        let tab = MacDocumentKeys.handle(code: 48, flags: 0)
+        let focused = MacAttachmentFocus.shared.id
+        MacAttachmentOut.debugLastSaved = nil
+        let tookR = MacDocumentKeys.handle(code: 15, flags: cmdShift)
+        for _ in 0..<20 where MacAttachmentOut.debugLastSaved == nil { await settle(0.2) }
+        row("3.1 ⌘⇧R saves a copy of the focused attachment under its real name", tab && tookR && focused != nil
+            && MacAttachmentOut.debugLastSaved?.lastPathComponent.hasPrefix((expected[focused ?? ""] as NSString?)?.deletingPathExtension ?? "§") == true,
+            "focus \(focused.map { String($0.prefix(10)) } ?? "nil") → \(MacAttachmentOut.debugLastSaved?.lastPathComponent ?? "nil")")
+
+        // "Downloading…": a slow download stands in for a file iCloud evicted (the scratch library is local).
+        if let target = outs.first(where: { $0.id == focused }) ?? outs.first {
+            MacAttachmentOut.debugSlowDownload = 2.0
+            let t = MacAttachmentOut.saveCopy(target)
+            await settle(0.7)
+            let flagged = MacOutProgress.shared.downloading.contains(target.id)
+            let badge = !MacFixupSelfTest.elements(in: window) { _, i in i == "attachmentDownloading-\(target.id)" }.isEmpty
+            row("3.1 a file that isn't downloaded yet shows “Downloading…” on the item", flagged && badge, "flag \(flagged) · badge on screen \(badge)")
+            _ = await t.value
+            await settle(0.4)
+            row("3.1 … and the badge goes once the copy is made", !MacOutProgress.shared.downloading.contains(target.id)
+                && MacFixupSelfTest.elements(in: window) { _, i in i == "attachmentDownloading-\(target.id)" }.isEmpty)
+            MacAttachmentOut.debugSlowDownload = 0
+        }
+        row("3.1 a local (not iCloud) file needs no download", MacAttachmentOut.isLocal(outs[0].stored))
+
+        // The panel itself: the system Save panel, Downloads first, handed the named copy; Cancel removes the staged copy.
+        MacAttachmentOut.debugDestination = nil
+        if let photo = outs.first(where: { $0.id == ph1 }) {
+            let staged0 = ((try? fm.contentsOfDirectory(atPath: MacAttachmentOut.stagingRoot.path)) ?? []).count
+            MacAttachmentOut.saveCopy(photo)
+            for _ in 0..<20 where MacAttachmentOut.debugLastPicker?.presentingViewController == nil { await settle(0.25) }
+            let picker = MacAttachmentOut.debugLastPicker
+            let staged1 = ((try? fm.contentsOfDirectory(atPath: MacAttachmentOut.stagingRoot.path)) ?? []).count
+            row("3.1 Save a Copy… opens the system Save panel", picker?.presentingViewController != nil)
+            row("3.1 … starting in Downloads", picker?.directoryURL?.standardizedFileURL.path == MacAttachmentOut.downloadsFolder.standardizedFileURL.path,
+                picker?.directoryURL?.lastPathComponent ?? "nil")
+            row("3.1 … with the named copy staged for it", staged1 == staged0 + 1, "\(staged0) → \(staged1)")
+            if let picker {
+                picker.delegate?.documentPickerWasCancelled?(picker)
+                picker.dismiss(animated: false)
+                await settle(0.8)
+            }
+            let staged2 = ((try? fm.contentsOfDirectory(atPath: MacAttachmentOut.stagingRoot.path)) ?? []).count
+            row("3.1 … Cancel: the staged copy is removed, nothing saved", staged2 == staged0, "\(staged2)")
+        }
+
+        // ── Drag-out: the item provider a drag carries (the real drag to the Finder is 2c-31.steps) ──
+        for f in outs {
+            let p = MacAttachmentOut.itemProvider(f)
+            let loaded: (String, Data?)? = await withCheckedContinuation { c in
+                _ = p.loadFileRepresentation(forTypeIdentifier: f.type.identifier) { u, _ in
+                    c.resume(returning: u.map { ($0.lastPathComponent, try? Data(contentsOf: $0)) })
+                }
+            }
+            let same = loaded?.1 == (try? Data(contentsOf: f.stored))
+            row("3.1 drag-out: \(f.kind.rawValue) carries “\(f.name)” (\(f.type.identifier)), the file arrives as “\(loaded?.0 ?? "nil")”, the same bytes",
+                p.suggestedName == f.name && p.registeredTypeIdentifiers == [f.type.identifier] && loaded?.0 == f.name && same)
+        }
+        // A drag started in this app and let go inside it imports nothing (MacEntryDrop's guard).
+        if let f = outs.first {
+            let count0 = store.nodes.first(where: { $0.id == nid })?.items.count
+            MacAttachmentOut.noteDragBegan(f)
+            MacEntryDrop.perform([MacAttachmentOut.itemProvider(f)], .at(index: .max), nodeID: nid, store: store, undoManager: nil)
+            await settle(1.2)
+            row("3.1 an attachment dragged out and let go inside the app is not imported again", store.nodes.first(where: { $0.id == nid })?.items.count == count0)
+            MacAttachmentOut.outgoingDrag = nil
+        }
+
+        // ⌘O's opened copy uses the same name.
+        if let photo = outs.first(where: { $0.id == ph2 }), let copy = await MacDocumentActions.makeCopy(of: photo.stored, named: photo.base, ext: "jpg") {
+            row("3.1 ⌘O's opened copy has the same name (“Photo <date>.jpg”)", copy.lastPathComponent == "Photo \(day).jpg", copy.lastPathComponent)
+            try? fm.removeItem(at: copy.deletingLastPathComponent())
+        }
+
+        // ── The export's second document / link (export-sheet.md: "a second document or link may be skipped") ──
+        let exp = tempDir("export")
+        if let n = store.nodes.first(where: { $0.id == nid }), let md = try? await EntryExporter.save(n, toFolder: exp, store: store),
+           let text = try? String(contentsOf: exp.appendingPathComponent(md), encoding: .utf8) {
+            let att = ((try? fm.contentsOfDirectory(atPath: exp.appendingPathComponent("attachments").path)) ?? [])
+            row("3.1 export: both links of one link item are in the .md", text.contains("example.invalid/first") && text.contains("example.invalid/second"))
+            row("3.1 export: both documents of one item are in the .md and copied", text.contains("Tide notes - draft") && text.contains("TXT \(day)")
+                && att.filter { $0.hasSuffix(".txt") }.count == 2, "\(att.filter { $0.hasSuffix(".txt") }.count) .txt copied")
+        } else {
+            row("3.1 export ran", false)
+        }
+
+        // ── The control: storage untouched by every action above ──
+        let after = fingerprint(folder)
+        row("3.1 CONTROL: the entry's items/ folder is byte-identical after every action", after.items == before.items && after.files == before.files,
+            "\(before.files) → \(after.files) files")
+        row("3.1 CONTROL: node.json is byte-identical after every action", after.nodeJSON == before.nodeJSON)
+        // Positive control: the fingerprint does see a one-byte change (on a copy of the folder, never the library).
+        let probe = tempDir("probe").appendingPathComponent("entry", isDirectory: true)
+        try? fm.copyItem(at: folder, to: probe)
+        let p0 = fingerprint(probe)
+        if let first = (try? fm.contentsOfDirectory(atPath: probe.appendingPathComponent("items").path))?.sorted().first,
+           let h = try? FileHandle(forWritingTo: probe.appendingPathComponent("items").appendingPathComponent(first)) {
+            h.seekToEndOfFile(); h.write(Data([0x20])); try? h.close()
+        }
+        row("3.1 positive control: the fingerprint catches one byte added to one stored file (on a copy)", fingerprint(probe).items != p0.items && p0.items == before.items)
+
+        // Clean up: the scratch entry, the temp folders.
+        router.pendingNodeNavigationID = nil
+        router.perform(.back)
+        await settle(0.8)
+        await store.deleteNode(id: nid)
+        for d in [src, dest, exp, probe.deletingLastPathComponent()] { try? fm.removeItem(at: d) }
+        await settle(0.5)
+    }
+
+    static func part33(store: CorpusStore, router: AppRouter, window: UIWindow, t: Rec) async {}   // built in a later commit
+
+    /// Every key used anywhere in the entry's node.json (nested), for the format rule.
+    static func jsonKeys(_ folder: URL) -> Set<String> {
+        guard let d = try? Data(contentsOf: folder.appendingPathComponent("node.json")), let o = try? JSONSerialization.jsonObject(with: d) else { return [] }
+        var out = Set<String>()
+        func walk(_ x: Any) {
+            if let m = x as? [String: Any] { for (k, v) in m { out.insert(k); walk(v) } } else if let a = x as? [Any] { a.forEach(walk) }
+        }
+        walk(o)
+        return out
+    }
+
+    static func stills(_ name: String, window: UIWindow) async {
+        AppearanceApplier.apply(.light); await settle(1.2); RunningOnMac.snapshot("\(name)-light")
+        AppearanceApplier.apply(.dark); await settle(1.2); RunningOnMac.snapshot("\(name)-dark")
+        AppearanceApplier.apply(AppearanceOverride.current().uiStyle); await settle(0.8)
+    }
+    static func part34(store: CorpusStore, router: AppRouter, window: UIWindow, t: Rec) async {}   // built in a later commit
+
+}
+#endif

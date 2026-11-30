@@ -31,6 +31,9 @@ struct VoiceEntryBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             VoiceWaveformPlayer(item: item, nodeID: nodeID)
+                #if targetEnvironment(macCatalyst)
+                .macVoiceActions(item, nodeID: nodeID)   // sweep 2c · 3.1 — the document actions + drag-out for voice notes
+                #endif
             // live-10 (4) — speech is on-device only; when that couldn't transcribe the audio, the transcript area says
             // so in full (a placeholder truncates to one line). It sits behind the field, so a tap still types there.
             ZStack(alignment: .topLeading) {

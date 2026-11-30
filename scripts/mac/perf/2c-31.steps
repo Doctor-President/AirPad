@@ -1,0 +1,48 @@
+# Sweep 2c · 3.1 — attachments leave under their REAL names (ruling 4, B): Save a Copy… (⌘⇧R; asks where, Downloads
+# first, then shows the copy in the Finder) and drag-out to the Finder. For the lead (by day, the bench copy, Mac idle,
+# T's focus state for the key rows: text in the toolbar search, the Librarian open in Search). Run with run.sh and
+#   EXTRA="-Sweep4Log YES -MacProofLog YES -Open4x document -Open4xDelay 18"
+# (the first test-library entry with a document opens ~4 s into the steps; `-Open4x voice` / `gallery` for the other
+# kinds: same rows with galleryTile-*#1 / voiceDragHandle-* as the source).
+# BEFORE the run (scratch only, never T's folders): mkdir -p ~/Developer/AirPad/build/s3c-savecopy ~/Developer/AirPad/build/s3c-dragout
+#   and open the drag-out folder in a Finder window placed RIGHT of AirPad (AirPad sits at 0,60 1100×840):
+#   osascript -e 'tell application "Finder" to set bounds of (make new Finder window to (POSIX file "'$HOME'/Developer/AirPad/build/s3c-dragout")) to {1120, 120, 1620, 620}'
+#   Control: hash the entry's folder in the bench library (items/ + node.json) before and after, as the self-test does
+#   (`shasum $(find <entry folder> -type f | sort)`); every row below must leave it byte-identical.
+# Grade:
+#   S1 ⌘⇧R over the document → the system Save panel, its folder Downloads (still), the name field = the document's real
+#      name with its extension; app.log "[4x] 3.1 cmd-shift-R saves a copy of <id>" then "save a copy: panel open".
+#   S2 typing "/" opens Go to Folder; the scratch path; Return; Save → the file is in s3c-savecopy under the real name
+#      (ls), the Finder comes forward with it selected (still); app.log "save a copy: saved document <id>, shown in the Finder".
+#   S3 again, Cancel (Esc) → nothing written; "save a copy: cancelled".
+#   S4 the right-click menu reads "Save a Copy…" (no "Reveal in Finder"): rclick, still, Esc.
+#   D1 drag the document onto the Finder window → one file in s3c-dragout with the real name and extension (ls; not
+#      "<UUID>.txt", not "Name.jpeg" for a .jpg); app.log "drag-out began document <id>" then "the drop asks for document <id>".
+#   D2 drag it and let go back on its own entry → nothing added (app.log "let go inside the app: nothing added").
+#   C1 the control hashes equal. If D1 delivers nothing in 2 tries, the drag-out is NOT reliable here: Save a Copy stands alone.
+open-wait      wait 22000
+s1-hover       move documentOpen-*#1 0 0 1
+rest           wait 800
+s1-cmdshiftr   cmdkey 15
+rest           wait 2500
+# (rperf has no ⌘⇧ chord: if cmdkey 15 opens nothing, use the menu row instead: rclick then click the menu's "Save a Copy…")
+s2-goto        type /
+rest           wait 1200
+s2-path        type ~/developer/airpad/build/s3c-savecopy
+s2-return      key 36
+rest           wait 1200
+s2-save        key 36
+rest           wait 3000
+front          front
+rest           wait 1000
+s3-hover       move documentOpen-*#1 0 0 1
+s3-open        rclick documentOpen-*#1
+rest           wait 1200
+s4-menu        esc
+rest           wait 800
+d1-drag        drag documentOpen-*#1 900 0 40
+rest           wait 3000
+front          front
+rest           wait 800
+d2-drag        drag documentOpen-*#1 0 160 30
+rest           wait 2000

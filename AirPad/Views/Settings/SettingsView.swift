@@ -836,6 +836,7 @@ struct SettingsView: View {
                 if perfRecorderShown { GoodFlowTestingPanel() }     // Good Flow 1 — the look's testing switch (both platforms)
                 if perfRecorderShown { PerfRecorderPanel() }
                 if perfRecorderShown { LibrarianRecorderPanel() }   // sweep 2a — same hidden unlock
+                if perfRecorderShown && RunningOnMac.isMac { RecordingsFolderPanel() }   // sweep 2c · 2.9 — the Mac's hand-over
                 #endif
             }
         }

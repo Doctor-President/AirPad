@@ -371,6 +371,51 @@ enum Sweep2cStep2SelfTest {
             try? FileManager.default.removeItem(at: tmp)
         }
 
+        // ── 2.9 — every recording save also writes a copy into the folder picked once; "pick again" when it stops working ──
+        // The sandbox grants a folder OUTSIDE the container only through the picker (the lead's 2c-29 steps); here the
+        // same bookmark + coordinated-write path writes into a scratch folder in this copy's own Caches
+        // (`s2c-recordings`, left for the builder to list), never T's folders.
+        do {
+            let fm = FileManager.default, rf = RecordingsFolder.shared
+            let priorKey = UserDefaults.standard.data(forKey: RecordingsFolder.key)
+            rf.forget()
+            let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            let dir = caches.appendingPathComponent("s2c-recordings", isDirectory: true)
+            try? fm.removeItem(at: dir); try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let probe = fm.temporaryDirectory.appendingPathComponent("perf-20261129-000000-s2c-probe.json")
+            try? Data(#"{"version":1,"reason":"s2c probe"}"#.utf8).write(to: probe)
+            let none = await rf.copyNow(probe)
+            row("2.9 control: no folder picked → nothing copied, no \"pick again\"", none == nil && !rf.needsPick && ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).isEmpty)
+            rf.pick(dir)
+            row("2.9 the picked folder is remembered (its name for the panel)", rf.name == "s2c-recordings" && !rf.needsPick, rf.name ?? "nil")
+            let c1 = await rf.copyNow(probe), c2 = await rf.copyNow(probe)
+            row("2.9 a save's copy lands in the folder; the same name again never overwrites (\" 2\")",
+                c1?.lastPathComponent == "perf-20261129-000000-s2c-probe.json" && c2?.lastPathComponent == "perf-20261129-000000-s2c-probe 2.json",
+                "\(c1?.lastPathComponent ?? "nil") · \(c2?.lastPathComponent ?? "nil")")
+            // The recorder's own save (Save now = reason "panel button") copies too.
+            let perfWas = UserDefaults.standard.bool(forKey: PerfRecorder.onKey)
+            PerfRecorder.setEnabled(true); await settle(1.2)
+            let saved = PerfRecorder.shared.save(reason: "panel button"); await settle(1.5)
+            let listed = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            row("2.9 the performance recorder's Save now also writes its copy into the folder", saved.map { listed.contains($0.lastPathComponent) } == true,
+                "saved \(saved?.lastPathComponent ?? "nil")")
+            PerfRecorder.setEnabled(perfWas)
+            // A relaunch reads the bookmark from the preference: a fresh PickedFolder resolves it, no picker.
+            let fresh = PickedFolder(key: RecordingsFolder.key).url?.standardizedFileURL.resolvingSymlinksInPath().path
+            row("2.9 the remembered folder resolves from the stored bookmark (what a relaunch reads)", fresh == dir.standardizedFileURL.resolvingSymlinksInPath().path, fresh ?? "nil")
+            info("2.9 s2c-recordings holds: \(((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted())")
+            // The folder stops working (deleted): the next save says "pick again".
+            let gone = caches.appendingPathComponent("s2c-recordings-gone", isDirectory: true)
+            try? fm.createDirectory(at: gone, withIntermediateDirectories: true)
+            rf.pick(gone); try? fm.removeItem(at: gone)
+            let afterGone = await rf.copyNow(probe)
+            rf.refresh()
+            row("2.9 the remembered folder deleted → no copy, the panel asks to pick again", afterGone == nil && rf.needsPick)
+            rf.forget()
+            if let priorKey { UserDefaults.standard.set(priorKey, forKey: RecordingsFolder.key); rf.refresh() }
+            try? fm.removeItem(at: probe)
+        }
+
         let checks = rows.filter { !$0.hasPrefix("INFO") }.count
         return "[Sweep2cStep2SelfTest] \(fails == 0 ? "PASS" : "FAIL") \(checks - fails)/\(checks)\n" + rows.joined(separator: "\n")
     }

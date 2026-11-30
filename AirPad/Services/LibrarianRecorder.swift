@@ -228,6 +228,7 @@ final class LibrarianRecorder: NSObject, UIGestureRecognizerDelegate, @unchecked
             all[40...].forEach { try? FileManager.default.removeItem(at: $0) }
         }
         lastSaved = url
+        if reason != "harness" && reason != "selftest" { RecordingsFolder.shared.copy(url) }   // sweep 2c · 2.9
         NSLog("[LibrarianRecorder] saved %@ (%@, %d turns)", url.path, reason, rows.count)
         NotificationCenter.default.post(name: Self.saveNotification, object: url)
         if reason != "harness" && reason != "selftest" { showSavedNote() }

@@ -628,6 +628,7 @@ final class PerfRecorder: NSObject {
             all[40...].forEach { try? FileManager.default.removeItem(at: $0) }
         }
         lastSaved = url
+        if reason != "harness" { RecordingsFolder.shared.copy(url) }   // sweep 2c · 2.9: also into T's picked folder
         NSLog("[PerfRecorder] saved %@ (%@)", url.path, reason)
         NotificationCenter.default.post(name: Self.saveNotification, object: url)
         if reason != "harness" { showSavedNote(win) }
@@ -772,6 +773,93 @@ struct PerfRecorderPanel: View {
         .accessibilityIdentifier("perfRecorderPanel")
         .onReceive(NotificationCenter.default.publisher(for: PerfRecorder.saveNotification)) { n in
             last = n.object as? URL; count = PerfRecorder.recordings.count
+        }
+    }
+}
+
+/// Sweep 2c · 2.9 — T's recordings reach CC without attaching them in chat. The Mac app is sandboxed: recordings live in
+/// its container's Caches, which Terminal can't read, and "Share last…" (the share menu) has no "save to a folder". So: a
+/// folder picked ONCE in the panel (the system folder picker: the sandbox's grant), remembered as a security-scoped
+/// bookmark (`PickedFolder`, as Export's folder); from then on every save (⌃⌥⌘P, ⌃⌥⌘L, Save now) also writes a copy
+/// there. If the remembered folder stops working (deleted, or a differently signed build can't use another's pick),
+/// the panel says "pick again". Testing builds only (compiled out of App Store archives with the recorders).
+@MainActor @Observable
+final class RecordingsFolder {
+    static let shared = RecordingsFolder()
+    static let key = "recordings.folder"
+    private(set) var name: String?
+    /// A folder is remembered but can't be written (or no longer resolves): the panel asks to pick again.
+    private(set) var needsPick = false
+    private(set) var lastCopied: String?
+    private var folder: PickedFolder { PickedFolder(key: Self.key) }
+
+    /// Re-read the remembered folder (the panel's appear): remembered but unresolvable → pick again.
+    func refresh() {
+        let remembered = UserDefaults.standard.data(forKey: Self.key) != nil
+        name = folder.name
+        if remembered && name == nil { needsPick = true }
+    }
+    /// The folder picker returned `url`.
+    func pick(_ url: URL) {
+        do { try folder.remember(url); needsPick = false; lastCopied = nil; name = folder.name }
+        catch { needsPick = true }
+        NSLog("[RecordingsFolder] picked: %@", needsPick ? "failed" : "remembered")
+    }
+    func forget() { folder.forget(); name = nil; needsPick = false; lastCopied = nil }
+
+    /// A copy of a just-saved recording into the remembered folder (no folder: nothing). Off the main thread.
+    func copy(_ file: URL) { Task { await copyNow(file) } }
+    @discardableResult func copyNow(_ file: URL) async -> URL? {
+        guard UserDefaults.standard.data(forKey: Self.key) != nil else { return nil }
+        guard let dir = folder.url else { needsPick = true; NSLog("[RecordingsFolder] copy: the folder no longer resolves (pick again)"); return nil }
+        let out: URL? = await Task.detached(priority: .utility) {
+            try? PickedFolder.write(into: dir) { d -> URL in
+                let fm = FileManager.default
+                let ext = file.pathExtension, stem = file.deletingPathExtension().lastPathComponent
+                let dest = d.appendingPathComponent(PickedFolder.freeName(stem, ext: ext) { fm.fileExists(atPath: d.appendingPathComponent($0).path) })
+                try fm.copyItem(at: file, to: dest)
+                return dest
+            }
+        }.value
+        needsPick = out == nil
+        lastCopied = out?.lastPathComponent
+        name = folder.name
+        NSLog("[RecordingsFolder] copy %@: %@", file.lastPathComponent, out == nil ? "FAILED (pick again)" : "saved")
+        return out
+    }
+}
+
+/// Sweep 2c · 2.9 — under the two recorder panels (Mac): pick the folder once; says where copies go, or "pick again".
+/// One picker for both recorders (two file dialogs on one screen leave one dead: Export's lesson).
+struct RecordingsFolderPanel: View {
+    @State private var picking = false
+    private var folder: RecordingsFolder { .shared }
+    private var status: String {
+        if folder.needsPick { return "Pick again: AirPad can't write to the folder you picked (it was moved or deleted, or this build can't use another build's pick)." }
+        if let n = folder.name { return "Every save also writes a copy to “\(n)”." + (folder.lastCopied.map { " Last: \($0)" } ?? "") }
+        return "Pick a folder once (e.g. ~/Developer/AirPad/build/t-recordings) and every save (⌃⌥⌘P, ⌃⌥⌘L, Save now) also writes a copy there."
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Recordings folder (testing)").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
+            Text(status).font(.system(size: 11)).foregroundStyle(folder.needsPick ? Color.red : AppearancePalette.ink.opacity(0.55))
+                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("recordingsFolderStatus")
+            HStack(spacing: 12) {
+                Button(folder.needsPick ? "Pick again…" : folder.name == nil ? "Recordings folder…" : "Change folder…") { picking = true }
+                    .accessibilityIdentifier("recordingsFolderPick")
+                if folder.name != nil || folder.needsPick {
+                    Button("Stop copying") { folder.forget() }.accessibilityIdentifier("recordingsFolderForget")
+                }
+            }
+        }
+        .font(.system(size: 12))
+        .padding(12)
+        .background(AppearancePalette.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("recordingsFolderPanel")
+        .onAppear { folder.refresh() }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result { folder.pick(url) }
         }
     }
 }

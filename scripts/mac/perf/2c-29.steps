@@ -1,0 +1,32 @@
+# Sweep 2c · 2.9 — T's recordings reach CC: pick a recordings folder ONCE (Settings › About › "Recordings folder
+# (testing)", under the two recorder panels); every save (⌃⌥⌘P, ⌃⌥⌘L, Save now) also writes a copy there; "pick again"
+# when the remembered folder stops working. For the lead (by day, the bench copy, Mac idle). Run with run.sh and
+#   EXTRA="-perf.recorder.shown YES -PerfRecorder YES"
+# The picker is the system folder dialog: after p1-pick, typing "~" opens its Go to Folder field, then the path of a
+# SCRATCH folder the lead made first: mkdir -p ~/Developer/AirPad/build/t-recordings-bench (never T's own t-recordings, never another folder
+# of T's). Grade: `ls ~/Developer/AirPad/build/t-recordings-bench` after r1 shows one perf-*.json; the panel's
+# recordingsFolderStatus reads "Every save also writes a copy to “t-recordings-bench”"; app.log "[RecordingsFolder]
+# picked: remembered" and "copy perf-…: saved".
+# rperf has no ⌃⌥⌘ chord: the save rows press the same command through View › Save Performance Recording (⌃⌥⌘P's item).
+# Rows: P1 pick the folder · R1 ⌃⌥⌘P → a file in the folder · R2 quit, relaunch (second run.sh, rows from r2 only) and
+# ⌃⌥⌘P again → a second file, no picker · B1 `rm -rf` the folder between runs → the panel says "Pick again…" and a
+# save logs "the folder no longer resolves (pick again)". Then T does the one pick in HIS app (his build's identity):
+# ~/Developer/AirPad/build/t-recordings.
+open-wait      wait 8000
+p1-settings    cmdkey 43
+rest           wait 1500
+p1-about       click settingsRow.About
+rest           wait 2000
+p1-status      ax recordingsFolderStatus AXValue
+p1-pick        click recordingsFolderPick
+rest           wait 2500
+p1-path        type ~/Developer/AirPad/build/t-recordings-bench
+p1-return      key 36
+rest           wait 1200
+p1-open        key 36
+rest           wait 2000
+p1-status2     ax recordingsFolderStatus AXValue
+r1-save        menu View Save Performance
+rest           wait 2500
+r2-save        menu View Save Performance
+rest           wait 2500

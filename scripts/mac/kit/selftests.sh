@@ -10,7 +10,8 @@ TESTS=("MacClickSelfTest -UITestSeedChats -MacWindowSize 1350x840 -MacClickVia w
   "MacMenuSelfTest -OpenMap" "MacSettingsSelfTest" "EditorRoundTripSelfTest" "MapPointerSelfTest -OpenMap -UITestLibraryFresh"
   "MacBatchESelfTest -MacWindowSize 1350x840 -MacLibrarian open -MacSidebar on"
   "MacFixupSelfTest -MacWindowSize 1350x840 -MacLibrarian open -MacSidebar on" "MacCardSizeSelfTest -OpenMap -MacWindowSize 1350x840"
-  "CaptureClickSelfTest" "EntryMenuSelfTest -OpenMap" "Sweep2bFixupSelfTest")
+  "CaptureClickSelfTest" "EntryMenuSelfTest -OpenMap" "Sweep2bFixupSelfTest"
+  "MacCollectionSelfTest -MacWindowSize 1350x840")
 for T in $TESTS; do
   set -- ${=T}; N=$1; shift
   [[ -n ${ONLY:-} && " $ONLY " != *" $N "* ]] && continue

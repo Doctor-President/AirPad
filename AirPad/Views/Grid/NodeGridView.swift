@@ -70,6 +70,8 @@ struct NodeGridView: View {
     @AppStorage(MacCardsSpike.resizeKey) private var spikeResize = "relayout"
     @AppStorage(MacCardsSpike.clickKey) private var spikeClick = "open"
     @AppStorage(MacCardsSpike.selectionKey) private var spikeSelection = "own"
+    /// Sweep 2c · 1.3 — new (MacEntryCollection, the default) | old (this grid). App Store builds: always new.
+    @AppStorage(MacCollectionViews.key) private var collectionViews = "new"
     #endif
     /// Sweep 2b · 2.2 — arm A: each card laid out at the design width and scaled into its cell. Always false outside
     /// Mac builds with DEVSWITCHES.
@@ -144,7 +146,7 @@ struct NodeGridView: View {
         k.append(showTileTuningPanel)
         #endif
         #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
-        k.append(contentsOf: [spikeEngine, spikeResize, spikeClick, spikeSelection])
+        k.append(contentsOf: [spikeEngine, spikeResize, spikeClick, spikeSelection, collectionViews])
         #endif
         return k
     }
@@ -303,9 +305,13 @@ struct NodeGridView: View {
         #endif
     }
 
+    /// Sweep 2c · 1.3 — the spike's arms win while one is switched on (bench); otherwise `MacCollectionViews` decides:
+    /// new = the shared collection view (`MacEntryCollection`, Cards mode), old = today's SwiftUI grid below.
     @ViewBuilder private var macGridContentToday: some View {
         #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
-        if spikeEngine == "B" {
+        if spikeEngine != "A" && spikeEngine != "B" && collectionViews != "old" {
+            macEntryCollection
+        } else if spikeEngine == "B" {
             MacCardsCollectionView(
                 nodes: nodes,
                 targetWidth: macCardWidth,
@@ -324,10 +330,31 @@ struct NodeGridView: View {
         } else {
             gridContent
         }
+        #elseif targetEnvironment(macCatalyst)
+        macEntryCollection
         #else
         gridContent
         #endif
     }
+
+    #if targetEnvironment(macCatalyst)
+    /// Sweep 2c · 1.3 — Cards on the shared Mac collection view. The header above (count, size slider, ⌘+ / ⌘− / ⌘0)
+    /// stays this view's; the live width comes back through `onGridWidth` for the zoom steps.
+    private var macEntryCollection: some View {
+        let rail = scrubberMode
+        return MacEntryCollection(
+            mode: .cards(targetWidth: macCardWidth, railLane: rail != nil ? 30 : 0),
+            nodes: nodes,
+            scrubberMode: rail,
+            spacing: tileSpacing,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            appFont: appFont,
+            onGridWidth: { macNoteGridWidth($0) },
+            onOpen: { node in store.openAfterPrewarm(node) { macNavigate { navigationPath.append(node) } } }
+        )
+    }
+    #endif
 
     private var gridContent: some View {
         // Width is measured ONCE here, above the ScrollView. cellW/cellH are

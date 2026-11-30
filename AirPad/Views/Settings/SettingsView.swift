@@ -1795,6 +1795,8 @@ private struct MacFeelSwitchesPanel: View {
     @AppStorage(MacCardsSpike.engineKey) private var cardsEngine = "today"
     @AppStorage(MacCardsSpike.resizeKey) private var cardsResize = "relayout"
     @AppStorage(MacCardsSpike.clickKey) private var cardsClick = "open"
+    // Sweep 2c · 1.3 — Cards / List / Recents on the shared collection view (MacEntryCollection), or today's SwiftUI views.
+    @AppStorage(MacCollectionViews.key) private var collectionViews = "new"
     // Sweep 2b · 4.6 — keep the library downloaded on the Mac (MacLibraryKeeper); on by default.
     @AppStorage(MacKeepDownloaded.key) private var keepDownloaded = true
     @State private var keeperSummary = ""
@@ -1873,6 +1875,13 @@ private struct MacFeelSwitchesPanel: View {
             }
             .pickerStyle(.segmented)
             .accessibilityIdentifier("macFeelCardsClick")
+            Text("Collection views (sweep 2c · 1.3; the spike's A / B win while on)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
+            Picker("Cards / List / Recents", selection: $collectionViews) {
+                Text("New: collection view").tag("new")
+                Text("Old: SwiftUI (before)").tag("old")
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("macFeelCollectionViews")
             Text("Library on this Mac (sweep 2b · 4.6)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
             Picker("Keep downloaded", selection: $keepDownloaded) {
                 Text("Keep downloaded").tag(true)
@@ -1903,6 +1912,7 @@ private struct MacFeelSwitchesPanel: View {
                     cards engine: \(cardsEngine)
                     cards B width change: \(cardsResize)
                     cards B click: \(cardsClick)
+                    collection views: \(collectionViews)
                     keep library downloaded: \(keepDownloaded ? "on" : "off")
                     """
                     copied = true
@@ -1916,6 +1926,7 @@ private struct MacFeelSwitchesPanel: View {
                     heroLength = MacFeelSwitches.heroFadeLengthDefault; heroMax = MacFeelSwitches.heroMaxWidthDefault
                     heroShift = MacFeelSwitches.heroGradientShiftDefault
                     cardsEngine = "today"; cardsResize = "relayout"; cardsClick = "open"
+                    collectionViews = "new"
                     keepDownloaded = true
                 }
             }

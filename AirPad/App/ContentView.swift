@@ -331,6 +331,14 @@ struct ContentView: View {
                         NSLog("%@", await MacCardsSpikeSelfTest.run(store: store, router: router))
                     }
                 }
+                // Sweep 2c · 1.3 — `-MacCollectionSelfTest`: Cards on the shared collection view (MacEntryCollection).
+                if ProcessInfo.processInfo.arguments.contains("-MacCollectionSelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await MacCollectionSelfTest.run(store: store, router: router, selection: selection))
+                    }
+                }
                 // Mac E fix-up G5/G6 — `-MacChatsPanelSelfTest`: chats in the Librarian panel, hideable home sections.
                 if ProcessInfo.processInfo.arguments.contains("-MacChatsPanelSelfTest") {
                     Task { @MainActor in

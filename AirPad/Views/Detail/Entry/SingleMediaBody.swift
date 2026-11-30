@@ -217,6 +217,8 @@ struct SingleMediaBody: View {
                 #if targetEnvironment(macCatalyst)
                 .modifier(MacSinglePhoto(item: primaryItem, nodeID: nodeID, parent: item, open: quickLookPhoto, showInViewer: { viewerStart = GalleryViewerStart(index: 0) }))   // sweep 2b · 4.2 / 4.3 · 2c · 2.1: `open` = Space
                 .macPhotoQuickLookSheet($photoQuickLook)
+                #else
+                .padPointerHighlight(cornerRadius: 12)   // sweep 2c · 2.7: the iPad pointer
                 #endif
         } else {
             RoundedRectangle(cornerRadius: 12)

@@ -494,6 +494,8 @@ private struct GalleryHorizontalBento: View {
                             #if targetEnvironment(macCatalyst)
                             .macPhotoActions(galleryItem, nodeID: nodeID, parentItem: parentItem, cornerRadius: 10, open: { (onQuickLook ?? onTapTile)(galleryItem) },
                                              showInViewer: onShowInViewer.map { f in { f(galleryItem) } })   // sweep 2b · 4.2 / 4.3 · 2c · 2.1: Space = Quick Look
+                            #else
+                            .padPointerHighlight(cornerRadius: 10)   // sweep 2c · 2.7: the iPad pointer
                             #endif
                         }
                     }
@@ -551,6 +553,8 @@ private struct GalleryCarousel: View {
                     #if targetEnvironment(macCatalyst)
                     .macPhotoActions(galleryItem, nodeID: nodeID, parentItem: parentItem, cornerRadius: 10, open: { (onQuickLook ?? onTapTile)(galleryItem) },
                                              showInViewer: onShowInViewer.map { f in { f(galleryItem) } })   // sweep 2b · 4.2 / 4.3 · 2c · 2.1: Space = Quick Look
+                    #else
+                    .padPointerHighlight(cornerRadius: 10)   // sweep 2c · 2.7: the iPad pointer
                     #endif
                 }
             }
@@ -680,6 +684,8 @@ private struct GalleryBento: View {
                         #if targetEnvironment(macCatalyst)
                         .macPhotoActions(galleryItem, nodeID: nodeID, parentItem: parentItem, cornerRadius: 10, open: { (onQuickLook ?? onTapTile)(galleryItem) },
                                              showInViewer: onShowInViewer.map { f in { f(galleryItem) } })   // sweep 2b · 4.2 / 4.3 · 2c · 2.1: Space = Quick Look
+                        #else
+                        .padPointerHighlight(cornerRadius: 10)   // sweep 2c · 2.7: the iPad pointer
                         #endif
                     }
                 }

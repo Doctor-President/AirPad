@@ -305,6 +305,13 @@ enum MacDocumentActions {
 /// Sweep 1 · N4 — the keys for the document item under the pointer: Space = Quick Look, ⌘O = Open a Copy, ⌘⇧R = Reveal in
 /// Finder. Taken where AppKit first sees the key (a local monitor), only while a document item is hovered and no text is
 /// being edited (Space types a space in a note).
+/// Sweep 2c · 2.7 — KEYBOARD focus on attachments: every lit photo / document registers its frame and actions here;
+/// Tab / ⇧Tab walk them in reading order (rows top to bottom, left to right in a row), ← → step, ↑ ↓ go to the nearest
+/// one above / below, and Space / ⌘O / ⌘⇧R act on the focused one (else the hovered one). Owned here, in the same monitor,
+/// not SwiftUI's `.focusable()`: Catalyst moves SwiftUI focus with Tab only under the system's "Keyboard navigation"
+/// setting (INFERRED from AppKit's rule), and this monitor already decides Space against text editing. Tab is taken only
+/// while attachments are on screen, nothing is being typed, no sheet / viewer / Settings is up; past the last one it
+/// lets go (the focus clears, the key passes on).
 @MainActor
 enum MacDocumentKeys {
     struct Actions { let quickLook: () -> Void; let open: () -> Void; let reveal: () -> Void }
@@ -315,9 +322,15 @@ enum MacDocumentKeys {
     private static var viewerOpen = false
     private static var held: (id: String, actions: Actions)?
 
+    /// 2.7 — the attachments on screen: frame (window points) and actions, by id.
+    private struct Item { var frame: CGRect; var actions: Actions; var probe: String }
+    private static var items: [String: Item] = [:]
+
     static func hover(_ id: String, _ actions: Actions, _ on: Bool) {
         if on {
             if viewerOpen { held = (id, actions) } else { hovered = (id, actions); install() }
+            // 2.7 — the pointer moved onto another attachment: it takes over from the keyboard.
+            if let f = MacAttachmentFocus.shared.id, f != id { setFocus(nil, why: "the pointer took over") }
         } else {
             if hovered?.id == id { hovered = nil }
             if held?.id == id { held = nil }
@@ -338,6 +351,112 @@ enum MacDocumentKeys {
         held = nil
     }
 
+    // MARK: 2.7 — keyboard focus
+
+    static func register(_ id: String, frame: CGRect, actions: Actions, probe: String) {
+        items[id] = Item(frame: frame, actions: actions, probe: probe)
+        install()
+    }
+    static func unregister(_ id: String) {
+        items[id] = nil
+        if MacAttachmentFocus.shared.id == id { setFocus(nil, why: "it left the screen") }
+    }
+    /// The registered attachments in reading order: rows by vertical overlap, top to bottom; left to right in a row.
+    static var readingOrder: [String] {
+        let sorted = items.filter { $0.value.frame.width > 0 && $0.value.frame.height > 0 }
+            .sorted { ($0.value.frame.minY, $0.value.frame.minX, $0.key) < ($1.value.frame.minY, $1.value.frame.minX, $1.key) }
+        var rows: [[(String, CGRect)]] = []
+        for (id, it) in sorted {
+            if let first = rows.last?.first, it.frame.minY < first.1.midY { rows[rows.count - 1].append((id, it.frame)) }
+            else { rows.append([(id, it.frame)]) }
+        }
+        return rows.flatMap { $0.sorted { ($0.1.minX, $0.0) < ($1.1.minX, $1.0) }.map(\.0) }
+    }
+    private static func setFocus(_ id: String?, why: String) {
+        guard MacAttachmentFocus.shared.id != id else { return }
+        MacAttachmentFocus.shared.id = id
+        MacProofLog.note("2.7", id.map { "keyboard on \(items[$0]?.probe ?? $0) (\(why))" } ?? "keyboard focus cleared (\(why))")
+        if let id, let f = items[id]?.frame { scrollIntoView(f) }
+    }
+    /// A focused attachment outside the visible part of its scroll view is scrolled to (a horizontal carousel, a long entry).
+    private static func scrollIntoView(_ frame: CGRect) {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows)
+            .first(where: \.isKeyWindow), !window.bounds.insetBy(dx: 8, dy: 8).contains(frame) else { return }
+        var best: UIScrollView?
+        func walk(_ v: UIView) {
+            if let sv = v as? UIScrollView, sv.isScrollEnabled, sv.window != nil {
+                let r = sv.convert(frame, from: window)
+                if CGRect(origin: .zero, size: sv.contentSize).insetBy(dx: -2, dy: -2).contains(CGPoint(x: r.midX, y: r.midY)) { best = sv }
+            }
+            v.subviews.forEach(walk)
+        }
+        walk(window)   // the deepest scroll view holding it wins (walked last)
+        if let sv = best { sv.scrollRectToVisible(sv.convert(frame, from: window).insetBy(dx: -16, dy: -16), animated: true) }
+    }
+    /// The item the keys act on: the keyboard's, else the pointer's.
+    static var target: (id: String, actions: Actions)? {
+        if let f = MacAttachmentFocus.shared.id, let it = items[f] { return (f, it.actions) }
+        return hovered
+    }
+    /// Tab can be the attachments' now: something to walk to, nothing being typed, nothing over the entry.
+    private static func keyboardMayWalk() -> Bool {
+        !viewerOpen && !readingOrder.isEmpty && editingTextClass() == nil && !MacPresentation.somethingPresented()
+            && !MacLayout.shared.settingsOpen
+    }
+
+    /// The monitor's body (the self-test calls it with the key's code and the device-independent modifier bits):
+    /// true = the key was taken.
+    static func handle(code: Int, flags: UInt) -> Bool {
+        let cmd: UInt = 1 << 20, shift: UInt = 1 << 17
+        // Sweep 2b · 4.1 — only Space is a typing key: it belongs to a text field that is being edited (a click
+        // outside a one-line field ends its editing first, `MacClickEndsFieldEditing`). ⌘O and ⌘⇧R type nothing,
+        // so they act on the hovered item whatever holds focus (T's Mac: the toolbar search held them).
+        switch (code, flags) {
+        case (49, 0):                                                   // Space
+            guard !viewerOpen, let h = target else { return false }
+            if let editing = editingTextClass() {
+                MacProofLog.note("4.1", "space passes: typing in \(editing)")
+                return false
+            }
+            h.actions.quickLook(); return true
+        case (31, cmd):                                                 // ⌘O
+            guard !viewerOpen, let h = target else { return false }     // (an open viewer: `MacViewerKeys`)
+            MacProofLog.note("4.1", "cmd-O opens a copy of \(h.id)")
+            h.actions.open(); return true
+        case (15, cmd | shift):                                         // ⌘⇧R
+            guard !viewerOpen, let h = target else { return false }
+            h.actions.reveal(); return true
+        case (48, 0), (48, shift):                                      // 2.7 — Tab / ⇧Tab
+            guard keyboardMayWalk() else { return false }
+            let order = readingOrder
+            let i = MacAttachmentFocus.shared.id.flatMap { order.firstIndex(of: $0) }
+            let next: Int? = flags == shift ? (i.map { $0 - 1 } ?? order.count - 1) : (i.map { $0 + 1 } ?? 0)
+            guard let n = next, order.indices.contains(n) else {
+                setFocus(nil, why: "tab past the \(flags == shift ? "first" : "last")"); return false
+            }
+            setFocus(order[n], why: flags == shift ? "shift-tab" : "tab"); return true
+        case (123, 0), (124, 0), (125, 0), (126, 0):                    // 2.7 — ← → ↓ ↑ on a focused attachment
+            guard !viewerOpen, let f = MacAttachmentFocus.shared.id, let cur = items[f]?.frame, editingTextClass() == nil else { return false }
+            let order = readingOrder
+            guard let i = order.firstIndex(of: f) else { return false }
+            var to: String?
+            switch code {
+            case 123: to = i > 0 ? order[i - 1] : nil
+            case 124: to = i + 1 < order.count ? order[i + 1] : nil
+            default:
+                let up = code == 126
+                to = items.filter { k, it in k != f && (up ? it.frame.midY < cur.minY : it.frame.midY > cur.maxY) }
+                    .min { a, b in
+                        func d(_ r: CGRect) -> CGFloat { abs(r.midY - cur.midY) + 0.5 * abs(r.midX - cur.midX) }
+                        return (d(a.value.frame), a.key) < (d(b.value.frame), b.key)
+                    }?.key
+            }
+            guard let t = to else { return false }                      // nothing that way: the key scrolls as before
+            setFocus(t, why: ["123": "left", "124": "right", "125": "down", "126": "up"]["\(code)"] ?? "arrow"); return true
+        default: return false
+        }
+    }
+
     /// The class of the text input being edited (first responder), nil when none.
     private static func editingTextClass() -> String? {
         FirstResponderProbe.current = nil
@@ -353,29 +472,7 @@ enum MacDocumentKeys {
         let handler: @convention(block) (AnyObject) -> AnyObject? = { event in
             let code = (event.value(forKey: "keyCode") as? NSNumber)?.intValue ?? -1
             let flags = ((event.value(forKey: "modifierFlags") as? NSNumber)?.uintValue ?? 0) & (0xF << 17)
-            let cmd: UInt = 1 << 20, shift: UInt = 1 << 17
-            return MainActor.assumeIsolated {
-                // Sweep 2b · 4.1 — only Space is a typing key: it belongs to a text field that is being edited (a click
-                // outside a one-line field ends its editing first, `MacClickEndsFieldEditing`). ⌘O and ⌘⇧R type nothing,
-                // so they act on the hovered item whatever holds focus (T's Mac: the toolbar search held them).
-                switch (code, flags) {
-                case (49, 0):                                                   // Space
-                    guard let h = hovered else { return event }
-                    if let editing = editingTextClass() {
-                        MacProofLog.note("4.1", "space passes: typing in \(editing)")
-                        return event
-                    }
-                    h.actions.quickLook(); return nil
-                case (31, cmd):                                                 // ⌘O
-                    guard let h = hovered else { return event }                 // (an open viewer: `MacViewerKeys`)
-                    MacProofLog.note("4.1", "cmd-O opens a copy of \(h.id)")
-                    h.actions.open(); return nil
-                case (15, cmd | shift):                                         // ⌘⇧R
-                    guard let h = hovered else { return event }
-                    h.actions.reveal(); return nil
-                default: return event
-                }
-            }
+            return MainActor.assumeIsolated { handle(code: code, flags: flags) ? nil : event }
         }
         monitor = unsafeBitCast(method_getImplementation(m), to: Add.self)(cls, sel, 1 << 10, handler)
     }
@@ -431,16 +528,12 @@ private struct MacDocumentActionsModifier: ViewModifier {
                 state.ext = doc.fileType.isEmpty ? url.pathExtension : doc.fileType
                 state.appName = MacDocumentActions.defaultAppName(for: url)
             }
-            .macSpaceHighlight(cornerRadius: cornerRadius, probe: "document \(doc?.id ?? "-")") { on in
-                guard let id = doc?.id else { return }
-                // Actions.quickLook runs only for Space (a click has its own gesture): it counts toward the ␣ hint.
-                MacDocumentKeys.hover(id, .init(quickLook: {
-                    MacSpaceHint.noteUsed()
-                    MacProofLog.note("4.2", "space opens document \(id)")
-                    quickLook()
-                }, open: { state.open() }, reveal: { state.reveal() }), on)
-            }
-            .onDisappear { MacDocumentKeys.clear(doc?.id) }   // sweep 1 review: an entry closed under a still pointer
+            // Actions.quickLook runs only for Space (a click has its own gesture): it counts toward the ␣ hint.
+            .macSpaceHighlight(cornerRadius: cornerRadius, probe: "document \(doc?.id ?? "-")", id: doc?.id, actions: .init(quickLook: {
+                MacSpaceHint.noteUsed()
+                MacProofLog.note("4.2", "space opens document \(doc?.id ?? "-")")
+                quickLook()
+            }, open: { state.open() }, reveal: { state.reveal() }))
             .contextMenu {
                 Button { quickLook() } label: { Label("Quick Look", systemImage: "eye") }
                 MacDocumentMenuItems(state: state)

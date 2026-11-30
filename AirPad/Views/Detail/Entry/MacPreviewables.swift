@@ -1,13 +1,54 @@
-#if targetEnvironment(macCatalyst)
 import SwiftUI
 import UIKit
 
+/// Sweep 2c · 2.7 — the "Space opens this" highlight's look, one place for the Mac (hover OR keyboard focus) and the
+/// iPad pointer (hover): ink-derived, tint ink × 0.06, hairline ink × 0.30.
+struct AttachmentHighlightShape: View {
+    let cornerRadius: CGFloat
+    let on: Bool
+    @Environment(\.displayScale) private var displayScale
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius)
+            .fill(AppearancePalette.ink.opacity(0.06))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius)
+                .strokeBorder(AppearancePalette.ink.opacity(0.30), lineWidth: 1 / max(displayScale, 1)))
+            .opacity(on ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+#if !targetEnvironment(macCatalyst)
+/// Sweep 2c · 2.7 (verifier gap 4.2) — the iPad pointer gets the Mac's hover highlight on photos and documents (hover
+/// only: no Space / Quick Look on the iPad). The iPhone has no pointer: the modifier adds nothing there.
+struct PadPointerHighlight: ViewModifier {
+    let cornerRadius: CGFloat
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            content
+                .overlay { AttachmentHighlightShape(cornerRadius: cornerRadius, on: hovering) }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: hovering)
+                .onHover { hovering = $0 }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func padPointerHighlight(cornerRadius: CGFloat) -> some View { modifier(PadPointerHighlight(cornerRadius: cornerRadius)) }
+}
+#endif
+
+#if targetEnvironment(macCatalyst)
 // Sweep 2b · 4.2 — "a subtle 'Space opens this' highlight" (decisions.md 2026-11-22, T: yes): only what Space can open
 // gets it — photos and documents (links are out for now). A soft tint + a hairline outline, ~0.1 s fade, no motion
 // (no fade either under Reduce Motion); after the pointer rests ~0.5 s a small ␣ keycap hint, only until Space has
 // been used a few times (the highlight itself stays). The Mac only; the iPhone keeps long press.
-// Not here yet: the same highlight for KEYBOARD focus (Tab / arrows onto an item) — that needs the attachments to be
-// focusable, which is 4.1's focus work (reproduced red first in T's focus state).
+// Sweep 2c · 2.7 — the same highlight for KEYBOARD focus: Tab / ⇧Tab / arrows put the keyboard on an attachment
+// (`MacDocumentKeys` owns it, in the key monitor that already takes Space), and Space / ⌘O / ⌘⇧R act on it.
 
 /// The ␣ hint shows until Space has opened something this many times (app preference, not the library).
 enum MacSpaceHint {
@@ -26,39 +67,46 @@ enum MacSpaceHint {
 }
 
 /// The highlight. Ink-derived (the palette's own ink, no new colour): tint ink × 0.06, hairline ink × 0.30.
+/// Sweep 2c · 2.7 — lit while the pointer is over it OR the keyboard is on it (`MacAttachmentFocus`); registers its frame
+/// and actions with `MacDocumentKeys` so Tab / arrows can reach it.
 struct MacSpaceHighlight: ViewModifier {
     let cornerRadius: CGFloat
     /// What the proof log calls it ("photo <id>", "document <id>"): kinds and ids only.
     let probe: String
-    let onHoverChange: (Bool) -> Void
+    /// The item's id (nil: nothing to act on — no keys, no keyboard focus).
+    let id: String?
+    let actions: MacDocumentKeys.Actions
     @State private var hovering = false
     @State private var showHint = false
     @State private var rest: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
+
+    private var focused: Bool { id != nil && MacAttachmentFocus.shared.id == id }
 
     func body(content: Content) -> some View {
+        let lit = hovering || focused
         content
-            .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(AppearancePalette.ink.opacity(0.06))
-                    .overlay(RoundedRectangle(cornerRadius: cornerRadius)
-                        .strokeBorder(AppearancePalette.ink.opacity(0.30), lineWidth: 1 / max(displayScale, 1)))
-                    .opacity(hovering ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            .overlay { AttachmentHighlightShape(cornerRadius: cornerRadius, on: lit) }
             .overlay(alignment: .bottomTrailing) {
                 if showHint { MacSpaceKeycap().padding(6).transition(.opacity) }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: hovering)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: lit)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: showHint)
+            .onChange(of: focused) { _, on in
+                MacProofLog.note("4.2", "highlight \(on ? "on" : "off") \(probe) (focus)")
+                #if DEBUG
+                if let id { if on { MacSpaceHighlight.debugFocusLit.insert(id) } else { MacSpaceHighlight.debugFocusLit.remove(id) } }
+                #endif
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                if let id { MacDocumentKeys.register(id, frame: frame, actions: actions, probe: probe) }
+            }
             .onContinuousHover { phase in
                 switch phase {
                 case .active:
                     if !hovering {
                         hovering = true
-                        onHoverChange(true)
+                        if let id { MacDocumentKeys.hover(id, actions, true) }
                         MacProofLog.note("4.2", "highlight on \(probe)")
                     }
                     guard !showHint else { return }
@@ -73,12 +121,31 @@ struct MacSpaceHighlight: ViewModifier {
                     rest?.cancel(); rest = nil
                     guard hovering else { return }
                     hovering = false; showHint = false
-                    onHoverChange(false)
+                    if let id { MacDocumentKeys.hover(id, actions, false) }
                     MacProofLog.note("4.2", "highlight off \(probe)")
                 }
             }
-            .onDisappear { rest?.cancel(); rest = nil }
+            .onDisappear {
+                rest?.cancel(); rest = nil
+                if let id { MacDocumentKeys.clear(id); MacDocumentKeys.unregister(id) }   // sweep 1 review: an entry closed under a still pointer
+                #if DEBUG
+                if let id { MacSpaceHighlight.debugFocusLit.remove(id) }
+                #endif
+            }
     }
+
+    #if DEBUG
+    /// The ids whose view drew the keyboard-focus highlight (Sweep2cStep2SelfTest reads it: the view's own state).
+    @MainActor static var debugFocusLit: Set<String> = []
+    #endif
+}
+
+/// Sweep 2c · 2.7 — the attachment the keyboard is on (Tab / ⇧Tab / arrows; `MacDocumentKeys` moves it). Observed by
+/// each `MacSpaceHighlight`, which lights the same way as under the pointer.
+@MainActor @Observable
+final class MacAttachmentFocus {
+    static let shared = MacAttachmentFocus()
+    var id: String?
 }
 
 /// The small ␣ keycap.
@@ -96,9 +163,10 @@ struct MacSpaceKeycap: View {
 }
 
 extension View {
-    /// 4.2 — the "Space opens this" highlight + ␣ hint, reporting hover changes (the keys hang on them).
-    func macSpaceHighlight(cornerRadius: CGFloat, probe: String, onHoverChange: @escaping (Bool) -> Void) -> some View {
-        modifier(MacSpaceHighlight(cornerRadius: cornerRadius, probe: probe, onHoverChange: onHoverChange))
+    /// 4.2 — the "Space opens this" highlight + ␣ hint; the item's keys (Space / ⌘O / ⌘⇧R) act on it under the pointer
+    /// or the keyboard (2c · 2.7).
+    func macSpaceHighlight(cornerRadius: CGFloat, probe: String, id: String?, actions: MacDocumentKeys.Actions) -> some View {
+        modifier(MacSpaceHighlight(cornerRadius: cornerRadius, probe: probe, id: id, actions: actions))
     }
 }
 
@@ -194,14 +262,11 @@ struct MacPhotoActionsModifier: ViewModifier {
                     state.ext = url.pathExtension
                     state.appName = MacDefaultApp.name(for: url)
                 }
-                .macSpaceHighlight(cornerRadius: cornerRadius, probe: "photo \(galleryItem.id)") { on in
-                    MacDocumentKeys.hover(galleryItem.id, .init(quickLook: {
-                        MacSpaceHint.noteUsed()
-                        MacProofLog.note("4.2", "space opens photo \(galleryItem.id)")
-                        open()
-                    }, open: { state.open() }, reveal: { state.reveal() }), on)
-                }
-                .onDisappear { MacDocumentKeys.clear(galleryItem.id) }
+                .macSpaceHighlight(cornerRadius: cornerRadius, probe: "photo \(galleryItem.id)", id: galleryItem.id, actions: .init(quickLook: {
+                    MacSpaceHint.noteUsed()
+                    MacProofLog.note("4.2", "space opens photo \(galleryItem.id)")
+                    open()
+                }, open: { state.open() }, reveal: { state.reveal() }))
                 .contextMenu {
                     Button { open() } label: { Label("Quick Look", systemImage: "eye") }
                     MacDocumentMenuItems(state: state)

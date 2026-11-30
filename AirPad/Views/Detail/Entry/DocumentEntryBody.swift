@@ -146,6 +146,8 @@ struct DocumentEntryBody: View {
         .onTapGesture { Task { await openInQuickLook() } }
         #if targetEnvironment(macCatalyst)
         .macDocumentActions(macDoc, doc: documentItem, nodeID: nodeID, cornerRadius: 8) { Task { await openInQuickLook() } }
+        #else
+        .padPointerHighlight(cornerRadius: 8)   // sweep 2c · 2.7: the iPad pointer
         #endif
         .overlay(alignment: .topTrailing) { tileMenu }
         .task(id: documentItem?.thumbnailFile) {

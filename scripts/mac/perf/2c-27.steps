@@ -1,0 +1,39 @@
+# Sweep 2c · 2.7 — attachments take KEYBOARD focus (Tab / ⇧Tab / arrows) with the hover highlight; Space / ⌘O / ⌘⇧R act
+# on the focused one (parked from 2b's 4.2). For the lead (by day, the bench copy, Mac idle). Run with run.sh and
+#   EXTRA="-Sweep4Log YES -MacProofLog YES -Open4x gallery -Open4xDelay 18"
+# Grade from app.log: "[4x] 2.7 keyboard on photo <id> (tab)" / "(right)" / "(shift-tab)" / "keyboard focus cleared
+# (tab past the last)"; "[4x] 4.2 highlight on photo <id> (focus)" for the same id (the view drew it); "[4x] 4.2 space
+# opens photo <id>" = the FOCUSED id, then "4.3 viewer open"; "4.3 esc closes the viewer".
+# The pointer must NOT be over a photo during T1–T5 (the move row parks it on the toolbar); M1 then moves onto a photo:
+# "keyboard focus cleared (the pointer took over)". In T's focus state (toolbar search holding text) the first Tab
+# goes to the search field (it is being typed in): click the entry's margin first (2b: a click outside ends it).
+# Rows: T1 Tab → the first photo (reading order: rows top to bottom, left to right) lit · T2 → moves right · T3 ⇧Tab
+# back · T4 Space opens Quick Look on the focused photo, Esc closes it, the focus is still on it · T5 Tab past the last
+# photo → "cleared (tab past the last)" and the key passes on · M1 the pointer onto a photo takes over.
+# iPad half (the pointer highlight, hover only): iPad Simulator, I/O › Input › Send Pointer to Device, hover a gallery
+# photo and a document → the same tint + hairline (stills, light and dark); iPhone: nothing changes (no pointer).
+open-wait      wait 22000
+park           move toolbar.search
+margin         click 900,800
+t1-tab         key 48
+rest           wait 600
+t2-right       key 124
+rest           wait 600
+t3-shifttab    shiftkey 48
+rest           wait 600
+t4-space       key 49
+rest           wait 2500
+t4-esc         key 53
+rest           wait 1200
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+rest           wait 600
+m1-tab         key 48
+m1-move        move galleryTile-*#2
+rest           wait 800

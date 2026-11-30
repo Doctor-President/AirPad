@@ -66,6 +66,8 @@ struct DocumentGalleryTile: View {
         .onTapGesture { Task { await openInQuickLook() } }
         #if targetEnvironment(macCatalyst)
         .macDocumentActions(macDoc, doc: documentItem, nodeID: nodeID) { Task { await openInQuickLook() } }
+        #else
+        .padPointerHighlight(cornerRadius: 12)   // sweep 2c · 2.7: the iPad pointer
         #endif
         .overlay(alignment: .topTrailing) { tileMenu }
         .task { await extractIfNeeded() }

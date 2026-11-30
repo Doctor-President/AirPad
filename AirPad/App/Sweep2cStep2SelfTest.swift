@@ -292,6 +292,85 @@ enum Sweep2cStep2SelfTest {
         // runs pushed the List's only filed row off screen and failed MacCollection L8 / MacFixup B6).
         await store.deleteNode(id: id); await settle(0.5)
 
+        // ── 2.7 — attachments take keyboard focus (Tab / ⇧Tab / arrows) with the hover highlight ─────────────────────
+        // A scratch entry with four real photos (temp JPEGs copied in by the store's own add). `MacDocumentKeys.handle` is
+        // the key monitor's body (the real keys are 2c-27.steps); `debugFocusLit` is what the tiles' own views drew.
+        do {
+            let gid = "s2c-" + UUID().uuidString.prefix(8)
+            await store.addNode(Node(id: gid, createdAt: Date(), updatedAt: Date(), title: "Twoseven photos", summary: "", tags: []), position: .zero)
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("s2c-photos-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+            var pending: [CorpusStore.PendingMediaItem] = []
+            for (i, c) in [UIColor.systemTeal, .systemOrange, .systemPurple, .systemGreen].enumerated() {
+                let img = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 300)).image { ctx in c.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 300)) }
+                let u = tmp.appendingPathComponent("p\(i).jpg")
+                try? img.jpegData(compressionQuality: 0.8)?.write(to: u)
+                pending.append(.init(itemID: "s2c-photo-\(i)-" + UUID().uuidString.prefix(6), mediaType: .image, sourceURL: u, fileExtension: "jpg"))
+            }
+            await store.addMediaItems(toNodeID: gid, mediaItems: pending, description: "", position: .zero)
+            let photoIDs = Set(pending.map(\.itemID))
+            MacAttachmentFocus.shared.id = nil
+            router.pendingNodeNavigationID = gid
+            for _ in 0..<20 where Set(MacDocumentKeys.readingOrder).intersection(photoIDs).count < 4 { await settle(0.25) }
+            await settle(0.8)
+            let order = MacDocumentKeys.readingOrder
+            info("2.7 reading order: \(order.map { photoIDs.contains($0) ? String($0.prefix(11)) : "other" })")
+            row("2.7 setup: the entry's four photos are on screen and registered for the keyboard", Set(order) == photoIDs, "\(order.count) registered")
+            row("2.7 control (before any key): no photo has keyboard focus, none is lit", MacAttachmentFocus.shared.id == nil && MacSpaceHighlight.debugFocusLit.isEmpty)
+            func lit() -> Set<String> { MacSpaceHighlight.debugFocusLit }
+            if order.count == 4 {
+                let tab1 = MacDocumentKeys.handle(code: 48, flags: 0); await settle(0.4)
+                row("2.7 Tab puts the keyboard on the first photo (reading order) and it lights", tab1 && MacAttachmentFocus.shared.id == order[0] && lit() == [order[0]],
+                    "taken \(tab1) · lit \(lit().count)")
+                let tab2 = MacDocumentKeys.handle(code: 48, flags: 0); await settle(0.4)
+                row("2.7 Tab again → the second photo; the highlight moves with it", tab2 && MacAttachmentFocus.shared.id == order[1] && lit() == [order[1]])
+                _ = MacDocumentKeys.handle(code: 124, flags: 0); await settle(0.3)
+                let right = MacAttachmentFocus.shared.id
+                _ = MacDocumentKeys.handle(code: 123, flags: 0); await settle(0.3)
+                row("2.7 → steps to the next photo, ← back", right == order[2] && MacAttachmentFocus.shared.id == order[1] && lit() == [order[1]])
+                let before = MacAttachmentFocus.shared.id
+                let downTaken = MacDocumentKeys.handle(code: 125, flags: 0); await settle(0.3)
+                let downOK: Bool = {
+                    guard downTaken else { return MacAttachmentFocus.shared.id == before }   // nothing below: the key passes
+                    return MacAttachmentFocus.shared.id != before && MacAttachmentFocus.shared.id.map(order.contains) == true
+                }()
+                row("2.7 ↓ goes to the nearest photo below (or passes on when none is below)", downOK, "taken \(downTaken)")
+                if downTaken { _ = MacDocumentKeys.handle(code: 126, flags: 0); await settle(0.3) }
+                MacAttachmentFocus.shared.id = order[1]; await settle(0.3)
+                let shiftTab = MacDocumentKeys.handle(code: 48, flags: 1 << 17); await settle(0.3)
+                row("2.7 ⇧Tab goes back one", shiftTab && MacAttachmentFocus.shared.id == order[0])
+                row("2.7 Space / ⌘O / ⌘⇧R act on the focused photo (no pointer over it)", MacDocumentKeys.target?.id == order[0])
+                // A text input holding the keys: Tab and the arrows are its, nothing moves.
+                let f = UITextField(frame: CGRect(x: 20, y: 20, width: 120, height: 24)); window.addSubview(f); f.becomeFirstResponder(); await settle(0.3)
+                let tabWhileTyping = MacDocumentKeys.handle(code: 48, flags: 0), arrowWhileTyping = MacDocumentKeys.handle(code: 124, flags: 0)
+                row("2.7 while typing in a field, Tab and → are the field's (not taken, focus stays)", !tabWhileTyping && !arrowWhileTyping
+                    && MacAttachmentFocus.shared.id == order[0])
+                f.resignFirstResponder(); f.removeFromSuperview(); await settle(0.3)
+                // The pointer moving onto another photo takes over from the keyboard.
+                let noop = MacDocumentKeys.Actions(quickLook: {}, open: {}, reveal: {})
+                MacDocumentKeys.hover(order[3], noop, true); await settle(0.3)
+                row("2.7 the pointer onto another photo takes over: the keyboard focus clears", MacAttachmentFocus.shared.id == nil && lit().isEmpty)
+                MacDocumentKeys.hover(order[3], noop, false)
+                // Tab past the last photo lets go (the key passes on, focus clears).
+                for _ in 0..<4 { _ = MacDocumentKeys.handle(code: 48, flags: 0) }
+                let atLast = MacAttachmentFocus.shared.id == order[3]
+                let past = MacDocumentKeys.handle(code: 48, flags: 0); await settle(0.3)
+                row("2.7 Tab past the last photo lets go (not taken; focus clears)", atLast && !past && MacAttachmentFocus.shared.id == nil)
+                // Settings over the entry: Tab is not the photos'.
+                layout.openSettings(); await settle(1.0)
+                let tabSettings = MacDocumentKeys.handle(code: 48, flags: 0)
+                row("2.7 with Settings open, Tab is not taken", !tabSettings && MacAttachmentFocus.shared.id == nil)
+                layout.closeSettings(); await settle(0.8)
+                _ = MacDocumentKeys.handle(code: 48, flags: 0); await settle(0.3)
+            }
+            router.perform(.back); await settle(1.2)
+            row("2.7 leaving the entry: nothing registered, no keyboard focus", Set(MacDocumentKeys.readingOrder).isDisjoint(with: photoIDs)
+                && MacAttachmentFocus.shared.id == nil && lit().isEmpty,
+                "registered \(Set(MacDocumentKeys.readingOrder).intersection(photoIDs).count) · focus \(MacAttachmentFocus.shared.id ?? "none") · lit \(lit().count)")
+            await store.deleteNode(id: gid); await settle(0.5)
+            try? FileManager.default.removeItem(at: tmp)
+        }
+
         let checks = rows.filter { !$0.hasPrefix("INFO") }.count
         return "[Sweep2cStep2SelfTest] \(fails == 0 ? "PASS" : "FAIL") \(checks - fails)/\(checks)\n" + rows.joined(separator: "\n")
     }

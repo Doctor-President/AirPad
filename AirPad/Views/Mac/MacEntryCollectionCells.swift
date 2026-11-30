@@ -36,6 +36,8 @@ private func inkColour(_ alpha: CGFloat) -> UIColor {
 /// (`MacCardPlayGate`), so a flip re-evaluates the environment, not the card. `activate` = the accessibility "Open".
 @MainActor @Observable final class MacCardPlay {
     var paused = true
+    /// Sweep 2c · 1.5 — the hovered card comes alive (the coordinator picks at most one: `aliveID`).
+    var alive = false
     @ObservationIgnored var activate: () -> Void = {}
 }
 
@@ -43,7 +45,9 @@ private func inkColour(_ alpha: CGFloat) -> UIColor {
 private struct MacCardPlayGate<Content: View>: View {
     let play: MacCardPlay
     let content: Content
-    var body: some View { content.environment(\.blobFieldPaused, play.paused) }
+    var body: some View {
+        content.environment(\.blobFieldPaused, play.paused).environment(\.macCardAlive, play.alive && !play.paused)
+    }
 }
 
 /// One card. The SwiftUI card's content view is placed by hand (not the cell's `contentConfiguration` slot) so a width
@@ -99,6 +103,9 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
     }
     /// C12 — no reconfigure: only the gate's environment changes.
     func setOnScreen(_ on: Bool) { onScreen = on; updatePlay() }
+    /// Sweep 2c · 1.5 — this card's field runs (the coordinator's one hovered card); its picture hands back a still when off.
+    func setAlive(_ on: Bool) { if play.alive != on { play.alive = on } }
+    var isAlive: Bool { play.alive && !play.paused }
     func setPlaceShowing(_ on: Bool) { placeShowing = on; updatePlay() }
     private func updatePlay() {
         let p = !(onScreen && placeShowing)
@@ -178,6 +185,7 @@ final class MacEntryCardCell: UICollectionViewCell, MacEntryHoverCell {
         super.prepareForReuse()
         nodeDirty = true
         setOnScreen(false)
+        setAlive(false)
         setHover(false, animated: false)
         setCursor(false)
     }

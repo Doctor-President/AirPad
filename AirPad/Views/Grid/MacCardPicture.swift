@@ -248,6 +248,24 @@ final class MacCardPictures {
         }
     }
 
+    /// Sweep 2c · 1.5 — one Good Flow picture on the cache's own worker and renderer (so it never races the queue's draws),
+    /// not stored: the hovered card's hand-back still (`MacHoverAlive`).
+    func renderFlowOnce(_ u: GFUniforms, variant: GoodFlowVariant, scale: CGFloat, done: @escaping @MainActor (UIImage?) -> Void) {
+        let r = flowRenderer
+        worker.async {
+            let t0 = CACurrentMediaTime()
+            let out = r.render(u, variant: variant)
+            let ms = (CACurrentMediaTime() - t0) * 1000
+            let img = out.map { UIImage(cgImage: $0.image, scale: scale, orientation: .up) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    Perf.mark(String(format: "cardpic handback flow %.1fms", ms))
+                    done(img)
+                }
+            }
+        }
+    }
+
     private func drainViews() {
         viewScheduled = false
         let t0 = CACurrentMediaTime()
@@ -349,6 +367,49 @@ enum MacCardGoodFlowSignals {
 final class MacCardPictureHeld {
     var key: MacCardPictures.Key?
     var image: UIImage?
+    // Sweep 2c · 1.5 — the hovered card's live field (MacHoverAlive).
+    /// The live state, mirrored from the view's `@State` (the self-test reads it).
+    var liveMode: MacCardLiveMode = .off
+    /// The clock: the time the field started from, today's first tick's date, today's current frame time.
+    var liveBase = 0.0
+    var liveStart: Date?
+    var liveT = 0.0
+    /// Good Flow's surface while it is mounted.
+    weak var surface: GoodFlowSurfaceView?
+    /// The still of the last live frame, the key it was drawn for and its time (the card shows it instead of the cached
+    /// still, and the next hover continues from it). Ignored once the key changes (size, appearance, look).
+    var handBackImage: UIImage?
+    var handBackKey: MacCardPictures.Key?
+    var handBackTime = 0.0
+    /// Bumped by every live on / off: a hand-back still that lands after the card went live again is dropped.
+    var handBackGen = 0
+    #if DEBUG || PERFLOG
+    var firstLiveUniforms: GFUniforms?
+    var firstLiveT: Double?
+    var handBackUniforms: GFUniforms?
+    #endif
+
+    /// Today's look: the frame time for a tick at `date` (the first tick is the start: exactly `liveBase`).
+    @MainActor func tick(_ date: Date) -> Double {
+        #if DEBUG || PERFLOG
+        if MacHoverAlive.holdClock { liveStart = nil; liveT = liveBase; return liveT }
+        #endif
+        if liveStart == nil {
+            liveStart = date
+            #if DEBUG || PERFLOG
+            firstLiveT = liveBase
+            #endif
+        }
+        liveT = liveBase + max(0, date.timeIntervalSince(liveStart!))
+        MacHoverAlive.todayFrames += 1
+        return liveT
+    }
+    /// The time of the still the card shows for `key`: the hand-back's, else the look's own still time.
+    func restTime(for key: MacCardPictures.Key) -> Double {
+        if handBackKey == key { return handBackTime }
+        if case .goodFlow = key.look { return GoodFlowLook.stillTime }
+        return 0
+    }
     #if DEBUG || PERFLOG
     var nodeID = ""
     var exact = false
@@ -371,6 +432,9 @@ struct MacCardPicture<Today: View>: View {
     @Environment(CorpusStore.self) private var store
     @State private var held = MacCardPictureHeld()
     @State private var landed: MacCardPictures.Key?       // set when this card's picture arrives (the redraw trigger)
+    /// Sweep 2c · 1.5 — this is the hovered card that comes alive (`MacHoverAlive`; false everywhere else).
+    @Environment(\.macCardAlive) private var alive
+    @State private var liveMode: MacCardLiveMode = .off
 
     /// Today's tile ground under the colour field: the dark ground, or the parchment.
     static func ground(dark: Bool) -> Color {
@@ -402,17 +466,88 @@ struct MacCardPicture<Today: View>: View {
         #if DEBUG || PERFLOG
         let _ = { held.exact = hit != nil || held.key == key }()
         #endif
+        // 1.5 — after a hover, the still of the field's last live frame (same key only).
+        let still = (held.handBackKey == key ? held.handBackImage : nil) ?? shown
         ZStack {
             Self.ground(dark: dark)
-            if let shown { Image(uiImage: shown).resizable() }
+            if let still { Image(uiImage: still).resizable() }
+            if liveMode != .off { liveField(key) }
         }
         .frame(width: size.width, height: size.height)
         .accessibilityHidden(true)
         .task(id: key) { await load(key) }
+        .onChange(of: alive, initial: true) { _, on in setLive(on, key: key) }
+        .onDisappear { if liveMode == .live { MacHoverAlive.note(node.id, running: false) } }
         #if DEBUG || PERFLOG
         .onAppear { held.nodeID = node.id; MacCardCoverage.mount(held) }
         .onDisappear { MacCardCoverage.unmount(held) }
         #endif
+    }
+
+    // MARK: the live field (sweep 2c · 1.5)
+
+    @ViewBuilder
+    private func liveField(_ key: MacCardPictures.Key) -> some View {
+        switch key.look {
+        case .goodFlow(let g):
+            MacCardGoodFlowLive(look: g, startTime: held.liveBase, isLive: liveMode == .live, held: held)
+        case .today:
+            MacCardTodayLive(held: held, running: liveMode == .live) { drawToday() }
+        }
+    }
+
+    private func setMode(_ m: MacCardLiveMode) { liveMode = m; held.liveMode = m }
+
+    /// The cell said alive / not alive. On: the field starts from the time of the still it covers (or, mid hand-back,
+    /// carries on from the frame it holds). Off: the field holds its last frame (no more frames), a still of that frame
+    /// is drawn once, and when it lands it replaces the field.
+    private func setLive(_ on: Bool, key: MacCardPictures.Key) {
+        held.handBackGen &+= 1
+        if on {
+            guard liveMode != .live else { return }
+            if liveMode == .off {
+                held.liveBase = held.restTime(for: key)
+                held.liveT = held.liveBase
+            } else {
+                // Handing back: Good Flow's surface keeps its clock (its still time = the frame it holds); today's
+                // field carries on from its last frame.
+                held.liveBase = held.liveT
+            }
+            held.liveStart = nil
+            setMode(.live)
+            MacHoverAlive.note(node.id, running: true)
+            return
+        }
+        guard liveMode == .live else { return }
+        MacHoverAlive.note(node.id, running: false)
+        let drawer: MacCardPictures.Drawer
+        let t: Double
+        switch key.look {
+        case .goodFlow(let g):
+            // Stop it now: the frame on screen stays, and its uniforms (time included) are the hand-back's.
+            held.surface?.isLive = false
+            t = held.surface?.stillTime ?? held.liveBase
+            var u = held.surface?.lastUniforms ?? g.uniforms(wPx: key.wPx, hPx: key.hPx, scale: Double(displayScale))
+            u.time = Float(t)
+            #if DEBUG || PERFLOG
+            held.handBackUniforms = u
+            #endif
+            drawer = .goodFlow(u, g.variant)
+        case .today:
+            t = held.liveT
+            held.liveStart = nil
+            let scheme = self.scheme
+            drawer = .view(AnyView(drawToday().environment(\.colorScheme, scheme).environment(\.blobFieldStillTime, Float(t))))
+        }
+        held.liveT = t
+        setMode(.handingBack)
+        let gen = held.handBackGen, size = self.size, scale = displayScale, held = self.held
+        Task { @MainActor in
+            let img = await MacCardPictures.shared.handBack(drawer, size: size, scale: scale)
+            guard held.handBackGen == gen, held.liveMode == .handingBack else { return }
+            if let img { held.handBackImage = img; held.handBackKey = key; held.handBackTime = t }
+            setMode(.off)
+        }
     }
 
     @discardableResult
@@ -462,6 +597,8 @@ enum MacCardCoverage {
     static var mounted: Int { live.count }
     static var missing: Int { live.values.filter { !$0.exact }.count }
     static var mountedIDs: Set<String> { Set(live.values.map(\.nodeID)) }
+    /// Sweep 2c · 1.5's self-test: the mounted picture of an entry.
+    static func held(for id: String) -> MacCardPictureHeld? { live.values.first { $0.nodeID == id } }
 }
 
 /// `-MacCardsCoverageBench` (bench / DEBUG Mac builds): opens Cards, scrolls the whole library slowly (settling at each

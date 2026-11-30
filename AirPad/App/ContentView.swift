@@ -85,6 +85,17 @@ struct ContentView: View {
                     Task { @MainActor in await MacCardsCoverageBench.run(store: store, router: router) }
                 }
                 MacCardsAutoScroll.startIfAsked()   // sweep 2c · 1.2 — `-MacCardsAutoScroll <pt per s>` (no-op without it)
+                // Sweep 2c · 1.5 — the hovered card comes alive: `-MacHoverAliveSelfTest` (rows) / `-MacHoverAliveBench` (cost).
+                if ProcessInfo.processInfo.arguments.contains("-MacHoverAliveSelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await MacHoverAliveSelfTest.run(store: store, router: router))
+                    }
+                }
+                if ProcessInfo.processInfo.arguments.contains("-MacHoverAliveBench") {
+                    Task { @MainActor in await MacHoverAliveBench.run(store: store, router: router) }
+                }
             }
             #endif
             #if PANBENCH && targetEnvironment(macCatalyst)

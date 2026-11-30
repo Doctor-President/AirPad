@@ -200,6 +200,10 @@ struct MacEntryCollectionView: UIViewRepresentable {
         /// The item under the pointer (its cell draws the wash), and where the pointer last was, in window points.
         private(set) var hoveredID: String?
         private var pointerInWindow: CGPoint?
+        /// Sweep 2c · 1.5 — the one card whose field runs (MacHoverAlive): the hovered card, in Cards, without a photo,
+        /// the place showing, the switch on, nothing blocking. nil = every card a still.
+        private(set) var aliveID: String?
+        private var observingAlive = false
         /// The press that's landing began while the content was moving: it stops the momentum and opens nothing (C18).
         private var pressStoppedScroll = false
         /// List: the 150 pt collection column is shown (L8: the view's width − 32 ≥ 660).
@@ -402,6 +406,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 cell.show(node)
                 cell.setCursor(self.isCursor(id))
                 cell.setPlaceShowing(self.placeShowing)
+                cell.setAlive(self.aliveID == id)
                 cell.setHover(self.hoveredID == id || PointerHover<RoundedRectangle>.forced, animated: false)
             }
             #if DEBUG || PERFLOG
@@ -541,6 +546,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
             placeShowing = showing
             Perf.mark("entry collection place \(showing ? "showing" : "hidden")")
             for case let cell as MacEntryCardCell in cv.subviews { cell.setPlaceShowing(showing) }
+            refreshAlive()
         }
 
         func update(_ v: MacEntryCollectionView) {
@@ -557,6 +563,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
             // Recents: a new sort re-buckets and re-times every row (R5).
             nodesChanged(v.nodes, buckets: v.buckets, bucketsChanged: v.buckets != oldBuckets,
                          reconfigureAll: fontChanged || mode != oldMode)
+            refreshAlive()   // 1.5 — a mode or entry change (a photo added) can end the live card
         }
 
         /// Parity C14 — a card / row is configured again only when a field it draws changed (`reconfigureItems`); an order
@@ -964,16 +971,45 @@ struct MacEntryCollectionView: UIViewRepresentable {
             setHover(cv.indexPathForItem(at: p).flatMap { dataSource?.itemIdentifier(for: $0) })
         }
 
-        private func setHover(_ id: String?) {
+        /// The pointer's item (the hover recogniser's one entry point; the 1.5 self-test drives it too).
+        func setHover(_ id: String?) {
             guard id != hoveredID, let cv = collectionView else { return }
             let old = hoveredID
             hoveredID = id
+            defer { refreshAlive() }
             guard !PointerHover<RoundedRectangle>.forced else { return }
             for (x, on) in [(old, false), (id, true)] {
                 if let x, let ip = indexPath(for: x), let cell = cv.cellForItem(at: ip) as? MacEntryHoverCell {
                     cell.setHover(on, animated: true)
                 }
             }
+        }
+
+        // MARK: The hovered card comes alive (sweep 2c · 1.5, MacHoverAlive)
+
+        @objc private func aliveConditionsChanged() { DispatchQueue.main.async { [weak self] in self?.refreshAlive() } }
+
+        /// Re-decide which card (at most one) runs its field, and tell the cells that change.
+        func refreshAlive() {
+            guard let cv = collectionView else { return }
+            if !observingAlive {
+                observingAlive = true   // removed with the others in dismantleUIView (removeObserver(coordinator))
+                for n in [UIAccessibility.reduceMotionStatusDidChangeNotification, Notification.Name.NSProcessInfoPowerStateDidChange,
+                          ProcessInfo.thermalStateDidChangeNotification] {
+                    NotificationCenter.default.addObserver(self, selector: #selector(aliveConditionsChanged), name: n, object: nil)
+                }
+            }
+            var want: String?
+            if mode.isCards, placeShowing, let id = hoveredID, MacHoverAlive.blockedBy == nil,
+               let n = byID[id], n.coverImageRelativePath == nil { want = id }
+            guard want != aliveID else { return }
+            let old = aliveID
+            aliveID = want
+            for (x, on) in [(old, false), (want, true)] {
+                if let x, let ip = indexPath(for: x), let cell = cv.cellForItem(at: ip) as? MacEntryCardCell { cell.setAlive(on) }
+            }
+            // A cell prepared for another item that still says alive (reuse is covered by prepareForReuse).
+            if want == nil { for case let cell as MacEntryCardCell in cv.subviews where cell.play.alive { cell.setAlive(false) } }
         }
 
         func scrollViewDidScroll(_ sv: UIScrollView) {

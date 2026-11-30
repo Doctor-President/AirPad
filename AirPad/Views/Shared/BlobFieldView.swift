@@ -17,6 +17,16 @@ import UIKit
 struct BlobFieldView: View {
     /// Sweep 1 · 1.5 (sheet E) — the drift holds still (the frame it was on) while its card isn't on screen.
     @Environment(\.blobFieldPaused) private var paused
+    #if targetEnvironment(macCatalyst)
+    /// Sweep 2c · 1.5 — the time a STILL frame is drawn at (default 0, as before): the Mac's hovered card drives its
+    /// field frame by frame through this, and its hand-back still is drawn at the last frame's time. Mac only.
+    @Environment(\.blobFieldStillTime) private var stillTime
+    /// Sweep 2c · 1.5 — a still field driven by its owner's clock (the Mac's hovered card): only this view's canvas
+    /// re-evaluates per frame, as an animated field's does.
+    @Environment(\.blobFieldLiveClock) private var liveClock
+    #else
+    private var stillTime: Float { 0 }
+    #endif
 
     /// Drives the per-appearance blob COMPOSITING mode (below). The blob surfaces are SwiftUI, so
     /// the scheme comes from the environment rather than the scene's pushed appearance flag.
@@ -238,14 +248,24 @@ struct BlobFieldView: View {
                         .truncatingRemainder(dividingBy: 1000.0))
                     canvas(size: geo.size, origin: origin, time: t)
                 }
+            } else if let clock = liveClockIfAny {
+                TimelineView(.animation(minimumInterval: frameInterval, paused: !clock.running || paused)) { ctx in
+                    canvas(size: geo.size, origin: origin, time: Float(clock.source.time(at: ctx.date, running: clock.running)))
+                }
             } else {
-                // Still frame: time pinned to 0, no TimelineView driving
+                // Still frame: time pinned to 0 (the Mac's hovered card: `blobFieldStillTime`), no TimelineView driving
                 // redraws. CA caches the rendered layer and scrolls it as flat
                 // pixels — cheap, like the old `.drawingGroup()`.
-                canvas(size: geo.size, origin: origin, time: 0)
+                canvas(size: geo.size, origin: origin, time: stillTime)
             }
         }
     }
+
+    #if targetEnvironment(macCatalyst)
+    private var liveClockIfAny: BlobFieldLiveClock? { liveClock }
+    #else
+    private var liveClockIfAny: BlobFieldLiveClock? { nil }
+    #endif
 
     /// DEBUG still harness (ws-fluted-glass): `-GlassFreezeTime <seconds>` pins every animated
     /// blob field to one clock value so two builds' Simulator stills can be pixel-diffed.
@@ -415,6 +435,34 @@ enum LavaAmbient {
 /// its place is the one showing (the Mac perf audit measured every card redrawing 26–30 times a second, off screen and
 /// under an open entry too: 20–28 % of a core in Cards at rest). Set per card by the grid.
 private struct BlobFieldPausedKey: EnvironmentKey { static let defaultValue = false }
+/// Sweep 2c · 1.5 — the owner of a still field's live clock (the Mac's hovered card). Declared on every platform (the
+/// field's body names it); only the Mac sets one.
+@MainActor protocol BlobFieldClockSource: AnyObject {
+    /// The frame's time for a tick at `date` while running, else the time the field holds.
+    func time(at date: Date, running: Bool) -> Double
+}
+struct BlobFieldLiveClock: Equatable {
+    let source: any BlobFieldClockSource
+    let running: Bool
+    static func == (a: Self, b: Self) -> Bool { a.source === b.source && a.running == b.running }
+}
+#if targetEnvironment(macCatalyst)
+private struct BlobFieldLiveClockKey: EnvironmentKey { static let defaultValue: BlobFieldLiveClock? = nil }
+extension EnvironmentValues {
+    var blobFieldLiveClock: BlobFieldLiveClock? {
+        get { self[BlobFieldLiveClockKey.self] }
+        set { self[BlobFieldLiveClockKey.self] = newValue }
+    }
+}
+private struct BlobFieldStillTimeKey: EnvironmentKey { static let defaultValue: Float = 0 }
+extension EnvironmentValues {
+    /// Sweep 2c · 1.5 — see `BlobFieldView.stillTime`.
+    var blobFieldStillTime: Float {
+        get { self[BlobFieldStillTimeKey.self] }
+        set { self[BlobFieldStillTimeKey.self] = newValue }
+    }
+}
+#endif
 extension EnvironmentValues {
     var blobFieldPaused: Bool {
         get { self[BlobFieldPausedKey.self] }

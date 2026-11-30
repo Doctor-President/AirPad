@@ -1,0 +1,27 @@
+# Sweep 2c · 1.5 — the hovered card comes alive (MacHoverAlive.swift), with a REAL pointer and the recorder on. For the
+# lead (by day, the bench copy, T's conditions named beside every number). NOT run by the builder.
+#   WIN="1703 924" EXTRA="-macFeelHoverAlive YES" zsh scripts/mac/perf/run.sh <Perf app> <out> scripts/mac/perf/2c-15.steps
+#   … again with EXTRA="-macFeelHoverAlive YES -goodflow.look YES" (Good Flow's look), at 1534 × 920 and full screen
+#   (1728 × 1028), and once with -macFeelHoverAlive NO (the flat arm: the same pointer path, nothing live).
+# NOTE: run.sh still launches the binary directly — patch it to kit/openapp.sh before using it (sweep 2c rule).
+# Cards #1 and #2 must be cards WITHOUT a photo (a photo card has no field and never comes alive): on the realistic
+# library check the two first rows and change the indices if needed (cardTile-*#n is the n-th card in accessibility order).
+# Windows to read (recording.json, between the labels): h1 = card A live 5 s (one field, ~30 frames a second; CPU against
+# rest-0), h2 = card B live 5 s (A handed back: no jump by eye, A draws 0), left = the pointer on empty space
+# (cardsCollection@4,3): 0 frames from the hand-back on, CPU back to rest-0. Rows: L1 one card at a time · L2 no visible
+# jump between still and moving (both ways) · L3 a few percent CPU while hovering · L4 0 frames once the pointer leaves ·
+# L5 a two-finger scroll over a live card stops it (scroll-under) · L6 Reduce Motion on (System Settings) → never live.
+view-cards      click toolbar.view.Cards
+rest-0          wait 6000
+h1-hover        move cardTile-*#1 0 0 1
+h1-live         wait 5000
+h2-hover        move cardTile-*#2 0 0 1
+h2-live         wait 5000
+left-move       move cardsCollection@4,3 0 0 1
+left-rest       wait 6000
+h3-hover        move cardTile-*#1 0 0 1
+h3-live         wait 3000
+l5-scroll       scroll cardTile-*#1 -120 8
+l5-rest         wait 4000
+end-move        move cardsCollection@4,3 0 0 1
+end-rest        wait 3000

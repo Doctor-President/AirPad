@@ -36,6 +36,15 @@ final class GoodFlowSurfaceView: UIView {
     private(set) var drawnFrames = 0, liveFrames = 0, stillFrames = 0, ticks = 0
     private(set) var lastUniforms: GFUniforms?
     var stillTime: Double { stillT }
+    /// Every frame any surface has drawn (sweep 2c · 1.5's bench and self-test: "0 frames once the pointer leaves").
+    private(set) static var framesDrawnAll = 0
+    /// Sweep 2c · 1.5 — the clock's starting point, set before the first draw: a hovered card that was live before
+    /// continues from the frame it stopped on (its still is that frame). Ignored while live.
+    func setStillTime(_ t: Double) {
+        guard !liveRunning, stillT != t else { return }
+        stillT = t; liveElapsed = 0
+        needsStill()
+    }
 
     private let scratch = GoodFlowScratch()
     private var link: CADisplayLink?
@@ -223,6 +232,7 @@ final class GoodFlowSurfaceView: UIView {
             cb.commit()
         }
         drawnFrames += 1
+        Self.framesDrawnAll += 1
         if live { liveFrames += 1 } else { stillFrames += 1 }
         return true
     }

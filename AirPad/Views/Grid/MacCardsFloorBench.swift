@@ -207,3 +207,53 @@ final class MacCardsAutoScroll: NSObject {
 }
 
 #endif
+
+// MARK: - the speed bench (sweep 2c · 1.3 speed fix-up)
+
+#if targetEnvironment(macCatalyst) && (DEBUG || PERFLOG)
+/// `-MacSpeedBench switch|zoom` (bench / DEBUG Mac builds, with `-PerfRecorder YES`): the 1.3 rows that real input drives,
+/// driven in-process by the same router commands the toolbar, the sidebar and the View menu send (no posted events), after
+/// `-MacSpeedBenchAfter` s (30). Marks "speedbench <kind> <step> go" before each command and "speedbench done" at the end;
+/// `scripts/mac/perf/speedbench.py` reads the main thread's busy spans after each mark (in-process "input → free" and the
+/// longest stall). Counts and times only.
+///   switch  4 rounds of: Cards (View › Cards, from the List) · List (View › List) · Recents (sidebar) · Library (back,
+///           the List) · Today (sidebar) · Library — the order of `2c-13.steps`' switch-ins — 2.5 s apart.
+///   zoom    on Cards: ⌘+ ×4 then ⌘− ×4 (View › Zoom In / Zoom Out), 2.5 s apart (the `2c-13.steps` order).
+@MainActor
+enum MacSpeedBench {
+    static func startIfAsked(store: CorpusStore, router: AppRouter) {
+        let d = UserDefaults.standard
+        guard let kind = d.string(forKey: "MacSpeedBench"), kind == "switch" || kind == "zoom" else { return }
+        let after = d.object(forKey: "MacSpeedBenchAfter") == nil ? 30 : d.double(forKey: "MacSpeedBenchAfter")
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(after * 1_000_000_000))
+            func step(_ name: String, _ gap: Double = 2.5, _ act: () -> Void) async {
+                Perf.mark("speedbench \(kind) \(name) go")
+                act()
+                try? await Task.sleep(nanoseconds: UInt64(gap * 1_000_000_000))
+            }
+            if kind == "switch" {
+                await step("prep-list") { router.perform(.viewList) }
+                for _ in 0..<4 {
+                    await step("cards") { router.perform(.viewCards) }
+                    await step("list") { router.perform(.viewList) }
+                    await step("recents") { router.entryMode = .recents }
+                    await step("library") { router.entryMode = .canvas }
+                    await step("today") { router.entryMode = .dashboard }
+                    await step("library") { router.entryMode = .canvas }
+                }
+                await step("cards-end") { router.perform(.viewCards) }
+            } else {
+                for _ in 0..<4 { await step("zoomIn") { router.perform(.zoomIn) } }
+                for _ in 0..<4 { await step("zoomOut") { router.perform(.zoomOut) } }
+                await step("zoomFit-end") { router.perform(.zoomFit) }
+            }
+            #if DEBUG || PERFLOG
+            Perf.mark("speedbench faces \(MacCardFaces.shared.summary)")
+            #endif
+            Perf.mark("speedbench done")
+            NSLog("[MacSpeedBench] done %@", kind)
+        }
+    }
+}
+#endif

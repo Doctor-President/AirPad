@@ -85,6 +85,7 @@ struct ContentView: View {
                     Task { @MainActor in await MacCardsCoverageBench.run(store: store, router: router) }
                 }
                 MacCardsAutoScroll.startIfAsked()   // sweep 2c · 1.2 — `-MacCardsAutoScroll <pt per s>` (no-op without it)
+                MacSpeedBench.startIfAsked(store: store, router: router)   // 1.3 speed — `-MacSpeedBench switch|zoom`
                 // Sweep 2c · 1.5 — the hovered card comes alive: `-MacHoverAliveSelfTest` (rows) / `-MacHoverAliveBench` (cost).
                 if ProcessInfo.processInfo.arguments.contains("-MacHoverAliveSelfTest") {
                     Task { @MainActor in

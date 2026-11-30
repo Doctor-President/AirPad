@@ -199,6 +199,7 @@ struct SingleMediaBody: View {
     private func quickLookPhoto() {
         guard let p = primaryItem, MacPhotoRoute.space(p.mediaType) == .quickLook else { openPhoto(); return }
         guard !openingPhoto, photoQuickLook == nil else { return }
+        Perf.mark("ql press single")   // sweep 2c · 2.2 — Space → panel shown (measurement only)
         openingPhoto = true
         Task {
             photoQuickLook = await store.macPhotoQuickLook([p], parent: item, nodeID: nodeID, start: p)

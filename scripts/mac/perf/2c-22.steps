@@ -1,0 +1,25 @@
+# Sweep 2c · 2.2 — MEASURE ONLY: Space → Quick Look shown. For the lead, by day, on the Perf bench build
+# (build1.sh Perf c17perf) and the realistic library (LIB=realistic run.sh install), Mac idle. Run with run.sh and
+#   EXTRA="-PerfRecorder YES -Sweep4Log YES -Open4x gallery -Open4xDelay 18"   (17 photos), then again with
+#   EXTRA="-PerfRecorder YES -Sweep4Log YES -Open4x single -Open4xDelay 18"    (one photo); ×5 runs each.
+# The marks (recording.json, in order): "ql press gallery N" / "ql press single" → "ql resolved N" (every photo's URL,
+# one actor hop each) → "ql copied N" (+ one "handoff copy" interval per photo: the named clones) → "ql sheet appear"
+# → "ql item asked i" (Quick Look asks for the shown item) → "ql visible" (its navigation controller on screen).
+# Read per open: press→resolved, resolved→copied, copied→sheet appear, sheet appear→visible, press→visible (p50/p95),
+# and the recorder's main-thread spans > 40 ms between them. Rows: the FIRST open after launch (s1) and the THIRD (s3).
+# No behaviour changed in this build: decide the fix (2.2's "likely fix") from these numbers.
+open-wait      wait 8000
+hover          move galleryTile-*#1 0 0 1
+rest           wait 600
+s1-space       key 49
+rest           wait 3000
+s1-close       key 49
+rest           wait 1500
+s2-space       key 49
+rest           wait 3000
+s2-close       key 49
+rest           wait 1500
+s3-space       key 49
+rest           wait 3000
+s3-close       key 49
+rest           wait 1500

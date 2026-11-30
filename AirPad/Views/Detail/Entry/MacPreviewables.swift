@@ -132,6 +132,7 @@ extension CorpusStore {
         for p in photos {
             if let u = await resolveGalleryItemURL(p, nodeID: nodeID, fallbackParentItem: parent) { resolved.append((p, u)) }
         }
+        Perf.mark("ql resolved \(resolved.count)")   // sweep 2c · 2.2 (measurement only)
         guard let startIndex = resolved.firstIndex(where: { $0.0.id == start.id }) else {
             MacProofLog.note("4.3", "photo \(start.id) not on disk: no viewer")
             return nil
@@ -146,6 +147,7 @@ extension CorpusStore {
             return out.sorted { $0.0 < $1.0 }.map(\.1)
         }
         let ms = Int((ContinuousClock.now - t0) / .milliseconds(1))
+        Perf.mark("ql copied \(handoffs.count)")   // sweep 2c · 2.2 (measurement only)
         // Only named copies go to Quick Look: a photo whose copy failed (`folder == nil` = the stored file) is left out,
         // so Quick Look's Share can never send the stored file (review of 4.3).
         let startID = resolved[startIndex].0.id

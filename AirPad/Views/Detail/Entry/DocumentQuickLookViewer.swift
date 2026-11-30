@@ -42,7 +42,15 @@ struct DocumentQuickLookViewer: UIViewControllerRepresentable {
         preview.currentPreviewItemIndex = startIndex
         handle?.controller = preview
         handle?.count = handoffs.count
-        return UINavigationController(rootViewController: preview)
+        return QuickLookNavigationController(rootViewController: preview)
+    }
+
+    /// Sweep 2c · 2.2 — only to mark when Quick Look is on screen (`ql visible`); no other behaviour. Measurement only.
+    final class QuickLookNavigationController: UINavigationController {
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            Perf.mark("ql visible")
+        }
     }
 
     func updateUIViewController(_ controller: UINavigationController, context: Context) {}
@@ -69,6 +77,7 @@ struct DocumentQuickLookViewer: UIViewControllerRepresentable {
 
         func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
             let item = items[min(max(index, 0), items.count - 1)]
+            Perf.mark("ql item asked \(index)")   // sweep 2c · 2.2 (measurement only)
             DocumentHandoffProbe.preview(doc: item.handoff.documentID, title: item.handoff.title, url: item.handoff.url)
             return item
         }
@@ -124,6 +133,7 @@ struct DocumentViewerSheet: View {
                 .padding(.top, 19)
                 .padding(.leading, 19)
             }
+            .onAppear { Perf.mark("ql sheet appear") }   // sweep 2c · 2.2 (measurement only)
             #if targetEnvironment(macCatalyst)
             // Sweep 2b · 4.3 — Space (and Esc) closes, ← / → step between the photos, as in Finder's Quick Look.
             .onAppear {

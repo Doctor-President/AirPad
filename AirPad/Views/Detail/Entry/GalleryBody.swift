@@ -341,6 +341,7 @@ struct GalleryBody: View {
     private func openQuickLook(_ tappedItem: GalleryItem) {
         guard MacPhotoRoute.space(tappedItem.mediaType) == .quickLook else { openCustomViewer(tappedItem); return }
         guard !openingPhotos, photoQuickLook == nil else { return }
+        Perf.mark("ql press gallery \(galleryItems.count)")   // sweep 2c · 2.2 — Space → panel shown (measurement only)
         openingPhotos = true
         Task {
             photoQuickLook = await store.macPhotoQuickLook(galleryItems, parent: item, nodeID: nodeID, start: tappedItem)

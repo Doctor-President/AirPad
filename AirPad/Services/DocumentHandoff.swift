@@ -99,7 +99,8 @@ struct DocumentHandoff: Identifiable, Equatable {
         let ok: Bool = await Task.detached(priority: .userInitiated) {
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try FileManager.default.copyItem(at: storedURL, to: copy)
+                // Sweep 2c · 2.2 — each named copy's own time (the recorder's interval; any thread). Measurement only.
+                try Perf.interval("handoff copy") { try FileManager.default.copyItem(at: storedURL, to: copy) }
                 return true
             } catch {
                 print("[DocHandoff] copy failed doc=\(id) — the stored file goes out: \(error.localizedDescription)")

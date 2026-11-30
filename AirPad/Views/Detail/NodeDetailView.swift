@@ -107,6 +107,11 @@ struct NodeDetailView: View {
     /// Per-field focus (the shared `CaptureHeaderFocus`) so a capture-mode ghost clears for the field
     /// you TAP and stays for the other (Brief CD rule 3). Was a shared Bool.
     @FocusState private var focusedField: CaptureHeaderFocus?
+    #if targetEnvironment(macCatalyst)
+    /// Sweep 2c · 2.4 — the Title / Summary fields' frames (window points), kept off SwiftUI's observation (a scroll
+    /// moves them every frame); read by the click-away rule while one of them is focused.
+    @State private var macHeaderRects = MacHeaderFieldRects()
+    #endif
 
     /// Brief CD — ghost shimmer triggers (capture mode only; bumped on a NEW title/summary suggestion)
     /// and the ghost opacity (CD1 look option, shipped 45%).
@@ -378,6 +383,9 @@ struct NodeDetailView: View {
         }
         .onDisappear {
             saveIfChanged()
+            #if targetEnvironment(macCatalyst)
+            MacClickEndsFieldEditing.clearHeaderField(owner: nodeID)   // 2c · 2.4
+            #endif
             if let syncFlushToken { store.unregisterPendingFlush(nodeID: nodeID, token: syncFlushToken) }
         }
         .onChange(of: privateScenePhase) { _, phase in if phase == .background { markedPrivateHere = false } }
@@ -412,6 +420,17 @@ struct NodeDetailView: View {
         }
         .onChange(of: focusedField) { old, new in
             if (old == .title || old == .summary), new != old { headerCommitTask?.cancel(); saveIfChanged() }
+            #if targetEnvironment(macCatalyst)
+            // Sweep 2c · 2.4 — while Title or Summary is focused, a click outside it ends editing (the save above runs
+            // then). They are multi-line fields (text views), which 2b's one-line click-away rule never touched.
+            if let f = new {
+                let rects = macHeaderRects
+                MacClickEndsFieldEditing.headerField = .init(owner: nodeID, rect: { f == .title ? rects.title : rects.summary },
+                                                             end: { focusedField = nil })
+            } else {
+                MacClickEndsFieldEditing.clearHeaderField(owner: nodeID)
+            }
+            #endif
         }
         .confirmationDialog(
             "Make it permanent?",
@@ -650,6 +669,9 @@ struct NodeDetailView: View {
                         .foregroundStyle(AppearancePalette.ink)
                         .tint(AppearancePalette.ink)
                         .focused($focusedField, equals: .title)
+                        #if targetEnvironment(macCatalyst)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { macHeaderRects.title = $0 }   // 2c · 2.4
+                        #endif
                         .accessibilityIdentifier("titleField")
                         .accessibilityValue(editedTitle)   // Brief CD — lets XCUITest read the committed title on reopen
                         .onChange(of: node.surfacedProposal(kind: .title)?.text) { _, newValue in
@@ -666,6 +688,9 @@ struct NodeDetailView: View {
                         .foregroundStyle(AppearancePalette.ink.opacity(0.75))
                         .tint(AppearancePalette.ink)
                         .focused($focusedField, equals: .summary)
+                        #if targetEnvironment(macCatalyst)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { macHeaderRects.summary = $0 }   // 2c · 2.4
+                        #endif
                         .accessibilityIdentifier("summaryField")
                         .accessibilityValue(editedSummary)
                         .onChange(of: node.surfacedProposal(kind: .summary)?.text) { _, newValue in

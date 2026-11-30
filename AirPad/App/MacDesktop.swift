@@ -1822,6 +1822,9 @@ struct MacToolbarTrailing: View {
     }
 }
 
+/// Sweep 2c · 2.4 — the entry header fields' frames, a plain box (not observed: written on every scroll frame).
+final class MacHeaderFieldRects { var title: CGRect = .null; var summary: CGRect = .null }
+
 /// Sweep 2c · 2.3 (T, 11-25) — Esc closes Settings on the Mac; Done stays. Settings is a column in the main window (H4),
 /// not a sheet, so no system Esc closed it and none of the Esc monitors looked at it. Taken where AppKit first sees the key
 /// (a local monitor, as `MacSelectionEscape`):
@@ -1884,6 +1887,8 @@ struct MacToolbarTrailing: View {
     static func touchBegan(at p: CGPoint, in window: UIWindow) {
         FirstResponderProbe.current = nil
         UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
+        // Sweep 2c · 2.4 — the entry's Title / Summary: multi-line fields (text views), registered while focused.
+        if let tv = FirstResponderProbe.current as? UITextView { headerFieldClick(tv, at: p, in: window); return }
         guard let field = FirstResponderProbe.current as? UITextField, field.window === window else { return }
         // Step 5 fix-up (verifier finding 4) — "inside a presented sheet are left alone", made structural. Traced: Catalyst
         // hosts a SwiftUI sheet outside the main UIWindow (`-MacSnapshot` logs the sheet's view `inWindow=false`), so the
@@ -1928,6 +1933,33 @@ struct MacToolbarTrailing: View {
 
     /// The Settings column's frame in window points while it is open (`MacSettingsColumn`), nil once it closes.
     static var formRect: CGRect?
+
+    /// Sweep 2c · 2.4 — the entry's Title or Summary while one is focused (NodeDetailView registers it): its frame in
+    /// window points and how to end editing there (SwiftUI focus off; the view's own `onChange(focusedField)` saves).
+    /// Only these two multi-line fields: the note body and the Librarian's Ask are never registered, so they keep focus
+    /// while their own buttons (the format panel, send) are clicked. Not caused by 2b: 2b's rule acted on one-line fields
+    /// only, and these two were never one-line (`TextField(axis: .vertical)` is a text view).
+    struct HeaderField { let owner: String; let rect: () -> CGRect; let end: () -> Void }
+    static var headerField: HeaderField?
+    static func clearHeaderField(owner: String) { if headerField?.owner == owner { headerField = nil } }
+
+    private static func headerFieldClick(_ tv: UITextView, at p: CGPoint, in window: UIWindow) {
+        guard let h = headerField, tv.window === window else { return }
+        let own = tv.convert(tv.bounds, to: window)
+        // The text view holding the keys is the registered field (not the note body or another text view).
+        let reg = h.rect()
+        guard !reg.isNull, reg.insetBy(dx: -6, dy: -6).contains(CGPoint(x: own.midX, y: own.midY)) else { return }
+        if presentedOwns(tv, in: window) || window.hitTest(p, with: nil).map({ presentedOwns($0, in: window) }) == true { return }
+        guard !own.union(reg).insetBy(dx: -8, dy: -6).contains(p) else { return }   // a click inside it keeps editing
+        if let hit = window.hitTest(p, with: nil), hit is UITextInput { return }    // another field takes focus itself
+        DispatchQueue.main.async {
+            guard tv.isFirstResponder else { return }
+            h.end()
+            let resigned = tv.resignFirstResponder()
+            let took = giveKeysToContent(in: window)
+            MacProofLog.note("2.4", "click outside ends editing in the entry's header field: resigned \(resigned) · content took the keys \(took)")
+        }
+    }
 
     /// The view is inside a controller presented over the window's root (a sheet, an alert, a popover).
     private static func presentedOwns(_ v: UIView, in window: UIWindow) -> Bool {

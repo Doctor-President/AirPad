@@ -1,0 +1,49 @@
+# Sweep 2c · 2.4 — a click outside the Title or Summary field ends editing and keeps the text. For the lead (by day,
+# the bench copy, Mac idle). Run with run.sh and EXTRA="-Sweep4Log YES -MacProofLog YES -Open4x single -Open4xDelay 18";
+# grade from the ax / focus lines and app.log's "[2.4] click outside ends editing in the entry's header field" lines.
+# Rows: T1 click the title, type kestrel; click a List / sidebar row's empty area, the entry's empty margin and a tag
+# chip in turn → after each titleField AXFocused = 0, focus not an AXTextArea, the title's AXValue holds the word ·
+# T2 relaunch (the lead: a second run.sh with -Open4x single) → titleField AXValue holds the word · S1 the same once
+# for summaryField · C1 control: a click inside the title keeps AXFocused = 1 · C2 control: the note body with the
+# format panel open keeps editing after a click on a format button. Run once more in T's focus state (the toolbar
+# search holding text, then clicked away). Red first on 15e814c3 (2.3) or earlier.
+open-wait      wait 8000
+t1-click       click titleField
+t1-type        type kestrel
+c1-inside      click titleField
+rest           wait 500
+c1-focused     ax titleField AXFocused
+t1-away1       click macSidebar
+rest           wait 800
+t1-f1          ax titleField AXFocused
+t1-focus1      focus
+t1-val1        ax titleField AXValue
+t1-click2      click titleField
+t1-away2       click entryMargin
+rest           wait 800
+t1-f2          ax titleField AXFocused
+t1-focus2      focus
+t1-click3      click titleField
+t1-away3       click tagChip-*#0
+rest           wait 800
+t1-f3          ax titleField AXFocused
+t1-focus3      focus
+t1-val3        ax titleField AXValue
+s1-click       click summaryField
+s1-type        type plover
+s1-away        click macSidebar
+rest           wait 800
+s1-f           ax summaryField AXFocused
+s1-val         ax summaryField AXValue
+# T's focus state.
+search         click toolbar.search
+search-type    type light
+rest           wait 1500
+tf-click       click titleField
+tf-type        type osprey
+tf-away        click macSidebar
+rest           wait 800
+tf-f           ax titleField AXFocused
+tf-focus       focus
+# The lead replaces entryMargin / tagChip-*#0 with what the bench entry shows (a point in the entry's blank margin,
+# a tag chip id) before the run; the C2 note-body control is done by hand-picked format-button id the same way.

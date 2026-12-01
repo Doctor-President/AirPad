@@ -1,0 +1,19 @@
+# 2.12 (block 2 fixes): type in the note, another app to the front (no typing while AirPad is not in front); the header.
+cards          click toolbar.view.Cards
+rest           wait 2000
+open           click cardTile-*#0
+rest           wait 2500
+n1-click       click role:AXTextArea
+n1-type        type kestrel
+a1-away        activate com.apple.finder
+a1-wait        wait 3000
+f1-front       front
+rest           wait 1500
+n2-focus       focus
+h1-click       click titleField
+h1-type        type plover
+a2-away        activate com.apple.finder
+a2-wait        wait 3000
+f2-front       front
+rest           wait 1500
+h2-focus       focus

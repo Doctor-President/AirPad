@@ -131,9 +131,8 @@ struct TextEntryBody: View {
             saveOnLeavingForeground()
         }
         #if targetEnvironment(macCatalyst)
-        .onReceive(NotificationCenter.default.publisher(for: UIWindow.didResignKeyNotification)) { _ in saveOnLeavingForeground() }
-        .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { _ in saveOnLeavingForeground() }
-        .onReceive(NotificationCenter.default.publisher(for: UIWindow.didBecomeKeyNotification)) { _ in lastLeaveSave = nil }
+        .onReceive(NotificationCenter.default.publisher(for: MacLeaveFront.leaving)) { _ in saveOnLeavingForeground() }
+        .onReceive(NotificationCenter.default.publisher(for: MacLeaveFront.back)) { _ in lastLeaveSave = nil }
         #endif
         .onAppear {
             // DISPLAY-TRIM leading blank lines so the first non-empty line (the
@@ -153,7 +152,10 @@ struct TextEntryBody: View {
         guard !NoteLeaveSave.offForControl else { return }
         let text = editingText
         guard NoteLeaveSave.needsSave(editing: text, stored: item.content, lastSaved: lastLeaveSave,
-                                      displayed: Self.trimmingLeadingBlankLines) else { return }
+                                      displayed: Self.trimmingLeadingBlankLines) else {
+            MacProofLog.note("2.12", "leave: note \(item.id.prefix(8)) has nothing new")
+            return
+        }
         lastLeaveSave = text
         store.mirrorPendingItemEdit(itemID: item.id, text: text, nodeID: nodeID)   // the draft holds exactly this text
         let store = store, itemID = item.id, nodeID = nodeID
@@ -432,6 +434,50 @@ struct TextEntryBody: View {
     }
 }
 
+#if targetEnvironment(macCatalyst)
+/// Block 2 fixes (2.12) — what tells a view on the Mac that AirPad is leaving the front. Measured with real events
+/// (another app activated, 3 times): Catalyst posts `UIScene.willDeactivate` / `didEnterBackground` and AppKit's
+/// `NSWindowDidResignKey` / `NSApplicationWillResignActive`, but NOT `UIWindow.didResignKeyNotification` (what the first
+/// build listened for), and SwiftUI's scene phase did not change: the leave-save never ran. The window closing posts
+/// `NSWindowWillClose` (and the scene disconnects). Each of these runs the save; saying the same words twice writes once
+/// (`NoteLeaveSave.needsSave`, the store's own differs-check for Title / Summary).
+@MainActor
+enum MacLeaveFront {
+    static let leavingNames: [Notification.Name] = [
+        UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification, UIScene.didDisconnectNotification,
+        UIWindow.didResignKeyNotification,
+        Notification.Name("NSWindowDidResignKeyNotification"), Notification.Name("NSWindowWillCloseNotification"),
+        Notification.Name("NSApplicationWillResignActiveNotification")]
+    static let backNames: [Notification.Name] = [
+        UIScene.didActivateNotification, UIWindow.didBecomeKeyNotification, Notification.Name("NSWindowDidBecomeKeyNotification")]
+    /// One app notification each, re-posted by the observers `install()` adds once at launch (the views listen to these
+    /// with a plain publisher; a merged Combine publisher re-subscribed by SwiftUI mid-delivery stalled the self-test).
+    static let leaving = Notification.Name("AirPadMacLeavingFront")
+    static let back = Notification.Name("AirPadMacBackInFront")
+    private static var installed = false
+    /// One of `leavingNames` arrived (the self-test calls it with each name: posting AppKit's or UIKit's own
+    /// notifications by hand stalled the app).
+    static func fired(_ n: Notification.Name) {
+        MacProofLog.note("2.12", "leaving: \(n.rawValue)")
+        NotificationCenter.default.post(name: leaving, object: nil)
+    }
+    static func install() {
+        guard !installed else { return }
+        installed = true
+        for n in leavingNames {
+            NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { fired(n) }
+            }
+        }
+        for n in backNames {
+            NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { _ in
+                NotificationCenter.default.post(name: back, object: nil)
+            }
+        }
+    }
+}
+#endif
+
 // MARK: - Sweep 2c · 2.12 — the save when AirPad leaves the foreground (widget fix-up 1's `NoteLeaveSave`, ported)
 
 /// When AirPad leaves the foreground (or, on the Mac, the window loses focus or closes), typed text is saved through the
@@ -499,6 +545,9 @@ enum NoteLeaveSave {
     /// ⌘Q on the Mac / termination: no time for an async save, so the drafts file is written synchronously (recovered as
     /// a user edit at the next launch: `CorpusStore.recoverDrafts`). Installed once at launch.
     static func installTerminateFlush() {
+        #if targetEnvironment(macCatalyst)
+        MacLeaveFront.install()   // block 2 fixes (2.12): the notifications Catalyst really posts
+        #endif
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             LocalDrafts.flushNow()
         }

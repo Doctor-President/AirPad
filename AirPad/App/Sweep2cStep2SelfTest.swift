@@ -197,13 +197,19 @@ enum Sweep2cStep2SelfTest {
             note.insertText(" osprey"); await settle(0.3)
             let before = await disk(id)?.items.first { $0.id == itemID }?.content ?? ""
             row("2.12 control: 0.3 s after typing, the word is not on disk yet (the pause is 1.75 s)", !before.contains("osprey"))
-            NotificationCenter.default.post(name: UIWindow.didResignKeyNotification, object: window)
+            // Block 2 fixes: what Catalyst posts when another app comes to the front (real events: AppKit's
+            // NSApplicationWillResignActive / NSWindowDidResignKey, then the scene's willDeactivate — never
+            // UIWindow.didResignKey), in that order, through `MacLeaveFront.fired` (posting those system notifications by
+            // hand stalled the app): one leave, several notes, the words saved once.
+            let real = ["NSApplicationWillResignActiveNotification", "NSWindowDidResignKeyNotification", "UISceneWillDeactivateNotification"].map { Notification.Name($0) }
+            row("2.12 the Mac's leave notes are the ones Catalyst posts (measured with real events)", real.allSatisfy(MacLeaveFront.leavingNames.contains))
+            real.forEach(MacLeaveFront.fired)
             await settle(0.5)
             let after = await disk(id)?.items.first { $0.id == itemID }?.content ?? ""
             row("2.12 the window loses focus → the note's words are on disk within a second", after.contains("osprey"))
             row("2.12 … once (nothing duplicated)", after.components(separatedBy: "osprey").count == 2)
             row("2.12 … and the edit is not ended (the note still holds the keys)", note.isFirstResponder)
-            NotificationCenter.default.post(name: UIWindow.didBecomeKeyNotification, object: window)
+            NotificationCenter.default.post(name: MacLeaveFront.back, object: nil)
             note.resignFirstResponder(); await settle(0.4)
         } else {
             row("2.12 the scratch entry's note editor is on screen", false, "\(textInputs().count) text inputs")
@@ -214,12 +220,13 @@ enum Sweep2cStep2SelfTest {
             (summary as? UITextInput)?.insertText(" plover"); await settle(0.3)
             let before = await disk(id)?.summary ?? ""
             row("2.12 control: the summary's word is not on disk yet", !before.contains("plover"))
-            NotificationCenter.default.post(name: UIWindow.didResignKeyNotification, object: window)
+            ["NSApplicationWillResignActiveNotification", "NSWindowDidResignKeyNotification", "UISceneWillDeactivateNotification"]
+                .map { Notification.Name($0) }.forEach(MacLeaveFront.fired)
             await settle(0.5)
             let summaryOnDisk = await disk(id)?.summary ?? ""
             row("2.12 the window loses focus → the summary's words are on disk within a second", summaryOnDisk.contains("plover"))
             row("2.12 … and the summary is still being edited", summary.isFirstResponder)
-            NotificationCenter.default.post(name: UIWindow.didBecomeKeyNotification, object: window)
+            NotificationCenter.default.post(name: MacLeaveFront.back, object: nil)
             summary.resignFirstResponder(); await settle(0.6)
         } else {
             row("2.12 the scratch entry's summary field is on screen", false)

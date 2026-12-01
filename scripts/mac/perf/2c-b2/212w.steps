@@ -1,0 +1,9 @@
+# 2.12 W1 (⌘W): type into the first card's note, ⌘W closes the window; then the relaunch reads it.
+cards          click toolbar.view.Cards
+rest           wait 2000
+open           click cardTile-*#0
+rest           wait 2500
+w-click        click role:AXTextArea
+w-type         type wren
+w-cmdw         cmdkey 13
+rest           wait 3000

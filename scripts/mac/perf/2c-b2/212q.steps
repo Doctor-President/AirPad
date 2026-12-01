@@ -1,0 +1,9 @@
+# 2.12 W1 (⌘Q): type into the first card's note, ⌘Q quits at once.
+cards          click toolbar.view.Cards
+rest           wait 2000
+open           click cardTile-*#0
+rest           wait 2500
+q-click        click role:AXTextArea
+q-type         type quail
+q-cmdq         cmdkey 12
+rest           wait 3000

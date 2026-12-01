@@ -103,6 +103,9 @@ struct NodeDetailView: View {
     @State private var titleEdited = false
     @State private var headerCommitTask: Task<Void, Never>?   // F2 — the typing-pause commit
     @State private var summaryEdited = false
+    /// Block 2 fixes (2.12) — the Title / Summary the last leave-save wrote: one leave posts several notifications on the
+    /// Mac (the app, the window, the scene), and the same words are saved once.
+    @State private var lastHeaderLeave: String? = nil
 
     /// Per-field focus (the shared `CaptureHeaderFocus`) so a capture-mode ghost clears for the field
     /// you TAP and stays for the other (Brief CD rule 3). Was a shared Bool.
@@ -390,12 +393,12 @@ struct NodeDetailView: View {
         }
         .onChange(of: privateScenePhase) { _, phase in
             if phase == .background { markedPrivateHere = false }
-            if phase != .active { saveHeaderOnLeaving() }   // sweep 2c · 2.12
+            if phase != .active { saveHeaderOnLeaving() } else { lastHeaderLeave = nil }   // sweep 2c · 2.12
         }
         #if targetEnvironment(macCatalyst)
         // Sweep 2c · 2.12 — the Mac window losing focus or closing saves Title / Summary too (the edit goes on).
-        .onReceive(NotificationCenter.default.publisher(for: UIWindow.didResignKeyNotification)) { _ in saveHeaderOnLeaving() }
-        .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { _ in saveHeaderOnLeaving() }
+        .onReceive(NotificationCenter.default.publisher(for: MacLeaveFront.leaving)) { _ in saveHeaderOnLeaving() }   // block 2 fixes
+        .onReceive(NotificationCenter.default.publisher(for: MacLeaveFront.back)) { _ in lastHeaderLeave = nil }
         #endif
         .appSheet(isPresented: $showExport) { EntryExportSheet(nodeID: nodeID) }   // 1.1-C (C5)
         // Mac batch C1 — this is the entry on screen (the top of the stack re-appears after a Back); File › Export Entry….
@@ -1968,7 +1971,10 @@ struct NodeDetailView: View {
     /// to the library now, focus untouched (`NoteLeaveSave`). The store writes only a field that differs, so a leave with
     /// nothing new writes nothing.
     private func saveHeaderOnLeaving() {
-        guard titleEdited || summaryEdited else { return }
+        guard titleEdited || summaryEdited else { MacProofLog.note("2.12", "leave: header \(nodeID.prefix(8)) not edited"); return }
+        let key = "\(titleEdited ? editedTitle : "")\u{1F}\(summaryEdited ? editedSummary : "")"
+        guard key != lastHeaderLeave else { return }
+        lastHeaderLeave = key
         MacProofLog.note("2.12", "leave-save header \(nodeID.prefix(8))")
         NoteLeaveSave.run { await commitEditsIfChanged() }
     }

@@ -1851,6 +1851,8 @@ private struct MacFeelSwitchesPanel: View {
     @AppStorage(MacCollectionViews.key) private var collectionViews = "new"
     // Sweep 2c · 1.5 — the hovered card comes alive (MacHoverAlive); off by default.
     @AppStorage(MacHoverAlive.key) private var hoverAlive = false
+    // Sweep 2c · 6 fix (SF2) — an attachment drags out to the Finder (proved unreliable: off by default).
+    @AppStorage(MacDragOut.key) private var dragOut = false
     // Sweep 2b · 4.6 — keep the library downloaded on the Mac (MacLibraryKeeper); on by default.
     @AppStorage(MacKeepDownloaded.key) private var keepDownloaded = true
     @State private var keeperSummary = ""
@@ -1932,6 +1934,9 @@ private struct MacFeelSwitchesPanel: View {
             Toggle("Hovered card comes alive (sweep 2c · 1.5)", isOn: $hoverAlive)
                 .accessibilityIdentifier("macFeelHoverAlive")
                 .onChange(of: hoverAlive) { _, _ in MacHoverAlive.switchChanged() }
+            // Sweep 2c · 6 fix (SF2) — Save a Copy (⌘⇧R) is the way out; this brings back the unreliable drag-out to test it.
+            Toggle("Drag a photo or document out to the Finder (sweep 2c · 3.1, unreliable)", isOn: $dragOut)
+                .accessibilityIdentifier("macFeelDragOut")
             // Sweep 2c · 2.5 — the switch itself is in Settings › Library now (every build); the last sweep's line stays here.
             Text("Library on this Mac (sweep 2b · 4.6; the switch: Settings › Library)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
             Text(keeperSummary.isEmpty ? MacLibraryKeeper.lastSummary : keeperSummary)
@@ -1957,6 +1962,7 @@ private struct MacFeelSwitchesPanel: View {
                     cards B click: \(cardsClick)
                     collection views: \(collectionViews)
                     hovered card comes alive: \(hoverAlive ? "on" : "off")
+                    attachment drag-out: \(dragOut ? "on" : "off")
                     keep library downloaded: \(keepDownloaded ? "on" : "off")
                     """
                     copied = true
@@ -1971,6 +1977,7 @@ private struct MacFeelSwitchesPanel: View {
                     cardsEngine = "today"; cardsResize = "relayout"; cardsClick = "open"
                     collectionViews = "new"
                     hoverAlive = false
+                    dragOut = false
                     keepDownloaded = true
                 }
             }

@@ -251,16 +251,55 @@ struct MacDownloadingBadge: ViewModifier {
     }
 }
 
-extension View {
-    /// 3.1 — the item drags out as a named file (`file` nil = not resolved yet: nothing lifts) and shows "Downloading…"
-    /// while a copy waits for iCloud.
-    func macAttachmentOut(_ file: MacOutFile?, id: String?) -> some View {
-        modifier(MacDownloadingBadge(id: id))
-            .onDrag {
+/// Sweep 2c · 6 fix (SF2) — dragging an attachment out to the Finder proved unreliable on Catalyst (block 2, 2c-31 D1:
+/// the Finder asked twice, nothing landed), so Save a Copy (⌘⇧R) stands alone: the drag-out is behind a Mac feel switch,
+/// off by default. An App Store build has no switch and reads none: no drag-out. (The 3.3 item drag for merging is the
+/// name row's / an open note's chevron's, `MacItemDragSource`: not this.)
+enum MacDragOut {
+    #if DEBUG
+    /// `-VerifierFixSelfTest`: attachment views built with the drag-out armed / not, since the last reset.
+    @MainActor static var armed = 0, unarmed = 0
+    @MainActor static func debugBuilt(_ on: Bool) { if on { armed += 1 } else { unarmed += 1 } }
+    #endif
+    static let key = "macFeelDragOut"
+    static var on: Bool {
+        #if DEBUG || DEVSWITCHES
+        return UserDefaults.standard.bool(forKey: key)
+        #else
+        return false
+        #endif
+    }
+}
+
+/// 3.1 — the item drags out as a named file (`file` nil = not resolved yet: nothing lifts), only with the switch on.
+private struct MacAttachmentDragOut: ViewModifier {
+    let file: MacOutFile?
+    #if DEBUG || DEVSWITCHES
+    @AppStorage(MacDragOut.key) private var on = false
+    #else
+    private let on = false
+    #endif
+    func body(content: Content) -> some View {
+        #if DEBUG
+        let _ = MacDragOut.debugBuilt(on)
+        #endif
+        if on {
+            content.onDrag {
                 guard let file else { return NSItemProvider() }
                 MacAttachmentOut.noteDragBegan(file)
                 return MacAttachmentOut.itemProvider(file)
             }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// 3.1 — "Downloading…" while a copy waits for iCloud; the drag-out as a named file only with `MacDragOut` on.
+    func macAttachmentOut(_ file: MacOutFile?, id: String?) -> some View {
+        modifier(MacDownloadingBadge(id: id))
+            .modifier(MacAttachmentDragOut(file: file))
     }
 }
 #endif

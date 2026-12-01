@@ -5,19 +5,28 @@ SW1=/Users/thomasjurgensen/Developer/AirPad/.claude/worktrees/sw1-0027/build/run
 O=$W/build/runs/b3; AX=~/Developer/Ops/meta/relay/bin/axrun.sh; G=$O/guard.sh; S=$W/scripts/mac/perf
 PREFD=~/Library/Containers/com.doctorpresident.airpad.macA/Data/Library/Preferences
 ONLY=${ONLY:-1 2 3 4 5 6}
+CAF=
+pre() { # before each run: STOP, lock, T idle, caffeinate -d held (start our own if none)
+  [[ -f ~/Developer/Ops/meta/relay/STOP ]] && { echo "PRE STOP file"; exit 7 }
+  [[ $(~/Developer/AirPad/.claude/worktrees/ws-mac/build/kit/locked) == "locked 1"* ]] && { echo "PRE LOCKED $(date +%T)"; exit 3 }
+  pgrep -f "caffeinate -d" >/dev/null || { caffeinate -d -u -i & CAF=$!; echo "PRE started own caffeinate $CAF $(date +%T)" }
+  local idle=$(ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1e9); exit}')
+  (( idle < 40 )) && { echo "PRE idle $idle: T active? $(date +%T)"; exit 7 }
+  echo "PRE ok $(date +%T) caffeinate $(pgrep -f 'caffeinate -d' | tr '\n' ' ')idle $idle" }
+trap '[[ -n $CAF ]] && kill $CAF' EXIT
 width() { defaults write $PREFD/com.doctorpresident.airpad.macA mac.cards.width.v1 -float 210; defaults write $PREFD/com.airpad.quiet mac.cards.width.v1 -float 210 }
 ax() { local rc=90 k; for k in 1 2 3 4 5 6; do $AX "$1" ${2:-900} > $3 2>&1; rc=$?; (( rc == 90 )) || break; sleep 3; done
   (( rc == 90 )) && { echo "HELPER DEAD $(date +%T)"; exit 90 }; return $rc }
 sess() { # tag "W H" extra steps [app] [posted]
   local tag=$1 size=$2 extra=$3 steps=$4 app=${5:-$APP}
   [[ -f $O/$tag/explain.txt ]] && { echo "skip $tag"; return }
-  echo "=== $tag $(date +%T)"; width
+  pre; echo "=== $tag $(date +%T)"; width
   ax "cd $W && WIN='$size' WINY=40 EXTRA='$extra' TAIL=3 zsh scripts/mac/perf/run.sh $app $O/$tag $steps ${ROUNDS:-1}" 1500 $O/$tag.out
   tail -4 $O/$tag.out | cut -c1-220; zsh $G 1 || { echo "CHAIN STOP after $tag"; exit 7 } }
 floor() { # tag posted env-and-args…
   local tag=$1 posted=$2; shift 2
   [[ -f $O/$tag/floor.txt ]] && { echo "skip $tag"; return }
-  echo "=== $tag $(date +%T)"; width
+  pre; echo "=== $tag $(date +%T)"; width
   ax "cd $W && $*" 300 $O/$tag.out; tail -3 $O/$tag.out | cut -c1-200
   zsh $G $posted || { echo "CHAIN STOP after $tag"; exit 7 } }
 echo "CHAIN START $(date +%T) disk $(df -g / | awk 'NR==2{print $4}')G"
@@ -52,6 +61,10 @@ if [[ " $ONLY " == *" 6 "* ]]; then
   sess r6-gf-1703 "1703 924" "-goodflow.look YES" $S/2c-b3-gf1.steps
   sess r6-gf-1728 "1728 1028" "-goodflow.look YES" $S/2c-b3-gf1.steps
   for k in live glass tuner zoom posX posY fit tintDark tintLight partsFloor; do defaults delete $PREFD/com.doctorpresident.airpad.macA goodflow.$k 2>/dev/null; done
+fi
+if [[ " $ONLY " == *" 7 "* ]]; then
+  sess r7-listdrag-1703 "1703 924" "" $S/2c-b3-listdrag.steps
+  sess r7-zoomcols-1703 "1703 924" "" $S/2c-13-zoomcols.steps
 fi
 width
 echo "CHAIN DONE $(date +%T) disk $(df -g / | awk 'NR==2{print $4}')G"

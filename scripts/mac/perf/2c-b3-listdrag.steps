@@ -1,0 +1,18 @@
+# Sweep 2c block 3: the 1703 List sidebar edge-drag rerun (12 drags), Librarian open (run.sh starts on Library).
+view-list click toolbar.view.List
+rest wait 3000
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+list-sidebar drag resize.sidebar 70 0 24
+list-sidebar drag resize.sidebar -70 0 24
+rest wait 1000
+view-cards click toolbar.view.Cards
+rest wait 1500

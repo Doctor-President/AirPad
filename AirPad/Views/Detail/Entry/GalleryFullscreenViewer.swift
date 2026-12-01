@@ -121,6 +121,10 @@ struct GalleryFullscreenViewer: View {
     @State private var isEditingCaption = false
     @FocusState private var captionFocused: Bool
     @State private var captionOverrides: [String: String?] = [:]
+    #if targetEnvironment(macCatalyst)
+    /// Block 2 fixes (2.1) — the lightbox's keys on the Mac (`MacViewerKeys`): live while it is up.
+    @State private var macKeys = MacLightboxKeys()
+    #endif
 
     // Lightbox chrome — BAKED LITERALS (T device-dialed on TF 202608021326,
     // "reads clean"); the DEBUG tuner is deleted per tuner discipline. Plain
@@ -487,6 +491,40 @@ struct GalleryFullscreenViewer: View {
             // E fix-up 6 (M2): not while a video plays on in Picture in Picture.
             if !SharedVideoPlayback.shared.anyPictureInPicture { PlaybackAudioSession.deactivate() }
         }
+        #if targetEnvironment(macCatalyst)
+        // Block 2 fixes (2.1, real clicks: Esc left the lightbox up, and Space opened Quick Look on the photo under it) —
+        // the lightbox is a viewer like Quick Look (`MacViewerKeys`): Esc or Space closes it, ← / → step the photos, ⌘O
+        // opens a copy of the shown one; the item under it is held off meanwhile (Space can't reach it). A caption being
+        // edited keeps its keys.
+        .onAppear {
+            let box = macKeys
+            box.live = true
+            box.token = MacViewerKeys.open(
+                count: galleryItems.count,
+                close: { dismiss() },
+                step: { d in
+                    let n = currentIndex + d
+                    guard galleryItems.indices.contains(n), !isCurrentPageZoomed, !isEditingCaption else { return nil }
+                    currentIndex = n
+                    return n
+                },
+                isLive: { [weak box] in box?.live ?? false },
+                openCurrent: {
+                    guard let it = currentItem else { return }
+                    Task {
+                        guard let u = await store.resolveGalleryItemURL(it, nodeID: nodeID, fallbackParentItem: parentItem) else { return }
+                        await MacDocumentActions.openCopy(of: u, named: AttachmentName.base(for: it), ext: u.pathExtension)
+                    }
+                },
+                owns: { _ in isEditingCaption })
+            MacProofLog.note("2.1", "lightbox open: Esc / Space close it, arrows step (\(galleryItems.count) items)")
+        }
+        .onDisappear {
+            macKeys.live = false
+            MacViewerKeys.close(macKeys.token)
+            MacLightboxKeys.keepFieldFromComingBack()
+        }
+        #endif
         // #6 — inline caption editing. The Done button rides the keyboard (the
         // caption is multiline, so Return inserts a newline rather than
         // committing); tapping the image also commits (see `onSingleTap`).
@@ -965,3 +1003,29 @@ struct GalleryViewerStart: Identifiable, Equatable {
     let id = UUID()
     let index: Int
 }
+
+#if targetEnvironment(macCatalyst)
+/// Block 2 fixes (2.1) — the lightbox's `MacViewerKeys` registration: its token and whether it is still up.
+@MainActor final class MacLightboxKeys {
+    var token = 0
+    var live = false
+
+    /// Real events (T's focus state: text in the toolbar search, a click on a photo): UIKit gave the keys back to the
+    /// search field as the lightbox closed (it was first responder when the cover was presented; the click-outside rule
+    /// moved the keys a moment later), so the next Space typed into the search instead of opening Quick Look. A lightbox
+    /// is only ever opened by a click outside such a field, so a one-line field that holds the keys as it closes gives
+    /// them back to the content (`MacClickEndsFieldEditing`).
+    static func keepFieldFromComingBack() {
+        for delay in [0.0, 0.15, 0.4] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                FirstResponderProbe.current = nil
+                UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
+                guard let field = FirstResponderProbe.current as? UITextField, let window = field.window else { return }
+                let resigned = field.resignFirstResponder()
+                let took = MacClickEndsFieldEditing.giveKeysToContent(in: window)
+                MacProofLog.note("2.1", "lightbox closed: the field it was opened from gives the keys back (\(type(of: field)) resigned \(resigned) · content \(took))")
+            }
+        }
+    }
+}
+#endif

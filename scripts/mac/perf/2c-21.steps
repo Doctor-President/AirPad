@@ -6,13 +6,26 @@
 # Rows: C1 click → lightbox (no "viewer open" line) · C2 Esc closes the lightbox · S1 hover + Space → "[4.3] viewer open
 # items N" · S2 Space closes · then the same two in T's focus state (the toolbar search holding text) · Q1–Q5, O1 of
 # 2b-4x-photos.steps re-graded with Q4 inverted.
+# Block 2 fixes: the photo is REVEALED first. Unrevealed, galleryTile-*#1's centre sat on the window's bottom edge (AppKit
+# saw the click at y = 1 in the window, the resize border; UIKit got no touch): block 2's "a plain click opens nothing"
+# was this, not the app — T's focus-state rows had a reveal and opened. A lightbox row: → steps, Space closes it (and
+# opens no Quick Look under it: no "4.2 space opens photo" between c3-click and s1-hover).
 open-wait      wait 16000
+c1-reveal      reveal galleryTile-*#1
 c1-click       click galleryTile-*#1
 rest           wait 1500
 c1-has         ax galleryShare-* AXIdentifier
+k1-right       key 124
+rest           wait 800
 c2-esc         esc
 rest           wait 1500
 c2-gone        ax galleryShare-* AXIdentifier
+c3-click       click galleryTile-*#1
+rest           wait 1500
+c3-has         ax galleryShare-* AXIdentifier
+c3-space       key 49
+rest           wait 2500
+c3-gone        ax galleryShare-* AXIdentifier
 s1-hover       move galleryTile-*#1 0 0 1
 rest           wait 600
 s1-space       key 49

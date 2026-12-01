@@ -324,6 +324,7 @@ struct GalleryBody: View {
     /// Sweep 2c · 2.1 (T, 11-25) — a click is AirPad's lightbox on the Mac too (`MacPhotoRoute.click`); Space on a
     /// hovered photo and the right-click "Quick Look" are Quick Look (`openQuickLook`). Until 2c a click was Quick Look.
     private func openViewer(_ tappedItem: GalleryItem) {
+        MacProofLog.note("2.1", "click opens the lightbox on \(tappedItem.id)")
         openCustomViewer(tappedItem)
     }
 

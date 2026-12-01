@@ -67,7 +67,12 @@ enum MacSelectionSelfTest {
             cv.setContentOffset(CGPoint(x: 0, y: -cv.adjustedContentInset.top), animated: false); cv.layoutIfNeeded()
             await settle(0.4)
             let n = c.order.count, cols = cards ? max(1, c.columns) : 1
-            rows.append("INFO \(tag): \(n) items · \(cols) column(s)")
+            func frClass() -> String {
+                FirstResponderProbe.current = nil
+                UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
+                return FirstResponderProbe.current.map { String(describing: type(of: $0)) } ?? "none"
+            }
+            rows.append("INFO \(tag): \(n) items · \(cols) column(s) · first responder \(frClass()) · key window \(cv.window?.isKeyWindow ?? false) · scene \(cv.window?.windowScene?.activationState.rawValue ?? -9)")
             guard n >= 12 else { row("\(tag): enough items for the rows (≥ 12)", false, "\(n)"); return }
             func frame(_ i: Int) -> CGRect { c.indexPath(for: c.order[i]).flatMap { cv.layoutAttributesForItem(at: $0)?.frame } ?? .null }
             func at(_ i: Int) -> CGPoint { let f = frame(i); return CGPoint(x: f.midX, y: f.midY) }
@@ -92,7 +97,7 @@ enum MacSelectionSelfTest {
             MacSelection.buttonPressed(router, store, selection); await settle(0.6)
             row("\(tag) 2 \(r)Select button: mode on, 0 selected, \"Select items\", button reads Done",
                 selection.isActive && selection.count == 0 && labelled("Select items") && element("toolbar.select")?.accessibilityLabel == "Done"
-                && cv.isFirstResponder, "\(lastLine("sel")) · first responder \(cv.isFirstResponder)")
+                && cv.isFirstResponder, "\(lastLine("sel")) · first responder \(cv.isFirstResponder) (\(frClass()))")
             // 3 — three clicks: 3 selected, nothing opens, "3 selected".
             c.click(at: at(0)); c.click(at: at(1)); c.click(at: at(2)); await settle(0.6)
             let cellID = recents ? "entryRow-" : cards ? "cardTile-" : "listRow-"

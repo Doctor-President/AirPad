@@ -1,0 +1,45 @@
+# Item 5 referee: Cards row 24 (search text, Esc ×2) then List, with real clicks and keys — does the List get the keys?
+view-cards      click toolbar.view.Cards
+rest            wait 2000
+r24-select      click toolbar.select
+r24-pick        click cardTile-*#0
+r24-search      click toolbar.search
+r24-type        type zq
+r24-esc1        esc
+rest            wait 500
+r24-esc2        esc
+rest            wait 500
+r24-focus       focus
+view-list       click toolbar.view.List
+rest            wait 2500
+l-focus         focus
+r2-select       click toolbar.select
+rest            wait 500
+r2-focus        focus
+r11-pick        click listRow-*#0
+r11-unpick      click listRow-*#0
+r11-down1       key 125
+r11-down2       key 125
+r11-down3       key 125
+r11-sdown1      shiftkey 125
+r11-sdown2      shiftkey 125
+r13-space       key 49
+r11-esc         esc
+rest            wait 500
+r10-ground      click listRow-*#0@-14,10
+r10-cmdA        cmdkey 0
+rest            wait 500
+r10-esc         esc
+rest            wait 500
+r14-select      click toolbar.select
+r14-pick        click listRow-*#0
+r14-unpick      click listRow-*#0
+r14-down        key 125
+r14-return      key 36
+rest            wait 1500
+r14-back        cmdkey 33
+rest            wait 1500
+rb-down         key 125
+rb-down2        key 125
+rest            wait 500
+rb-focus        focus

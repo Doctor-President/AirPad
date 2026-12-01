@@ -565,7 +565,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
             if cv.window != nil, !open, placeActive {
                 Self.current = self
                 MacSelLog.source = self
-                if keysBeforeOpen { keysBeforeOpen = false; DispatchQueue.main.async { [weak self] in self?.takeKeys() } }
+                if keysBeforeOpen { keysBeforeOpen = false; DispatchQueue.main.async { [weak self] in self?.takeKeys(fromField: false) } }
             }
             guard showing != placeShowing else { return }
             placeShowing = showing
@@ -783,12 +783,22 @@ struct MacEntryCollectionView: UIViewRepresentable {
             return Set(order[min(i, j)...max(i, j)])
         }
 
-        /// The collection view takes the keys (arrows, Space, ↩, ⌘A), unless a text field is being typed in.
-        func takeKeys() {
+        /// The collection view takes the keys (arrows, Space, ↩, ⌘A), unless a text view is being typed in (a note, the
+        /// Librarian's Ask). Block 2 fixes (MacSelectionSelfTest 65/69, then real keys): a ONE-LINE field left holding the
+        /// keys — the toolbar search after its Esc / Esc (empty, SwiftUI focus off, UIKit first responder still) — kept
+        /// them from the List after View › List and the Select button: real ↓ ↓ ↓ ⇧↓ Space moved no cursor (the keys went
+        /// to the search). An explicit act on the content (a click on it, a box drag, Select / Select Entries) now takes the
+        /// keys from such a field, as a click outside one does (`MacClickEndsFieldEditing`, Finder's search ↔ results).
+        /// `fromField` false (the return from an entry, not a click): a field holding the keys keeps them.
+        func takeKeys(fromField: Bool = true) {
             guard let cv = collectionView, cv.keysLive, !cv.isFirstResponder else { return }
             FirstResponderProbe.current = nil
             UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
-            if FirstResponderProbe.current is UITextInput { return }
+            if let input = FirstResponderProbe.current as? UITextInput {
+                guard fromField, let field = input as? UITextField else { return }
+                let resigned = field.resignFirstResponder()
+                MacProofLog.note("1.4", "the view takes the keys from \(type(of: field)): resigned \(resigned)")
+            }
             cv.becomeFirstResponder()
         }
 

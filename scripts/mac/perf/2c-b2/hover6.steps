@@ -1,0 +1,37 @@
+# item 6 watch: hover alive, several minutes, stills + the slider's value
+view-cards     click toolbar.view.Cards
+rest           wait 4000
+s0             shot w00
+v0             ax cardsSizeSlider AXValue
+h1            move cardTile-*#2 0 0 1
+w1            wait 20000
+s1            shot w1
+v1            ax cardsSizeSlider AXValue
+h2            move cardTile-*#3 0 0 1
+w2            wait 20000
+s2            shot w2
+v2            ax cardsSizeSlider AXValue
+h3            move cardTile-*#1 0 0 1
+w3            wait 20000
+s3            shot w3
+v3            ax cardsSizeSlider AXValue
+h4            move cardTile-*#2 0 0 1
+w4            wait 20000
+s4            shot w4
+v4            ax cardsSizeSlider AXValue
+h5            move cardTile-*#3 0 0 1
+w5            wait 20000
+s5            shot w5
+v5            ax cardsSizeSlider AXValue
+h6            move cardTile-*#1 0 0 1
+w6            wait 20000
+s6            shot w6
+v6            ax cardsSizeSlider AXValue
+left           move cardsCollection@4,3 0 0 1
+wl             wait 20000
+sl             shot wl
+vl             ax cardsSizeSlider AXValue
+sc             scroll cardTile-*#1 -120 8
+wsc            wait 20000
+ssc            shot wsc
+vsc            ax cardsSizeSlider AXValue

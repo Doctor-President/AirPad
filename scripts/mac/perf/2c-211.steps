@@ -8,12 +8,16 @@
 # or while they load) · M1 Settings › About, tap the version line 5 times → "Mac feel (testing)": no segment label is
 # cut off.
 open-wait      wait 8000
+cards          click toolbar.view.Cards
+rest           wait 2000
 o1-select      menu View Select
 rest           wait 1200
-o1-pick        click 560,330
+o1-pick        click cardTile-*#0
 rest           wait 800
-o1-organize    click placeholder:Organize
+o1-bar         shot o1-bar
+o1-organize    click Organize
 rest           wait 1200
+o1-menu        shot o1-menu
 o1-esc         key 53
 rest           wait 800
 o1-done        key 53
@@ -21,6 +25,29 @@ b1-settings    cmdkey 43
 rest           wait 1500
 b1-library     click settingsRow.Library
 rest           wait 1500
-b1-scroll      scroll 0 -6
+b1-scroll      scroll 1490,600 -600 12
 rest           wait 1500
+b1-shot        shot b1-library-scrolled
 b1-close       key 53
+rest           wait 1000
+# R1 (block 2): the search is the TOOLBAR search (the Librarian column shows its results); a first try typed into the
+# Librarian's Ask field in General mode, which asked Apple Intelligence instead.
+r1-field       click toolbar.search
+r1-type        type zzqx
+rest           wait 2500
+r1-shot        shot r1-nomatch
+r1-clear       key 53
+rest           wait 800
+m1-settings    cmdkey 43
+rest           wait 1500
+m1-about       click settingsRow.About
+rest           wait 1500
+m1-v1          click aboutVersion
+m1-v2          click aboutVersion
+m1-v3          click aboutVersion
+m1-v4          click aboutVersion
+m1-v5          click aboutVersion
+rest           wait 1000
+m1-reveal      reveal macFeelHoverAlive
+m1-shot        shot m1-macfeel
+m1-close       key 53

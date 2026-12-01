@@ -13,18 +13,33 @@
 # iPad half (the pointer highlight, hover only): iPad Simulator, I/O › Input › Send Pointer to Device, hover a gallery
 # photo and a document → the same tint + hairline (stills, light and dark); iPhone: nothing changes (no pointer).
 open-wait      wait 22000
-park           move toolbar.search
-margin         click 900,800
+park           move toolbar.search 0 0 1
+margin         click 300,760
 t1-tab         key 48
 rest           wait 600
+t1-shot        shot t1-focus
 t2-right       key 124
 rest           wait 600
 t3-shifttab    shiftkey 48
 rest           wait 600
 t4-space       key 49
 rest           wait 2500
+t4-shot        shot t4-quicklook
 t4-esc         key 53
 rest           wait 1200
+# block 2: the bench gallery holds 20 tiles (17 photos + 3 videos) — 20 Tabs from the first reach past the last
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
+t5-tab         key 48
 t5-tab         key 48
 t5-tab         key 48
 t5-tab         key 48
@@ -35,5 +50,5 @@ t5-tab         key 48
 t5-tab         key 48
 rest           wait 600
 m1-tab         key 48
-m1-move        move galleryTile-*#2
+m1-move        move galleryTile-*#1 0 0 1
 rest           wait 800

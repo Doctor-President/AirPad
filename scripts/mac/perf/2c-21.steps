@@ -6,7 +6,7 @@
 # Rows: C1 click → lightbox (no "viewer open" line) · C2 Esc closes the lightbox · S1 hover + Space → "[4.3] viewer open
 # items N" · S2 Space closes · then the same two in T's focus state (the toolbar search holding text) · Q1–Q5, O1 of
 # 2b-4x-photos.steps re-graded with Q4 inverted.
-open-wait      wait 8000
+open-wait      wait 16000
 c1-click       click galleryTile-*#1
 rest           wait 1500
 c1-has         ax galleryShare-* AXIdentifier

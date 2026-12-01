@@ -1,0 +1,26 @@
+open-wait      wait 12000
+h1-shot        shot hero-B
+h1-hero        ax macHeroPhoto AXFrame
+h1-title       ax titleField AXFrame
+s-open         cmdkey 43
+rest           wait 1500
+s-about        click settingsRow.About
+rest           wait 1500
+s-reveal       reveal macFeelHeroPlacement
+s-c            click label:C:
+rest           wait 1000
+s-close        key 53
+rest           wait 1500
+h2-shot        shot hero-C
+h2-hero        ax macHeroPhoto AXFrame
+h2-title       ax titleField AXFrame
+s2-open        cmdkey 43
+rest           wait 1500
+s2-about       click settingsRow.About
+rest           wait 1500
+s2-reveal      reveal macFeelHeroPlacement
+s2-b           click label:B:
+rest           wait 1000
+s2-close       key 53
+rest           wait 1500
+h3-shot        shot hero-B-again

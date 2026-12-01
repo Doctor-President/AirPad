@@ -1,0 +1,11 @@
+open-wait      wait 8000
+r2-settings    cmdkey 43
+rest           wait 1500
+r2-about       click settingsRow.About
+rest           wait 2000
+r2-reveal      reveal recordingsFolderStatus
+r2-status      ax recordingsFolderStatus AXDescription
+r2-close       key 53
+rest           wait 800
+r2-save        menu View Save Performance
+rest           wait 3000

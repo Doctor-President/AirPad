@@ -1,0 +1,2 @@
+open-wait      wait 16000
+t2-val         ax titleField AXValue

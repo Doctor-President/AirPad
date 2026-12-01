@@ -1,0 +1,6 @@
+open-wait      wait 3000
+r1-field       click toolbar.search
+r1-type        type zzqx
+rest           wait 2500
+r1-shot        shot r1-nomatch
+r1-clear       key 53

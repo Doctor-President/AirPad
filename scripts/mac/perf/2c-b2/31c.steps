@@ -1,0 +1,44 @@
+# 2c-31 for the bench (block 2): window 1100 × 840 at (0,40), Librarian closed; Finder window on s3c-dragout at x 1110–1720.
+# Save panel: it opens on Downloads — "/" opens Go to Folder at once and the scratch path is typed (no still while it shows).
+front0         front
+open-wait      wait 12000
+s0-frame       ax documentOpen-*#0 AXFrame
+s0-reveal      reveal documentOpen-*#0
+s0-frame2      ax documentOpen-*#0 AXFrame
+s1-hover       move documentOpen-*#0 0 0 1
+rest           wait 800
+s1-cmdshiftr   cmdshiftkey 15
+rest           wait 2500
+s2-goto        type /
+rest           wait 1500
+s2-path        type users/thomasjurgensen/developer/airpad/.claude/worktrees/ws-mac/build/s3c-savecopy
+s2-return      key 36
+rest           wait 1500
+s2-save        key 36
+rest           wait 3000
+s2-finder      shot s2-finder-after-save
+front1         front
+rest           wait 1000
+s1-reveal      reveal documentOpen-*#0
+s4-menu        rclick documentOpen-*#0
+rest           wait 1200
+s4-shot        shot s4-menu
+s3-pick        click label:Save_a_Copy
+rest           wait 2500
+s3-cancel      esc
+rest           wait 1500
+front2         front
+rest           wait 800
+d0-reveal      reveal documentOpen-*#0
+d1-drag        drag documentOpen-*#0 900 -150 40
+rest           wait 3000
+d1-shot        shot d1-after
+front3         front
+rest           wait 800
+d1b-drag       drag documentOpen-*#0 900 -110 60
+rest           wait 3000
+front4         front
+rest           wait 800
+d2-reveal      reveal documentOpen-*#0
+d2-drag        drag documentOpen-*#0 0 160 30
+rest           wait 2000

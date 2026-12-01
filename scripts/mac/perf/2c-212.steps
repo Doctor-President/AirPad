@@ -14,7 +14,7 @@
 # H1 the same for titleField (plover) · W1 ⌘W the window (or quit with ⌘Q) after typing → relaunch: the word is there
 # (the drafts file at ⌘Q, recovered as a user edit). Then the iPhone / iPad half on an erased Simulator: the ported
 # TypedTextLeavesForegroundUI (ws-1.0-widget) with -SyncNoDraftsForControl as the positive control.
-open-wait      wait 8000
+open-wait      wait 16000
 n1-click       click NOTE_TARGET
 n1-type        type kestrel
 a1-wait        wait 4000

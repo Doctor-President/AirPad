@@ -1,0 +1,29 @@
+# 2c-33 (block 2, third try): the earlier drags started no item drag (no "3.3 item drag began") — a held press first
+# (holddrag, 600 ms) from the name row just left of the ··· button; item 1 onto item 0 (217 pt up).
+open-wait      wait 12000
+m0-shot        shot m0-before
+m1-drag        holddrag entryOptions#1@-30,14 0 -217 600 30
+rest           wait 2500
+m1-shot        shot m1-merged
+m1-count       ax entryOptions#1 AXIdentifier
+u1-undo        click entryDropNoteUndo
+rest           wait 1500
+u1-count       ax entryOptions#1 AXIdentifier
+z1-drag        holddrag entryOptions#1@-30,14 0 -217 600 30
+rest           wait 2000
+z1-cmdz        cmdkey 6
+rest           wait 1500
+z1-count       ax entryOptions#1 AXIdentifier
+g1-drag        holddrag entryOptions#1@-30,14 0 -40 600 20
+rest           wait 1500
+g1-count       ax entryOptions#1 AXIdentifier
+n1-drag        holddrag entryOptions#1@-400,14 0 -217 600 30
+rest           wait 2500
+n1-shot        shot n1-textpoint
+n1-count       ax entryOptions#1 AXIdentifier
+n1-undo        click entryDropNoteUndo
+rest           wait 1500
+k1-menu        click entryOptions#1
+rest           wait 1200
+k1-shot        shot k1-menu
+k1-esc         esc

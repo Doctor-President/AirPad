@@ -1,0 +1,25 @@
+view-cards      click toolbar.view.Cards
+rest-0          wait 5000
+rest-shot       shot rest
+h1-hover        move cardTile-*#1 0 0 1
+h1-early        shot h1-early
+h1-live         wait 2500
+h1-a            shot h1-a
+h1-b            shot h1-b
+h1-wait         wait 2000
+h2-hover        move cardTile-*#2 0 0 1
+h2-wait         wait 2500
+h2-a            shot h2-a
+h2-b            shot h2-b
+left-move       move cardsCollection@4,3 0 0 1
+left-wait       wait 2000
+left-a          shot left-a
+left-b          shot left-b
+h3-hover        move cardTile-*#1 0 0 1
+h3-live         wait 2500
+l5-scroll       scroll cardTile-*#1 -120 8
+l5-rest         wait 1500
+l5-a            shot l5-a
+l5-b            shot l5-b
+end-move        move cardsCollection@4,3 0 0 1
+end-rest        wait 2000

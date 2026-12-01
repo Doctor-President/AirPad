@@ -1,9 +1,9 @@
 # Sweep 2c · 2.9 — T's recordings reach CC: pick a recordings folder ONCE (Settings › About › "Recordings folder
 # (testing)", under the two recorder panels); every save (⌃⌥⌘P, ⌃⌥⌘L, Save now) also writes a copy there; "pick again"
 # when the remembered folder stops working. For the lead (by day, the bench copy, Mac idle). Run with run.sh and
-#   EXTRA="-perf.recorder.shown YES -PerfRecorder YES"
+#   EXTRA="-perf.recorder.shown YES -perf.recorder.on YES -PerfRecorder YES"  (block 2: .on shows the View menu item)
 # The picker is the system folder dialog: after p1-pick, typing "~" opens its Go to Folder field, then the path of a
-# SCRATCH folder the lead made first: mkdir -p ~/Developer/AirPad/build/t-recordings-bench (never T's own t-recordings, never another folder
+# SCRATCH folder the lead made first (block 2: under ws-mac/build): mkdir -p ~/Developer/AirPad/.claude/worktrees/ws-mac/build/t-recordings-bench (never T's own t-recordings, never another folder
 # of T's). Grade: `ls ~/Developer/AirPad/build/t-recordings-bench` after r1 shows one perf-*.json; the panel's
 # recordingsFolderStatus reads "Every save also writes a copy to “t-recordings-bench”"; app.log "[RecordingsFolder]
 # picked: remembered" and "copy perf-…: saved".
@@ -17,15 +17,17 @@ p1-settings    cmdkey 43
 rest           wait 1500
 p1-about       click settingsRow.About
 rest           wait 2000
-p1-status      ax recordingsFolderStatus AXValue
+p1-status      ax recordingsFolderStatus AXDescription
+p1-reveal      reveal recordingsFolderPick
 p1-pick        click recordingsFolderPick
 rest           wait 2500
-p1-path        type ~/Developer/AirPad/build/t-recordings-bench
+p1-path        type ~/developer/airpad/.claude/worktrees/ws-mac/build/t-recordings-bench
 p1-return      key 36
 rest           wait 1200
 p1-open        key 36
 rest           wait 2000
-p1-status2     ax recordingsFolderStatus AXValue
+p1-status2     ax recordingsFolderStatus AXDescription
+p1-shot        shot p1-status
 r1-save        menu View Save Performance
 rest           wait 2500
 r2-save        menu View Save Performance

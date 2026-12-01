@@ -1,7 +1,7 @@
 # Sweep 2c · 2.3 — Esc closes Settings on the Mac; Done stays; in a field the first Esc leaves the field. For the lead
 # (by day, the bench copy, Mac idle). Run with run.sh, EXTRA="-Sweep4Log YES -MacProofLog YES"; grade from the rows'
 # ax / focus lines and app.log's "[2.3]" lines.
-# Rows: E1 ⌘, opens (macSettingsPanel present) → Esc → absent ("[2.3] esc closes Settings") · E2 Settings › Web search,
+# Rows: E1 ⌘, opens (settingsDone present; block 2: there is no macSettingsPanel id) → Esc → absent ("[2.3] esc closes Settings") · E2 Settings › Web search,
 # click a field WITH NOTHING IN IT (never T's key field: the 2b step-7 rule; on the bench copy pick the search-limit or
 # any empty field the panel shows), type ab, Esc → panel present, focus not the field ("[2.3] esc leaves the Settings
 # field"), Esc → absent · E3 in T's focus state (the toolbar search holding text, then clicked away) the same E1 ·
@@ -11,35 +11,37 @@
 open-wait      wait 8000
 e1-open        cmdkey 43
 rest           wait 1500
-e1-has         ax macSettingsPanel AXIdentifier
+e1-has         ax settingsDone AXIdentifier
 e1-esc         esc
 rest           wait 1200
-e1-gone        ax macSettingsPanel AXIdentifier
-# E2 — the lead picks an EMPTY field in Settings (replace FIELD_ID with its accessibility id before the run).
+e1-gone        ax settingsDone AXIdentifier
+# E2 — an EMPTY, harmless field: Settings › Tags › its search field (block 2: Web search's only field is the Brave KEY
+# field — never that one).
 e2-open        cmdkey 43
 rest           wait 1500
-e2-web         click settingsRow.Web*
+e2-tags        click settingsRow.Tags
 rest           wait 1500
-e2-field       click FIELD_ID
+e2-field       click label:Search_tags
 e2-type        type ab
 e2-esc1        esc
 rest           wait 800
-e2-has         ax macSettingsPanel AXIdentifier
+e2-has         ax settingsDone AXIdentifier
 e2-focus       focus
+e2-shot        shot e2-after-esc1
 e2-esc2        esc
 rest           wait 1200
-e2-gone        ax macSettingsPanel AXIdentifier
+e2-gone        ax settingsDone AXIdentifier
 # E3 — T's focus state.
 search         click toolbar.search
 search-type    type light
 rest           wait 2000
-away           click macSidebar
+away           click 120,108
 rest           wait 800
 e3-open        cmdkey 43
 rest           wait 1500
 e3-esc         esc
 rest           wait 1200
-e3-gone        ax macSettingsPanel AXIdentifier
+e3-gone        ax settingsDone AXIdentifier
 # E4 — selection mode on.
 e4-select      menu View Select
 rest           wait 1000
@@ -47,7 +49,7 @@ e4-open        cmdkey 43
 rest           wait 1500
 e4-esc1        esc
 rest           wait 1000
-e4-gone        ax macSettingsPanel AXIdentifier
+e4-gone        ax settingsDone AXIdentifier
 e4-selbar      ax toolbar.select AXDescription
 e4-esc2        esc
 rest           wait 1000
@@ -57,4 +59,4 @@ d1-open        cmdkey 43
 rest           wait 1500
 d1-done        click settingsDone
 rest           wait 1200
-d1-gone        ax macSettingsPanel AXIdentifier
+d1-gone        ax settingsDone AXIdentifier

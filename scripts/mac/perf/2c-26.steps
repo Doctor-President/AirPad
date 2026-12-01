@@ -11,7 +11,8 @@
 # Rows: S1 the log line as above · S2 the bubble has no "stronger brain" (a screencapture still by the lead; rperf has no still verb).
 open-wait      wait 8000
 ask-click      click placeholder:Ask
-ask-type       type What can you do?
+ask-type       type what can you do?
 ask-send       key 36
 rest           wait 4000
 s2-rest        wait 2000
+s2-shot        shot s2-bubble

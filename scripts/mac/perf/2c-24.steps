@@ -7,31 +7,31 @@
 # for summaryField · C1 control: a click inside the title keeps AXFocused = 1 · C2 control: the note body with the
 # format panel open keeps editing after a click on a format button. Run once more in T's focus state (the toolbar
 # search holding text, then clicked away). Red first on 15e814c3 (2.3) or earlier.
-open-wait      wait 8000
+open-wait      wait 16000
 t1-click       click titleField
 t1-type        type kestrel
 c1-inside      click titleField
 rest           wait 500
 c1-focused     ax titleField AXFocused
-t1-away1       click macSidebar
+t1-away1       click 120,108
 rest           wait 800
 t1-f1          ax titleField AXFocused
 t1-focus1      focus
 t1-val1        ax titleField AXValue
 t1-click2      click titleField
-t1-away2       click entryMargin
+t1-away2       click 300,760
 rest           wait 800
 t1-f2          ax titleField AXFocused
 t1-focus2      focus
 t1-click3      click titleField
-t1-away3       click tagChip-*#0
+t1-away3       click 548,627
 rest           wait 800
 t1-f3          ax titleField AXFocused
 t1-focus3      focus
 t1-val3        ax titleField AXValue
 s1-click       click summaryField
 s1-type        type plover
-s1-away        click macSidebar
+s1-away        click 120,108
 rest           wait 800
 s1-f           ax summaryField AXFocused
 s1-val         ax summaryField AXValue
@@ -41,9 +41,11 @@ search-type    type light
 rest           wait 1500
 tf-click       click titleField
 tf-type        type osprey
-tf-away        click macSidebar
+tf-away        click 120,108
 rest           wait 800
 tf-f           ax titleField AXFocused
 tf-focus       focus
+# Block 2 (1703 × 924 at 0,40, Librarian open): 120,108 = the sidebar's blank top; 300,760 = the entry's left margin;
+# 548,627 = the body of the first tag chip (not its ×). Before: entryMargin / tagChip-*#0, which the bench entry lacks.
 # The lead replaces entryMargin / tagChip-*#0 with what the bench entry shows (a point in the entry's blank margin,
 # a tag chip id) before the run; the C2 note-body control is done by hand-picked format-button id the same way.

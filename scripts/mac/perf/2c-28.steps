@@ -6,7 +6,7 @@
 # then `ls ~/Library/Containers/com.doctorpresident.airpad.macA/Data/Library/Application\ Support/Opened\ Copies | wc -l`
 # before and after (+3), and again after a relaunch (still there: all younger than a week, fewer than 50).
 # Close each Preview window the copies open (the lead, by hand or ⌘W in Preview) before the next row.
-open-wait      wait 8000
+open-wait      wait 16000
 o1-hover       move galleryTile-*#0 0 0 1
 rest           wait 500
 o1-cmdO        cmdkey 31

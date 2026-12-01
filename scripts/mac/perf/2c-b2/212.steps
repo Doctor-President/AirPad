@@ -1,0 +1,23 @@
+# 2c-212 for the bench (block 2): the first card's entry (notes), the note is the first AXTextArea; Finder to the front by
+# NSRunningApplication.activate (rperf `activate`, no System Events), AirPad back with `front`.
+cards          click toolbar.view.Cards
+rest           wait 2000
+open           click cardTile-*#0
+rest           wait 2500
+n1-click       click role:AXTextArea
+n1-type        type kestrel
+a1-away        activate com.apple.finder
+a1-wait        wait 3000
+f1-front       front
+n2-focus       focus
+n2-type        type x
+h1-click       click titleField
+h1-type        type plover
+a2-away        activate com.apple.finder
+a2-wait        wait 3000
+f2-front       front
+h1-focus       focus
+h1-val         ax titleField AXValue
+n3-type        type q
+a3-away        activate com.apple.finder
+a3-wait        wait 1500

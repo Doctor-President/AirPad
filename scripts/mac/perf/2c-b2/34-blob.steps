@@ -1,0 +1,4 @@
+open-wait      wait 12000
+h4-shot        shot blob
+h4-hero        ax macHero-b AXFrame
+h4-title       ax titleField AXFrame

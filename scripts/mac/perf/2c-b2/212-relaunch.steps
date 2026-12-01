@@ -1,0 +1,6 @@
+cards          click toolbar.view.Cards
+rest           wait 2000
+open           click cardTile-*#0
+rest           wait 2500
+r-title        ax titleField AXValue
+r-note         ax role:AXTextArea AXValue

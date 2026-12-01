@@ -1,0 +1,10 @@
+open-wait      wait 8000
+k4-open        cmdkey 43
+rest           wait 1500
+k4-library     click settingsRow.Library
+rest           wait 2500
+k4-value-relaunch ax settingsKeepDownloaded AXValue
+k4-restore     click settingsKeepDownloaded
+rest           wait 1500
+k4-value-restored ax settingsKeepDownloaded AXValue
+k4-close       key 53

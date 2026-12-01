@@ -14,9 +14,11 @@
 //   dclick <ax-id>[#n]       double-click (click count 1 then 2)
 //   key <code> | cmdkey <code> | esc
 //   shiftkey <code>          sweep 2c · 1.4: a real ⇧ down … up around the key (⇧-arrows)
+//   cmdshiftkey <code>       sweep 2c block 2: a real ⌘⇧ chord (15 = R: ⌘⇧R)
 //   type <text>              letters and spaces, one key each (each key is its own measured step)
 //   scroll <ax-id|x,y> <dy> <events> [ms]   a trackpad two-finger swipe (continuous, phases)
 //   drag <ax-id|x,y> <dx> <dy> <steps> [cmd|shift]   press, move, release (sweep 2c · 1.4: [cmd|shift] held throughout)
+//   holddrag <ax-id|x,y> <dx> <dy> [hold ms=600] [steps=30]   block 2: a held press first (UIKit drag sessions), then the move
 //   drag2 <ax-id|x,y> <dx1> <dy1> <dx2> <dy2> <steps> [cmd|shift]   sweep 2c · 1.4: press, move by (dx1,dy1), then on by
 //                            (dx2,dy2) (e.g. back), release — a box drag that grows then shrinks
 //   trackpad <ax-id|x,y> <seconds> [hold] [wobble] [nomomentum]   sweep 2b 0.3: what a HAND posts — may-begin, both axes
@@ -326,6 +328,12 @@ for raw in script.split(separator: "\n") {
             e?.post(tap: .cghidEventTap); usleep(30_000)
         }
     } }
+    case "cmdshiftkey": measure(label, verb) {   // sweep 2c block 2: a real ⌘⇧ chord (⌘⇧R = Save a Copy…)
+        let mods: [(CGKeyCode, CGEventFlags)] = [(55, .maskCommand), (56, [.maskCommand, .maskShift])]
+        for (c, f) in mods { let e = CGEvent(keyboardEventSource: nil, virtualKey: c, keyDown: true); e?.flags = f; e?.post(tap: .cghidEventTap); usleep(20_000) }
+        for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(rest[0])!, keyDown: down); e?.flags = [.maskCommand, .maskShift]; e?.post(tap: .cghidEventTap); usleep(30_000) }
+        for (c, f) in [(CGKeyCode(56), CGEventFlags.maskCommand), (CGKeyCode(55), CGEventFlags())] { let e = CGEvent(keyboardEventSource: nil, virtualKey: c, keyDown: false); e?.flags = f; e?.post(tap: .cghidEventTap); usleep(20_000) }
+    }
     case "esc": measure(label, verb) { key(53) }
     case "type":
         for ch in rest.joined(separator: " ").lowercased() {
@@ -418,6 +426,15 @@ for raw in script.split(separator: "\n") {
                 for i in 1...n { mouse(.leftMouseDragged, CGPoint(x: p.x + dx * Double(i) / Double(n), y: p.y + dy * Double(i) / Double(n)), flags: fl); usleep(16_000) }
                 mouse(.leftMouseUp, CGPoint(x: p.x + dx, y: p.y + dy), flags: fl)
             }
+        }
+    case "holddrag":   // sweep 2c block 2: press, HOLD (a UIKit drag starts on a held press), move by (dx,dy), linger, release
+        guard let p = point(rest[0]), rest.count >= 3, let dx = Double(rest[1]), let dy = Double(rest[2]) else { print("\(label) holddrag NOT FOUND \(rest.first ?? "")"); continue }
+        let hold = rest.count > 3 ? Double(rest[3]) ?? 600 : 600, n = rest.count > 4 ? Int(rest[4]) ?? 30 : 30
+        mouse(.mouseMoved, p); usleep(150_000)
+        measure(label, verb, timeout: 4000, intervals: true) {
+            mouse(.leftMouseDown, p); usleep(useconds_t(hold * 1000))
+            for i in 1...n { mouse(.leftMouseDragged, CGPoint(x: p.x + dx * Double(i) / Double(n), y: p.y + dy * Double(i) / Double(n))); usleep(30_000) }
+            usleep(400_000); mouse(.leftMouseUp, CGPoint(x: p.x + dx, y: p.y + dy))
         }
     case "drag2":
         guard let p = point(rest[0]), rest.count >= 6, let dx1 = Double(rest[1]), let dy1 = Double(rest[2]),

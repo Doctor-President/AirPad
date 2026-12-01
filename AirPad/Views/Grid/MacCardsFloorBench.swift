@@ -227,9 +227,20 @@ enum MacSpeedBench {
         let after = d.object(forKey: "MacSpeedBenchAfter") == nil ? 30 : d.double(forKey: "MacSpeedBenchAfter")
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(after * 1_000_000_000))
+            // Sweep 2c · 1.3 speed (places) — `-MacSpeedBenchWake YES`: right after each command, lay the window out (what
+            // the turn of a real click ends with). Without it a command sent from this idle task was sometimes not drawn
+            // until the NEXT step woke the run loop (5–10 of 26 steps, before and after any change: the screen mark came
+            // one step late), so its work was counted against the wrong step.
+            let wake = d.bool(forKey: "MacSpeedBenchWake")
             func step(_ name: String, _ gap: Double = 2.5, _ act: () -> Void) async {
                 Perf.mark("speedbench \(kind) \(name) go")
                 act()
+                if wake {
+                    for w in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows) {
+                        w.rootViewController?.view.setNeedsLayout()
+                        w.rootViewController?.view.layoutIfNeeded()
+                    }
+                }
                 try? await Task.sleep(nanoseconds: UInt64(gap * 1_000_000_000))
             }
             if kind == "switch" {

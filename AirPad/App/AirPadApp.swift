@@ -21,6 +21,10 @@ struct AirPadApp: App {
         GoodFlowSelfTest.runIfAsked()   // Good Flow 1 — `-GoodFlowSelfTest YES`: GPU checks, then exit (before any library work)
         #endif
         let appRouter = AppRouter()
+        #if DEBUG
+        // Sweep 2c · 6 fix-up (SF4) — `-StartOnLibrary`: the first frame is the Library (Today / Recents never shown first).
+        if CommandLine.arguments.contains("-StartOnLibrary") { appRouter.entryMode = .canvas }
+        #endif
         self.router = appRouter
         AppDependencyManager.shared.add(dependency: appRouter)
         Self.purgeRetiredDevTunerDefaults()
@@ -43,6 +47,10 @@ struct AirPadApp: App {
         #if targetEnvironment(macCatalyst)
         Task.detached(priority: .utility) { MacDocumentActions.purgeOldCopies() }   // sweep 1 · N4 — opened copies older than a week (2b · 4.4: off the main thread)
         Task.detached(priority: .utility) { MacAttachmentOut.purgeAll() }   // sweep 2c · 3.1 — staged named copies (Save a Copy, drag-out)
+        #endif
+        #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
+        // Sweep 2c · 6 fix (SF5) — a 2b spike arm (A / B) left stored in the testing panel no longer hides the rebuild.
+        if let arm = MacCardsSpike.clearStaleArmOnce() { NSLog("[MacCardsSpike] cleared the stored 2b arm %@ (once)", arm) }
         #endif
         #if DEBUG
         // 1.1-A (8) test — `-ResetHostAccess YES` forgets the switch, as on a phone upgrading from 1.0, so the migration runs.

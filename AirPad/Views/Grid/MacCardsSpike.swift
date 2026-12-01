@@ -32,6 +32,21 @@ enum MacCardsSpike {
 
     static func string(_ key: String, _ fallback: String) -> String { UserDefaults.standard.string(forKey: key) ?? fallback }
 
+    /// Sweep 2c · 6 fix (SF5) — 2b's testing panel stored arm A or B for its spike; that stored value would keep T's build
+    /// on the spike instead of the rebuild (`NodeGridView`: the arms win while one is on). Once per Mac, at launch: a
+    /// stored A / B is cleared (back to Today = the rebuild). A launch argument (the bench's `-MacCardsCollection B`) wins
+    /// and doesn't use up the once; a choice made in the panel after it is kept.
+    static let staleArmClearedKey = "MacCardsCollection.cleared2c"
+    @discardableResult
+    static func clearStaleArmOnce(_ d: UserDefaults = .standard, setByLaunchArgument: Bool? = nil) -> String? {
+        let byArg = setByLaunchArgument ?? (UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[engineKey] != nil)
+        guard !byArg, !d.bool(forKey: staleArmClearedKey) else { return nil }
+        d.set(true, forKey: staleArmClearedKey)
+        guard let v = d.string(forKey: engineKey), v == "A" || v == "B" else { return nil }
+        d.removeObject(forKey: engineKey)
+        return v
+    }
+
     /// Bench `-MacCardsLog YES` (DEBUG / PERFLOG builds only): one stderr line per selection change, open, menu, band,
     /// drag and settle, for `scripts/mac/perf/2b-cards-select.py`. Indices and counts only, never entry text.
     static let log: Bool = {

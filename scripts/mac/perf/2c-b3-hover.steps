@@ -1,0 +1,12 @@
+# Sweep 2c block 3 (2026-11-30): 1.5 hovered card cost with a REAL pointer: 10 s rest (pointer on empty space), 10 s on a
+# card without a photo, 10 s after leaving. Windows between the move labels' times (rperf), read from the recorder.
+view-cards click toolbar.view.Cards
+w wait 4000
+rest-start move cardsCollection@4,3 0 0 1
+w wait 10000
+hover-start move cardTile-*#1 0 0 1
+w wait 10000
+leave-start move cardsCollection@4,3 0 0 1
+w wait 10000
+end-mark move cardsCollection@4,6 0 0 1
+w wait 500

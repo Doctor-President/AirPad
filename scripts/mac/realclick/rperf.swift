@@ -482,6 +482,29 @@ for raw in script.split(separator: "\n") {
         // sweep 2c block 2: the press time is printed (`at`) so a grader can window the menu step like any other
         let t0 = Int(Date().timeIntervalSince1970 * 1000)
         AXUIElementPerformAction(it, kAXPressAction as CFString); usleep(800_000); print("\(label) menu pressed \(rest[0]) › \(rest[1]) at \(t0)")
+    case "menuclick":   // sweep 2c block 3: REAL clicks — the menu-bar title, then the item (or hover the item, then a submenu item)
+        func kids(_ e: AXUIElement) -> [AXUIElement] { (a(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] }
+        func title(_ e: AXUIElement) -> String { (a(e, kAXTitleAttribute) as? String) ?? "" }
+        let want = rest.map { $0.replacingOccurrences(of: "_", with: " ") }
+        guard want.count >= 2, let bar = a(app, kAXMenuBarAttribute),
+              let top = kids(bar as! AXUIElement).first(where: { title($0) == want[0] }) else { print("\(label) menuclick NOT FOUND \(rest.joined(separator: " "))"); continue }
+        let tp = CGPoint(x: frame(top).midX, y: frame(top).midY)
+        mouse(.mouseMoved, tp); usleep(120_000)
+        mouse(.leftMouseDown, tp); usleep(60_000); mouse(.leftMouseUp, tp); usleep(450_000)
+        guard let it = kids(top).flatMap(kids).first(where: { title($0).hasPrefix(want[1]) }), frame(it).width > 0 else {
+            print("\(label) menuclick NOT FOUND item \(want[1])"); key(53); continue }
+        let ip = CGPoint(x: frame(it).midX, y: frame(it).midY)
+        if want.count > 2 {   // a submenu: rest on its parent, then click the sub-item
+            mouse(.mouseMoved, CGPoint(x: ip.x - 20, y: ip.y)); usleep(80_000); mouse(.mouseMoved, ip); usleep(600_000)
+            guard let sub = kids(it).flatMap(kids).first(where: { title($0).hasPrefix(want[2]) }), frame(sub).width > 0 else {
+                print("\(label) menuclick NOT FOUND sub-item \(want[2])"); key(53); key(53); continue }
+            let sp = CGPoint(x: frame(sub).midX, y: frame(sub).midY)
+            mouse(.mouseMoved, CGPoint(x: sp.x, y: ip.y)); usleep(60_000); mouse(.mouseMoved, sp); usleep(150_000)
+            measure(label, verb) { mouse(.leftMouseDown, sp); usleep(60_000); mouse(.leftMouseUp, sp) }
+        } else {
+            mouse(.mouseMoved, ip); usleep(150_000)
+            measure(label, verb) { mouse(.leftMouseDown, ip); usleep(60_000); mouse(.leftMouseUp, ip) }
+        }
     case "focus":
         if let f = a(app, kAXFocusedUIElementAttribute) {
             let e = f as! AXUIElement

@@ -1,0 +1,48 @@
+# Sweep 2c block 3 (2026-11-30): kept places (speed-places.md) with real clicks. Recents → scroll down → open an entry →
+# Library → Recents: entry closed, list at top, Last Modified order (first rows as before); ⌘[ from Recents lands on
+# Today; Select Entries in Recents works.
+p0 click sidebar.recents
+w wait 2000
+p0 ax entryRow-*#0 AXIdentifier
+p0 ax entryRow-*#1 AXIdentifier
+p0 ax entryRow-*#0 AXPosition
+p-scroll scroll 640,600 -1500 30 16
+w wait 1500
+p-scroll ax entryRow-*#0 AXPosition
+p-open click entryRow-*#8
+w wait 2000
+p-open ax titleField AXRole
+p-lib click sidebar.library
+w wait 2000
+p-back click sidebar.recents
+w wait 2500
+p-back ax titleField AXRole
+p-back ax entryRow-*#0 AXIdentifier
+p-back ax entryRow-*#1 AXIdentifier
+p-back ax entryRow-*#0 AXPosition
+k-today click sidebar.today
+w wait 2000
+k-recents click sidebar.recents
+w wait 2000
+k-back cmdkey 33
+w wait 2000
+k-back ax macTodayRecent AXRole
+k-back ax entryRow-*#0 AXRole
+s-recents click sidebar.recents
+w wait 2000
+s0 ax toolbar.select AXDescription
+s-menu menuclick View Select_Entries
+w wait 1000
+s-menu ax toolbar.select AXDescription
+s-click click entryRow-*#1
+w wait 800
+s-click ax entryRow-*#1 AXSelected
+s-click ax titleField AXRole
+s-click2 click entryRow-*#2
+w wait 800
+s-click2 ax entryRow-*#2 AXSelected
+s-esc esc
+w wait 1000
+s-esc ax toolbar.select AXDescription
+end click sidebar.library
+w wait 1500

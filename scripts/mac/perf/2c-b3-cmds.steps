@@ -1,0 +1,101 @@
+# Sweep 2c block 3 (2026-11-30): menu commands land once, real keys (and real clicks on the menu bar for the two items
+# without a key). State read after every press by AX (and the recorder's screen marks). Key codes: F 3, L 37, [ 33,
+# ] 30, 9 25, 1 18, 2 19, 3 20. run.sh starts on Library, sidebar shown, Librarian open.
+s0 click sidebar.library
+w wait 1500
+s0 ax toolbar.librarian AXValue
+L1 cmdkey 37
+w wait 1000
+L1 ax toolbar.librarian AXValue
+L2 cmdkey 37
+w wait 1000
+L2 ax toolbar.librarian AXValue
+F1 cmdkey 3
+w wait 1000
+F1 focus
+F1-esc esc
+w wait 500
+F1-esc2 esc
+w wait 800
+F1-after focus
+v3 cmdkey 20
+w wait 1500
+v3 ax cardsCollection AXRole
+v3 ax listCollectionView AXRole
+v2 cmdkey 19
+w wait 1500
+v2 ax cardsCollection AXRole
+v2 ax listCollectionView AXRole
+v1 cmdkey 18
+w wait 2500
+v1 ax cardsCollection AXRole
+v1 ax listCollectionView AXRole
+v1 ax map.analyze AXRole
+v3b cmdkey 20
+w wait 1500
+v3b ax cardsCollection AXRole
+v2b cmdkey 19
+w wait 1500
+v2b ax listCollectionView AXRole
+sort0 ax listRow-*#0 AXIdentifier
+sort0 ax listRow-*#1 AXIdentifier
+sort-title menuclick View Sort_List_By Title
+w wait 1500
+sort-title ax listRow-*#0 AXIdentifier
+sort-title ax listRow-*#1 AXIdentifier
+sort-edited menuclick View Sort_List_By Last_Edited
+w wait 1500
+sort-edited ax listRow-*#0 AXIdentifier
+sort-edited ax listRow-*#1 AXIdentifier
+sel0 ax toolbar.select AXDescription
+sel-list menuclick View Select_Entries
+w wait 1000
+sel-list ax toolbar.select AXDescription
+sel-list-esc esc
+w wait 800
+sel-list-esc ax toolbar.select AXDescription
+v3c cmdkey 20
+w wait 1500
+sel-cards menuclick View Select_Entries
+w wait 1000
+sel-cards ax toolbar.select AXDescription
+sel-cards-esc esc
+w wait 800
+sel-cards-esc ax toolbar.select AXDescription
+g9 cmdkey 25
+w wait 1500
+g9 ax macTodayRecent AXRole
+g9 ax cardsCollection AXRole
+g9-back cmdkey 33
+w wait 1500
+g9-back ax macTodayRecent AXRole
+g9-back ax cardsCollection AXRole
+h-today click sidebar.today
+w wait 1500
+h-recents click sidebar.recents
+w wait 1500
+h-open click entryRow-*#2
+w wait 2000
+h-open ax titleField AXRole
+b1 cmdkey 33
+w wait 1500
+b1 ax titleField AXRole
+b1 ax entryRow-*#0 AXRole
+b1 ax macTodayRecent AXRole
+f1 cmdkey 30
+w wait 2000
+f1 ax titleField AXRole
+b2 cmdkey 33
+w wait 1500
+b2 ax titleField AXRole
+b2 ax entryRow-*#0 AXRole
+b3 cmdkey 33
+w wait 1500
+b3 ax macTodayRecent AXRole
+b3 ax entryRow-*#0 AXRole
+f2 cmdkey 30
+w wait 1500
+f2 ax entryRow-*#0 AXRole
+f2 ax macTodayRecent AXRole
+end click sidebar.library
+w wait 1500

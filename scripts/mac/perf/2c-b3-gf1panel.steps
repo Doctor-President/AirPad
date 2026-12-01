@@ -1,0 +1,42 @@
+# Sweep 2c block 3: Good Flow 1's panel with real clicks (the tuner first, before any scroll: scrolled away, its button leaves the tree).
+view-cards click toolbar.view.Cards
+w wait 3000
+open click cardTile-*#1
+w wait 3000
+open ax goodFlow.hero AXRole
+open ax goodFlow.tunerButton AXRole
+pre-rest move toolbar.title 0 0 1
+w wait 6000
+tuner click goodFlow.tunerButton
+w wait 1500
+tuner ax goodFlow.live AXValue
+live-off click goodFlow.live
+w wait 1000
+live-off ax goodFlow.live AXValue
+off-rest move toolbar.title 0 0 1
+w wait 8000
+live-on click goodFlow.live
+w wait 1000
+live-on ax goodFlow.live AXValue
+on-rest move toolbar.title 0 0 1
+w wait 6000
+glass-off click goodFlow.glass
+w wait 1000
+glass-off ax goodFlow.glass AXValue
+glass-on click goodFlow.glass
+w wait 1000
+glass-on ax goodFlow.glass AXValue
+zoom0 ax goodFlow.zoom AXValue
+zoom-click click goodFlow.zoom@12,10
+w wait 1000
+zoom-click ax goodFlow.zoom AXValue
+reset click goodFlow.reset
+w wait 1000
+reset ax goodFlow.zoom AXValue
+close click goodFlow.tunerClose
+w wait 1000
+close ax goodFlow.live AXRole
+end-rest move toolbar.title 0 0 1
+w wait 3000
+end click toolbar.back
+w wait 1500

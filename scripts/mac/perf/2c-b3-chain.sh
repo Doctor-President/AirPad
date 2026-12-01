@@ -22,6 +22,9 @@ sess() { # tag "W H" extra steps [app] [posted]
   [[ -f $O/$tag/explain.txt ]] && { echo "skip $tag"; return }
   pre; echo "=== $tag $(date +%T)"; width
   ax "cd $W && WIN='$size' WINY=40 EXTRA='$extra' TAIL=3 zsh scripts/mac/perf/run.sh $app $O/$tag $steps ${ROUNDS:-1}" 1500 $O/$tag.out
+  local want=${size/ /×}; [[ $want == "1728×1028" ]] && want="1728×10"
+  if ! grep -q "$want" $O/$tag/setup.txt 2>/dev/null; then echo "WINDOW not $size: $(head -1 $O/$tag/setup.txt) — once more"; zsh $G 1 || exit 7; mv $O/$tag $O/$tag-badwin-$(date +%H%M%S); pre
+    ax "cd $W && WIN='$size' WINY=40 EXTRA='$extra' TAIL=3 zsh scripts/mac/perf/run.sh $app $O/$tag $steps ${ROUNDS:-1}" 1500 $O/$tag.out; fi
   tail -4 $O/$tag.out | cut -c1-220; zsh $G 1 || { echo "CHAIN STOP after $tag"; exit 7 } }
 floor() { # tag posted env-and-args…
   local tag=$1 posted=$2; shift 2
@@ -65,6 +68,11 @@ fi
 if [[ " $ONLY " == *" 7 "* ]]; then
   sess r7-listdrag-1703 "1703 924" "" $S/2c-b3-listdrag.steps
   sess r7-zoomcols-1703 "1703 924" "" $S/2c-13-zoomcols.steps
+fi
+if [[ " $ONLY " == *" 8 "* ]]; then
+  sess r8-gfpanel-1703 "1703 924" "-goodflow.look YES" $S/2c-b3-gf1panel.steps
+  sess r8-gf-1728 "1728 1028" "-goodflow.look YES -MacWindowSize 1728x1028" $S/2c-b3-gf1.steps
+  for k in live glass tuner zoom posX posY fit tintDark tintLight partsFloor; do defaults delete $PREFD/com.doctorpresident.airpad.macA goodflow.$k 2>/dev/null; done
 fi
 width
 echo "CHAIN DONE $(date +%T) disk $(df -g / | awk 'NR==2{print $4}')G"

@@ -173,6 +173,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
         coordinator.settleWork?.cancel()
         // 1.3 speed — Cards gone (a switch to the List, Recents, another place): its idle face work stops with it.
         if coordinator.mode.isCards { coordinator.cancelWarm(); MacCardFaces.shared.dropWarm() }
+        MacCardCacheRelease.cards(coordinator, showing: false)   // 6 fix (SF3) — its caches go a while later
         // 1.4 — gone (a switch to the Map, another place): no longer the view on screen.
         if Coordinator.current === coordinator { Coordinator.current = nil }
         if MacSelLog.source === coordinator { MacSelLog.source = nil }
@@ -567,6 +568,9 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 MacSelLog.source = self
                 if keysBeforeOpen { keysBeforeOpen = false; DispatchQueue.main.async { [weak self] in self?.takeKeys(fromField: false) } }
             }
+            // Sweep 2c · 6 fix (SF3) — Cards showing (in the window, no entry over it, its place shown; the app's activity
+            // aside): the card caches stay; otherwise they are let go a while later.
+            MacCardCacheRelease.cards(self, showing: mode.isCards && cv.window != nil && !open && placeActive)
             guard showing != placeShowing else { return }
             placeShowing = showing
             Perf.mark("entry collection place \(showing ? "showing" : "hidden")")
@@ -586,6 +590,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
             let fontChanged = appFont != oldFont
             if fontChanged { measureRows(v.nodes); measureListHeader() }
             if let h = listHeader { listHeaderView?.show(h, appFont: appFont) }   // the count, the sort label
+            if mode.isCards != oldMode.isCards { refreshPlace() }   // 6 fix (SF3) — Cards ↔ List in the same view
             if mode != oldMode || fontChanged {
                 if mode.isCards { widthChanged(cv.bounds.width, force: true) }
                 cv.collectionViewLayout.invalidateLayout()

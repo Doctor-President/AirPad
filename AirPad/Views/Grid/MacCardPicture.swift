@@ -312,6 +312,9 @@ final class MacCardPictures {
         }
     }
 
+    /// Sweep 2c · 6 fix (SF3) — every cached picture goes (`MacCardCacheRelease`); a card's own held picture stays.
+    func releaseAll() { trim(to: 0) }
+
     private static func cost(_ i: UIImage) -> Int {
         guard let cg = i.cgImage else { return Int(i.size.width * i.size.height * i.scale * i.scale * 4) }
         return cg.bytesPerRow * cg.height

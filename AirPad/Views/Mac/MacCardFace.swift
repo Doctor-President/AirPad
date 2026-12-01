@@ -453,6 +453,10 @@ final class MacCardFaces {
 
     private static func cost(_ i: CGImage) -> Int { i.bytesPerRow * i.height }
 
+    /// Sweep 2c · 6 fix (SF3) — Cards left a while ago / the app in the background: every cached face goes (a card still
+    /// on a cell keeps the face its cell holds), queued warm work too.
+    func releaseAll() { dropWarm(); trim(to: 0) }
+
     // MARK: listeners
 
     func listen(_ c: MacEntryCollectionView.Coordinator) { listeners.add(c) }
@@ -514,6 +518,78 @@ final class MacCardFaces {
                hits, standIns, cachedCount, cachedMB, pending)
     }
     #endif
+}
+
+/// Sweep 2c · 6 fix (SF3) — the card caches (faces ≤ 256 MB, pictures ≤ 192 MB) are let go when no one looks at Cards:
+/// 30 s after the last Cards view stopped showing (another place or view, an entry open over it; back on Cards within
+/// that time cancels it), and at once when the app goes to the background or a window closes. What a card cell holds
+/// stays (the cards on screen never blank); back on Cards, the faces are made again, the screenful first (as at launch).
+@MainActor
+enum MacCardCacheRelease {
+    /// Seconds after Cards stopped showing. DEBUG / bench `-MacCardCacheReleaseAfter <s>`.
+    static let delay: Double = {
+        #if DEBUG || PERFLOG
+        if let v = UserDefaults.standard.object(forKey: "MacCardCacheReleaseAfter") as? String, let d = Double(v) { return d }
+        if let d = UserDefaults.standard.object(forKey: "MacCardCacheReleaseAfter") as? Double { return d }
+        #endif
+        return 30
+    }()
+    private static var showing = Set<ObjectIdentifier>()
+    private static var pending: Task<Void, Never>?
+    private static var observers: [NSObjectProtocol] = []
+    /// The last release (why, MB before; counts only) — the self-test and the log read it.
+    private(set) static var last: (reason: String, facesMB: Double, picturesMB: Double, at: Date)?
+    private(set) static var releases = 0
+
+    /// A Cards collection view is showing (true) or not (false: hidden, covered by an entry, out of the window, gone).
+    static func cards(_ view: AnyObject, showing on: Bool) {
+        installObservers()
+        let id = ObjectIdentifier(view)
+        if on {
+            showing.insert(id)
+            pending?.cancel(); pending = nil
+            return
+        }
+        showing.remove(id)
+        guard showing.isEmpty, pending == nil, MacCardFaces.shared.cachedCount > 0 || MacCardPictures.shared.cachedCount > 0 else { return }
+        pending = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            pending = nil
+            if showing.isEmpty { release("Cards left \(Int(delay)) s ago") }
+        }
+    }
+
+    static func release(_ reason: String) {
+        pending?.cancel(); pending = nil
+        let f = MacCardFaces.shared.cachedMB, p = MacCardPictures.shared.cachedMB
+        guard f > 0 || p > 0 else { return }
+        MacCardFaces.shared.releaseAll()
+        MacCardPictures.shared.releaseAll()
+        last = (reason, f, p, Date()); releases += 1
+        NSLog("[MacCardCache] released (%@): faces %.0f MB, pictures %.0f MB → %.0f / %.0f MB", reason, f, p,
+              MacCardFaces.shared.cachedMB, MacCardPictures.shared.cachedMB)
+    }
+
+    private static func installObservers() {
+        guard observers.isEmpty else { return }
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { MacCardCacheRelease.release("background") }
+        })
+        observers.append(nc.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { n in
+            // A window closed: only when no other app window is left in front (system panels and sheets disconnect
+            // scenes of their own: measured, three in one self-test run).
+            let gone = n.object as? UIScene
+            MainActor.assumeIsolated {
+                guard (gone as? UIWindowScene)?.session.role == .windowApplication else { return }
+                let left = UIApplication.shared.connectedScenes.contains {
+                    $0 !== gone && $0.session.role == .windowApplication && $0.activationState != .background && $0.activationState != .unattached
+                }
+                if !left { MacCardCacheRelease.release("window closed") }
+            }
+        })
+    }
 }
 
 #endif

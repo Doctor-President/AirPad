@@ -66,6 +66,10 @@ extension NodeItem {
 }
 
 enum ItemMerge {
+    #if DEBUG
+    /// `-VerifierFixSelfTest`'s control only: a merge without saving the editors' words first (as before the SF1 fix).
+    @MainActor static var debugSkipCommitForControl = false
+    #endif
     enum Verdict: Equatable {
         case merge(ItemMergeKind)
         /// The item dropped on itself: nothing happens, no highlight.
@@ -138,6 +142,13 @@ extension CorpusStore {
     /// 3.3 — merges `sourceID` into `intoID` (same kind only). Returns the undo, nil when nothing merged.
     @discardableResult
     func mergeItems(sourceID: String, intoID: String, nodeID: String) async -> ItemMergeUndo? {
+        // Sweep 2c · 6 fix (SF1) — words still in a note editor (either note, inside the typing pause) are saved first:
+        // the merge then reads them, and the editor's queued commit can't put its note back without the other's text.
+        #if DEBUG
+        if !ItemMerge.debugSkipCommitForControl { await commitPendingItemEdits(forNodeID: nodeID) }
+        #else
+        await commitPendingItemEdits(forNodeID: nodeID)
+        #endif
         guard let node = nodes.first(where: { $0.id == nodeID }),
               let si = node.items.firstIndex(where: { $0.id == sourceID }),
               let target = node.items.first(where: { $0.id == intoID }),

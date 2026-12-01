@@ -87,7 +87,10 @@ struct TextEntryBody: View {
             // diverged locally (editingText still matches the old stored value),
             // so it never clobbers active typing.
             // (Mac B1: also when the editor shows the display-trimmed old text, so another device's edit lands.)
-            if editingText == (old ?? "") || editingText == Self.trimmingLeadingBlankLines(old ?? "") {
+            // (Sweep 2c · 6 fix SF1: also when it shows exactly the text a flush just saved — a merge into this note
+            // right after the flush can arrive in the same update, with `old` from before the flush.)
+            if editingText == (old ?? "") || editingText == Self.trimmingLeadingBlankLines(old ?? "")
+                || store.editorTextWasFlushed(itemID: item.id, editingText) {
                 editingText = new ?? ""
             }
         }

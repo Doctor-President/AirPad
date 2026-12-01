@@ -3993,6 +3993,7 @@ final class CorpusStore {
     /// F2 — `nodeID` nil = the editor's text equals what's stored (display-trimmed): mirrored, but no draft.
     func mirrorPendingItemEdit(itemID: String, text: String, nodeID: String? = nil) {
         pendingItemEdits[itemID] = text
+        if flushedEditorText[itemID] != text { flushedEditorText[itemID] = nil }   // SF1 — typed on (or took the new text)
         // F2 — a local draft on every change (outside the synced folder), recovered on the next launch.
         guard let node = nodeID else { LocalDrafts.clear("item:\(itemID)"); return }
         let saved = nodes.first(where: { $0.id == node })?.items.first(where: { $0.id == itemID })?.content
@@ -4008,10 +4009,21 @@ final class CorpusStore {
         guard let node = nodes.first(where: { $0.id == nodeID }) else { return }
         for item in node.items where item.type == .text {
             guard let text = pendingItemEdits[item.id] else { continue }
+            // Sweep 2c · 6 fix (SF1) — the typing pause's queued commit holds this same text (or older): it goes, so it
+            // can't land after a later write (a merge) and put the note back to what the editor had.
+            captureLiveCommitTasks[item.id]?.cancel(); captureLiveCommitTasks[item.id] = nil
             await updateTextItem(itemID: item.id, newContent: text, nodeID: nodeID)
+            flushedEditorText[item.id] = text
         }
         await runPendingFlushers(nodeID: nodeID)   // Mac B1 — and the header's unsaved title/summary/tags
     }
+
+    /// Sweep 2c · 6 fix (SF1) — the editor text a flush just saved, per item, until the editor changes again. A write
+    /// that follows the flush at once (a merge into this note) can reach the editor in ONE update with the flush, so the
+    /// editor sees "stored text changed from before the flush to after the merge" while it shows the flushed text: it
+    /// takes the new text when it shows exactly this (`TextEntryBody`), and nothing typed since is lost.
+    @ObservationIgnored private var flushedEditorText: [String: String] = [:]
+    func editorTextWasFlushed(itemID: String, _ text: String) -> Bool { flushedEditorText[itemID] == text }
 
     @ObservationIgnored private var captureLiveCommitTasks: [String: Task<Void, Never>] = [:]
 

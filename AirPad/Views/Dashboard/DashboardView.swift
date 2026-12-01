@@ -216,6 +216,9 @@ struct DashboardView: View {
     private var macHomeNodes: [Node] {
         if let held = heldToday { return held.nodes }   // 1.3 speed — kept hidden: what it showed
         #if DEBUG
+        if initialRoute == nil { KeptPlaceProbe.live("today") }
+        #endif
+        #if DEBUG
         if UserDefaults.standard.bool(forKey: "MacTodaySample") { return store.hidingPrivate(store.nodes).filter { store.isSample($0.id) } }
         #endif
         return store.userNodes
@@ -450,6 +453,9 @@ struct DashboardView: View {
             .onPlaceActivityChange { active in
                 var t = Transaction(); t.disablesAnimations = true
                 heldToday = active || initialRoute != nil ? nil : (macHomeNodes, store.priorityNodes)
+                #if DEBUG
+                if initialRoute == nil { KeptPlaceProbe.held["today"] = heldToday != nil }
+                #endif
                 if active {
                     if relandWhenIdle, let r = initialRoute { relandWhenIdle = false; withTransaction(t) { push(r) } }
                     store.detailViewDepth = detailDepth(count: path.count)

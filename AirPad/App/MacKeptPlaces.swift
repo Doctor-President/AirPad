@@ -36,14 +36,34 @@ extension EnvironmentValues {
 
 /// Calls `action` when this view's place is shown or hidden, from a tiny view of its own: the caller's body doesn't read
 /// the activity, so a show / hide doesn't re-evaluate it (Recents re-bucketing, Today re-sorting on every switch).
+/// Sweep 2c · 6 fix (SF4) — also once when it appears (`initial`): a place pre-warmed while hidden holds its lists from
+/// the start, not only after T's first visit-and-leave (an active place's action only clears the hold: harmless).
 private struct PlaceActivityWatcher: View {
     @Environment(\.macPlaceActivity) private var activity
     let action: (Bool) -> Void
     var body: some View {
         Color.clear.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
-            .onChange(of: activity.active) { _, active in action(active) }
+            .onChange(of: activity.active, initial: PlaceActivityWatcher.initialCall) { _, active in action(active) }
     }
+    /// DEBUG `-MacKeptNoInitialForControl` — the self-test's control: as before the fix (no call on appearing).
+    private static let initialCall: Bool = {
+        #if DEBUG
+        return !ProcessInfo.processInfo.arguments.contains("-MacKeptNoInitialForControl")
+        #else
+        return true
+        #endif
+    }()
 }
+
+#if DEBUG
+/// Sweep 2c · 6 fix (SF4) — `-VerifierFixSelfTest`'s counters: how often a place read the library live (Recents' entries,
+/// Today's), and whether it holds its lists now. Ids and counts only.
+@MainActor enum KeptPlaceProbe {
+    static var liveReads: [String: Int] = [:]
+    static var held: [String: Bool] = [:]
+    static func live(_ place: String) { liveReads[place, default: 0] += 1 }
+}
+#endif
 
 extension View {
     /// Sweep 2c · 1.3 speed — the Mac's kept place (Today / Recents) was shown (true) or hidden (false).

@@ -27,7 +27,13 @@ struct RecentsView: View {
     /// …and while hidden it lists the entries it had (its body doesn't read the store, so an edit elsewhere doesn't
     /// re-bucket a list no one sees); shown again it reads them live.
     @State private var heldNodes: [Node]?
-    private var userNodes: [Node] { heldNodes ?? store.userNodes }   // (not `placeActive`: a flip alone re-buckets nothing)
+    private var userNodes: [Node] {   // (not `placeActive`: a flip alone re-buckets nothing)
+        if let heldNodes { return heldNodes }
+        #if DEBUG
+        KeptPlaceProbe.live("recents")
+        #endif
+        return store.userNodes
+    }
     /// Mac perf audit — one hover tracker and one right-click menu for the whole list (as the List view, E fix-up 4).
     @State private var macHover = MacListHover()
     #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
@@ -62,6 +68,9 @@ struct RecentsView: View {
         .toolbar(.hidden, for: .navigationBar) // own glass-chrome header
         .onPlaceActivityChange { active in
             heldNodes = active || store.userNodes.isEmpty ? nil : store.userNodes   // (empty: the library still loading)
+            #if DEBUG
+            KeptPlaceProbe.held["recents"] = heldNodes != nil
+            #endif
             if !active, sortKey != .modified { sortKey = .modified }
         }
         .background {

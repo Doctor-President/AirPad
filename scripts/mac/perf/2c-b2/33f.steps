@@ -1,0 +1,32 @@
+# 3.3 (block 2 fixes), -Open4x mergemix = the shortest entry with two notes and a gallery (bench: gallery, note, note).
+# entryOptions#n = item n's ··· ; the note's chevron sits 575 pt left of it, the gallery's name ("Photos") ~500 pt left.
+open-wait      wait 22000
+reveal         reveal entryOptions#2
+rest           wait 1000
+p0             ax entryOptions#0 AXPosition
+p1             ax entryOptions#1 AXPosition
+p2             ax entryOptions#2 AXPosition
+m0-shot        shot m0-before
+m1-drag        holddrag entryOptions#2@-575,14 0 -60 150 30
+rest           wait 2500
+m1-shot        shot m1-merged
+m1-count       ax entryOptions#2 AXIdentifier
+u1-undo        click entryDropNoteUndo
+rest           wait 1500
+u1-count       ax entryOptions#2 AXIdentifier
+z1-drag        holddrag entryOptions#2@-575,14 0 -60 150 30
+rest           wait 2000
+z1-count       ax entryOptions#2 AXIdentifier
+z1-cmdz        cmdkey 6
+rest           wait 1500
+z1-count2      ax entryOptions#2 AXIdentifier
+x1-drag        holddrag entryOptions#1@-575,14 0 -250 150 30
+rest           wait 2000
+x1-shot        shot x1-refused
+x1-count       ax entryOptions#2 AXIdentifier
+x2-drag        holddrag entryOptions#0@-500,14 0 330 150 30
+rest           wait 2000
+x2-count       ax entryOptions#2 AXIdentifier
+g1-drag        holddrag entryOptions#2@-575,14 -180 0 150 20
+rest           wait 1500
+g1-count       ax entryOptions#2 AXIdentifier

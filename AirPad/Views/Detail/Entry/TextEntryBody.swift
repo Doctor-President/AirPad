@@ -257,6 +257,12 @@ struct TextEntryBody: View {
         }
         .buttonStyle(.plain)
         .disabled(reorderActive)
+        #if targetEnvironment(macCatalyst)
+        // Block 2 fixes (3.3) — an open note has no name row (its first line is the editor, where a press-and-drag moves
+        // TEXT), so on the Mac its chevron lifts the note for a merge, as the name row does for the other kinds; a click
+        // still folds it.
+        .modifier(MacItemDragSource(disabled: reorderActive))
+        #endif
     }
 
     /// Expanded-state "..." options button — TAP-ONLY menu (Read Aloud + entry

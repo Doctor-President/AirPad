@@ -425,6 +425,12 @@ enum Proof4x {
                 return Set(kinds).contains { kk in kinds.filter { $0 == kk }.count >= 2 }
             }
             pick = sorted.first { pairs($0, .gallery) } ?? sorted.first { pairs($0, nil) }
+        // Block 2 fixes (3.3): two notes AND an item of another kind that merges (the refused drop needs one).
+        case "mergemix":
+            // The shortest such entry (every item on screen at once), ids breaking ties.
+            pick = sorted.filter { n in
+                n.items.filter { $0.type == .text }.count >= 2 && n.items.contains { $0.type != .text && $0.mergeKind != nil }
+            }.min { ($0.items.count, $0.id) < ($1.items.count, $1.id) }
         case "hero": pick = sorted.first { $0.coverImageRelativePath != nil }
         case "blob": pick = sorted.first { $0.coverImageRelativePath == nil && !$0.items.isEmpty }
         default: pick = nil

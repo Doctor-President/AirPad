@@ -1,3 +1,6 @@
+# Block 2 fixes: an OPEN note has no name row (its first line is the editor: a press-and-drag there moves TEXT, which is
+# what block 2's drags did) — its chevron now lifts it; a folded note's row and the other kinds' name rows did already.
+# The real-event steps that pass: 2c-b2/33f.steps with -Open4x mergemix (two notes and a gallery, all on screen).
 # Sweep 2c · 3.3 — merge items (T, 11-20): drag an item's NAME ROW onto another item of the same kind → the file drop's
 # highlight labelled "Merge into this gallery" (documents / links / note), let go → one item, a note "Merged … into …"
 # with Undo; ⌘Z also undoes. Mixed kinds: a dashed frame "Doesn't merge: …", let go → a note saying why, nothing

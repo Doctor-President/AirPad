@@ -345,9 +345,10 @@ final class MacCardPictures {
         }
         return out
     }
+    #endif
+    /// The cache's size (the bench, the recorder; 6 fix SF3: the release reads it in every build).
     var cachedCount: Int { images.count }
     var cachedMB: Double { Double(bytes) / 1_048_576 }
-    #endif
 }
 
 /// The Good Flow signals of a card, worked out once per entry version and held (the entry view holds its own per visit:

@@ -20,6 +20,14 @@ struct RecentsView: View {
     @Environment(\.appBodyFont) private var appFont
 
     @State private var sortKey: SortKey = .modified
+    /// Sweep 2c · 1.3 speed — the Mac keeps Recents built while another place shows (MacKeptPlaces); hidden, its sort goes
+    /// back to Last Modified, as a new Recents started (parity R5: the sort is per view, not kept).
+    @Environment(\.macPlaceActivity) private var placeActivity
+    private var placeActive: Bool { placeActivity.active }
+    /// …and while hidden it lists the entries it had (its body doesn't read the store, so an edit elsewhere doesn't
+    /// re-bucket a list no one sees); shown again it reads them live.
+    @State private var heldNodes: [Node]?
+    private var userNodes: [Node] { heldNodes ?? store.userNodes }   // (not `placeActive`: a flip alone re-buckets nothing)
     /// Mac perf audit — one hover tracker and one right-click menu for the whole list (as the List view, E fix-up 4).
     @State private var macHover = MacListHover()
     #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
@@ -44,7 +52,7 @@ struct RecentsView: View {
                     .padding(.top, 6)
                     .padding(.bottom, 12)
 
-                if store.userNodes.isEmpty {   // Brief Z — match the userNodes buckets (was store.nodes: never empty while a sample is seeded)
+                if userNodes.isEmpty {   // Brief Z — match the userNodes buckets (was store.nodes: never empty while a sample is seeded)
                     emptyState
                 } else {
                     bucketList
@@ -52,6 +60,10 @@ struct RecentsView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar) // own glass-chrome header
+        .onPlaceActivityChange { active in
+            heldNodes = active || store.userNodes.isEmpty ? nil : store.userNodes   // (empty: the library still loading)
+            if !active, sortKey != .modified { sortKey = .modified }
+        }
         .background {
             // Restores the interactive edge-swipe-to-pop that
             // `.toolbar(.hidden, for: .navigationBar)` strips. Recents is a
@@ -270,6 +282,10 @@ struct RecentsView: View {
         }
     }
 
+    /// Made once (they were made on every evaluation of the list).
+    private static let monthFormatter: DateFormatter = { let f = DateFormatter(); f.locale = .autoupdatingCurrent; f.dateFormat = "LLLL"; return f }()
+    private static let monthYearFormatter: DateFormatter = { let f = DateFormatter(); f.locale = .autoupdatingCurrent; f.dateFormat = "LLLL yyyy"; return f }()
+
     private var buckets: [Bucket] {
         let now = Date()
         let calendar = Calendar.current
@@ -281,7 +297,7 @@ struct RecentsView: View {
 
         // Brief U — Recents lists only the user's own nodes; the seeded sample is
         // separate (its region on the Dashboard). `userNodes == nodes` when none seeded.
-        let sorted = store.userNodes.sorted { date(for: $0) > date(for: $1) }
+        let sorted = userNodes.sorted { date(for: $0) > date(for: $1) }
 
         var today: [Node] = []
         var prev7: [Node] = []
@@ -289,10 +305,7 @@ struct RecentsView: View {
         var monthOrder: [String] = []
         var monthGroups: [String: [Node]] = [:]
 
-        let monthFormatter = DateFormatter()
-        monthFormatter.dateFormat = "LLLL"
-        let monthYearFormatter = DateFormatter()
-        monthYearFormatter.dateFormat = "LLLL yyyy"
+        let monthFormatter = Self.monthFormatter, monthYearFormatter = Self.monthYearFormatter
 
         for node in sorted {
             let d = date(for: node)

@@ -14,6 +14,10 @@ import UIKit
 ///   Values baked into `DashLavaLight.default` (tuner retired).
 struct DashboardLavaLamp: View {
     @Environment(\.colorScheme) private var colorScheme
+    /// Sweep 2c · 1.3 speed — the Mac keeps Today / Recents built while another place shows: hidden, the lava holds still
+    /// (0 frames at rest). Everywhere else always active.
+    @Environment(\.macPlaceActivity) private var placeActivity
+    @Environment(\.blobFieldPaused) private var pausedAbove
 
     @AppStorage(DashLavaKey.light) private var lightJSON: String = DashLavaLight.defaultJSON
     @AppStorage(DashLavaKey.dark)  private var darkJSON: String = DashLavaDark.defaultJSON
@@ -32,6 +36,7 @@ struct DashboardLavaLamp: View {
             }
         }
         .ignoresSafeArea()
+        .environment(\.blobFieldPaused, pausedAbove || !placeActivity.active)
     }
 
     // MARK: - Dark (additive lava; T's baked values)

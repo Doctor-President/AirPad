@@ -534,24 +534,29 @@ struct ContentView: View {
             }
             #endif
             macDesktop {
-                switch router.entryMode {
-                case .dashboard:
-                    DashboardView(initialRoute: nil)
-                case .recents:
-                    DashboardView(initialRoute: .recents)
-                case .quikCapture:
-                    QuikCaptureView()
-                case .canvas:
-                    CanvasChrome(scope: .corpus)
-                case .collectionCanvas(let id):
-                    CollectionView(collectionID: id)
-                case .sampleCanvas:
-                    // Brief U — the sample library scoped to its node set. Rendered
-                    // directly via CanvasChrome (NOT CollectionView) so it never
-                    // calls markCollectionUsed — the sample must not become a
-                    // capture's default collection.
-                    CanvasChrome(scope: .nodeIDs(store.sampleNodeIDs))
+                #if targetEnvironment(macCatalyst)
+                if MacKeptPlaces.on {
+                    // Sweep 2c · 1.3 speed — Today and Recents are kept built and only shown / hidden (MacKeptPlaces).
+                    MacPlaceHost {
+                        switch router.entryMode {
+                        case .dashboard, .recents:
+                            EmptyView()
+                        case .quikCapture:
+                            QuikCaptureView()
+                        case .canvas:
+                            CanvasChrome(scope: .corpus)
+                        case .collectionCanvas(let id):
+                            CollectionView(collectionID: id)
+                        case .sampleCanvas:
+                            CanvasChrome(scope: .nodeIDs(store.sampleNodeIDs))
+                        }
+                    }
+                } else {
+                    placeSwitch
                 }
+                #else
+                placeSwitch
+                #endif
             }
             // live-23 (1) — "dim content behind" (T's tuning: light 10%, dark 20%): black over the content (not the
             // panel), scaled by how far the Librarian is up, so the peek dims nothing.
@@ -1140,6 +1145,28 @@ struct ContentView: View {
             store.setFilterState(s, for: scope)
         }
         router.requestDismissDetail()
+    }
+
+    /// The entry mode's view, built fresh on every switch (iPhone / iPad; the Mac with `-MacPerfAB oldplaces`).
+    @ViewBuilder private var placeSwitch: some View {
+        switch router.entryMode {
+        case .dashboard:
+            DashboardView(initialRoute: nil)
+        case .recents:
+            DashboardView(initialRoute: .recents)
+        case .quikCapture:
+            QuikCaptureView()
+        case .canvas:
+            CanvasChrome(scope: .corpus)
+        case .collectionCanvas(let id):
+            CollectionView(collectionID: id)
+        case .sampleCanvas:
+            // Brief U — the sample library scoped to its node set. Rendered
+            // directly via CanvasChrome (NOT CollectionView) so it never
+            // calls markCollectionUsed — the sample must not become a
+            // capture's default collection.
+            CanvasChrome(scope: .nodeIDs(store.sampleNodeIDs))
+        }
     }
 
     /// Collapse the entry modes to a Librarian scope.

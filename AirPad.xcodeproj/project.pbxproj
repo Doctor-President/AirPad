@@ -141,6 +141,7 @@
 		423D97121CD075A9C4114F49 /* Lora-Italic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 7910DE998349210AB2623D42 /* Lora-Italic.ttf */; };
 		43725508749F391BB874F51F /* EntryExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E66D65D95452E1D7078D350 /* EntryExporter.swift */; };
 		45A3BFDB2C7DD122AE84D7F8 /* SharedVideoPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11594822084B7CE33EB28C7D /* SharedVideoPlayback.swift */; };
+		45D83CCF4CF29E469533F8F9 /* MacKeptPlaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 251B90D88C7B7E0F59EC820B /* MacKeptPlaces.swift */; };
 		45DE3BC906A059267EAAC6C2 /* CollectionColorsSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 728BE33C0AE79DCCBBFA947B /* CollectionColorsSelfTest.swift */; };
 		460B456B553D07FAD0AAA28C /* SourceSerif4-Italic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 7A472A94A2947218490CED0B /* SourceSerif4-Italic.ttf */; };
 		4611C69283387272DB003C74 /* Sweep2cStep2SelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = F095B31BD0F59A7A8DD9D0E4 /* Sweep2cStep2SelfTest.swift */; };
@@ -659,6 +660,7 @@
 		23ECDDE27DD9E25B6ED253D9 /* GauntletTap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GauntletTap.swift; sourceTree = "<group>"; };
 		24A6A32F900316F628EEF046 /* LongPaste.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LongPaste.swift; sourceTree = "<group>"; };
 		24E36764357B1A05ECCE72AC /* AirPadPro.storekit */ = {isa = PBXFileReference; path = AirPadPro.storekit; sourceTree = "<group>"; };
+		251B90D88C7B7E0F59EC820B /* MacKeptPlaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacKeptPlaces.swift; sourceTree = "<group>"; };
 		2569215F820AD591AF4A754A /* ChatViewCitationUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatViewCitationUI.swift; sourceTree = "<group>"; };
 		25D6B0FB2872A820D969CD5E /* SubstrateColoringPass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubstrateColoringPass.swift; sourceTree = "<group>"; };
 		2674695478CBBF59D690FC8A /* bigshouldersbold_msdf.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = bigshouldersbold_msdf.json; sourceTree = "<group>"; };
@@ -1718,6 +1720,7 @@
 				F6CE314B0C4F04E97ED96932 /* MacClickSelfTest.swift */,
 				4B75F1FFD1DCE98C8955DBFB /* MacDesktop.swift */,
 				370BA8F4AD4732AD0F6E1018 /* MacFixupSelfTest.swift */,
+				251B90D88C7B7E0F59EC820B /* MacKeptPlaces.swift */,
 				3773385430F4EE5C69E66E12 /* MacMenuSelfTest.swift */,
 				D8B1D8BF348787D3FD1C2923 /* MacSettingsSelfTest.swift */,
 				F9B25219BFD45C5CD8068AFC /* MacWebKeySelfTest.swift */,
@@ -2525,6 +2528,7 @@
 				6ABE6214365D588647344F6C /* MacFixupSelfTest.swift in Sources */,
 				C81B6D2F77E66C8FAB9B84D0 /* MacHoverAlive.swift in Sources */,
 				17506CA44A5590CD8E39C4B8 /* MacHoverAliveSelfTest.swift in Sources */,
+				45D83CCF4CF29E469533F8F9 /* MacKeptPlaces.swift in Sources */,
 				7DDDA041E4F3411BEEA11D51 /* MacLibraryKeeper.swift in Sources */,
 				5404E38C7AFC95CBE00F95D9 /* MacMenuSelfTest.swift in Sources */,
 				B215046B043AB490FC9098DB /* MacPreviewables.swift in Sources */,

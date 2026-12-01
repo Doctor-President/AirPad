@@ -27,6 +27,8 @@ final class AppCommandBus {
     final class Receiver {
         var site = ""
         var handle: (RouterSignal) -> Void = { _ in }
+        /// Sweep 2c · 1.3 speed — false while its view's place is kept built but hidden (`\.macPlaceActivity`): not called.
+        var active = true
         #if DEBUG
         nonisolated(unsafe) static var made = 0, freed = 0
         init() { Self.made += 1 }
@@ -57,7 +59,7 @@ final class AppCommandBus {
         while !queue.isEmpty {
             let s = queue.removeFirst()
             sent += 1
-            let live = receivers.compactMap(\.receiver)   // a snapshot: a handler may mount / unmount views
+            let live = receivers.compactMap(\.receiver).filter(\.active)   // a snapshot: a handler may mount / unmount views
             #if DEBUG
             tap?.sent(sent, s, live)
             #endif
@@ -81,7 +83,7 @@ final class AppCommandBus {
     }
     weak var tap: Tap?
     var attaches = 0
-    var liveSites: [String] { receivers.compactMap(\.receiver).map(\.site) }
+    var liveSites: [String] { receivers.compactMap(\.receiver).filter(\.active).map(\.site) }
     #endif
 }
 
@@ -89,12 +91,15 @@ private struct RouterSignalReceiver: ViewModifier {
     let site: String
     let handle: (RouterSignal) -> Void
     @Environment(AppRouter.self) private var router
+    @Environment(\.macPlaceActivity) private var placeActivity
+    private var placeActive: Bool { placeActivity.active }
     @State private var receiver = AppCommandBus.Receiver()
 
     func body(content: Content) -> some View {
         // Refreshed on every evaluation (the closure carries this view's current values); reads nothing observable.
         receiver.site = site
         receiver.handle = handle
+        receiver.active = placeActive
         router.commands.attach(receiver)
         // Not `content` alone: a modifier whose body IS its content is skipped by SwiftUI (measured: this body never ran,
         // 0 receivers made); the appear action makes it a real modifier (and re-attaches after a disappear).

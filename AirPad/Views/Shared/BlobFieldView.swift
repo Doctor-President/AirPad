@@ -237,7 +237,7 @@ struct BlobFieldView: View {
             if perfAB("blobstill") {   // bench: every gradient a still frame (which share of the cost is the animation?)
                 canvas(size: geo.size, origin: origin, time: 0)
             } else if animated && slowWhenStill {
-                AmbientBlobTimeline(frameInterval: frameInterval) { clock in
+                AmbientBlobTimeline(frameInterval: frameInterval, paused: paused) { clock in
                     canvas(size: geo.size, origin: origin, time: Self.frozenTime ?? clock)
                 }
             } else if animated {
@@ -410,11 +410,13 @@ struct BlobFieldView: View {
 /// Same wall clock as the always-running field (mod 1000 s), so nothing jumps when the rate changes.
 private struct AmbientBlobTimeline<Content: View>: View {
     let frameInterval: Double
+    /// Sweep 2c · 1.3 speed — a kept-but-hidden place's ground (the Mac's Today / Recents lava) holds still: 0 frames.
+    var paused = false
     @ViewBuilder let content: (Float) -> Content
     private var activity: GlassTiltActivity { .shared }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: activity.moving ? frameInterval : 1.0 / LavaAmbient.fps)) { timeline in
+        TimelineView(.animation(minimumInterval: activity.moving ? frameInterval : 1.0 / LavaAmbient.fps, paused: paused)) { timeline in
             content(Float(timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000.0)))
         }
     }

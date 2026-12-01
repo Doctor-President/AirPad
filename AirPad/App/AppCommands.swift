@@ -204,6 +204,10 @@ struct AppCommands: Commands {
 struct NavigationHistory: ViewModifier {
     @Binding var path: NavigationPath
     @Environment(AppRouter.self) private var router
+    /// Sweep 2c · 1.3 speed — a kept-but-hidden place (Mac Today / Recents) neither answers nor publishes; shown again it
+    /// starts with no Forward, as a freshly built one did.
+    @Environment(\.macPlaceActivity) private var placeActivity
+    private var placeActive: Bool { placeActivity.active }
     @State private var forward: [NavigationPath] = []
     @State private var restoring = false
 
@@ -212,6 +216,11 @@ struct NavigationHistory: ViewModifier {
             .onChange(of: path) { old, new in
                 if new.count < old.count { forward.append(old) }
                 else if !restoring { forward.removeAll() }
+                restoring = false
+                publish()
+            }
+            .onChange(of: placeActive) { _, active in
+                forward.removeAll()
                 restoring = false
                 publish()
             }
@@ -228,6 +237,7 @@ struct NavigationHistory: ViewModifier {
     }
 
     private func publish() {
+        guard placeActive else { return }
         router.canGoBack = !path.isEmpty
         router.canGoForward = !forward.isEmpty
     }

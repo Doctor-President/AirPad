@@ -51,6 +51,10 @@ struct DashboardView: View {
     @Environment(QuarantineStore.self) private var quarantineStore
     /// Brief BF — the app-wide content face (Dashboard eyebrow + collection names follow it).
     @Environment(\.appBodyFont) private var appFont
+    /// Sweep 2c · 1.3 speed — false while this Dashboard is the Mac's Today or Recents kept built but hidden
+    /// (`MacKeptPlaces`): it hands nothing up (detail depth, an entry to open, "back to Today") until shown again.
+    @Environment(\.macPlaceActivity) private var placeActivity
+    private var placeActive: Bool { placeActivity.active }
 
     // Related-nav fix (2026-08-24): the dashboard stack path is TYPE-ERASED
     // (`NavigationPath`), NOT a typed `[DashboardRoute]`. A Related link fires
@@ -63,6 +67,12 @@ struct DashboardView: View {
     /// instead of filtering `.node` cases. A landing is always the FIRST push and
     /// the stack bottom, so it's present until the stack returns to root.
     @State private var landingOnStack: Bool
+    /// Sweep 2c · 1.3 speed — the Mac's kept Recents was popped to its hub (Back to Today) and is hidden: its Recents
+    /// goes back on the stack in idle time (or at once if shown first).
+    @State private var relandWhenIdle = false
+    /// Sweep 2c · 1.3 speed — the Mac's kept Today while hidden: the entries it showed (its body doesn't read the store,
+    /// so an edit elsewhere doesn't re-sort a Today no one sees; shown again it reads them live).
+    @State private var heldToday: (nodes: [Node], priority: [Node])?
 
     private static func isLanding(_ route: DashboardRoute) -> Bool {
         switch route {
@@ -204,6 +214,7 @@ struct DashboardView: View {
     /// The entries Today reads: the user's own (the sample has its own place). DEBUG `-MacTodaySample YES` reads the
     /// Sample Library instead, for stills of a fresh scratch.
     private var macHomeNodes: [Node] {
+        if let held = heldToday { return held.nodes }   // 1.3 speed — kept hidden: what it showed
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "MacTodaySample") { return store.hidingPrivate(store.nodes).filter { store.isSample($0.id) } }
         #endif
@@ -241,7 +252,7 @@ struct DashboardView: View {
     }
 
     private var macPriorityPane: some View {
-        let flagged = store.priorityNodes
+        let flagged = heldToday?.priority ?? store.priorityNodes
         return VStack(alignment: .leading, spacing: 4) {
             macPaneLabel("Priority").padding(.bottom, 4)
             if flagged.isEmpty {
@@ -406,7 +417,7 @@ struct DashboardView: View {
             // the store and push onto the dashboard's own NavigationStack.
             // Clear the field after handling so it fires exactly once.
             .onChange(of: router.pendingNodeNavigationID) { _, newValue in
-                guard let id = newValue,
+                guard placeActive, let id = newValue,
                       let node = store.nodes.first(where: { $0.id == id })
                 else { return }
                 push(.node(node))
@@ -425,12 +436,41 @@ struct DashboardView: View {
             // when the stack empties (a landing is the bottom, popped last).
             .onChange(of: path) { _, newPath in
                 if newPath.isEmpty { landingOnStack = false }
+                guard placeActive else { return }
                 // Mac D fix-up B4 — Recents is a place of its own on the Mac (the sidebar's Recents): popping it (the
                 // toolbar ‹ / Go › Back) lands on Today, and the place says so — not Today under a "Recents" title.
                 if RunningOnMac.isMac, newPath.isEmpty, router.entryMode == .recents { router.entryMode = .dashboard }
                 store.detailViewDepth = detailDepth(count: newPath.count)
             }
-            .onAppear { store.detailViewDepth = detailDepth(count: path.count) }
+            .onAppear { if placeActive { store.detailViewDepth = detailDepth(count: path.count) } }
+            // Sweep 2c · 1.3 speed — kept built on the Mac (MacKeptPlaces): shown again, it says how deep it is (as an
+            // appearing one did); hidden, it goes back to how a new one starts (an open entry closed, Recents at the
+            // bottom of its stack), without the slide.
+            // (Recents popped by Back: its landing is pushed again in idle time, not in the switch to Today.)
+            .onPlaceActivityChange { active in
+                var t = Transaction(); t.disablesAnimations = true
+                heldToday = active || initialRoute != nil ? nil : (macHomeNodes, store.priorityNodes)
+                if active {
+                    if relandWhenIdle, let r = initialRoute { relandWhenIdle = false; withTransaction(t) { push(r) } }
+                    store.detailViewDepth = detailDepth(count: path.count)
+                } else if initialRoute != nil, path.isEmpty {
+                    relandWhenIdle = true
+                } else if path.count > (initialRoute == nil ? 0 : 1) {
+                    var fresh = NavigationPath()
+                    if let r = initialRoute { fresh.append(r) }
+                    withTransaction(t) { path = fresh; landingOnStack = initialRoute.map(Self.isLanding) ?? false }
+                }
+            }
+            .task(id: relandWhenIdle) {
+                guard relandWhenIdle, let r = initialRoute else { return }
+                #if targetEnvironment(macCatalyst)
+                await MacIdle.wait()
+                #endif
+                guard relandWhenIdle, !Task.isCancelled else { return }
+                relandWhenIdle = false
+                var t = Transaction(); t.disablesAnimations = true
+                withTransaction(t) { push(r) }
+            }
             .navigationHistory($path)   // Mac batch C1 — Go › Back / Forward
             // Mac batch C1 — Go › Today on the Dashboard itself: back to its top.
             .onAppCommand("DashboardView.today") { if $0 == .today, router.entryMode == .dashboard { path = NavigationPath() } }

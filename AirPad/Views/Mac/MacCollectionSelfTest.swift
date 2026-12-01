@@ -46,7 +46,7 @@ enum MacCollectionSelfTest {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         guard let window = windows.first(where: \.isKeyWindow) ?? windows.first else { return "[MacCollectionSelfTest] FAIL — no window" }
         func find(_ v: UIView) -> MacEntryUICollectionView? {
-            if let c = v as? MacEntryUICollectionView { return c }
+            if let c = v as? MacEntryUICollectionView, c.coordinator?.placeActive != false { return c }   // not a kept, hidden Recents
             for s in v.subviews { if let c = find(s) { return c } }
             return nil
         }

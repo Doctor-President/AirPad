@@ -102,13 +102,16 @@ struct MacEntryCollection: View {
     @Environment(CorpusStore.self) private var store
     @Environment(AppRouter.self) private var router
     @Environment(SelectionService.self) private var selection
+    /// Sweep 2c · 1.3 speed — false while Recents is kept built but hidden (MacKeptPlaces).
+    @Environment(\.macPlaceActivity) private var placeActivity
+    private var placeActive: Bool { placeActivity.active }
     @State private var handle = MacEntryCollectionHandle()
 
     var body: some View {
         let _ = Perf.body(Self.self)
         MacEntryCollectionView(
             mode: mode, nodes: nodes, buckets: buckets, listHeader: listHeader, spacing: spacing, topInset: topInset, bottomInset: bottomInset, appFont: appFont,
-            store: store, router: router, selection: selection, handle: handle,
+            store: store, router: router, selection: selection, handle: handle, placeActive: placeActive,
             onGridWidth: onGridWidth, onOpen: onOpen
         )
         // Parity C23 / L15 — a focus request (Librarian row, Done after +) scrolls the card / row to the centre, animated.
@@ -143,6 +146,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
     let router: AppRouter
     let selection: SelectionService
     let handle: MacEntryCollectionHandle
+    var placeActive = true
     var onGridWidth: (CGFloat) -> Void
     var onOpen: (Node) -> Void
 
@@ -244,12 +248,16 @@ struct MacEntryCollectionView: UIViewRepresentable {
         private var keysBeforeOpen = false
         private var sceneActive = false
         private var observingPlace = false
+        /// Sweep 2c · 1.3 speed — the place is the one shown (false: Recents kept built but hidden, MacKeptPlaces). While
+        /// false the view is not `current`, takes no keys and shows no hover; going hidden it scrolls back to the top.
+        private(set) var placeActive = true
 
         func apply(_ v: MacEntryCollectionView) {
             mode = v.mode; spacing = v.spacing; topInset = v.topInset; bottomInset = v.bottomInset
             appFont = v.appFont; store = v.store; router = v.router; selection = v.selection
             onGridWidth = v.onGridWidth; onOpen = v.onOpen
             listHeader = v.mode.isList ? v.listHeader : nil
+            placeActive = v.placeActive
         }
 
         // MARK: Layout
@@ -540,13 +548,21 @@ struct MacEntryCollectionView: UIViewRepresentable {
         func refreshPlace() {
             guard let cv = collectionView else { return }
             let open = store?.isInDetailView ?? false
-            let showing = cv.window != nil && sceneActive && !open
+            let showing = cv.window != nil && sceneActive && !open && placeActive
+            if cv.accessibilityElementsHidden == placeActive { cv.accessibilityElementsHidden = !placeActive }
+            if !placeActive {   // 1.3 speed — kept but hidden (MacKeptPlaces): not the view on screen
+                if cv.isFirstResponder { cv.resignFirstResponder() }
+                if Self.current === self { Self.current = nil }
+                if MacSelLog.source === self { MacSelLog.source = nil }
+                pointerInWindow = nil
+                setHover(nil)
+            }
             // Keys (1.3 fix-up 6): an entry opened over the view takes them away (and gets them back on return, 1.4).
             if open, cv.isFirstResponder { keysBeforeOpen = true; cv.resignFirstResponder() }
             // 1.4 (C30, row 22) — an entry opened by any path (the menu's Open, the Librarian…) over the view on screen
             // ends the mode. (Not `cv.window`: a pushed entry takes the view out of the window before this runs.)
             if open, Self.current === self, let selection, selection.isActive { MacSelLog.mark("open"); selection.exit() }
-            if cv.window != nil, !open {
+            if cv.window != nil, !open, placeActive {
                 Self.current = self
                 MacSelLog.source = self
                 if keysBeforeOpen { keysBeforeOpen = false; DispatchQueue.main.async { [weak self] in self?.takeKeys() } }
@@ -559,9 +575,14 @@ struct MacEntryCollectionView: UIViewRepresentable {
         }
 
         func update(_ v: MacEntryCollectionView) {
-            let oldMode = mode, oldFont = appFont, oldBuckets = buckets
+            let oldMode = mode, oldFont = appFont, oldBuckets = buckets, wasActive = placeActive
             apply(v)
             guard let cv = collectionView else { return }
+            if placeActive != wasActive {   // 1.3 speed — shown / hidden (MacKeptPlaces)
+                Perf.mark("entry collection kept \(placeActive ? "shown" : "hidden")")
+                if !placeActive { cv.setContentOffset(CGPoint(x: 0, y: -cv.adjustedContentInset.top), animated: false) }
+                refreshPlace()
+            }
             let fontChanged = appFont != oldFont
             if fontChanged { measureRows(v.nodes); measureListHeader() }
             if let h = listHeader { listHeaderView?.show(h, appFont: appFont) }   // the count, the sort label
@@ -980,7 +1001,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
         }
 
         private func pickHover(at p: CGPoint) {
-            guard let cv = collectionView else { return }
+            guard let cv = collectionView, placeActive else { return }
             setHover(cv.indexPathForItem(at: p).flatMap { dataSource?.itemIdentifier(for: $0) })
         }
 
@@ -1299,7 +1320,7 @@ final class MacEntryUICollectionView: UICollectionView {
     /// open over it; and its commands are offered only while it is itself first responder (a focused text field — the
     /// Librarian, search, an editor — holds first responder, so the keys stay the field's).
     var keysLive: Bool {
-        guard let c = coordinator, window != nil else { return false }
+        guard let c = coordinator, window != nil, c.placeActive else { return false }
         return !(c.store?.isInDetailView ?? false)
     }
 

@@ -404,7 +404,7 @@ struct NodeDetailView: View {
         // Mac batch C1 — this is the entry on screen (the top of the stack re-appears after a Back); File › Export Entry….
         .onAppear { router.openEntryID = nodeID }
         .onAppear { if !blocksShown { AfterFirstFrame.run { blocksShown = true } } }   // L1
-        .onAppCommand("NodeDetailView.export") { if $0 == .export, router.openEntryID == nodeID { showExport = true } }
+        .onAppCommand("NodeDetailView.export") { if $0 == .export, router.openEntryID == nodeID { CommandEffectProbe.hit("export"); showExport = true } }
         .appSheet(isPresented: $showVersions) { EntryVersionsSheet(nodeID: nodeID) }   // Mac B1f
         .onChange(of: node?.title) { old, new in
             if editedTitle == (old ?? "") { editedTitle = new ?? "" }

@@ -1,0 +1,63 @@
+# Sweep 2c · 6 fix-up (SF6): the commands the bus moved, once each with REAL input on a DEBUG copy run with
+# EXTRA="-RouterProbe -CommandEffectLog YES -PrivateStubAuth success -PrivateRevealed YES": every action logs
+# "[CommandEffect] <what> <n>" in app.log (exactly one per press). Keys: N 45, 3 20, [ 33, H 4.
+# The right-click menu (cards): Open · Make Private / Make Not Private · Export… · Delete… — its items clicked (AX label).
+s0             click sidebar.library
+w              wait 1500
+v3             cmdkey 20
+w              wait 2500
+n1             cmdkey 45
+w              wait 2500
+n1             ax routerProbe AXValue
+n1-back        cmdkey 33
+w              wait 2500
+n1-after       ax routerProbe AXValue
+v3b            cmdkey 20
+w              wait 2000
+c1             cmdshiftkey 45
+w              wait 1500
+c1             ax routerProbe AXValue
+c1             shot vf6-newcollection
+c1-esc         esc
+w              wait 1200
+c1-after       ax routerProbe AXValue
+f1             menuclick View Filter
+w              wait 1500
+f1             shot vf6-filter
+f1-esc         esc
+w              wait 1200
+f1-after       shot vf6-filter-after
+p1-menu        rclick cardTile-*#1
+w              wait 1000
+p1-pick        click label:Make_Private
+w              wait 1500
+p1             ax cardTile-*#1 AXIdentifier
+p2-menu        rclick cardTile-*#1
+w              wait 1000
+p2-pick        click label:Make_Not_Private
+w              wait 1500
+e1-menu        rclick cardTile-*#1
+w              wait 1000
+e1-pick        click label:Export…
+w              wait 1800
+e1             shot vf6-export
+e1-esc         esc
+w              wait 1200
+e1-after       shot vf6-export-after
+d1-menu        rclick cardTile-*#1
+w              wait 1000
+d1-pick        click label:Delete…
+w              wait 1500
+d1             shot vf6-delete
+d1-esc         esc
+w              wait 1500
+d1-after       shot vf6-delete-after
+d1-after       ax cardTile-*#1 AXIdentifier
+# SF3 with a real background: Cards at rest, then ⌘H (H 4) hides the app → app.log "[MacCardCache] released (background)".
+v3c            cmdkey 20
+w              wait 8000
+h1             cmdkey 4
+w              wait 4000
+h1-front       front
+w              wait 3000
+h1-after       ax cardsCollection AXRole

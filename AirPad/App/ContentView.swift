@@ -158,6 +158,26 @@ struct ContentView: View {
                         print("[Merge2Way] merged \(merged) · items \(n?.items.count ?? -1) · media \(n?.items.compactMap(\.mediaItems).joined().count ?? -1) · docs \(n?.items.compactMap(\.documentItems).joined().count ?? -1) · links \(n?.items.compactMap(\.linkItems).joined().count ?? -1) · notes \(n?.items.filter { $0.type == .text }.count ?? -1)")
                     }
                 }
+                // Sweep 2c · 6 fix-up — `-VerifierFixSelfTest`: the fresh verifier's should-fixes (iPhone / iPad / Mac parts).
+                if ProcessInfo.processInfo.arguments.contains("-VerifierFixSelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await VerifierFixSelfTest.run(store: store, router: router))
+                    }
+                }
+                // Sweep 2c · 6 fix-up (SF7) — `-VFMergeSetup`: a scratch entry with two notes, opened (the iPhone UI test then
+                // drives ··· › Merge into… and Undo for real).
+                if ProcessInfo.processInfo.arguments.contains("-VFMergeSetup") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        let e = await VerifierFixSelfTest.twoNoteEntry(store, "Merge test")
+                        router.entryMode = .canvas
+                        try? await Task.sleep(nanoseconds: 800_000_000)
+                        router.pendingNodeNavigationID = e.nid
+                    }
+                }
                 // Sweep 2c · 2.10 — `-GridPauseCheck -MapAutoPan`: the List's dots view off-window vs the Map's update rate.
                 if ProcessInfo.processInfo.arguments.contains("-GridPauseCheck") {
                     Task { @MainActor in
@@ -1036,6 +1056,7 @@ struct ContentView: View {
             // The capture "+" (CanvasChrome / Dashboard): a fresh entry, opened with its note.
             Task {
                 guard let node = await store.createCaptureNode() else { return }
+                CommandEffectProbe.hit("newEntry")
                 router.isCapturing = true
                 router.captureNodeID = node.id
                 router.captureDraftHasText = false
@@ -1043,6 +1064,7 @@ struct ContentView: View {
             }
         case .newCollection:
             guard router.entryMode != .quikCapture else { return }
+            CommandEffectProbe.hit("newCollection")
             router.showNewCollection = true
         case .viewMap:   if !busy { showLibraryView(.systemGraph) }
         case .viewList:  if !busy { showLibraryView(.list) }
@@ -1095,12 +1117,14 @@ struct ContentView: View {
             MacLayout.shared.sidebarVisible.toggle()
             #endif
         case .analyze:
+            CommandEffectProbe.hit("analyze")
             #if targetEnvironment(macCatalyst)
             MacAnalyze.shared.run(store)   // E fix-up 4 (K5) — the Map's Analyze button shows the run
             #else
             store.runCorpusAnalysis(trigger: .manual)
             #endif
         case .togglePrivate:
+            CommandEffectProbe.hit("togglePrivate")
             if PrivateEntries.shared.revealed { PrivateEntries.shared.hide() } else { Task { await PrivateEntries.shared.reveal() } }
         case .export, .back, .forward, .zoomIn, .zoomOut, .zoomFit, .editMap, .closePreview,
              .selectEntries, .sortEdited, .sortOldest, .sortTitle, .filter, .quarantine:
@@ -1116,11 +1140,14 @@ struct ContentView: View {
             router.pendingNodeNavigationID = nodeID
         case .togglePrivate:
             guard PrivateEntries.shared.available, var updated = store.nodes.first(where: { $0.id == nodeID }) else { return }
+            CommandEffectProbe.hit("entry.togglePrivate")
             updated.isPrivate.toggle()
             Task { await store.updateNode(updated) }
         case .export:
+            CommandEffectProbe.hit("entry.export")
             router.exportEntryID = nodeID
         case .delete:
+            CommandEffectProbe.hit("entry.delete")
             router.deleteEntryID = nodeID
         }
     }

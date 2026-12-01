@@ -15,6 +15,22 @@ import SwiftUI
 /// registered by the view that answers it (`.onAppCommand` / `.onDismissDetailRequest` / `.onEntryActionRequest`) for as
 /// long as that view is in the hierarchy — the same views an `onChange` used to reach. A request sent from inside a
 /// handler is queued and delivered after the current one has reached every handler, so the order always holds.
+/// Sweep 2c · 6 fix (SF6) — where a command's handler ACTS (opens its sheet, makes the entry, flips the flag), counted
+/// for `-VerifierFixSelfTest` (each action exactly once per send). Empty outside DEBUG.
+@MainActor enum CommandEffectProbe {
+    #if DEBUG
+    static var hits: [String: Int] = [:]
+    /// `-CommandEffectLog YES` — one stderr line per action (the real-key spot check counts them in the app's log).
+    static let log = UserDefaults.standard.bool(forKey: "CommandEffectLog")
+    #endif
+    @inline(__always) static func hit(_ what: String) {
+        #if DEBUG
+        hits[what, default: 0] += 1
+        if log { NSLog("[CommandEffect] %@ %d", what, hits[what] ?? 0) }
+        #endif
+    }
+}
+
 enum RouterSignal: Equatable {
     case command(AppCommand)
     case dismissDetail

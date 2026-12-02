@@ -128,10 +128,10 @@ extension MapController: MapInputTarget {
     /// A touch / pointer gesture starts: wake the Map at the full rate THIS event (no wake hitch), stop a keyboard glide
     /// (G3), and hold the Map awake for this source until it ends.
     func wakeMap(_ source: MapInputSources = .touch) {
-        scene.wakeFromRest(source == .scroll ? "scroll" : source == .pinch ? "pinch" : "touch")
+        renderer?.wakeFromRest(source == .scroll ? "scroll" : source == .pinch ? "pinch" : "touch")
         model.camera.removeTween(MapInputTuning.keyboardZoomKey)   // G3 — a touch takes over from a keyboard glide
         heldInputs.insert(source)
-        scene.raiseRateForInput()
+        renderer?.raiseRateForInput()
     }
 
     /// Sweep 2b · 2.1 — the one input clock: every pointer / touch movement wakes a resting Map and counts as activity
@@ -139,7 +139,7 @@ extension MapController: MapInputTarget {
     /// moved a paused Map until something else woke it).
     func noteMapInput(_ source: MapInputSources) {
         inputSinceLastFrame = true
-        if scene.restPaused { scene.wakeFromRest(source == .scroll ? "scroll" : source == .pinch ? "pinch" : "touch") }
+        if renderer?.restPaused == true { renderer?.wakeFromRest(source == .scroll ? "scroll" : source == .pinch ? "pinch" : "touch") }
     }
 
     /// The renderer's frame takes the input clock (true once after any input since the last frame).
@@ -212,7 +212,7 @@ extension MapController: MapInputTarget {
         let after = model.camera.viewToWorld(viewPoint)
         model.camera.position = rubberBanded(CGPoint(x: model.camera.position.x + before.x - after.x,
                                                    y: model.camera.position.y + before.y - after.y))
-        scene.growNow()
+        renderer?.growNow()
     }
 
     /// Sweep 2b · 2.1 (Mac) — the scroll / pinch / drag movement since the last frame, applied first thing in the frame.
@@ -238,7 +238,7 @@ extension MapController: MapInputTarget {
         #if DEBUG
         MapHost.debugKeyboardZooms += 1
         #endif
-        scene.wakeFromRest("keyboardZoom")
+        renderer?.wakeFromRest("keyboardZoom")
         coastVelocity = .zero
         model.camera.removeTween(MapPanBounds.springKey)
         let scale: CGFloat, centre: CGPoint
@@ -247,7 +247,7 @@ extension MapController: MapInputTarget {
         case .zoomOut: scale = model.camera.scale * 1.5; centre = model.camera.position
         default:
             let radius = CGFloat(model.library.panBoundsLimit) / CGFloat(MapPanBounds.slack)
-            let size = scene.size
+            let size = renderer?.viewSize ?? CGSize(width: model.camera.viewSize.x, height: model.camera.viewSize.y)
             scale = radius / max(0.5 * min(size.width, size.height) * 0.92, 1)
             centre = CGPoint(x: model.library.panBoundsCentre.x, y: model.library.panBoundsCentre.y)
         }
@@ -261,7 +261,7 @@ extension MapController: MapInputTarget {
     /// scale-up, no fade, no overlay. The Map consumer of the shared focus request (`requestFocus`). Same 0.38 s ease as
     /// the grid scroll so the four views feel consistent.
     func focusNode(_ nodeID: String) {
-        scene.wakeFromRest("focusNode")   // R1
+        renderer?.wakeFromRest("focusNode")   // R1
         guard let p = model.orbPlace(nodeID) else { return }   // 2d · 1.9 — the model's pushed place (was the sprite's)
         // 2d · 1.3 — a model glide (was an SKAction on the camera node, key "focus")
         model.camera.run(MapTween(key: "focus", toCentre: SIMD2(p.x, p.y), duration: 0.38, curve: .easeInEaseOut))
@@ -280,7 +280,7 @@ extension MapController: MapInputTarget {
         }
         guard id != model.hover.id else { return }
         model.setHover(id, tagSize: nil)
-        scene.hoverChanged(to: id)
+        renderer?.hoverChanged(to: id)
     }
 
     func orbID(atViewPoint viewPoint: CGPoint) -> String? {
@@ -288,7 +288,7 @@ extension MapController: MapInputTarget {
     }
     func nodeIsPrivate(_ id: String) -> Bool { model.library.index[id].map { model.library.isPrivate[$0] } == true }   // 2d · 1.2
 
-    var inputArrivesPaused: Bool { scene.restPaused || (scene.view?.isPaused ?? false) }
+    var inputArrivesPaused: Bool { (renderer?.restPaused ?? false) || (renderer?.viewPaused ?? false) }
     var cameraScale: CGFloat { model.camera.scale }
 
     // MARK: touches (a finger on the iPhone; a click-drag on the Mac)
@@ -329,7 +329,7 @@ extension MapController: MapInputTarget {
     }
 
     func touchesMoved(_ touches: Set<UITouch>, in view: UIView) {
-        Perf.probe(.touchMoved, scene.restPaused ? 1 : 0)
+        Perf.probe(.touchMoved, renderer?.restPaused == true ? 1 : 0)
         noteMapInput(.touch)
 
         let touchCount = self.touches.activeTouches.count
@@ -411,7 +411,7 @@ extension MapController: MapInputTarget {
                 let factor = prev / dist
                 let newScale = (model.camera.scale * factor).clamped(to: 0.25...4.0)
                 model.camera.scale = newScale
-                scene.growNow()   // annulus + zoom ramp live with the pinch
+                renderer?.growNow()   // annulus + zoom ramp live with the pinch
             }
             self.touches.lastPinchDistance = dist
         }
@@ -492,7 +492,7 @@ extension MapController: MapInputTarget {
                     guard let self else { return }
                     self.selection?.toggle(nodeID)
                     let nowPicked = self.selection?.isSelected(nodeID) ?? false
-                    self.scene.applySelectionOutline(nodeID: nodeID, isSelected: nowPicked)
+                    self.renderer?.applySelectionOutline(nodeID: nodeID, isSelected: nowPicked)
                 }
                 return
             }
@@ -512,9 +512,9 @@ extension MapController: MapInputTarget {
                 DispatchQueue.main.async { [weak self] in
                     self?.canvasState?.drilledInto = nil
                 }
-            } else if scene.legacyZoomActive {
+            } else if renderer?.legacyZoomActive == true {
                 // Single tap: reset zoom (preserved for legacy zoom states)
-                scene.resetZoom()
+                renderer?.resetZoom()
             } else {
                 // DISMISS: tap empty → clear the card (and any open detail selection).
                 DispatchQueue.main.async { [weak self] in

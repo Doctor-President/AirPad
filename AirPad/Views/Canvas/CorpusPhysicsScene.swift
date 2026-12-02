@@ -324,18 +324,12 @@ final class CorpusPhysicsScene: SKScene {
         syncOutlineEmphasis()
     }
 
-    /// Animate all existing sprites to new positions (view-only rearrangement; does not
-    /// mutate canvasLayout). Positions use SpriteKit convention (y-up from center).
-    func rearrangeToPositions(_ positions: [String: CGPoint]) {
-        wakeFromRest("rearrangeToPositions")   // R1
-        for (nodeID, target) in positions {
-            guard let shape = nodeSprites[nodeID] else { continue }
-            shape.physicsBody?.velocity = .zero
-            shape.physicsBody?.angularVelocity = 0
-            // 2d · 1.5 — a model glide (was an SKAction, key "rearrange")
-            model.runOrbTween(MapOrbTween(id: nodeID, key: "rearrange", target: .place(SIMD2(target.x, target.y)),
-                                          duration: 0.55, curve: .easeInEaseOut))
-        }
+    /// 2d · 2.2 — an orb is about to glide (a view-only rearrange, `MapController.rearrangeToPositions`): its static
+    /// body stops.
+    func orbWillGlide(_ nodeID: String) {
+        guard let shape = nodeSprites[nodeID] else { return }
+        shape.physicsBody?.velocity = .zero
+        shape.physicsBody?.angularVelocity = 0
     }
 
     /// Center camera on a node and scale it up for detail preview
@@ -448,6 +442,8 @@ final class CorpusPhysicsScene: SKScene {
     /// expandingFrom: spawn point for drill-down expansion animation.
     /// neighborhoodCache: neighborhood assignments for cohesion forces.
     /// nodeRadii: computed radii for each node (from LayoutService)
+    /// 2d · 2.2 — the model's half is the controller's (`MapController.sync`, MapSync.swift: the library, the places, the
+    /// glides, the halos' birth, the ripple's clock, the resting state); this applies its diff to the sprites.
     func syncNodes(
         _ nodes: [Node],
         layoutPositions: [String: CanvasPosition],
@@ -475,45 +471,33 @@ final class CorpusPhysicsScene: SKScene {
             }
         }
         #endif
-        self.tagColors = tagColors
-        self.territoryColors = territoryColors
-        self.territorySlots = territorySlots
-        positionMap = layoutPositions
-        self.neighborhoodCache = neighborhoodCache
-        self.currentNodes = nodes  // Cache for relatedness computation
-        // 2d · 1.2 — this sync's library, staged before the sprites (they read their intrinsic radius from it; an orb
-        // being re-synced keeps its intrinsic radius, its previous saved place — `animateSpriteIfNeeded` compares the
-        // new target with it — and its resting scale until `captureRestingState` below).
-        model.sync(stagedLibrary(nodes, nodeRadii: nodeRadii))
+        guard let controller else { return }
+        let diff = controller.sync(nodes, layoutPositions: layoutPositions, tagColors: tagColors, newNodeID: newNodeID,
+                                   uberNodeClusters: uberNodeClusters, expandingFrom: expandingFrom,
+                                   neighborhoodCache: neighborhoodCache, nodeRadii: nodeRadii,
+                                   territoryColors: territoryColors, territorySlots: territorySlots,
+                                   halos: enableNewcomerHalo)
+        apply(diff)
+    }
 
-        // Sync regular nodes
-        let incomingNodeIDs = Set(nodes.map { $0.id })
-        let existingNodeIDs = Set(nodeSprites.keys)
-
-        // Resting state: physics wake removed (continuous forces disabled)
-        let hasNewNodes = !incomingNodeIDs.subtracting(existingNodeIDs).isEmpty
-        if hasNewNodes && nodeSprites.isEmpty {
-            print("[Layout] Initial sync for \(nodes.count) nodes")
-        }
-
+    /// 2d · 2.2 — a sync's diff on the sprites: the removed orbs go, then in the sync's node order a new orb gets its
+    /// sprite (title, spark, body; drawn at the model's place) with its ripple and halo nodes, and an orb still on the Map
+    /// is re-coloured / re-titled (and its body re-sized when its layout radius changed); then the Über-nodes.
+    func apply(_ diff: MapSyncDiff) {
         // Remove deleted nodes
-        for id in existingNodeIDs.subtracting(incomingNodeIDs) {   // (the staged library has none of them)
+        for id in diff.removed {
             nodeSprites[id]?.removeFromParent()
             nodeSprites.removeValue(forKey: id)
         }
 
         // Add or update regular nodes
-        let newlyAddedIDs = incomingNodeIDs.subtracting(existingNodeIDs)
-        for (index, node) in nodes.enumerated() {
-            if nodeSprites[node.id] == nil {
-                let isNew = node.id == newNodeID
-                let spawnPoint = expandingFrom != nil && newlyAddedIDs.contains(node.id) ? expandingFrom : nil
-                let stagger = expandingFrom != nil ? TimeInterval(index) * 0.03 : 0
-                addNodeSprite(node, isNew: isNew, spawnPoint: spawnPoint, stagger: stagger)
-            } else {
+        for item in diff.items {
+            switch item {
+            case let .added(node, arrival, halo):
+                addNodeSprite(node, arrival: arrival, halo: halo)
+            case let .kept(node, resizedTo):
                 updateNodeSprite(node)
-                // Animate to new position if changed
-                animateSpriteIfNeeded(nodeID: node.id)
+                if let r = resizedTo { resizeNodeBody(node.id, radius: r) }
             }
         }
 
@@ -521,7 +505,7 @@ final class CorpusPhysicsScene: SKScene {
         assert(orderedIDs == nodeSprites.keys.sorted(), "the library's ids are the sprites' ids, sorted")
 
         // Sync Über-nodes
-        let incomingUberIDs = Set(uberNodeClusters.map { $0.id })
+        let incomingUberIDs = Set(diff.uberClusters.map { $0.id })
         let existingUberIDs = Set(uberNodeSprites.keys)
 
         // Remove deleted Über-nodes
@@ -531,11 +515,11 @@ final class CorpusPhysicsScene: SKScene {
         }
 
         // Add or update Über-nodes
-        for cluster in uberNodeClusters {
+        for cluster in diff.uberClusters {
             if uberNodeSprites[cluster.id] == nil {
-                addUberNodeSprite(cluster, childNodes: nodes)
+                addUberNodeSprite(cluster, childNodes: diff.nodes)
             } else {
-                updateUberNodeSprite(cluster, childNodes: nodes)
+                updateUberNodeSprite(cluster, childNodes: diff.nodes)
             }
         }
 
@@ -544,65 +528,12 @@ final class CorpusPhysicsScene: SKScene {
         if !auraStyleKey.isEmpty { auraStyleKey = "stale" }
         if !washStyleKey.isEmpty { washStyleKey = "stale" }
         if !study2StyleKey.isEmpty { study2StyleKey = "stale" }
-
-        // Canonical resting state: capture target positions and scales from the layout.
-        // Reads `positionMap` / `nodeRadii` (the layout's target outputs), not mid-animation
-        // sprite state — so engagements during a layout transition still resolve to the
-        // correct fingerprint when they disengage.
-        captureRestingState()
-    }
-
-    /// 2d · 1.2 — the library for a sync, before its sprites exist: the sorted ids, each orb's base values from its
-    /// node, and for an orb already on the Map its previous intrinsic radius, saved place and resting scale (a new orb:
-    /// the layout's radius or `bubbleRadius`, as `addNodeSprite` records it; its saved place from the layout).
-    private func stagedLibrary(_ nodes: [Node], nodeRadii: [String: CGFloat]) -> MapLibrary {
-        let previous = model.library
-        var lib = MapLibrary(ids: nodes.map(\.id))
-        var done = Set<String>()
-        for node in nodes where done.insert(node.id).inserted {
-            guard let i = lib.index[node.id] else { continue }
-            lib.targetRadius[i] = nodeRadii[node.id].map { Double($0) }
-            if nodeSprites[node.id] != nil, let j = previous.index[node.id] {
-                lib.radius[i] = previous.radius[j]
-                lib.home[i] = previous.home[j]
-                lib.restingScale[i] = previous.restingScale[j]
-            } else {
-                lib.radius[i] = Double(nodeRadii[node.id] ?? bubbleRadius(for: node))
-                let p = storedPosition(for: node.id)
-                lib.home[i] = SIMD2(p.x, p.y)
-            }
-            let fill = bubbleColor(for: node)
-            lib.baseFill[i] = Self.rgbaVec(fill)
-            lib.shadeHex[i] = hexString(fill)   // 2d · 1.6 — the card's wash (was read per frame from `bubbleColor`)
-            lib.title[i] = node.title
-            lib.isMeta[i] = node.isMeta
-            lib.isPrivate[i] = node.isPrivate
-            lib.territorySlot[i] = territorySlots[node.id]
-        }
-        lib.labels = previous.labels
-        lib.panBoundsCentre = previous.panBoundsCentre
-        lib.panBoundsLimit = previous.panBoundsLimit
-        return lib
-    }
-
-    /// 2d · 1.2 — the orbs' base colours as `bubbleColor` gives them now (after a live territory re-tint).
-    private func refreshLibraryBaseFill() {
-        let lib = model.library
-        var fill = lib.baseFill, hex = lib.shadeHex
-        var done = Set<String>()
-        for node in currentNodes where done.insert(node.id).inserted {
-            if let i = lib.index[node.id] {
-                let c = bubbleColor(for: node)
-                fill[i] = Self.rgbaVec(c); hex[i] = hexString(c)
-            }
-        }
-        model.setBaseFill(fill, shadeHex: hex)
     }
 
     #if DEBUG
     private static let syntheticTarget: Int = UserDefaults.standard.integer(forKey: "MapSyntheticEntries")
 
-    private static func syntheticLibrary(_ nodes: inout [Node], _ positions: inout [String: CanvasPosition],
+    static func syntheticLibrary(_ nodes: inout [Node], _ positions: inout [String: CanvasPosition],
                                          _ radii: inout [String: CGFloat]) {
         let target = syntheticTarget, base = nodes.filter { positions[$0.id] != nil }
         guard target > nodes.count, !base.isEmpty else { return }
@@ -634,25 +565,8 @@ final class CorpusPhysicsScene: SKScene {
     }
     #endif
 
-    /// Populate `nodeRestingPositions` / `nodeRestingScales` from the current layout's
-    /// target outputs. Called at the end of every `syncNodes` (initial sync and recompute).
-    /// Never call from gesture paths.
-    private func captureRestingState() {
-        // 2d · 1.2 — into the model's library (the scene's `nodeRestingPositions` / `nodeRestingScales` are views of it).
-        var lib = model.library
-        for (i, nodeID) in lib.ids.enumerated() where nodeSprites[nodeID] != nil {
-            let home = storedPosition(for: nodeID)
-            lib.home[i] = SIMD2(home.x, home.y)
-            let intrinsic = CGFloat(lib.radius[i])
-            if intrinsic > 0 {
-                let target = lib.targetRadius[i].map { CGFloat($0) } ?? intrinsic
-                lib.restingScale[i] = Double(target / intrinsic)
-            }
-        }
-        lib.meanRestingRadius = nil   // grid-warp mass reference re-derives from the new layout
-        model.sync(lib)
-        computePanBounds()              // the pan disc grows/shrinks with the corpus
-    }
+    // (2d · 2.2 — the staged library, the base fills, the resting state and the pan disc are the controller's sync:
+    // MapSync.swift.)
 
     // MARK: - Pan boundary (rubber-banded circular clamp)
 
@@ -1151,27 +1065,8 @@ final class CorpusPhysicsScene: SKScene {
     private func applyBandRelaxation() {
         let r = model.relaxOrbs(cardOpen: activeCardID != nil, movedLastFrame: orbsMovedLastFrame, now: { mapClockNow() })
         if r.moved { animatingThisFrame = true }
-        if let h = r.haptic { fireHaptic(h) }
+        if let h = r.haptic { controller?.fireHaptic(h) }   // 2d · 2.2 — the controller fires the model's haptics
         drawOrbs()
-    }
-
-    /// 2d · 1.5 — a haptic the model asked for (the browse tick: the set's graze style × the computed intensity; the
-    /// drop-in's impact, on the next main-queue turn as before).
-    private func fireHaptic(_ h: MapHapticEvent) {
-        switch h.kind {
-        case .graze:
-            MapHaptics.graze(intensity: h.intensity)
-            #if DEBUG
-            MapProofClock.note("graze", h.id, h.intensity)   // 2d · 1.0 — the replay logs each haptic
-            #endif
-        case .dropIn:
-            #if DEBUG
-            MapProofClock.note("dropIn", h.id, h.intensity)   // 2d · 1.0 — the replay logs each haptic
-            #endif
-            DispatchQueue.main.async {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
-        }
     }
 
     /// 2d · 1.5 — the reader for places and glided scales: every sprite whose place or scale the model changed since the
@@ -1203,34 +1098,24 @@ final class CorpusPhysicsScene: SKScene {
     private(set) var model = MapModel()
     /// 2d · 2.0 — the Map's owner (it holds this scene; the scene draws its model).
     private(set) weak var controller: MapController?
-    /// 2d · 2.0 — draw this controller's model (called once, before the first sync, by `MapController.init`).
-    func attach(to controller: MapController) {
-        precondition(model.library.isEmpty, "attach before the first sync")
-        self.controller = controller
-        model = controller.model
-    }
+    // (2d · 2.0 / 2.2 — `attach(to:)` / `detach()`: the `MapRendering` extension below.)
     var uberNodeSprites: [String: SKShapeNode] = [:]  // Accessed by CanvasView for drill-down
-    private var positionMap: [String: CanvasPosition] = [:]
+    // 2d · 2.2 — the last sync's inputs are the controller's (MapSync.swift); these are views of them.
+    private var positionMap: [String: CanvasPosition] { controller?.positionMap ?? [:] }
 
-    private var tagColors: [String: UIColor] = [:]
+    private var tagColors: [String: UIColor] { controller?.tagColors ?? [:] }
     /// Tag-anchored Map — per-node territory tint (nodeID → its territory tag's
     /// color). Empty in every other mode. Takes precedence in `bubbleColor`.
-    private var territoryColors: [String: UIColor] = [:]
+    private var territoryColors: [String: UIColor] { controller?.territoryColors ?? [:] }
     /// Tag-anchored Map — per-node TERRITORY INDEX (nodeID → its territory's order in the layout).
     /// Lets `bubbleColor` re-resolve the tint live from a `RegionPalette` FAMILY (commit 2) instead
     /// of the frozen `territoryColors` snapshot. Empty in other modes / when Current family is active.
-    private var territorySlots: [String: Int] = [:]
+    private var territorySlots: [String: Int] { controller?.territorySlots ?? [:] }
 
-    /// Re-tint the sprites already on screen for a live designate/demote — new
-    /// sprites already read this via `bubbleColor`. Passing `[:]` restores each
-    /// node's original (substrate/neighborhood) color.
-    func applyTerritoryColors(_ colors: [String: UIColor]) {
-        wakeFromRest("applyTerritoryColors")   // R1
-        territoryColors = colors
-        refreshLibraryBaseFill()   // 2d · 1.2
-        // Re-tint through the unfocused-orb styler so the light-mode fill dilution
-        // + hue wash stay in sync with the new fill. DARK is byte-identical — the
-        // styler reproduces the shipped opaque fill + white@0.12 stroke + black wash.
+    /// 2d · 2.2 — a live territory re-tint (`MapController.applyTerritoryColors` set the colours and the library's base
+    /// fills): re-tint through the unfocused-orb styler so the light-mode fill dilution + hue wash stay in sync with the
+    /// new fill. DARK is byte-identical — the styler reproduces the shipped opaque fill + white@0.12 stroke + black wash.
+    func baseFillsChanged() {
         restyleUnfocusedOrbs()
     }
 
@@ -1256,15 +1141,7 @@ final class CorpusPhysicsScene: SKScene {
     /// 2d · 1.2 — the model's type (`MapRegion`, MapModel.swift).
     typealias TerritoryLabel = MapRegion
 
-    /// Store the Map's territory label metadata. The pills themselves are NOT
-    /// drawn in-scene (SK can't reproduce `.ultraThinMaterial`); each frame
-    /// `syncTerritoryLabelsToCanvasState` projects member centroids to screen
-    /// space for the SwiftUI overlay. Passing `[]` clears the overlay.
-    func setTerritoryLabels(_ labels: [TerritoryLabel]) {
-        wakeFromRest("setTerritoryLabels")   // R1
-        model.setLabels(labels)   // 2d · 1.2
-        model.resetLabelFades()   // C4: a rebuild / mode switch must not resurrect stale fade or incumbency (2d · 1.7)
-    }
+    // (2d · 2.2 — `setTerritoryLabels` is the controller's: MapSync.swift.)
 
     /// Condensed system label font (SF Compact / condensed width) for the tiny
     /// RESTING node labels only — a serif reads muddy at 8–14pt on a wobbling
@@ -1378,12 +1255,12 @@ final class CorpusPhysicsScene: SKScene {
     // REGION-LABEL declutter / edge fade (SHIPPING): 2d · 1.7 — its state, T's device-final constants and maths are
     // the model's (`MapModel.stepLabels`, `MapLabels`, `MapLabelTuning`).
 
-    private var neighborhoodCache: NeighborhoodCache? = nil
+    private var neighborhoodCache: NeighborhoodCache? { controller?.neighborhoodCache }   // 2d · 2.2 — the controller's
     private var nodeRadii: MapLibrary.OptionalScalars { model.library.targetRadii }   // 2d · 1.2 — a view of the model
 
     /// Cached corpus snapshot. Source for strand neighbor lookup and other
     /// per-node consumers that need the live `Node` value (not just sprite).
-    private var currentNodes: [Node] = []
+    private var currentNodes: [Node] { controller?.currentNodes ?? [] }   // 2d · 2.2 — the controller's
 
     // Background grid (AT18.1.9: procedural adaptive shader).
     // Single SKShapeNode parented to cameraNode; shader reconstructs world
@@ -2021,7 +1898,7 @@ final class CorpusPhysicsScene: SKScene {
         // is in the scene: its action is [expand 0.55 s, removeFromParent], so "in the scene" is exactly "its action is
         // running" (the old `children.hasActions()` read, for the only live scene-child action).
         if model.orbsTweening { return "orbAction" }
-        if ripples.contains(where: { $0.parent != nil }) { return "sceneAction" }   // the landing ripple (visual)
+        if model.ripplePlaying { return "sceneAction" }   // 2d · 2.2 — the landing ripple's 0.55 s, the model's clock
         #if DEBUG || PANBENCH
         if PanBench.on, PanBench.state == nil || PanBench.state!.k < PanBench.state!.flicks.count { return "panBench" }
         #endif
@@ -2592,6 +2469,7 @@ final class CorpusPhysicsScene: SKScene {
         // them, then every orb's static body rounds its place as SpriteKit's physics pass does next (the model holds
         // the place exactly as the sprite will).
         model.advanceOrbTweens(now: currentTime)
+        model.advanceRipples(now: currentTime)   // 2d · 2.2 — the landing ripple's clock (its node's action runs here too)
         drawOrbs()
         settleBodies()
         drawCamera()
@@ -2656,17 +2534,6 @@ final class CorpusPhysicsScene: SKScene {
         if woke { restWakePending = true }
         drawOrbs()   // the orb's fade
         MainActor.assumeIsolated { model.publish(to: canvasState) }
-    }
-
-    /// `#RRGGBB` for a UIColor (sRGB). Used to bridge the focal node's rendered
-    /// shade to the SwiftUI bubble wash.
-    private func hexString(_ color: UIColor) -> String {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        color.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return String(format: "#%02X%02X%02X",
-                      Int((max(0, min(1, r)) * 255).rounded()),
-                      Int((max(0, min(1, g)) * 255).rounded()),
-                      Int((max(0, min(1, b)) * 255).rounded()))
     }
 
     /// SB139 ws-canvas-visual-model — bridge bag centroids to
@@ -2972,7 +2839,25 @@ final class CorpusPhysicsScene: SKScene {
 
     // MARK: - Node sprites
 
-    private func addNodeSprite(_ node: Node, isNew: Bool, spawnPoint: CGPoint? = nil, stagger: TimeInterval = 0) {
+    /// 2d · 2.2 — an orb new to the Map: its sprite, drawn at the model's place (the controller's sync placed it and
+    /// started its glide or drop-in); a drop-in's landing ripple; its newcomer halo.
+    private func addNodeSprite(_ node: Node, arrival: MapSyncDiff.Arrival, halo: Bool) {
+        let shape = makeOrbSprite(node)
+        nodeSprites[node.id] = shape
+        if case let .droppedIn(at, radius) = arrival {
+            playRipple(at: at, radius: radius)
+            // Gentle random drift impulse
+            let dx = CGFloat.random(in: -20...20)
+            let dy = CGFloat.random(in: -20...20)
+            shape.physicsBody?.applyImpulse(CGVector(dx: dx, dy: dy))
+        }
+        // Add newcomer halo for new nodes
+        if halo { addNewcomerHalo(to: shape, radius: nodeIntrinsicRadii[node.id] ?? bubbleRadius(for: node)) }
+    }
+
+    /// 2d · 2.2 — an orb's sprite as a sync makes it (and as `attach` rebuilds it from the library): the orb in its
+    /// fill, its title, the meta spark, its static body, at the model's place, in the scene.
+    private func makeOrbSprite(_ node: Node) -> SKNode {
         // Use computed radius from LayoutService, fallback to old formula if not available
         // 2d · 1.2 — the staged library holds it (`stagedLibrary`: the layout's radius, else `bubbleRadius`)
         let radius = nodeIntrinsicRadii[node.id] ?? bubbleRadius(for: node)
@@ -2988,7 +2873,7 @@ final class CorpusPhysicsScene: SKScene {
         shape.userData = NSMutableDictionary()
         shape.userData?["neighborhoodID"] = neighborhoodCache?.neighborhoodID(forNodeID: node.id)
 
-        let displayText = node.title.isEmpty ? (node.untitledDisplayText ?? "") : node.title
+        let displayText = model.library.index[node.id].map { model.library.displayTitle[$0] } ?? MapSyncRules.displayTitle(node)
         let labelSprite = makeTitleSprite(text: displayText, radius: radius, fillColor: bubbleColor(for: node),
                                           nodeID: node.id, isMeta: node.isMeta)
         shape.addChild(labelSprite)
@@ -3005,49 +2890,10 @@ final class CorpusPhysicsScene: SKScene {
         }
 
         shape.physicsBody = Self.configuredOrbBody(radius: radius)
-
-        // Position: stored layout or random near center
-        let finalPosition = storedPosition(for: node.id)
-
-        // 2d · 1.5 — the place is the model's (`placeOrb`); the sprite draws it. The glides are model glides (were
-        // SKActions on the sprite).
-        if let spawn = spawnPoint {
-            // Drill-down expansion: spawn at Über-node position, animate to radial layout
-            model.placeOrb(node.id, at: spawn)
-            shape.position = model.orbPlace(node.id) ?? spawn
-            addChild(shape)
-            nodeSprites[node.id] = shape
-
-            model.runOrbTween(MapOrbTween(id: node.id, key: nil, target: .place(SIMD2(finalPosition.x, finalPosition.y)),
-                                          duration: 0.35, curve: .easeOut, delay: stagger))
-        } else if isNew {
-            // Drop-in from above, then ripple + haptic
-            let start = CGPoint(x: finalPosition.x, y: finalPosition.y + 60)
-            model.placeOrb(node.id, at: start)
-            shape.position = model.orbPlace(node.id) ?? start
-            addChild(shape)
-            nodeSprites[node.id] = shape
-
-            let impact = model.dropIn(node.id, to: finalPosition)
-
-            playRipple(at: finalPosition, radius: radius)
-            fireHaptic(impact)
-
-            // Gentle random drift impulse
-            let dx = CGFloat.random(in: -20...20)
-            let dy = CGFloat.random(in: -20...20)
-            shape.physicsBody?.applyImpulse(CGVector(dx: dx, dy: dy))
-        } else {
-            model.placeOrb(node.id, at: finalPosition)
-            shape.position = model.orbPlace(node.id) ?? finalPosition
-            addChild(shape)
-            nodeSprites[node.id] = shape
-        }
-
-        // Add newcomer halo for new nodes
-        if isNew && enableNewcomerHalo {
-            addNewcomerHalo(to: shape, radius: radius)
-        }
+        // 2d · 1.5 — the place is the model's (`placeOrb`, in the controller's sync); the sprite draws it.
+        shape.position = model.orbPlace(node.id) ?? .zero
+        addChild(shape)
+        return shape
     }
 
     private func updateNodeSprite(_ node: Node) {
@@ -3079,69 +2925,18 @@ final class CorpusPhysicsScene: SKScene {
         }
     }
 
-    /// Animate sprite to target position and radius if they have changed.
-    private func animateSpriteIfNeeded(nodeID: String) {
+    /// 2d · 2.2 — the orb's body follows its new layout radius (the radius glide is the model's: `MapController.sync`).
+    private func resizeNodeBody(_ nodeID: String, radius newRadius: CGFloat) {
         guard let sprite = nodeSprites[nodeID] else { return }
-        let targetPosition = storedPosition(for: nodeID)
-
-        // ★ Animate a move ONLY when the LAYOUT actually moved this node — its RESTING TARGET changed
-        // since the last sync — NOT when the sprite merely sits away from rest. The viewport annulus
-        // deliberately holds band orbs off their resting home (`applyBandRelaxation`), so measuring
-        // the LIVE sprite position against the target reported "out of place" for every band orb on
-        // every `syncNodes`, easing it back to rest over 1.5s while the band loop pulled it out again
-        // — the "pucker" T saw on Analyze (and, before it became colour-only, on an appearance flip).
-        // A held sprite is exactly where the annulus wants it; it is not out of place. `syncNodes`
-        // sets `positionMap` (the new target) BEFORE this loop and calls `captureRestingState` (which
-        // overwrites `nodeRestingPositions`) AFTER it, so here `nodeRestingPositions[nodeID]` still
-        // holds the PREVIOUS target — compare the two. Unchanged ⇒ the band loop already governs this
-        // sprite; leave it alone. This protects every `syncScene` caller, not just Analyze.
-        let previousResting = nodeRestingPositions[nodeID]
-        let rdx = (previousResting?.x ?? targetPosition.x) - targetPosition.x
-        let rdy = (previousResting?.y ?? targetPosition.y) - targetPosition.y
-        let restingMoved = previousResting == nil || sqrt(rdx * rdx + rdy * rdy) > 5  // 5pt tolerance
-
-        // Check if radius has changed
-        // 2d · 1.5 — the radius the sprite was last sized for is the model's (`layoutRadius`, was read back from
-        // `userData["radius"]`; set when the sprite is made, so never missing).
-        var radiusChanged = false
-        var newRadius: CGFloat = 30  // default
-        let oldRadius = model.library.index[nodeID].map { CGFloat(model.orbs.layoutRadius[$0]) } ?? 30.0
-        if let radius = nodeRadii[nodeID] {
-            newRadius = radius
-            radiusChanged = abs(radius - oldRadius) > 0.5
-        }
-
-        guard restingMoved || radiusChanged else { return }
-
-        // Animate position if the resting target moved. 2d · 1.5 — a model glide (was an SKAction, key
-        // "algorithmicLayout").
-        if restingMoved {
-            model.runOrbTween(MapOrbTween(id: nodeID, key: "algorithmicLayout",
-                                          target: .place(SIMD2(targetPosition.x, targetPosition.y)),
-                                          duration: 1.5, curve: .easeOut))
-        }
-
-        // Animate radius if changed
-        if radiusChanged {
-            let scaleRatio = newRadius / oldRadius
-
-            // 2d · 1.5 — a model glide (was an SKAction, key "scaleAnimation")
-            model.runOrbTween(MapOrbTween(id: nodeID, key: "scaleAnimation", target: .scale(Double(scaleRatio)),
-                                          duration: 1.5, curve: .easeOut))
-
-            // Update physics body to match new radius
-            sprite.physicsBody = SKPhysicsBody(circleOfRadius: newRadius)
-            sprite.physicsBody?.linearDamping = 0.6
-            sprite.physicsBody?.angularDamping = 0.8
-            sprite.physicsBody?.friction = 0.1
-            sprite.physicsBody?.restitution = 0.25
-            sprite.physicsBody?.mass = CGFloat(max(0.5, Float(newRadius / 30)))
-            sprite.physicsBody?.allowsRotation = false
-            sprite.physicsBody?.isDynamic = false
-
-            // The new radius (2d · 1.8 — only the model's: the rings and the hover read it there)
-            model.setLayoutRadius(nodeID, Double(newRadius))
-        }
+        // Update physics body to match new radius
+        sprite.physicsBody = SKPhysicsBody(circleOfRadius: newRadius)
+        sprite.physicsBody?.linearDamping = 0.6
+        sprite.physicsBody?.angularDamping = 0.8
+        sprite.physicsBody?.friction = 0.1
+        sprite.physicsBody?.restitution = 0.25
+        sprite.physicsBody?.mass = CGFloat(max(0.5, Float(newRadius / 30)))
+        sprite.physicsBody?.allowsRotation = false
+        sprite.physicsBody?.isDynamic = false
     }
 
     /// Add newcomer halo to a sprite.
@@ -3154,9 +2949,7 @@ final class CorpusPhysicsScene: SKScene {
         halo.zPosition = -0.5
         halo.name = "newcomerHalo"
 
-        // The birth time (2d · 1.8 — the model's; 1.0: the frame clock, synthetic under the proof harness)
-        if let n = sprite.name, n.hasPrefix("node:") { model.bearHalo(String(n.dropFirst(5)), now: mapClockNow()) }
-
+        // (The birth time is the model's: the controller's sync bore it — 2d · 2.2.)
         sprite.addChild(halo)
         print("[Halo] Newcomer halo spawned for node \(sprite.name ?? "unknown")")
     }
@@ -3234,6 +3027,7 @@ final class CorpusPhysicsScene: SKScene {
         }
 
         // Play expansion ripple at Über-node position
+        model.startRipple()   // 2d · 2.2 — its 0.55 s busy is the model's
         playRipple(at: uberPosition, radius: uberShape.frame.width / 2)
 
         // Haptic feedback
@@ -4399,11 +4193,7 @@ final class CorpusPhysicsScene: SKScene {
         return vector_float3(Float(r), Float(g), Float(b))
     }
 
-    private static func rgbaVec(_ c: UIColor) -> vector_float4 {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        c.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return vector_float4(Float(r), Float(g), Float(b), Float(a))
-    }
+    private static func rgbaVec(_ c: UIColor) -> vector_float4 { MapSyncRules.rgbaVec(c) }   // 2d · 2.2 — one source
 
     /// Push per-node fill/stroke into the shared sprite shader via attributes.
     /// `sw`/`aa` are in uv (sprite spans size=2·radius → 1px = 1/(2·radius) uv).
@@ -6282,14 +6072,7 @@ final class CorpusPhysicsScene: SKScene {
         return body
     }
 
-    private func bubbleRadius(for node: Node) -> CGFloat {
-        // Base diameter 60pt (radius 30), +8pt diameter per additional item (radius
-        // +4), max diameter 120pt (radius 60). Shipped values, baked (Map tuner gone).
-        // `OrbTuning.sizeScale` (default 1.0) multiplies base + extra + cap uniformly
-        // so every orb grows proportionally; min(a,b)·s == min(a·s, b·s) for s>0.
-        let extra = CGFloat(max(0, node.items.count - 1)) * 4
-        return min(30 + extra, 60) * OrbTuning.sizeScale
-    }
+    private func bubbleRadius(for node: Node) -> CGFloat { MapSyncRules.bubbleRadius(for: node) }   // 2d · 2.2 — the sync's rule
 
     /// Hides the focal node's SpriteKit sprite so the SwiftUI gradient overlay in
     /// CanvasView owns the visual entirely. Pixel-perfect alignment between the two
@@ -6322,37 +6105,12 @@ final class CorpusPhysicsScene: SKScene {
         focalShaderID = nodeID
     }
 
-    // SB135 Stage 1a — per-neighborhood palette (PLACEHOLDER).
-    // When the colorblind-tested set lands, replace this array — no other
-    // rendering changes required. Six slots; collisions across neighborhoods
-    // are accepted at this palette size.
-    private static let neighborhoodPalette: [UIColor] = [
-        UIColor(red: 0x1B/255.0, green: 0x59/255.0, blue: 0xC2/255.0, alpha: 1.0),  // #1B59C2 Klein Blue
-        UIColor(red: 0xE8/255.0, green: 0x82/255.0, blue: 0x0A/255.0, alpha: 1.0),  // #E8820A Mango
-        UIColor(red: 0x00/255.0, green: 0xBF/255.0, blue: 0xFF/255.0, alpha: 1.0),  // #00BFFF Electric Cyan
-        UIColor(red: 0x7B/255.0, green: 0x68/255.0, blue: 0xEE/255.0, alpha: 1.0),  // #7B68EE Slate Blue
-        UIColor(red: 0x20/255.0, green: 0xB2/255.0, blue: 0xAA/255.0, alpha: 1.0),  // #20B2AA Sea Green
-        UIColor(red: 0xFF/255.0, green: 0x6B/255.0, blue: 0x6B/255.0, alpha: 1.0),  // #FF6B6B Coral
-    ]
-
-    // SB135 Stage 1a — reserved low-saturation neutral for unattached nodes
-    // (neighborhoodID nil). Three candidates declared; T picks on-device by
-    // changing the active default below.
-    private static let unattachedNeutralCool = UIColor(red: 0xA8/255.0, green: 0xB0/255.0, blue: 0xBC/255.0, alpha: 1.0)  // desaturated slate
-    private static let unattachedNeutralWarm = UIColor(red: 0xB5/255.0, green: 0xAD/255.0, blue: 0xA0/255.0, alpha: 1.0)  // desaturated taupe
-    private static let unattachedNeutralPure = UIColor(red: 0xA8/255.0, green: 0xA8/255.0, blue: 0xAC/255.0, alpha: 1.0)  // pure neutral grey
-    private static let unattachedNeutral = unattachedNeutralCool  // T picks on-device
+    // (2d · 2.2 — the neighbourhood palette and the unattached neutral are the sync's: `MapSyncRules`.)
 
     /// DJB2 stable hash. Swift's `String.hashValue` randomizes per launch, so we
     /// use a deterministic hash to keep neighborhoodID → palette slot consistent
     /// across sessions.
-    private func stableHash(_ s: String) -> UInt64 {
-        var hash: UInt64 = 5381
-        for byte in s.utf8 {
-            hash = hash &* 33 &+ UInt64(byte)
-        }
-        return hash
-    }
+    private func stableHash(_ s: String) -> UInt64 { MapSyncRules.stableHash(s) }   // 2d · 2.2 — one source
 
     /// SB135 Stage 1a — non-focal idea-node fill routes through neighborhoodID
     /// against the placeholder palette. Tag identity is no longer a canvas
@@ -6363,56 +6121,10 @@ final class CorpusPhysicsScene: SKScene {
     ///
     /// Über-nodes are not routed here — they have their own path via
     /// `makeUberNodeShape` + `sampleChildColors`, which still reads `tagColors`.
-    private func bubbleColor(for node: Node) -> UIColor {
-        // Tag-anchored Map — territory tint takes precedence when the node sits
-        // in a designated-anchor territory (paired with the on-canvas label for
-        // colorblind-safe reading).
-        if let territory = territoryColors[node.id] { return territory }
-        // SB139 Stage 4c1.1 — substrate-as-baseline color path. When the flag
-        // is on and the substrate has computed an HSB for this node, render
-        // it. Otherwise fall through to the legacy neighborhood palette so
-        // non-rankable / meta / pre-fit corpora keep their tag-driven colors.
-        if FeatureFlags.substrateLayout,
-           let hsb = SubstrateLayoutService.shared.colorHSB?[node.id] {
-            return UIColor(
-                hue: CGFloat(hsb.hue),
-                saturation: CGFloat(hsb.saturation),
-                brightness: CGFloat(hsb.brightness),
-                alpha: 1.0
-            )
-        }
-        guard let neighborhoodID = neighborhoodCache?.neighborhoodID(forNodeID: node.id) else {
-            return Self.unattachedNeutral
-        }
-        let palette = Self.neighborhoodPalette
-        let index = Int(stableHash(neighborhoodID) % UInt64(palette.count))
-        return palette[index]
-    }
+    /// 2d · 2.2 — the controller's rule (MapSync.swift).
+    private func bubbleColor(for node: Node) -> UIColor { controller?.bubbleColor(for: node) ?? MapSyncRules.unattachedNeutral }
 
-    private func storedPosition(for nodeID: String) -> CGPoint {
-        if let pos = positionMap[nodeID] {
-            // canvas_layout uses SwiftUI convention (y-down from center).
-            // SpriteKit uses y-up from center. Flip Y.
-            return CGPoint(x: pos.x, y: -pos.y)
-        }
-        // No layout yet (cold start, before territories have formed). Return a DETERMINISTIC,
-        // spread-out position — NOT the old ±60 random, which piled every node within 60pt of the
-        // origin as a single overlapping blob (the 2026-09-17 launch-blocker first-run experience).
-        // FNV-1a over the id, then a splitmix64 finalizer so the bits fully avalanche (raw FNV left
-        // sequential ids — e.g. the sample library's — clustered on an arc); high bits → angle, mid
-        // bits → sqrt-radius over a 40…300pt disc. Even, non-overlapping scatter (min pairwise
-        // spacing ~120pt for adjacent ids) that the real territory form then gently eases off.
-        // Deterministic (not per-process-random) so a node never jitters between syncScene passes.
-        var h: UInt64 = 14695981039346656037   // FNV-1a offset basis
-        for byte in nodeID.utf8 { h = (h ^ UInt64(byte)) &* 1099511628211 }
-        var z = h
-        z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
-        z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
-        z = z ^ (z >> 31)
-        let angle = Double((z >> 40) & 0xFFFFFF) / 16777215.0 * 2 * .pi
-        let radius = 40 + sqrt(Double((z >> 16) & 0xFFFFFF) / 16777215.0) * 260
-        return CGPoint(x: CGFloat(cos(angle) * radius), y: CGFloat(sin(angle) * radius))
-    }
+    // (2d · 2.2 — `storedPosition` is the controller's: MapSync.swift.)
 
     // MARK: - Touch handling
     // 2d · 2.1 — the touch / click-drag logic is the controller's (`MapController.touches…`, MapInput.swift): the scene
@@ -7735,3 +7447,63 @@ extension CorpusPhysicsScene {
     }
 }
 #endif
+
+// MARK: - 2d · stage 2 · 2.2 — today's Map as a `MapRendering` (the controller's renderer)
+
+extension CorpusPhysicsScene: MapRendering {
+    /// Draw this controller's model. Builds an orb sprite for every library slot (none before the first sync), in the
+    /// order the orbs arrived on the Map (`MapController.drawOrder`: the order a sync added the sprites, so overlapping
+    /// orbs draw as before), with its halo, at the model's place, scale and alpha; the next frame's growing pass runs in
+    /// full (the new sprites take the scale, focus and title fade it writes); the looks restyle on the next frame.
+    func attach(to controller: MapController) {
+        self.controller = controller
+        model = controller.model
+        let lib = model.library
+        guard !lib.isEmpty else { return }
+        let byID = Dictionary(currentNodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for id in controller.drawOrder {
+            guard nodeSprites[id] == nil, let i = lib.index[id], let node = byID[id] else { continue }
+            let shape = makeOrbSprite(node)
+            nodeSprites[id] = shape
+            if model.haloBorn(id) != nil { addNewcomerHalo(to: shape, radius: nodeIntrinsicRadii[id] ?? bubbleRadius(for: node)) }
+            if let r = model.layoutRadius(id), abs(r - CGFloat(lib.radius[i])) > 0.5 { resizeNodeBody(id, radius: r) }
+            shape.setScale(CGFloat(model.orbs.scale[i]))
+            shape.alpha = CGFloat(model.orbs.alpha[i])
+        }
+        model.invalidateGrowing(all: true)
+        if !auraStyleKey.isEmpty { auraStyleKey = "stale" }
+        if !washStyleKey.isEmpty { washStyleKey = "stale" }
+        if !study2StyleKey.isEmpty { study2StyleKey = "stale" }
+        refreshSelectionOutlines()
+        wakeFromRest("attach")
+    }
+
+    /// Let go of every orb sprite (and its title, halo, rings), the Über-nodes, the ripples and the hover ring. The
+    /// model is untouched; `attach` rebuilds from it.
+    func detach() {
+        for (_, s) in nodeSprites { s.removeFromParent() }
+        nodeSprites.removeAll()
+        for (_, s) in uberNodeSprites { s.removeFromParent() }
+        uberNodeSprites.removeAll()
+        for r in ripples { r.removeFromParent() }
+        ripples.removeAll()
+        hoverRing?.removeFromParent(); hoverRing = nil
+        hoverTitle = nil; hoverRingRadius = 0
+        if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
+        controller = nil
+    }
+
+    var showsNewcomerHalos: Bool { enableNewcomerHalo }
+    var drawnOrbCount: Int { nodeSprites.count }
+    var viewPaused: Bool { view?.isPaused ?? false }
+    var viewSize: CGSize { size }
+
+    func beginDrill(into clusterID: String) -> CGPoint? {
+        guard let uber = uberNodeSprites[clusterID] else { return nil }
+        let p = uber.position
+        // Freeze physics during transition; restore after 0.5s
+        physicsWorld.speed = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.physicsWorld.speed = 1.0 }
+        return p
+    }
+}

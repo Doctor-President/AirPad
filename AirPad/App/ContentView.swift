@@ -196,6 +196,15 @@ struct ContentView: View {
                         NSLog("%@", await MapPauseSelfTest.run())
                     }
                 }
+                // 2d · stage 2 · 2.2 — `-MapReattachSelfTest` (with `-OpenMap`): the scene detached and attached again draws
+                // what it drew (sprites rebuilt from the library).
+                if ProcessInfo.processInfo.arguments.contains("-MapReattachSelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await MapReattachSelfTest.run())
+                    }
+                }
                 #if targetEnvironment(macCatalyst)
                 // Mac fix-up X1 — `-MapPinchReplaySelfTest`: magnify events replayed through the real pinch recogniser.
                 if ProcessInfo.processInfo.arguments.contains("-MapPinchReplaySelfTest") {

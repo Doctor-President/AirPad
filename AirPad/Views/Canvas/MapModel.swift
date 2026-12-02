@@ -62,6 +62,9 @@ struct MapLibrary {
     /// The orb's base colour (its territory tint, else its neighbourhood colour) as sRGB + alpha, before any look.
     var baseFill: [SIMD4<Float>] = []
     var title: [String] = []
+    /// 2d · 2.2 — what the orb's title draws (the title, or an untitled entry's display text), so a renderer builds its
+    /// titles from the library alone (`attach`).
+    var displayTitle: [String] = []
     var isMeta: [Bool] = []
     var isPrivate: [Bool] = []
     /// The orb's territory's order in the layout (tag-anchored Map), nil elsewhere.
@@ -90,6 +93,7 @@ struct MapLibrary {
         targetRadius = Array(repeating: nil, count: n)
         baseFill = Array(repeating: SIMD4(0, 0, 0, 1), count: n)
         title = Array(repeating: "", count: n)
+        displayTitle = Array(repeating: "", count: n)
         isMeta = Array(repeating: false, count: n)
         isPrivate = Array(repeating: false, count: n)
         territorySlot = Array(repeating: nil, count: n)
@@ -221,6 +225,8 @@ final class MapModel {
     private(set) var labels = MapLabels()
     /// 2d · 1.8 — the hovered orb, its ring and its tag.
     private(set) var hover = MapHover()
+    /// 2d · 2.2 — the landing ripples playing (their 0.55 s; the renderer draws them).
+    fileprivate(set) var ripples: [MapRippleTimer] = []
 
     /// A sync's new library (the scene builds it in `syncNodes`). The orbs' per-frame state follows the ids: an orb still
     /// on the Map keeps its values, a new one starts empty.
@@ -246,6 +252,12 @@ final class MapModel {
     func cacheMeanRestingRadius(_ v: (count: Int, exponent: Double, linear: Double, mass: Double)?) {
         library.meanRestingRadius = v
     }
+}
+
+/// 2d · 2.2 — one landing ripple's clock.
+struct MapRippleTimer {
+    var t0: Double?
+    var ended = false
 }
 
 // MARK: - 2d · 1.3 — the camera
@@ -1390,6 +1402,39 @@ extension MapModel {
     }
 
     // MARK: halo
+
+    // MARK: ripple
+
+    /// 2d · 2.2 — the landing ripple's length (s): the Map is busy while one plays (was its SKAction in the scene).
+    static let rippleDuration: Double = 0.55
+    /// A landing ripple starts (a drop-in). Its clock starts on the first frame that advances it (elapsed 0 then), as an
+    /// action added between frames did.
+    func startRipple() { ripples.append(MapRippleTimer()) }
+    /// Any landing ripple still playing ("sceneAction" in the rest machinery's busy reason).
+    var ripplePlaying: Bool { !ripples.isEmpty }
+    /// One frame of the ripples (with the orbs' glides, where SpriteKit ran the actions): a ripple ends when 0.55 s have
+    /// passed, and goes the frame after (the ripple node's action was [expand 0.55 s, removeFromParent]: the removal ran
+    /// on the next frame).
+    func advanceRipples(now: Double) {
+        guard !ripples.isEmpty else { return }
+        ripples.removeAll { $0.ended }
+        for k in ripples.indices {
+            if ripples[k].t0 == nil { ripples[k].t0 = now }
+            if now - ripples[k].t0! >= Self.rippleDuration { ripples[k].ended = true }
+        }
+    }
+
+    /// 2d · 2.2 — the model's half of the rest machinery's busy reason (nil = nothing of the model's is moving, fading or
+    /// playing), in today's order. Today's scene puts its own renderer reasons between these (ground ink and title tiles
+    /// after the camera glides) — `CorpusPhysicsScene.restBusyReason` keeps that order; a renderer with no reasons of its
+    /// own (the new Map) asks this.
+    var busyReason: String? {
+        if camera.isTweening { return "cameraAction" }
+        if labels.fading { return "labelFade" }
+        if orbsTweening { return "orbAction" }
+        if ripplePlaying { return "sceneAction" }
+        return nil
+    }
 
     /// A newcomer halo is born now (frame clock).
     func bearHalo(_ id: String, now: Double) {

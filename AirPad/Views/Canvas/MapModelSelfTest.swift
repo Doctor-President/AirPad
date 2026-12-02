@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import QuartzCore
 import SpriteKit
+import Metal
 import UIKit
 
 #if DEBUG
@@ -430,5 +431,82 @@ private struct SplitMix {
         return z ^ (z >> 31)
     }
     mutating func unit() -> Double { Double(next() >> 11) / Double(1 << 53) }
+}
+
+/// 2d · stage 2 · 2.2 — `-MapReattachSelfTest` (with `-OpenMap`; DEBUG; iPhone and Mac): today's scene detached from its
+/// controller (every orb sprite gone) and attached again builds its sprites from the library and draws exactly what it
+/// drew before. Each framing of the proof harness (overview, zoom) is stepped to rest on the harness clock and rendered
+/// offscreen (SKRenderer, as `-MapLookStills`) before and after; rows: the sprite counts, the pixels (byte-identical)
+/// and the frame's proof record (camera, every orb's place / scale / size / title / alpha, pills, card, hover, busy)
+/// identical. Control: the two framings' pixels differ (the comparison sees a difference).
+@MainActor
+enum MapReattachSelfTest {
+    static func run() async -> String {
+        guard let hooks = MapHost.debugCurrent, let scene = hooks as? CorpusPhysicsScene, let controller = scene.controller,
+              !scene.model.library.isEmpty else { return "[MapReattachSelfTest] FAIL — no Map" }
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            return "[MapReattachSelfTest] FAIL — no Metal"
+        }
+        let renderer = SKRenderer(device: device)
+        let frs = MapProofHarness.framings(scene)
+        let clear = MapProofHarness.groundRGB(dark: !scene.appearanceIsLight)
+        let scale = scene.view?.contentScaleFactor ?? 2
+        func bytes(_ img: CGImage?) -> [UInt8] {
+            guard let img, let d = img.dataProvider?.data, let p = CFDataGetBytePtr(d) else { return [] }
+            return Array(UnsafeBufferPointer(start: p, count: CFDataGetLength(d)))
+        }
+        func capture(_ fr: MapProofHarness.Framing) -> (px: [UInt8], json: String) {
+            scene.proofBegin()
+            scene.proofSetCamera(fr.position, scale: fr.scale)
+            _ = MapProofHarness.stepToRest(scene)
+            let img = scene.proofRender(scale: scale, clear: clear, renderer: renderer, device: device, queue: queue)
+            let json = MapProofHarness.frameJSON(scene.proofFrame(), ids: true)
+            scene.proofEnd()
+            return (bytes(img), json)
+        }
+        var lines: [String] = [], fails = 0
+        func row(_ name: String, _ ok: Bool, _ detail: String) {
+            if !ok { fails += 1 }
+            lines.append("\(ok ? "PASS" : "FAIL") \(name) — \(detail)")
+        }
+        // Repeatability control: the same captures twice without a detach (the ground's warp field and its eases carry
+        // state across captures; `after` is compared with `before`, taken right after the same sequence).
+        let first = frs.map(capture)
+        let before = frs.map(capture)
+        let orbs = scene.drawnOrbCount
+        controller.detach()
+        let detached = scene.drawnOrbCount
+        try? await Task.sleep(nanoseconds: 300_000_000)   // a few real frames with no orbs
+        controller.attach(scene)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let reattached = scene.drawnOrbCount
+        row("detach lets every orb sprite go", detached == 0, "\(orbs) → \(detached)")
+        row("attach builds one sprite per library slot", reattached == orbs && reattached == scene.model.library.count,
+            "\(reattached) sprites, \(scene.model.library.count) slots")
+        let after = frs.map(capture)
+        for (k, fr) in frs.enumerated() {
+            let a = before[k].px, b = after[k].px
+            var diff = 0, maxd = 0
+            if a.count == b.count { for i in a.indices where a[i] != b[i] { diff += 1; maxd = max(maxd, abs(Int(a[i]) - Int(b[i]))) } }
+            row("\(fr.name): pixels identical after re-attach", !a.isEmpty && a.count == b.count && diff == 0,
+                "\(a.count) bytes, \(diff) differ (max \(maxd)/255)")
+            row("\(fr.name): frame record identical", before[k].json == after[k].json,
+                before[k].json == after[k].json ? "\(before[k].json.count) chars" : "differs")
+        }
+        for (k, fr) in frs.enumerated() {
+            let a = first[k].px, b = before[k].px
+            let same = a.count == b.count && a == b
+            lines.append("INFO \(fr.name): two captures without a detach \(same ? "pixel-identical" : "differ")"
+                + " (\(zip(a, b).filter { $0 != $1 }.count) bytes); records \(first[k].json == before[k].json ? "identical" : "differ")")
+        }
+        if before.count > 1 {
+            let a = before[0].px, b = before[1].px
+            let differs = a.count != b.count || zip(a, b).contains { $0 != $1 }
+            row("control: two framings' pixels differ", differs, differs ? "the comparison sees a change" : "INVALID")
+        }
+        let rows = lines.filter { !$0.hasPrefix("INFO") }.count
+        let head = "[MapReattachSelfTest] \(fails == 0 ? "PASS" : "FAIL") — \(rows - fails)/\(rows)"
+        return ([head] + lines).joined(separator: "\n")
+    }
 }
 #endif

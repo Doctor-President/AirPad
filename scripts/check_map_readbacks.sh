@@ -23,6 +23,7 @@ ALLOW = [
     ('centerAndZoomNode',        r'.*', DEAD),
     ('resetZoom',                r'.*', DEAD + ' (called, always returns early)'),
     ('drillIntoUberNode',        r'.*', DEAD),
+    ('beginDrill',               r'uber', DEAD + ' (2d · 2.2: the drill-down\'s origin, moved out of CanvasView)'),
     ('updateUberNodeSprite',     r'.*', DEAD),
     ('addUberNodeSprite',        r'.*', DEAD),
     ('applyNeighborhoodForces',  r'.*', DEAD),

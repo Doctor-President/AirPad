@@ -13,7 +13,7 @@ xcrun simctl bootstatus $SIM -b >/dev/null 2>&1
 ARGS=(-UITestLibrary -UITestSampleLibrary -UITestLibraryFresh -EmbedCPUOnly -OpenMap -NoMapDebugHUD)
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do ARGS+=(-com.airpad.callouts.$k YES); done
 FAIL=0
-for T in MapPointerSelfTest EntryMenuSelfTest MapPauseSelfTest; do
+for T in MapPointerSelfTest EntryMenuSelfTest MapPauseSelfTest MapReattachSelfTest; do
   [[ -n ${ONLY:-} && " $ONLY " != *" $T "* ]] && continue
   xcrun simctl terminate $SIM $APPID >/dev/null 2>&1
   xcrun simctl install $SIM $APP || exit 1

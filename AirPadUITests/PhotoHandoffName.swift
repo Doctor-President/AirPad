@@ -6,17 +6,26 @@ import XCTest
 ///
 /// On the real screens: a seeded two-photo gallery stored under UUID names (`-UITestSeedPhotoEntries`); each photo opened
 /// from its tile into the fullscreen viewer, then the viewer's Share. Asserts the share sheet is handed
-/// `<name>.jpg` ("IMG_4012.jpg" for the photo picked from Photos, "Photo · <date>.jpg" for the one with no name), shows
+/// `<file name>.jpg` ("IMG_4012.jpg" for the photo picked from Photos, "Photo <yyyy-MM-dd>.jpg" for the one with no name, 3.1), shows
 /// no UUID, and that the named copy is removed when the sheet closes. `DocumentHandoffProbe` logs what the share sheet
 /// was handed (read from the app's stdout file). Synthetic content only; scratch library. Simulator.
 final class PhotoHandoffName: XCTestCase {
 
     static let base = ["-UITestLibrary", "-UITestSeedPhotoEntries", "-StdoutToFile", "-DocumentHandoffProbe",
                        "-EmbedCPUOnly", "-StubAuthorModel"]
-    static let added = Date(timeIntervalSince1970: 1_760_300_000).formatted(date: .abbreviated, time: .omitted)
-    static let photos: [(id: String, display: String)] = [
-        ("5E7A1C93-2B4D-4F18-9A6E-0C3D8B1F0004", "IMG_4012"),
-        ("A08F2D5B-7C61-4E39-B2D4-6F1E9C3A0005", "Photo · \(added)"),
+    static let addedDate = Date(timeIntervalSince1970: 1_760_300_000)
+    static let added = addedDate.formatted(date: .abbreviated, time: .omitted)
+    /// Sweep 2c 3.1 split the two names: the viewer's TITLE stays "Photo · <date>" (`DocumentHandoff.displayName`), the
+    /// FILE handed out is `AttachmentName.base(for:)` = "Photo <yyyy-MM-dd>" (Gregorian, the device's own day; the UI test
+    /// target can't import the app, so the day is worked out here the way `AttachmentName.isoDay` does).
+    static var isoDay: String {
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = .current
+        let c = cal.dateComponents([.year, .month, .day], from: addedDate)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+    static let photos: [(id: String, display: String, file: String)] = [
+        ("5E7A1C93-2B4D-4F18-9A6E-0C3D8B1F0004", "IMG_4012", "IMG_4012"),
+        ("A08F2D5B-7C61-4E39-B2D4-6F1E9C3A0005", "Photo · \(added)", "Photo \(isoDay)"),
     ]
 
     override func setUp() { continueAfterFailure = true }   // every photo reports
@@ -85,11 +94,11 @@ final class PhotoHandoffName: XCTestCase {
             let handed = Self.probe("share", photo.id).last ?? ""
             print("[PhotoHandoffName] share \(photo.display) handed: \(handed) · sheet texts=\(sheetTexts.prefix(12))")
             let files = handed.range(of: " files=").map { String(handed[$0.upperBound...]) } ?? ""
-            XCTAssertEqual(files, "\(photo.display).jpg", "\(photo.display): the share sheet is handed <name>.jpg (\(handed))")
+            XCTAssertEqual(files, "\(photo.file).jpg", "\(photo.display): the share sheet is handed <file name>.jpg (\(handed))")
             XCTAssertFalse(sheetTexts.contains { $0.contains(String(photo.id.prefix(8))) },
                            "\(photo.display): no UUID on the share sheet (saw \(sheetTexts.prefix(12)))")
-            XCTAssertTrue(sheetTexts.contains(photo.display) || sheetTexts.contains("\(photo.display).jpg"),   // iOS 27: with extension
-                          "\(photo.display): the share sheet's header shows the name (saw \(sheetTexts.prefix(6)))")
+            XCTAssertTrue(sheetTexts.contains(photo.file) || sheetTexts.contains("\(photo.file).jpg"),   // iOS 27: with extension
+                          "\(photo.display): the share sheet's header shows the file's name (saw \(sheetTexts.prefix(6)))")
             // The share sheet's own Close, by its identifier (over the full-screen viewer, its type flips between Button
             // and PopUpButton, so a `buttons` query misses it).
             let close = app.descendants(matching: .any).matching(identifier: "header.closeButton").firstMatch

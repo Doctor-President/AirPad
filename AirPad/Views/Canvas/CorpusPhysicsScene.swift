@@ -514,8 +514,6 @@ final class CorpusPhysicsScene: SKScene {
         for id in existingNodeIDs.subtracting(incomingNodeIDs) {   // (the staged library has none of them)
             nodeSprites[id]?.removeFromParent()
             nodeSprites.removeValue(forKey: id)
-            nodeOnScreenDiameter.removeValue(forKey: id)   // grid-warp caches
-            nodeTitleLodFade.removeValue(forKey: id)
         }
 
         // Add or update regular nodes
@@ -712,32 +710,12 @@ final class CorpusPhysicsScene: SKScene {
 
     // MARK: - Lens (a): global zoom-ramp on idle orb scale + label LOD
 
-    /// Last `model.camera.scale` the idle ramp was applied at. `-1` forces a
-    /// re-apply on the next idle frame (used on entering idle + on a DEBUG dial).
-    private var lastRampCameraScale: CGFloat = -1
-    private var lastRampCameraPos: CGPoint = .init(x: -1e9, y: -1e9)   // Brief AT — camera-still skip
-    private var lastOrbScaleCount = -1
     private var lastBandCameraScale: CGFloat = -1
     private var lastBandCameraPos: CGPoint = .init(x: -1e9, y: -1e9)
 
-    /// Global zoom → idle-scale multiplier ∈ [minShrink, 1.0]. `model.camera.scale`
-    /// is 1.0 at rest and LARGER when zoomed OUT (SpriteKit camera). Zoomed in
-    /// (≤ zoomIn) → 1.0 (orbs at the `OrbTuning.sizeScale` max); zoomed out
-    /// (≥ zoomOut) → minShrink (airy); smoothstep between. Pure scalar of zoom.
-    private func zoomRampScale(_ cameraScale: CGFloat) -> CGFloat {
-        let zin = LensTuning.zoomIn, zout = LensTuning.zoomOut
-        if cameraScale <= zin { return 1.0 }
-        if cameraScale >= zout { return LensTuning.minShrink }
-        let t = (cameraScale - zin) / max(zout - zin, 0.0001)
-        let smooth = t * t * (3 - 2 * t)                      // smoothstep 0→1
-        return 1.0 + (LensTuning.minShrink - 1.0) * smooth    // lerp 1.0 → minShrink
-    }
-
-    /// Clamped smoothstep, for the label LOD fade band.
-    private func smoothstepClamp(_ e0: CGFloat, _ e1: CGFloat, _ x: CGFloat) -> CGFloat {
-        let t = min(max((x - e0) / max(e1 - e0, 0.0001), 0), 1)
-        return t * t * (3 - 2 * t)
-    }
+    // 2d · 1.4 — the growing maths are the model's (`MapLens`, MapModel.swift); these forward for the scene's other users.
+    private func zoomRampScale(_ cameraScale: CGFloat) -> CGFloat { MapLens.zoomRampScale(cameraScale) }
+    private func smoothstepClamp(_ e0: CGFloat, _ e1: CGFloat, _ x: CGFloat) -> CGFloat { MapLens.smoothstepClamp(e0, e1, x) }
 
     /// Global `u_corner_radius` for the current zoom, on the SAME band as the scale
     /// ramp: zoomed in (≤ zoomIn) → cornerMin (rounded-square text box); zoomed out
@@ -753,52 +731,28 @@ final class CorpusPhysicsScene: SKScene {
         return cmin + (0.5 - cmin) * smooth
     }
 
-    /// Gentle center-magnify: `1 + amplitude·envelope` at the viewport center,
-    /// smoothstep falloff to `1.0` by `radius` (screen-pt band width). `dist` is
-    /// scene-space; `/cameraScale` makes the band a consistent SCREEN size. The
-    /// `envelope` (0→1, the zoom bloom) scales the bump so on/off is gradual.
-    /// Normalized centrality: 1 dead-center → 0 at/beyond the falloff radius (screen).
     private func annulusFalloff(_ dist: CGFloat, cameraScale: CGFloat) -> CGFloat {
-        let screenDist = dist / max(cameraScale, 0.0001)
-        let t = min(screenDist / max(AnnulusTuning.radius, 1), 1)   // 0 center → 1 edge
-        return 1 - (t * t * (3 - 2 * t))                            // 1 center → 0 edge
+        MapLens.annulusFalloff(dist, cameraScale: cameraScale)
     }
     private func annulusAmplify(_ dist: CGFloat, cameraScale: CGFloat, envelope: CGFloat) -> CGFloat {
-        1 + AnnulusTuning.amplitude * annulusFalloff(dist, cameraScale: cameraScale) * envelope
+        MapLens.annulusAmplify(dist, cameraScale: cameraScale, envelope: envelope)
     }
 
     #if DEBUG
     private var mapCompLogTick = 0   // Brief AU — throttle the -MapCompLogDriver readout
     #endif
 
-    /// PER-FRAME orb scale + label LOD. `scale = restingScale × zoomRamp × annulus
-    /// Amplify(dist to viewport center)`, magnifying nodes near SCREEN CENTER as the
-    /// zoom BLOOM envelope (0→1 across onset…fullZoom) opens — no hard on/off
-    /// lurch. Off (envelope 0) → early-out on unchanged zoom. NEVER moves a node.
+    /// PER-FRAME orb scale + label LOD. 2d · 1.4 — the maths are the model's (`MapModel.growOrbs`: scale = restingScale
+    /// × zoomRamp × annulus, the on-screen size, the title fade, the reading weight and the focus matte, with the
+    /// camera-still skip); this is the reader: it writes each sprite's scale, `a_defocus`, the edge AA and the title LOD
+    /// from the model, and runs the renderer's title-tile "want" pass on the model's values. Writes nothing when the
+    /// model skipped the pass (as before). Also called mid-pinch on the iPhone, outside `update`. NEVER moves an orb.
     private func applyOrbScales() {
-        // 2d · 1.2 — the library's views, read once for the loops below
-        let nodeRestingPositions = self.nodeRestingPositions, nodeRestingScales = self.nodeRestingScales
-        let nodeIntrinsicRadii = self.nodeIntrinsicRadii, orderedIDs = self.orderedIDs
         let cameraScale = model.camera.scale
-        let ramp = zoomRampScale(cameraScale)
-        let envelope = AnnulusTuning.envelope(cameraScale)
-        let annulusOn = envelope > 0.001
-        let compOn = true
         let camPos = model.camera.position
-        // Brief AT — SKIP the whole per-orb pass when the camera is STATIC, no card is animating, and the
-        // orb set is unchanged. Everything this computes (scale, the screen-fixed focus matte a_defocus,
-        // the reading driver, title LOD) is a pure function of the camera + HOME positions, so it's
-        // identical frame-to-frame at rest. This is what stops applyOrbScales ticking over all 5235 orbs
-        // every idle frame — the resting-CPU cost T's tuner build flagged. (Band relaxation moves sprite
-        // POSITIONS, which this pass never reads, so skipping is safe while the band micro-settles.)
-        let camStill = abs(cameraScale - lastRampCameraScale) < 0.0005
-            && abs(camPos.x - lastRampCameraPos.x) < 0.01 && abs(camPos.y - lastRampCameraPos.y) < 0.01
-        if camStill && activeCardID == nil && nodeSprites.count == lastOrbScaleCount && !TitleTiles.shared.needsPass { return }
-        lastRampCameraScale = cameraScale
-        lastRampCameraPos = camPos
-        lastOrbScaleCount = nodeSprites.count
+        guard let pass = model.growOrbs(viewSize: size, cardID: activeCardID, cardProgress: cardProgress,
+                                        force: TitleTiles.shared.needsPass) else { return }
         let lod = LensTuning.labelLOD
-        let fadeHi = lod * 1.5
         // Fix-up F1b — which titles need their tile: in view or within `titleWantMargin` screens of it, and at or past
         // `titleWantPreFade` × the LOD fade's start (built before they fade in).
         TitleTiles.shared.beginPass()
@@ -815,83 +769,35 @@ final class CorpusPhysicsScene: SKScene {
         let mW = size.width * Self.titleWantMargin, mH = size.height * Self.titleWantMargin
         let wantX0 = -size.width / 2 - mW + min(lookX, 0), wantX1 = size.width / 2 + mW + max(lookX, 0)
         let wantY0 = -size.height / 2 - mH + min(lookY, 0), wantY1 = size.height / 2 + mH + max(lookY, 0)
-        // Brief AU — READING-MODE focus weight (library-size-independent). Driver = the average ON-SCREEN
-        // title LOD (last frame's cached lodFade; a 1-frame lag is imperceptible). onset/ramp remap it.
-        // Also publish the driver + camera scale + median on-screen orb radius (pt) for the tuner Copy.
-        var readingWeight: Float = 0
-        if compOn {
-            let halfW = size.width / 2, halfH = size.height / 2
-            var lodSum: Float = 0, onCount = 0
-            var radii: [Float] = []; radii.reserveCapacity(nodeSprites.count)
-            for id in orderedIDs {   // 2d · 1.1 — fixed order (a Float sum)
-                guard let home = nodeRestingPositions[id] else { continue }
-                let sx = (home.x - camPos.x) / max(cameraScale, 0.0001)
-                let sy = (home.y - camPos.y) / max(cameraScale, 0.0001)
-                guard abs(sx) <= halfW, abs(sy) <= halfH else { continue }   // on-screen only
-                lodSum += Float(nodeTitleLodFade[id] ?? 0); onCount += 1
-                if let dia = nodeOnScreenDiameter[id] { radii.append(Float(dia) / 2) }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MapCompLogDriver") {
+            mapCompLogTick += 1
+            let radii = pass.onScreenRadii
+            let medianR = radii.isEmpty ? 0 : radii.sorted()[radii.count / 2]
+            if mapCompLogTick % 60 == 0 {
+                NSLog("[MapComp] scale=%.3f onScreenOrbs=%d driver(avgLOD)=%.3f medianR=%.1fpt readingWeight=%.3f",
+                      cameraScale, pass.onScreenCount, pass.averageTitleFade, medianR, pass.readingWeight)
             }
-            let avgLOD = onCount > 0 ? lodSum / Float(onCount) : 0
-            readingWeight = MapCompTuning.focusWeight(driver: avgLOD,
-                                                      onset: MapCompTuning.defFocusOnset,
-                                                      ramp: MapCompTuning.defFocusRamp)
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-MapCompLogDriver") {
-                mapCompLogTick += 1
-                let medianR = radii.isEmpty ? 0 : radii.sorted()[radii.count / 2]
-                if mapCompLogTick % 60 == 0 {
-                    NSLog("[MapComp] scale=%.3f onScreenOrbs=%d driver(avgLOD)=%.3f medianR=%.1fpt readingWeight=%.3f",
-                          cameraScale, onCount, avgLOD, medianR, readingWeight)
-                }
-            }
-            #endif
         }
-        for nodeID in orderedIDs {   // 2d · 1.1 — fixed order (the title tiles are wanted in it)
+        #else
+        _ = pass
+        #endif
+        let lib = model.library, orbs = model.orbs
+        for (i, nodeID) in lib.ids.enumerated() {   // 2d · 1.1 — fixed order (the title tiles are wanted in it)
             guard let sprite = nodeSprites[nodeID] else { continue }
-            let resting = nodeRestingScales[nodeID] ?? 1.0
-            var scale = resting * ramp
-            if annulusOn {
-                // Amplify off the node's HOME distance (not its displaced sprite
-                // position) so scale and the relaxation don't feed back on each other.
-                let home = nodeRestingPositions[nodeID] ?? sprite.position
-                let dx = home.x - camPos.x
-                let dy = home.y - camPos.y
-                // Double-bump damp: as the committing node's card inflates, fade its
-                // annulus contribution so it doesn't amplify THEN morph (two bumps).
-                var env = envelope
-                if nodeID == activeCardID { env *= 1 - smoothstepClamp(0.3, 0.6, cardProgress) }
-                scale *= annulusAmplify(hypot(dx, dy), cameraScale: cameraScale, envelope: env)
-            }
+            let scale = CGFloat(orbs.scale[i])
             sprite.setScale(scale)
-            if compOn {
-                // Brief AS/AU — per-orb tilt-shift matte D from the orb's SCREEN Y (0 top … 1 bottom),
-                // scaled by the READING-MODE weight (0 at the overview → full once titles are readable).
-                // Consumed by the orb dark branch (dim+desat) AND the light branch (fade toward ground).
-                let home = nodeRestingPositions[nodeID] ?? sprite.position
-                let sy = (home.y - camPos.y) / max(cameraScale, 0.0001)
-                let yn = Float(min(max(0.5 - sy / size.height, 0), 1))
-                // live-19 (4): the per-node attribute API lives on SKSpriteNode (SKNode's is deprecated since iOS 10).
-                (sprite as? SKSpriteNode)?.setValue(SKAttributeValue(float: MapCompTuning.defocus(yn) * readingWeight),
-                                                    forAttribute: "a_defocus")
-            }
-            guard let intrinsic = nodeIntrinsicRadii[nodeID] else { continue }
-            // On-screen diameter (pt) = worldDiameter · spriteScale / cameraScale.
+            // live-19 (4): the per-node attribute API lives on SKSpriteNode (SKNode's is deprecated since iOS 10).
+            (sprite as? SKSpriteNode)?.setValue(SKAttributeValue(float: orbs.defocus[i]), forAttribute: "a_defocus")
+            guard let measured = orbs.onScreenDiameter[i] else { continue }
+            let onScreen = CGFloat(measured)
             let worldToScreen = scale / max(cameraScale, 0.0001)
-            let onScreen = (intrinsic * 2) * worldToScreen
             // Orb edge crispness: drive the SDF feather to a screen-constant width so
             // zooming in doesn't blow the 1px edge into a soft blur (see updateOrbEdgeAA).
             updateOrbEdgeAA(sprite, onScreen: onScreen)
 
-            // Title LOD fade — computed for EVERY orb (title-bearing or not, so the guard below can't
-            // starve the grid-warp cache) and HOISTED above the title guard. Same value drives the
-            // title alpha; the grid warp reads it so an orb's pinch fades in with its title (below).
-            let lodFade = smoothstepClamp(lod, fadeHi, onScreen)
-            // ONE derivation of on-screen size + title fade, cached here for the grid warp, which
-            // MUST NOT recompute them (two copies of `intrinsic × xScale / cs` would drift).
-            nodeOnScreenDiameter[nodeID] = onScreen   // pt
-            nodeTitleLodFade[nodeID] = lodFade
-
             guard let title = sprite.children.first(where: { $0.name == "titleLabel" }) else { continue }
+            let lodFade = CGFloat(orbs.titleFade[i] ?? 0)
             title.alpha = lodFade   // culls the container cleanly at 0
             // MSDF glyph labels: the custom shader ignores SKNode.alpha, so push the LOD
             // fade to the glyphs as a_lod_alpha (with scale-aware smoothing, one pass).
@@ -901,7 +807,7 @@ final class CorpusPhysicsScene: SKScene {
                 MSDFLabel.applyLOD(container: title, lodAlpha: lodFade,
                                    worldToScreenPt: worldToScreen, contentScale: glyphContentScale)
                 if onScreen >= lod * Self.titleWantPreFade {
-                    let home = nodeRestingPositions[nodeID] ?? sprite.position
+                    let home = CGPoint(x: lib.home[i].x, y: lib.home[i].y)
                     let dx = (home.x - camPos.x) / max(cameraScale, 0.0001), dy = (home.y - camPos.y) / max(cameraScale, 0.0001)
                     let sx = abs(dx), sy = abs(dy)
                     let r = onScreen / 2
@@ -4304,8 +4210,11 @@ final class CorpusPhysicsScene: SKScene {
     }
     /// Grid-warp reads on-screen size + title-LOD fade from these, populated by applyOrbScales (the
     /// ONE place on-screen size is derived). Never recomputed in updateGridWarp — two copies drift.
-    private var nodeOnScreenDiameter: [String: CGFloat] = [:]   // pt, per node (applyOrbScales)
-    private var nodeTitleLodFade: [String: CGFloat] = [:]       // per node, = title.alpha (LOD fade)
+    /// 2d · 1.4 — views of the model's per-orb columns (`MapOrbFrame.onScreenDiameter` / `.titleFade`).
+    private var nodeOnScreenDiameter: MapOrbColumn { MapOrbColumn(library: model.library, values: model.orbs.onScreenDiameter,
+                                                                  count: model.orbs.measuredCount) }   // pt, per node
+    private var nodeTitleLodFade: MapOrbColumn { MapOrbColumn(library: model.library, values: model.orbs.titleFade,
+                                                              count: model.orbs.measuredCount) }   // = title.alpha
 
 
     // MARK: - Grid warp (feeds BackgroundGridNode)
@@ -6676,52 +6585,9 @@ final class CorpusPhysicsScene: SKScene {
         static let sizeScale: CGFloat = 1.0
     }
 
-    /// Lens (a) — global zoom-ramp — BAKED (T's device-final, 2026-07-21). Shrinks
-    /// IDLE orbs from the max as the camera zooms OUT; culls titles below labelLOD.
-    /// `cornerMin` baked 0.50 = permanent CIRCLE — the morph is DORMANT (its
-    /// sdRoundBox + u_corner_radius machinery is preserved inert in orbSpriteShader).
-    /// `labelBoxFactor` 1.4 = circle-inscribed. Literals, zero UD → Debug == Release.
-    enum LensTuning {
-        static let zoomIn: CGFloat = 0.55
-        static let zoomOut: CGFloat = 2.45
-        static let minShrink: CGFloat = 0.79
-        static let labelLOD: CGFloat = 33
-        static let cornerMin: CGFloat = 0.50   // permanent circle (morph retired to dormant)
-        static let labelBoxFactor: CGFloat = 1.4
-    }
-
-    /// Viewport-centered continuous-annulus — BAKED (T's device-final). `amplitude` =
-    /// center bump; `onset`/`rampWidth` = the bloom envelope; `radius` = falloff band;
-    /// the pairwise push-apart keeps enlarged band nodes apart. Literals, zero UD.
-    enum AnnulusTuning {
-        static let amplitude: CGFloat = 1.20
-        static let onset: CGFloat = 3.00
-        static let rampWidth: CGFloat = 1.50
-        static let radius: CGFloat = 300
-        static let breathingGap: CGFloat = 6.0     // T device-final 2026-09-17 (dialled floor; k=0 — the
-                                                  // ×radius term was dialled to nothing and removed),
-                                                  // see Ops/reference/tuner-state-accepted.md (was 8.923, was 30)
-        static let relaxPasses: Int = 8
-        static let relaxLerp: CGFloat = 0.22       // damped approach to the relaxed target
-        static let hapticOn: Bool = true
-        static let hapticIntensity: CGFloat = 0.60
-        static let hapticCentrality: Bool = false
-        static let hapticMinAudible: CGFloat = 0.10   // floor when a tick fires (never round to nothing)
-        static let maxBand: Int = 56                  // PERF CAP: N most-central nodes relax (O(N²·passes))
-
-        /// Full-bloom cameraScale (more zoomed in than onset), derived from the ramp.
-        static var fullZoom: CGFloat { onset - rampWidth }
-
-        /// Bloom-in envelope 0→1 as the camera zooms IN across [onset … fullZoom].
-        /// One envelope drives BOTH amplify + relaxation. 0 at onset, 1 at fullZoom.
-        static func envelope(_ cameraScale: CGFloat) -> CGFloat {
-            let on = onset, full = fullZoom
-            if cameraScale >= on { return 0 }
-            if cameraScale <= full { return 1 }
-            let t = (on - cameraScale) / max(on - full, 0.0001)
-            return t * t * (3 - 2 * t)   // smoothstep
-        }
-    }
+    /// 2d · 1.4 — the lens and annulus constants live with the growing maths in the model (MapModel.swift).
+    typealias LensTuning = MapLensTuning
+    typealias AnnulusTuning = MapAnnulusTuning
 
     // MARK: - Glyph-space line layout (Phase 2) — the MSDF port of resolveTitle
 
@@ -6917,7 +6783,7 @@ final class CorpusPhysicsScene: SKScene {
             shape.addChild(makeTitleSprite(text: displayText, radius: radius,
                                            fillColor: bubbleColor(for: node), nodeID: node.id, isMeta: node.isMeta))
         }
-        lastRampCameraScale = -1   // force applyOrbScales to re-apply title LOD next frame
+        model.invalidateGrowing()   // force applyOrbScales to re-apply title LOD next frame (2d · 1.4: the model's skip)
     }
 
     /// The resting orb physics body for a given radius — extracted so a rebuild
@@ -8549,7 +8415,7 @@ extension CorpusPhysicsScene {
         regionLabelDeclutterAlpha.removeAll()
         regionLabelPlacedLastFrame.removeAll()
         smoothedGlassTilt = .zero
-        lastRampCameraScale = -1; lastRampCameraPos = CGPoint(x: -1e9, y: -1e9); lastOrbScaleCount = -1
+        model.invalidateGrowing(all: true)   // 2d · 1.4 — the growing pass's camera-still skip
         lastBandCameraScale = -1; lastBandCameraPos = CGPoint(x: -1e9, y: -1e9)
         fieldBuiltOnce = false
         orbsMovedLastFrame = false; animatingThisFrame = false

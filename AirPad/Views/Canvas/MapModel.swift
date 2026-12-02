@@ -164,9 +164,19 @@ final class MapModel {
     private(set) var library = MapLibrary()
     /// 2d · 1.3 — where the Map looks (the scene's camera node is written from it once a frame and never read back).
     var camera = MapCamera()
+    /// 2d · 1.4 — every orb's per-frame state (same slots as `library`).
+    private(set) var orbs = MapOrbFrame()
+    /// 2d · 1.4 — the growing pass's camera-still skip (was the scene's `lastRamp*` / `lastOrbScaleCount`).
+    private var growLastScale: CGFloat = -1
+    private var growLastPos = CGPoint(x: -1e9, y: -1e9)
+    private var growLastCount = -1
 
-    /// A sync's new library (the scene builds it in `syncNodes`).
-    func sync(_ lib: MapLibrary) { library = lib }
+    /// A sync's new library (the scene builds it in `syncNodes`). The orbs' per-frame state follows the ids: an orb still
+    /// on the Map keeps its values, a new one starts empty.
+    func sync(_ lib: MapLibrary) {
+        if lib.ids != library.ids { orbs = orbs.remapped(from: library, to: lib) }
+        library = lib
+    }
 
     /// The pannable disc from the library's saved places and labels (after a sync's places are captured).
     func computePanBounds() { library.computePanBounds() }
@@ -331,4 +341,227 @@ extension MapModel {
 
     /// One frame of the camera's glides (end of the frame's own camera writes: where SpriteKit ran the camera's actions).
     func advanceCamera(now: Double) { camera.advanceTweens(now: now) }
+}
+
+// MARK: - 2d · 1.4 — growing (scale = resting × zoom ramp × annulus lift; on-screen size, title fade, focus matte)
+
+/// The zoom lens (was `CorpusPhysicsScene.LensTuning`). Literals, zero UD → Debug == Release.
+/// Global zoom → idle-scale ramp ∈ [minShrink, 1]; titles culled below `labelLOD` on-screen pt.
+/// `cornerMin` baked 0.50 = permanent CIRCLE — the morph is DORMANT (its sdRoundBox + u_corner_radius machinery is
+/// preserved inert in orbSpriteShader). `labelBoxFactor` 1.4 = circle-inscribed.
+enum MapLensTuning {
+    static let zoomIn: CGFloat = 0.55
+    static let zoomOut: CGFloat = 2.45
+    static let minShrink: CGFloat = 0.79
+    static let labelLOD: CGFloat = 33
+    static let cornerMin: CGFloat = 0.50   // permanent circle (morph retired to dormant)
+    static let labelBoxFactor: CGFloat = 1.4
+}
+
+/// Viewport-centred continuous annulus — BAKED (T's device-final; was `CorpusPhysicsScene.AnnulusTuning`). `amplitude` =
+/// centre bump; `onset`/`rampWidth` = the bloom envelope; `radius` = falloff band; the pairwise push-apart keeps
+/// enlarged band orbs apart. Literals, zero UD.
+enum MapAnnulusTuning {
+    static let amplitude: CGFloat = 1.20
+    static let onset: CGFloat = 3.00
+    static let rampWidth: CGFloat = 1.50
+    static let radius: CGFloat = 300
+    static let breathingGap: CGFloat = 6.0     // T device-final 2026-09-17 (dialled floor; k=0 — the
+                                              // ×radius term was dialled to nothing and removed),
+                                              // see Ops/reference/tuner-state-accepted.md (was 8.923, was 30)
+    static let relaxPasses: Int = 8
+    static let relaxLerp: CGFloat = 0.22       // damped approach to the relaxed target
+    static let hapticOn: Bool = true
+    static let hapticIntensity: CGFloat = 0.60
+    static let hapticCentrality: Bool = false
+    static let hapticMinAudible: CGFloat = 0.10   // floor when a tick fires (never round to nothing)
+    static let maxBand: Int = 56                  // PERF CAP: N most-central orbs relax (O(N²·passes))
+
+    /// Full-bloom camera scale (more zoomed in than onset), derived from the ramp.
+    static var fullZoom: CGFloat { onset - rampWidth }
+
+    /// Bloom-in envelope 0→1 as the camera zooms IN across [onset … fullZoom].
+    /// One envelope drives BOTH amplify + relaxation. 0 at onset, 1 at fullZoom.
+    static func envelope(_ cameraScale: CGFloat) -> CGFloat {
+        let on = onset, full = fullZoom
+        if cameraScale >= on { return 0 }
+        if cameraScale <= full { return 1 }
+        let t = (on - cameraScale) / max(on - full, 0.0001)
+        return t * t * (3 - 2 * t)   // smoothstep
+    }
+}
+
+/// The growing maths, pure functions of the camera (were scene methods).
+enum MapLens {
+    /// Global zoom → idle-scale multiplier ∈ [minShrink, 1.0]. The camera scale is 1.0 at rest and LARGER when zoomed
+    /// OUT. Zoomed in (≤ zoomIn) → 1.0; zoomed out (≥ zoomOut) → minShrink; smoothstep between.
+    static func zoomRampScale(_ cameraScale: CGFloat) -> CGFloat {
+        let zin = MapLensTuning.zoomIn, zout = MapLensTuning.zoomOut
+        if cameraScale <= zin { return 1.0 }
+        if cameraScale >= zout { return MapLensTuning.minShrink }
+        let t = (cameraScale - zin) / max(zout - zin, 0.0001)
+        let smooth = t * t * (3 - 2 * t)                      // smoothstep 0→1
+        return 1.0 + (MapLensTuning.minShrink - 1.0) * smooth    // lerp 1.0 → minShrink
+    }
+    /// Clamped smoothstep.
+    static func smoothstepClamp(_ e0: CGFloat, _ e1: CGFloat, _ x: CGFloat) -> CGFloat {
+        let t = min(max((x - e0) / max(e1 - e0, 0.0001), 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+    /// Normalised centrality: 1 dead-centre → 0 at/beyond the falloff radius. `dist` is world; ÷ cameraScale makes the
+    /// band a constant SCREEN size.
+    static func annulusFalloff(_ dist: CGFloat, cameraScale: CGFloat) -> CGFloat {
+        let screenDist = dist / max(cameraScale, 0.0001)
+        let t = min(screenDist / max(MapAnnulusTuning.radius, 1), 1)   // 0 center → 1 edge
+        return 1 - (t * t * (3 - 2 * t))                            // 1 center → 0 edge
+    }
+    /// Gentle centre-magnify: `1 + amplitude·falloff·envelope`.
+    static func annulusAmplify(_ dist: CGFloat, cameraScale: CGFloat, envelope: CGFloat) -> CGFloat {
+        1 + MapAnnulusTuning.amplitude * annulusFalloff(dist, cameraScale: cameraScale) * envelope
+    }
+}
+
+/// Every orb's per-frame state, struct of arrays, same slots as `MapLibrary`.
+struct MapOrbFrame {
+    /// The grown scale (resting × zoom ramp × annulus), as the growing pass computed it (the sprite stores it as Float).
+    var scale: [Double] = []
+    /// On-screen diameter (pt) and title LOD fade, nil until the orb's first growing pass. ONE derivation: the wells
+    /// and the hover read these, never recompute them.
+    var onScreenDiameter: [Double?] = []
+    var titleFade: [Double?] = []
+    /// The focus matte (`a_defocus`): the screen-Y band × the reading weight.
+    var defocus: [Float] = []
+    /// How many orbs have been measured (non-nil `onScreenDiameter`).
+    private(set) var measuredCount = 0
+
+    init(count n: Int = 0) {
+        scale = Array(repeating: 1, count: n)
+        onScreenDiameter = Array(repeating: nil, count: n)
+        titleFade = Array(repeating: nil, count: n)
+        defocus = Array(repeating: 0, count: n)
+    }
+
+    /// The state for a new library: an orb on both keeps its values; a new orb starts as a new sprite does (scale 1,
+    /// unmeasured).
+    func remapped(from old: MapLibrary, to new: MapLibrary) -> MapOrbFrame {
+        var f = MapOrbFrame(count: new.count)
+        for (i, id) in new.ids.enumerated() {
+            guard let j = old.index[id], j < scale.count else { continue }
+            f.scale[i] = scale[j]
+            f.onScreenDiameter[i] = onScreenDiameter[j]
+            f.titleFade[i] = titleFade[j]
+            f.defocus[i] = defocus[j]
+        }
+        f.measuredCount = f.onScreenDiameter.reduce(0) { $0 + ($1 == nil ? 0 : 1) }
+        return f
+    }
+
+    fileprivate mutating func measure(_ i: Int, onScreen: Double, fade: Double) {
+        if onScreenDiameter[i] == nil { measuredCount += 1 }
+        onScreenDiameter[i] = onScreen
+        titleFade[i] = fade
+    }
+}
+
+/// What a growing pass that ran gives the renderer beyond the per-orb columns.
+struct MapGrowPass {
+    var readingWeight: Float
+    /// The reading driver: the mean on-screen title fade, over `onScreenCount` orbs (last frame's fades).
+    var averageTitleFade: Float
+    var onScreenCount: Int
+    /// The on-screen radii (pt) that fed it (the `-MapCompLogDriver` readout's median).
+    var onScreenRadii: [Float]
+}
+
+extension MapModel {
+    /// The next growing pass runs in full (a title rebuild, the proof harness taking the clock).
+    func invalidateGrowing(all: Bool = false) {
+        growLastScale = -1
+        if all { growLastPos = CGPoint(x: -1e9, y: -1e9); growLastCount = -1 }
+    }
+
+    /// PER-FRAME orb scale + title LOD + focus matte. `scale = restingScale × zoomRamp × annulusAmplify(home distance to
+    /// the view's centre)`, magnifying orbs near the SCREEN CENTRE as the zoom BLOOM envelope (0→1 across onset…fullZoom)
+    /// opens. NEVER moves an orb. Returns nil (and changes nothing) when the camera is still, no card is open, the orb
+    /// set is unchanged and nothing forces a pass (`force`: the title tiles want one): every value here is a pure
+    /// function of the camera and the HOME places, so it is the same frame to frame at rest.
+    /// `viewSize` = the scene's size (pt); `cardID` / `cardProgress` = the open card (its annulus fades as it inflates).
+    func growOrbs(viewSize: CGSize, cardID: String?, cardProgress: CGFloat, force: Bool) -> MapGrowPass? {
+        let lib = library
+        let cameraScale = camera.scale
+        let ramp = MapLens.zoomRampScale(cameraScale)
+        let envelope = MapAnnulusTuning.envelope(cameraScale)
+        let annulusOn = envelope > 0.001
+        let camPos = camera.position
+        let camStill = abs(cameraScale - growLastScale) < 0.0005
+            && abs(camPos.x - growLastPos.x) < 0.01 && abs(camPos.y - growLastPos.y) < 0.01
+        if camStill && cardID == nil && lib.count == growLastCount && !force { return nil }
+        growLastScale = cameraScale
+        growLastPos = camPos
+        growLastCount = lib.count
+        let lod = MapLensTuning.labelLOD
+        let fadeHi = lod * 1.5
+        let cardIndex = cardID.flatMap { lib.index[$0] }
+
+        // Brief AU — READING-MODE focus weight (library-size-independent). Driver = the average ON-SCREEN title fade
+        // (last frame's; a 1-frame lag is imperceptible). onset/ramp remap it. Fixed order (a Float sum).
+        let halfW = viewSize.width / 2, halfH = viewSize.height / 2
+        var lodSum: Float = 0, onCount = 0
+        var radii: [Float] = []; radii.reserveCapacity(lib.count)
+        for i in 0..<lib.count {
+            let home = lib.home[i]
+            let sx = (CGFloat(home.x) - camPos.x) / max(cameraScale, 0.0001)
+            let sy = (CGFloat(home.y) - camPos.y) / max(cameraScale, 0.0001)
+            guard abs(sx) <= halfW, abs(sy) <= halfH else { continue }   // on-screen only
+            lodSum += Float(CGFloat(orbs.titleFade[i] ?? 0)); onCount += 1
+            if let dia = orbs.onScreenDiameter[i] { radii.append(Float(CGFloat(dia)) / 2) }
+        }
+        let avgLOD = onCount > 0 ? lodSum / Float(onCount) : 0
+        let readingWeight = MapCompTuning.focusWeight(driver: avgLOD,
+                                                      onset: MapCompTuning.defFocusOnset,
+                                                      ramp: MapCompTuning.defFocusRamp)
+
+        for i in 0..<lib.count {
+            let home = CGPoint(x: lib.home[i].x, y: lib.home[i].y)
+            let resting = lib.restingScale[i].map { CGFloat($0) } ?? 1.0
+            var scale = resting * ramp
+            if annulusOn {
+                // Amplify off the orb's HOME distance (not its pushed place) so scale and the push-apart don't feed back.
+                let dx = home.x - camPos.x
+                let dy = home.y - camPos.y
+                // Double-bump damp: as the committing orb's card inflates, fade its annulus contribution so it doesn't
+                // amplify THEN morph (two bumps).
+                var env = envelope
+                if i == cardIndex { env *= 1 - MapLens.smoothstepClamp(0.3, 0.6, cardProgress) }
+                scale *= MapLens.annulusAmplify(hypot(dx, dy), cameraScale: cameraScale, envelope: env)
+            }
+            orbs.scale[i] = Double(scale)
+            // Brief AS/AU — the tilt-shift matte D from the orb's SCREEN Y (0 top … 1 bottom), × the reading weight
+            // (0 at the overview → full once titles are readable). iPhone only (`MapCompTuning.defocus` is 0 on the Mac).
+            let sy = (home.y - camPos.y) / max(cameraScale, 0.0001)
+            let yn = Float(min(max(0.5 - sy / viewSize.height, 0), 1))
+            orbs.defocus[i] = MapCompTuning.defocus(yn) * readingWeight
+            // On-screen diameter (pt) = worldDiameter · scale / cameraScale; the title fade from it (every orb, titled
+            // or not: the wells read it).
+            let intrinsic = CGFloat(lib.radius[i])
+            let worldToScreen = scale / max(cameraScale, 0.0001)
+            let onScreen = (intrinsic * 2) * worldToScreen
+            let lodFade = MapLens.smoothstepClamp(lod, fadeHi, onScreen)
+            orbs.measure(i, onScreen: Double(onScreen), fade: Double(lodFade))
+        }
+        return MapGrowPass(readingWeight: readingWeight, averageTitleFade: avgLOD, onScreenCount: onCount,
+                           onScreenRadii: radii)
+    }
+}
+
+/// A per-orb column of `MapOrbFrame` seen by id (the scene's old `[String: CGFloat]` caches): nil = not measured yet.
+struct MapOrbColumn {
+    let library: MapLibrary
+    let column: [Double?]
+    /// The measured orbs (non-nil values).
+    let count: Int
+    init(library: MapLibrary, values: [Double?], count: Int) { self.library = library; column = values; self.count = count }
+    subscript(id: String) -> CGFloat? { library.index[id].flatMap { column[$0] }.map { CGFloat($0) } }
+    /// The measured values (any order).
+    var values: [CGFloat] { column.compactMap { $0.map { CGFloat($0) } } }
 }

@@ -103,6 +103,13 @@ final class ArcAVoiceDone: XCTestCase {
 
     private func markBaseline() { baseline = Set(persistedNodes().compactMap { $0["id"] as? String }) }
 
+    /// The fixture source's entry ids: its `nodes/<id>/node.json` directory names (the source is read-only; ids only).
+    static func fixtureSourceIDs(_ fixture: String) -> Set<String> {
+        let fm = FileManager.default, dir = URL(fileURLWithPath: fixture).appendingPathComponent("nodes")
+        return Set(((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { fm.fileExists(atPath: dir.appendingPathComponent("\($0)/node.json").path) })
+    }
+
     private func newestVoiceNode() -> [String: Any]? {
         persistedNodes()
             .filter { !baseline.contains(($0["id"] as? String) ?? "") }
@@ -191,6 +198,12 @@ final class ArcAVoiceDone: XCTestCase {
                           "\(label): with the setting OFF Done writes nothing — \(describe(n))")
             XCTAssertGreaterThan(proposals(n), 0, "\(label): the offer stays for the lever — \(describe(n))")
         }
+        // 2c follow-ups (item 4): the one new id IS this capture (so the UI checks below look at the capture itself).
+        let newIDs = OneEntryInvariant.scratchIDs().subtracting(baseline)
+        let captureID = n?["id"] as? String
+        print("[ArcA] \(label) new ids \(newIDs.count) · the new id is the voice capture: \(captureID.map { newIDs == [$0] } ?? false)")
+        XCTAssertTrue(captureID.map { newIDs == [$0] } ?? false,
+                      "\(label): the one new entry on disk is the voice capture (new \(newIDs.count))")
         OneEntryInvariant.assert(app, in: self, label: label, baseline: baseline)   // A3
     }
 
@@ -425,6 +438,14 @@ final class ArcAVoiceDone: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = baseArgs(2500).filter { $0 != "-UITestLibrary" } + ["-CorpusFixture", fixture, "-EntryQuikCapture"]
         markBaseline()
+        // 2c follow-ups (item 4): on a fresh Simulator the fixture's scratch is copied in only at launch, so the ids on
+        // disk before launch don't hold the fixture: every fixture entry counted as "new" (435 vs 1) and the UI checks
+        // looked for an arbitrary one of them. The baseline also takes the fixture SOURCE's entry ids (directory names;
+        // never printed). `TEST_RUNNER_ARCA_OLD_BASELINE=1` keeps the old baseline (the negative control).
+        let sourceIDs = Self.fixtureSourceIDs(fixture)
+        let oldBaseline = ProcessInfo.processInfo.environment["ARCA_OLD_BASELINE"] == "1"
+        print("[ArcA] on-QC-cold-full baseline: scratch \(baseline.count) · fixture source \(sourceIDs.count) · old baseline \(oldBaseline)")
+        if !oldBaseline { baseline.formUnion(sourceIDs) }
         app.launch()
         captureVoice(app, label: "on-QC-cold-full", delegateOn: true, openVoice: quickCaptureVoice)
     }

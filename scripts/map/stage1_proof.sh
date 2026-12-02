@@ -12,7 +12,7 @@
 #    HASH=0 runs without SWIFT_DETERMINISTIC_HASHING (since 1.1 the Map's order is explicit: same result).
 # Prints one PASS/FAIL table (also build/runs/<tag>/proof-table.txt); exit 0 = PASS.
 # SELFTESTS=1 also runs the Mac Map self-tests (MapPointerSelfTest MacZoomFitSelfTest MacCardSizeSelfTest MacLayoutSelfTest
-# EntryMenuSelfTest MapHoverStillsSelfTest)
+# EntryMenuSelfTest MapHoverStillsSelfTest MapModelSelfTest)
 # and the iPhone Simulator's (scripts/map/ios_selftests.sh: MapPointerSelfTest EntryMenuSelfTest).
 set -uo pipefail
 TAG=${1:?tag}; R=${0:A:h:h:h}; cd $R
@@ -41,7 +41,7 @@ if [[ ${SELFTESTS:-0} == 1 ]]; then
   # ‹ at 297 while a 900 pt window draws it at 276). Back to the default (232) before the run: 29/29.
   defaults delete ~/Library/Containers/com.doctorpresident.airpad.macA/Data/Library/Preferences/com.doctorpresident.airpad.macA \
     mac.layout.sidebarWidth.v1 2>/dev/null
-  ONLY="MapPointerSelfTest MacZoomFitSelfTest MacCardSizeSelfTest MacLayoutSelfTest EntryMenuSelfTest MapHoverStillsSelfTest" zsh scripts/mac/kit/selftests.sh $APP_MAC $O/selftests >/dev/null 2>&1
+  ONLY="MapPointerSelfTest MacZoomFitSelfTest MacCardSizeSelfTest MacLayoutSelfTest EntryMenuSelfTest MapHoverStillsSelfTest MapModelSelfTest" zsh scripts/mac/kit/selftests.sh $APP_MAC $O/selftests >/dev/null 2>&1
   grep -v DONE $O/selftests/summary.txt | sed 's/^/[selftest] /' >> $T
   grep -v DONE $O/selftests/summary.txt | grep -q ":: \[[A-Za-z]*\] PASS" || true
   grep -v DONE $O/selftests/summary.txt | grep -qv ":: \[[A-Za-z]*\] PASS" && FAIL=1

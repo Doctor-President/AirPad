@@ -14,7 +14,8 @@ TESTS=("MacClickSelfTest -UITestSeedChats -MacWindowSize 1350x840 -MacClickVia w
   "MacCollectionSelfTest -MacWindowSize 1350x840" "MacSelectionSelfTest -MacWindowSize 1350x840 -MacSelLog YES"
   "Sweep2cStep2SelfTest -MacWindowSize 1350x840 -MacSidebar on" "Sweep2cStep3SelfTest -MacWindowSize 1350x840 -MacSidebar on"
   "MacHoverAliveSelfTest -MacWindowSize 1350x840" "AppCommandDeliverySelfTest -MacWindowSize 1350x840 -MacSidebar on"
-  "MapHoverStillsSelfTest -OpenMap -UITestLibraryFresh")   # 2d · 1.1 — was run by no script (scene hooks + SKRenderer; no real events)
+  "MapHoverStillsSelfTest -OpenMap -UITestLibraryFresh"   # 2d · 1.1 — was run by no script (scene hooks + SKRenderer; no real events)
+  "MapModelSelfTest -OpenMap -UITestLibraryFresh")   # 2d · 1.11 — the MapModel alone (timing: gated only on an -O build)
 for T in $TESTS; do
   set -- ${=T}; N=$1; shift
   [[ -n ${ONLY:-} && " $ONLY " != *" $N "* ]] && continue

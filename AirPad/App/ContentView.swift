@@ -212,6 +212,15 @@ struct ContentView: View {
                         NSLog("%@", await MapHoverStillsSelfTest.run(look: UserDefaults.standard.string(forKey: "appearance.override") ?? "light"))
                     }
                 }
+                // 2d · 1.11 — `-MapModelSelfTest`: the MapModel alone, off the live Map (step timing at the library's size
+                // and at 5,235, replay equal, hit-test table, projection round trip).
+                if ProcessInfo.processInfo.arguments.contains("-MapModelSelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 6_000_000_000)
+                        NSLog("%@", await MapModelSelfTest.run())
+                    }
+                }
                 #endif
                 // Mac batch C4 — `-ShowDropHighlight`: the drop highlight, for its still.
                 if ProcessInfo.processInfo.arguments.contains("-ShowDropHighlight") { dropTargeted = true }

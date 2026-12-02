@@ -332,9 +332,9 @@ final class CorpusPhysicsScene: SKScene {
             guard let shape = nodeSprites[nodeID] else { continue }
             shape.physicsBody?.velocity = .zero
             shape.physicsBody?.angularVelocity = 0
-            let move = SKAction.move(to: target, duration: 0.55)
-            move.timingMode = .easeInEaseOut
-            shape.run(move, withKey: "rearrange")
+            // 2d · 1.5 — a model glide (was an SKAction, key "rearrange")
+            model.runOrbTween(MapOrbTween(id: nodeID, key: "rearrange", target: .place(SIMD2(target.x, target.y)),
+                                          duration: 0.55, curve: .easeInEaseOut))
         }
     }
 
@@ -709,9 +709,6 @@ final class CorpusPhysicsScene: SKScene {
     }
 
     // MARK: - Lens (a): global zoom-ramp on idle orb scale + label LOD
-
-    private var lastBandCameraScale: CGFloat = -1
-    private var lastBandCameraPos: CGPoint = .init(x: -1e9, y: -1e9)
 
     // 2d · 1.4 — the growing maths are the model's (`MapLens`, MapModel.swift); these forward for the scene's other users.
     private func zoomRampScale(_ cameraScale: CGFloat) -> CGFloat { MapLens.zoomRampScale(cameraScale) }
@@ -1157,136 +1154,43 @@ final class CorpusPhysicsScene: SKScene {
         sprite.setValue(SKAttributeValue(vectorFloat2: vector_float2(geom.x, aa)), forAttribute: "a_geom")
     }
 
-    /// TRANSIENT push-apart for the amplified band. Enlarged nodes (restingScale ×
-    /// zoomRamp × annulusAmplify) shove each other apart to keep the breathing gap,
-    /// as a per-frame OFFSET from restingPos — the base layout is never mutated.
-    /// The PBD is recomputed FROM restingPos each frame (a pure function of the
-    /// camera, no feedback), then the sprite damped-lerps toward it (anti-jitter).
-    /// When a node's amplification fades (leaves the band) its target → restingPos,
-    /// so it settles home. Envelope 0 (above onset) → everything lerps home.
+    /// TRANSIENT push-apart for the amplified band. 2d · 1.5 — the maths are the model's (`MapModel.relaxOrbs`: the band
+    /// by home distance, ≤ 56 nearest, 8 Gauss-Seidel passes in the fixed order, the 0.22 ease, the camera-still skip);
+    /// the host keeps the Map awake when an orb moved, fires the graze haptic the model asks for, and draws the places.
     private func applyBandRelaxation() {
-        // 2d · 1.2 — the library's views, read once for the loops below
-        let nodeRestingPositions = self.nodeRestingPositions, nodeRestingScales = self.nodeRestingScales
-        let nodeIntrinsicRadii = self.nodeIntrinsicRadii, orderedIDs = self.orderedIDs
-        let cameraScale = model.camera.scale
-        // Brief AT — skip the all-orbs band scan when the camera is STATIC and the band already settled
-        // last frame (sprites within 0.5pt of target; the sub-pixel residual is abandoned, invisible). This
-        // stops the per-frame scan of all 5235 orbs at rest. Camera move or a card morph → resume.
-        let camStill = abs(cameraScale - lastBandCameraScale) < 0.0005
-            && abs(model.camera.position.x - lastBandCameraPos.x) < 0.01
-            && abs(model.camera.position.y - lastBandCameraPos.y) < 0.01
-        if camStill && !orbsMovedLastFrame && activeCardID == nil { return }
-        lastBandCameraScale = cameraScale; lastBandCameraPos = model.camera.position
-        let envelope = AnnulusTuning.envelope(cameraScale)
-        let lerp = AnnulusTuning.relaxLerp
-        // Damped move of a sprite toward `target`; skips sub-pixel noise. Brief AY — only a PERCEPTIBLE
-        // move (> 0.5 pt, ~1.5 device-px) keeps the map awake. The annulus is fully on at normal zoom, so
-        // the band micro-jitters forever from the maxBand-boundary flip; that sub-pixel churn is invisible,
-        // and counting it as "active" would pin the map at 120 fps at rest (the whole heat bug). The ease
-        // still runs (smoothness) down to the 0.05 pt dead-zone; it just stops WAKING once it's settled.
-        func ease(_ id: String, _ target: CGPoint) {
-            guard let sprite = nodeSprites[id] else { return }
-            let dx = target.x - sprite.position.x, dy = target.y - sprite.position.y
-            if abs(dx) < 0.05 && abs(dy) < 0.05 { return }
-            sprite.position = CGPoint(x: sprite.position.x + dx * lerp, y: sprite.position.y + dy * lerp)
-            if abs(dx) > 0.5 || abs(dy) > 0.5 { animatingThisFrame = true }
-        }
+        let r = model.relaxOrbs(cardOpen: activeCardID != nil, movedLastFrame: orbsMovedLastFrame, now: { mapClockNow() })
+        if r.moved { animatingThisFrame = true }
+        if let h = r.haptic { fireHaptic(h) }
+        drawOrbs()
+    }
 
-        guard envelope > 0.001 else {
-            // Envelope closed → relax every displaced node back home; drop the haptic key.
-            for id in orderedIDs { if let h = nodeRestingPositions[id] { ease(id, h) } }   // 2d · 1.1 — fixed order
-            annulusNearestID = nil
-            return
-        }
-
-        let ramp = zoomRampScale(cameraScale)
-        let camPos = model.camera.position
-        // Band = nodes meaningfully amplified (by their HOME distance to center),
-        // CAPPED to the `maxBand` closest to center (the ones that actually overlap)
-        // so the per-frame PBD stays O(maxBand²·passes) at any corpus size. Also track
-        // the nearest-to-center node (most amplified) for the haptic tick.
-        var band: [(id: String, dist: CGFloat, r: CGFloat, home: CGPoint)] = []
-        var nearestID: String? = nil
-        var nearestDist: CGFloat = .infinity
-        for id in orderedIDs {   // 2d · 1.1 — fixed order: the band, its cap's ties and the pair passes follow it
-            guard let home = nodeRestingPositions[id], let intrinsic = nodeIntrinsicRadii[id] else { continue }
-            let dist = hypot(home.x - camPos.x, home.y - camPos.y)
-            if dist < nearestDist { nearestDist = dist; nearestID = id }
-            let amp = annulusAmplify(dist, cameraScale: cameraScale, envelope: envelope)
-            if amp > 1.02 {
-                band.append((id, dist, intrinsic * (nodeRestingScales[id] ?? 1) * ramp * amp, home))
+    /// 2d · 1.5 — a haptic the model asked for (the browse tick: the set's graze style × the computed intensity; the
+    /// drop-in's impact, on the next main-queue turn as before).
+    private func fireHaptic(_ h: MapHapticEvent) {
+        switch h.kind {
+        case .graze:
+            MapHaptics.graze(intensity: h.intensity)
+            #if DEBUG
+            MapProofClock.note("graze", h.id, h.intensity)   // 2d · 1.0 — the replay logs each haptic
+            #endif
+        case .dropIn:
+            #if DEBUG
+            MapProofClock.note("dropIn", h.id, h.intensity)   // 2d · 1.0 — the replay logs each haptic
+            #endif
+            DispatchQueue.main.async {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             }
-        }
-        let nearestCentrality = nearestID != nil ? annulusFalloff(nearestDist, cameraScale: cameraScale) : 0
-        fireAnnulusHaptic(nearestID, envelope: envelope, centrality: nearestCentrality)
-        if band.count > AnnulusTuning.maxBand {
-            band.sort { $0.dist < $1.dist }
-            band.removeLast(band.count - AnnulusTuning.maxBand)
-        }
-        var ids: [String] = []
-        var rad: [String: CGFloat] = [:]
-        var pos: [String: CGPoint] = [:]
-        for e in band { ids.append(e.id); rad[e.id] = e.r; pos[e.id] = e.home }
-        // Pairwise PBD push-apart from resting homes (transient, recomputed each frame).
-        // ★ item 2: orbs OVERLAP because the physics bodies are STATIC (isDynamic=false → no collision
-        // resolution at all); separation is ONLY this PBD, and its gap was fixed. Dialing it wider
-        // pushes amplified orbs apart (the real lever — a body-radius sync would do nothing here).
-        // Separation gap: a flat constant added to radA+radB. Brief J re-based it on the orbs
-        // (`max(radA,radB) × k`); T dialled k to 0 on device — LESS push read better, because the PBD
-        // shoves orbs off the resting positions the territory layout computed. So the ×radius term was
-        // removed and the floor baked as `breathingGap` (6.0, Brief L). minDist = radA + radB + gap.
-        let gap = AnnulusTuning.breathingGap
-        for _ in 0..<max(0, AnnulusTuning.relaxPasses) {
-            for i in 0..<ids.count {
-                for j in (i + 1)..<ids.count {
-                    let a = ids[i], b = ids[j]
-                    var pa = pos[a]!, pb = pos[b]!
-                    let dx = pb.x - pa.x, dy = pb.y - pa.y
-                    let dist = hypot(dx, dy)
-                    let minDist = rad[a]! + rad[b]! + gap
-                    if dist > 0.001 && dist < minDist {
-                        let push = (minDist - dist) * 0.5
-                        let nx = dx / dist, ny = dy / dist
-                        pa.x -= nx * push; pa.y -= ny * push
-                        pb.x += nx * push; pb.y += ny * push
-                        pos[a] = pa; pos[b] = pb
-                    }
-                }
-            }
-        }
-        // Ease band nodes toward the ENVELOPE-scaled relaxed offset (so push-apart
-        // blooms in with the magnify); everyone else eases home.
-        let bandSet = Set(ids)
-        for id in orderedIDs {   // 2d · 1.1 — fixed order
-            if bandSet.contains(id), let home = nodeRestingPositions[id] {
-                let r = pos[id]!
-                ease(id, CGPoint(x: home.x + (r.x - home.x) * envelope,
-                                 y: home.y + (r.y - home.y) * envelope))
-            } else if let h = nodeRestingPositions[id] { ease(id, h) }
         }
     }
 
-    /// Browse tick: fire a heavy impact — scaled by `hapticIntensity × envelope`
-    /// (so it's SILENT when the annulus is off and blooms in with the magnification,
-    /// killing the zoomed-out phantom ticks) — when the most-amplified node (nearest
-    /// to viewport center) CHANGES. Centrality toggle ON also × the node's centrality
-    /// (firmer dead-center). Clamped to [minAudible, 1] when it fires; throttled.
-    private func fireAnnulusHaptic(_ nearestID: String?, envelope: CGFloat, centrality: CGFloat) {
-        guard AnnulusTuning.hapticOn, let nearestID, nearestID != annulusNearestID else {
-            if let nearestID { annulusNearestID = nearestID }
-            return
-        }
-        annulusNearestID = nearestID
-        let now = mapClockNow()   // 2d · 1.0 — the frame clock (the proof harness's synthetic time while it runs)
-        guard now - lastAnnulusHapticTime > annulusHapticThrottle else { return }
-        var intensity = AnnulusTuning.hapticIntensity * envelope
-        if AnnulusTuning.hapticCentrality { intensity *= centrality }
-        intensity = min(1, max(AnnulusTuning.hapticMinAudible, intensity))
-        MapHaptics.graze(intensity: intensity)   // set's graze style × the computed intensity
-        #if DEBUG
-        MapProofClock.note("graze", nearestID, intensity)   // 2d · 1.0 — the replay logs each haptic
-        #endif
-        lastAnnulusHapticTime = now
+    /// 2d · 1.5 — the reader for places and glided scales: every sprite whose place or scale the model changed since the
+    /// last draw takes the model's value. Nothing reads a sprite's place back for the push-apart or the glides.
+    private func drawOrbs() {
+        let dirty = model.takeDirty()
+        guard !dirty.places.isEmpty || !dirty.scales.isEmpty else { return }
+        let ids = model.library.ids, orbs = model.orbs
+        for i in dirty.places { nodeSprites[ids[i]]?.position = orbs.placePoint(i) }
+        for i in dirty.scales { nodeSprites[ids[i]]?.setScale(CGFloat(orbs.scale[i])) }
     }
 
     // MARK: - Private state
@@ -1795,13 +1699,9 @@ final class CorpusPhysicsScene: SKScene {
     private var cardCamStart: CGPoint? = nil
     private var cardCamTarget: CGPoint? = nil
 
-    // Annulus browse tick — fires via MapHaptics (the set's graze style); throttled
-    // so fast pans don't machine-gun it.
-    private var annulusNearestID: String? = nil
+    // Annulus browse tick: its history is the model's (2d · 1.5, `MapModel.hapticNearestID`).
     private var titleWantLastT: CFTimeInterval = 0          // fix-up F1b — the camera's motion for the tile look-ahead
     private var titleWantLastCam: CGPoint = .zero
-    private var lastAnnulusHapticTime: TimeInterval = 0
-    private let annulusHapticThrottle: TimeInterval = 0.05
 
     /// Last appearance applied to the unfocused orbs, so `update` re-themes them
     /// only when the trait actually flips (light ↔ dark), not every frame. nil
@@ -2216,6 +2116,8 @@ final class CorpusPhysicsScene: SKScene {
         #if DEBUG
         if TitleSweep.on, !TitleSweep.done { return "titleSweep" }
         #endif
+        // 2d · 1.5 — the orbs' glides are the model's; the (dead) strand dimming's alpha fades are still SKActions.
+        if model.orbsTweening { return "orbAction" }
         for (_, n) in nodeSprites where n.hasActions() { return "orbAction" }
         for n in children where n !== cameraNode && n.hasActions() { return "sceneAction" }   // ripples, über-node fades
         #if DEBUG || PANBENCH
@@ -2824,7 +2726,22 @@ final class CorpusPhysicsScene: SKScene {
         // where SpriteKit ran them as actions (after `update`, before `didFinishUpdate`). Then the reader writes the
         // camera node from the model, once a frame.
         model.advanceCamera(now: currentTime)
+        // 2d · 1.5 — the orbs' glides (relayout, drop-in, rearrange, drill spawn) advance here too, then the reader draws
+        // them, then every orb's static body rounds its place as SpriteKit's physics pass does next (the model holds
+        // the place exactly as the sprite will).
+        model.advanceOrbTweens(now: currentTime)
+        drawOrbs()
+        settleBodies()
         drawCamera()
+    }
+
+    /// 2d · 1.5 — the end-of-frame body rounding in the model (SpriteKit rounds the sprites itself in its physics pass).
+    /// Not under `-MapProofDirectStep` (stage 0's stepping runs no physics pass).
+    private func settleBodies() {
+        #if DEBUG
+        if MapProofClock.directStep { return }
+        #endif
+        model.settleBodies()
     }
 
     /// 2d · 1.3 — the reader: the camera node takes the model's camera (its values are already Float, as SKNode stores
@@ -3514,40 +3431,37 @@ final class CorpusPhysicsScene: SKScene {
         // Position: stored layout or random near center
         let finalPosition = storedPosition(for: node.id)
 
+        // 2d · 1.5 — the place is the model's (`placeOrb`); the sprite draws it. The glides are model glides (were
+        // SKActions on the sprite).
         if let spawn = spawnPoint {
             // Drill-down expansion: spawn at Über-node position, animate to radial layout
-            shape.position = spawn
+            model.placeOrb(node.id, at: spawn)
+            shape.position = model.orbPlace(node.id) ?? spawn
             addChild(shape)
             nodeSprites[node.id] = shape
 
-            let move = SKAction.move(to: finalPosition, duration: 0.35)
-            move.timingMode = .easeOut
-            let wait = SKAction.wait(forDuration: stagger)
-            shape.run(.sequence([wait, move]))
+            model.runOrbTween(MapOrbTween(id: node.id, key: nil, target: .place(SIMD2(finalPosition.x, finalPosition.y)),
+                                          duration: 0.35, curve: .easeOut, delay: stagger))
         } else if isNew {
             // Drop-in from above, then ripple + haptic
-            shape.position = CGPoint(x: finalPosition.x, y: finalPosition.y + 60)
+            let start = CGPoint(x: finalPosition.x, y: finalPosition.y + 60)
+            model.placeOrb(node.id, at: start)
+            shape.position = model.orbPlace(node.id) ?? start
             addChild(shape)
             nodeSprites[node.id] = shape
 
-            let drop = SKAction.move(to: finalPosition, duration: 0.45)
-            drop.timingMode = .easeOut
-            shape.run(drop)
+            let impact = model.dropIn(node.id, to: finalPosition)
 
             playRipple(at: finalPosition, radius: radius)
-            #if DEBUG
-            MapProofClock.note("dropIn", node.id, 1)   // 2d · 1.0 — the replay logs each haptic
-            #endif
-            DispatchQueue.main.async {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
+            fireHaptic(impact)
 
             // Gentle random drift impulse
             let dx = CGFloat.random(in: -20...20)
             let dy = CGFloat.random(in: -20...20)
             shape.physicsBody?.applyImpulse(CGVector(dx: dx, dy: dy))
         } else {
-            shape.position = finalPosition
+            model.placeOrb(node.id, at: finalPosition)
+            shape.position = model.orbPlace(node.id) ?? finalPosition
             addChild(shape)
             nodeSprites[node.id] = shape
         }
@@ -3609,34 +3523,33 @@ final class CorpusPhysicsScene: SKScene {
         let restingMoved = previousResting == nil || sqrt(rdx * rdx + rdy * rdy) > 5  // 5pt tolerance
 
         // Check if radius has changed
+        // 2d · 1.5 — the radius the sprite was last sized for is the model's (`layoutRadius`, was read back from
+        // `userData["radius"]`; set when the sprite is made, so never missing).
         var radiusChanged = false
         var newRadius: CGFloat = 30  // default
+        let oldRadius = model.library.index[nodeID].map { CGFloat(model.orbs.layoutRadius[$0]) } ?? 30.0
         if let radius = nodeRadii[nodeID] {
             newRadius = radius
-            if let oldRadius = sprite.userData?["radius"] as? CGFloat {
-                radiusChanged = abs(radius - oldRadius) > 0.5
-            } else {
-                radiusChanged = true  // First time setting radius
-            }
+            radiusChanged = abs(radius - oldRadius) > 0.5
         }
 
         guard restingMoved || radiusChanged else { return }
 
-        // Animate position if the resting target moved.
+        // Animate position if the resting target moved. 2d · 1.5 — a model glide (was an SKAction, key
+        // "algorithmicLayout").
         if restingMoved {
-            let move = SKAction.move(to: targetPosition, duration: 1.5)
-            move.timingMode = .easeOut
-            sprite.run(move, withKey: "algorithmicLayout")
+            model.runOrbTween(MapOrbTween(id: nodeID, key: "algorithmicLayout",
+                                          target: .place(SIMD2(targetPosition.x, targetPosition.y)),
+                                          duration: 1.5, curve: .easeOut))
         }
 
         // Animate radius if changed
         if radiusChanged {
-            let oldRadius = (sprite.userData?["radius"] as? CGFloat) ?? 30.0
             let scaleRatio = newRadius / oldRadius
 
-            let scaleAction = SKAction.scale(to: scaleRatio, duration: 1.5)
-            scaleAction.timingMode = .easeOut
-            sprite.run(scaleAction, withKey: "scaleAnimation")
+            // 2d · 1.5 — a model glide (was an SKAction, key "scaleAnimation")
+            model.runOrbTween(MapOrbTween(id: nodeID, key: "scaleAnimation", target: .scale(Double(scaleRatio)),
+                                          duration: 1.5, curve: .easeOut))
 
             // Update physics body to match new radius
             sprite.physicsBody = SKPhysicsBody(circleOfRadius: newRadius)
@@ -3652,7 +3565,8 @@ final class CorpusPhysicsScene: SKScene {
             if sprite.userData == nil {
                 sprite.userData = NSMutableDictionary()
             }
-            sprite.userData?["radius"] = newRadius
+            sprite.userData?["radius"] = newRadius   // the selection / focus rings and the hover still read it (1.8)
+            model.setLayoutRadius(nodeID, Double(newRadius))
         }
     }
 
@@ -8394,6 +8308,15 @@ enum MapProofClock {
     /// Haptics fired since the harness last collected them: (kind, orb id, intensity).
     static var events: [(kind: String, id: String, value: CGFloat)] = []
     static func note(_ kind: String, _ id: String, _ value: CGFloat) { if owns { events.append((kind, id, value)) } }
+    /// 2d · 1.5 — the shader clock's origin while the harness owns the clock: FIXED, not the launch's
+    /// `CACurrentMediaTime()`. The synthetic time is `origin + 100 + Σ dt`, and a Double sum of 1/120 steps rounds by
+    /// the binade the origin sits in: from one power of two of uptime to the next, 6 steps add up to just over or just
+    /// under 0.05 s and 36 steps to just over or under 0.3 s. That flipped knife-edge decisions (the graze haptic's 50 ms
+    /// throttle at exactly 6 frames, a 0.3 s glide ending on its 36th frame) when the Mac's uptime crossed 2^15 s
+    /// (9.1 h) between two runs. 20 000 s lies in the binade every golden so far was captured in ([2^14, 2^15)).
+    static let origin: TimeInterval = 20_000
+    /// The scene's own shader clock origin, put back when the harness gives the clock back.
+    static var savedShaderStart: TimeInterval?
 }
 
 extension CorpusPhysicsScene {
@@ -8411,15 +8334,14 @@ extension CorpusPhysicsScene {
         pendingCamera = PendingCamera()
         springDueAfterPending = false
         heldInputs = []
-        for (id, sp) in nodeSprites { if let h = nodeRestingPositions[id] { sp.position = h } }
+        model.resetOrbsHome(); drawOrbs()   // 2d · 1.5 — the model's places (the sprites draw them)
         regionLabelDeclutterAlpha.removeAll()
         regionLabelPlacedLastFrame.removeAll()
         smoothedGlassTilt = .zero
         model.invalidateGrowing(all: true)   // 2d · 1.4 — the growing pass's camera-still skip
-        lastBandCameraScale = -1; lastBandCameraPos = CGPoint(x: -1e9, y: -1e9)
         fieldBuiltOnce = false
         orbsMovedLastFrame = false; animatingThisFrame = false
-        annulusNearestID = nil; lastAnnulusHapticTime = 0   // 1.0 — the graze haptic's history
+        model.resetRelax()   // the push-apart's still-camera skip + (1.0) the graze haptic's history (2d · 1.5: the model's)
         titleWantLastT = 0                                   // 1.0 — the title look-ahead's last frame time
         #if targetEnvironment(macCatalyst)
         cardLastStepTime = 0                                 // 1.0 — the Mac card morph's last step (wall clock before)
@@ -8428,6 +8350,8 @@ extension CorpusPhysicsScene {
         // A fresh stepper: an SKRenderer ignores `update(atTime:)` at or before its last frame's time, and every
         // framing restarts the synthetic clock at the same t.
         MapProofClock.stepper = nil
+        if MapProofClock.savedShaderStart == nil { MapProofClock.savedShaderStart = shaderStartTime }
+        shaderStartTime = MapProofClock.origin   // 2d · 1.5 — a fixed origin (see `MapProofClock.origin`)
         MapProofClock.t = shaderStartTime + 100
         lastUpdateTime = MapProofClock.t
         // A newcomer halo fades on the frame clock (age = frame time − its birth): give every halo the same age, 60 s,
@@ -8438,6 +8362,15 @@ extension CorpusPhysicsScene {
     /// Give the clock back to the SKView.
     func proofEnd() {
         MapProofClock.owns = false
+        if let s = MapProofClock.savedShaderStart {
+            // Back to the wall clock: a newcomer halo's birth moves with it (its age carries on), or a halo born on the
+            // synthetic clock would read hours old on the next real frame and expire.
+            let shift = s - shaderStartTime
+            for (_, sp) in nodeSprites {
+                if let born = sp.userData?["haloCreatedAt"] as? TimeInterval { sp.userData?["haloCreatedAt"] = born + shift }
+            }
+            shaderStartTime = s; MapProofClock.savedShaderStart = nil
+        }
         MapProofClock.stepping = false
         lastUpdateTime = 0
         wakeFromRest("proof")
@@ -8522,7 +8455,7 @@ extension CorpusPhysicsScene {
     var proofCoasting: Bool { coastVelocity != .zero }
     /// Any SKAction still running (the camera's glides, the orbs' tweens, a ripple).
     var proofActionsRunning: Bool {
-        model.camera.isTweening || nodeSprites.values.contains { $0.hasActions() }
+        model.camera.isTweening || model.orbsTweening || nodeSprites.values.contains { $0.hasActions() }
             || children.contains { $0 !== cameraNode && $0.hasActions() }
     }
     /// Nothing left that the next frames would still change: titles built, no fade, ease or action running, no queued ink.
@@ -8551,7 +8484,7 @@ extension CorpusPhysicsScene {
             guard let sp = nodeSprites[id] else { continue }
             let p = sp.parent === self || sp.parent == nil ? sp.position : convert(sp.position, from: sp.parent!)
             orbs.append((id, p.x, p.y, sp.xScale, nodeOnScreenDiameter[id] ?? -1, nodeTitleLodFade[id] ?? -1, sp.alpha))
-            if sp.hasActions() { actions += 1 }
+            if sp.hasActions() || model.orbIsTweening(id) { actions += 1 }   // 2d · 1.5 — the model's glides too
             if sp.userData?["haloCreatedAt"] != nil {
                 halos += 1
                 if let h = sp.children.first(where: { $0.name == "newcomerHalo" }) as? SKShapeNode {
@@ -8582,7 +8515,7 @@ extension CorpusPhysicsScene {
                 + "\(Self.proofJS(t?.id)),\(Self.proofF(t?.centre.x ?? 0)),\(Self.proofF(t?.centre.y ?? 0))]"
         }
         let busy = restBusyReason ?? ""
-        let extras = "\"k\":\(card),\"hv\":\(hover),\"hn\":\(Self.proofJS(annulusNearestID)),"
+        let extras = "\"k\":\(card),\"hv\":\(hover),\"hn\":\(Self.proofJS(model.hapticNearestID)),"
             + "\"b\":\(Self.proofJS(busy)),\"ha\":[\(haloAlphas.joined(separator: ","))]"
         return ProofFrame(camera: (model.camera.position.x, model.camera.position.y, model.camera.scale), orbs: orbs,
                           pills: pills, actions: actions, halos: halos, extras: extras)

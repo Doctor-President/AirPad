@@ -5,6 +5,7 @@
 //  step (design: Ops `design-refs/sweep-2d/stage1-mapmodel-design.md`), so that a second renderer can draw from the same
 //  numbers. Step 1.2 = the library (what a sync gives the Map); the scene's per-library dictionaries are views of it.
 //  Step 1.3 = the camera (place, zoom, coast, glides, the Mac's queued input, the projection).
+//  Step 1.4 = growing (scale, on-screen size, title fade, focus matte). Step 1.5 = the push-apart and the orbs' glides.
 //  Nothing here imports SpriteKit or UIKit.
 //
 
@@ -170,11 +171,24 @@ final class MapModel {
     private var growLastScale: CGFloat = -1
     private var growLastPos = CGPoint(x: -1e9, y: -1e9)
     private var growLastCount = -1
+    /// 2d · 1.5 — the orbs' running glides (were SKActions on the sprites), in the order they started.
+    private(set) var orbTweens: [MapOrbTween] = []
+    /// 2d · 1.5 — the push-apart's camera-still skip (was the scene's `lastBand*`).
+    private var relaxLastScale: CGFloat = -1
+    private var relaxLastPos = CGPoint(x: -1e9, y: -1e9)
+    /// 2d · 1.5 — the graze haptic's history (was the scene's `annulusNearestID` / `lastAnnulusHapticTime`): the orb
+    /// nearest the view's centre last frame and when the last tick fired (frame clock).
+    private(set) var hapticNearestID: String?
+    private var lastHapticTime: Double = 0
+    static let hapticThrottle: Double = 0.05
 
     /// A sync's new library (the scene builds it in `syncNodes`). The orbs' per-frame state follows the ids: an orb still
     /// on the Map keeps its values, a new one starts empty.
     func sync(_ lib: MapLibrary) {
-        if lib.ids != library.ids { orbs = orbs.remapped(from: library, to: lib) }
+        if lib.ids != library.ids {
+            orbs = orbs.remapped(from: library, to: lib)
+            orbTweens.removeAll { lib.index[$0.id] == nil }   // a removed orb's glides stop with its sprite
+        }
         library = lib
     }
 
@@ -433,12 +447,45 @@ struct MapOrbFrame {
     var defocus: [Float] = []
     /// How many orbs have been measured (non-nil `onScreenDiameter`).
     private(set) var measuredCount = 0
+    /// 2d · 1.5 — the pushed place (scene coords), drawn here: the push-apart's own state (it eases from it), and where
+    /// the place glides start. ★ Held exactly as the sprite holds it (`stored`): an SKNode stores its place in Float, and
+    /// the static physics body rounds it once more at the end of every frame (`settleBodies`, `bodyRounded`), so the
+    /// push-apart steps from the same numbers it read off the sprite before.
+    fileprivate(set) var place: [SIMD2<Double>] = []
+    /// 2d · 1.5 — the radius the orb's sprite and body were last sized for (was `userData["radius"]`, read back to see
+    /// whether a relayout changed it).
+    var layoutRadius: [Double] = []
+    /// Places / scales changed since the reader last drew them.
+    fileprivate var placeDirty: [Int] = []
+    fileprivate var scaleDirty: [Int] = []
 
     init(count n: Int = 0) {
         scale = Array(repeating: 1, count: n)
         onScreenDiameter = Array(repeating: nil, count: n)
         titleFade = Array(repeating: nil, count: n)
         defocus = Array(repeating: 0, count: n)
+        place = Array(repeating: .zero, count: n)
+        layoutRadius = Array(repeating: 0, count: n)
+    }
+
+    /// SKNode's storage: Float.
+    @inline(__always) static func stored(_ v: Double) -> Double { Double(Float(v)) }
+    /// One frame of a static physics body (measured, `stage1-log.md` 1.5): SpriteKit carries the node's place into the
+    /// body in metres (Float, ÷ 150) and back (× 150) at the end of every frame. Applied every frame, it walks a value by
+    /// an ulp or two and then holds.
+    @inline(__always) static func bodyRounded(_ v: Double) -> Double {
+        let f = Float(v)
+        return Double(f * Float(1.0 / 150.0) * Float(150))
+    }
+
+    func placePoint(_ i: Int) -> CGPoint { CGPoint(x: place[i].x, y: place[i].y) }
+    fileprivate mutating func setPlace(_ i: Int, _ x: Double, _ y: Double) {
+        place[i] = SIMD2(Self.stored(x), Self.stored(y))
+        placeDirty.append(i)
+    }
+    fileprivate mutating func setScale(_ i: Int, _ v: Double) {
+        scale[i] = v
+        scaleDirty.append(i)
     }
 
     /// The state for a new library: an orb on both keeps its values; a new orb starts as a new sprite does (scale 1,
@@ -451,6 +498,13 @@ struct MapOrbFrame {
             f.onScreenDiameter[i] = onScreenDiameter[j]
             f.titleFade[i] = titleFade[j]
             f.defocus[i] = defocus[j]
+            f.place[i] = place[j]
+            f.layoutRadius[i] = layoutRadius[j]
+        }
+        // A new orb: at its saved place until its sprite is placed (`MapModel.placeOrb`), sized for its intrinsic radius.
+        for (i, id) in new.ids.enumerated() where old.index[id].map({ $0 >= scale.count }) ?? true {
+            f.place[i] = SIMD2(Self.stored(new.home[i].x), Self.stored(new.home[i].y))
+            f.layoutRadius[i] = new.radius[i]
         }
         f.measuredCount = f.onScreenDiameter.reduce(0) { $0 + ($1 == nil ? 0 : 1) }
         return f
@@ -564,4 +618,246 @@ struct MapOrbColumn {
     subscript(id: String) -> CGFloat? { library.index[id].flatMap { column[$0] }.map { CGFloat($0) } }
     /// The measured values (any order).
     var values: [CGFloat] { column.compactMap { $0.map { CGFloat($0) } } }
+}
+
+// MARK: - 2d · 1.5 — push-apart and the orbs' glides
+
+/// An orb's glide (was an SKAction on its sprite): the relayout's 1.5 s easeOut move and scale, the drop-in (0.45 s
+/// easeOut), the rearrange (0.55 s easeInEaseOut), the drill spawn (0.35 s easeOut after a stagger). On SpriteKit's
+/// curves and timing (`MapTween`): it reads its start place / scale on the first frame that advances it (elapsed 0),
+/// then moves with the frame time; it overrides the push-apart's ease while it runs (the actions ran after `update`).
+struct MapOrbTween {
+    enum Target { case place(SIMD2<Double>), scale(Double) }
+    let id: String
+    /// Like `SKNode.run(_:withKey:)`: a new glide with the same key on the same orb replaces the old one. nil = unkeyed.
+    let key: String?
+    let target: Target
+    let duration: Double
+    let curve: MapTween.Curve
+    /// A wait before it starts (an `SKAction.sequence([wait, move])`).
+    let delay: Double
+    fileprivate var t0: Double?
+    fileprivate var started = false
+    fileprivate var fromPlace = SIMD2<Double>(0, 0)
+    fileprivate var fromScale: Double = 1
+
+    init(id: String, key: String?, target: Target, duration: Double, curve: MapTween.Curve, delay: Double = 0) {
+        self.id = id; self.key = key; self.target = target; self.duration = duration; self.curve = curve; self.delay = delay
+    }
+}
+
+/// A haptic the host fires (the model never touches UIKit).
+struct MapHapticEvent {
+    enum Kind { case graze, dropIn }
+    let kind: Kind
+    let id: String
+    let intensity: CGFloat
+}
+
+/// What one push-apart frame gives the host.
+struct MapRelaxResult {
+    /// An orb moved perceptibly (> 0.5 pt): keeps the Map awake (was `animatingThisFrame`).
+    var moved = false
+    /// The graze tick, when the orb nearest the centre changed (throttled).
+    var haptic: MapHapticEvent?
+}
+
+extension MapModel {
+    // MARK: places
+
+    /// Put an orb somewhere directly (a new sprite's first place, the proof harness's reset).
+    func placeOrb(_ id: String, at p: CGPoint) {
+        guard let i = library.index[id] else { return }
+        orbs.setPlace(i, p.x, p.y)
+    }
+    func orbPlace(_ id: String) -> CGPoint? { library.index[id].map { orbs.placePoint($0) } }
+    /// Every orb back on its saved place, no glide (the proof harness taking the clock).
+    func resetOrbsHome() {
+        for i in 0..<library.count { orbs.setPlace(i, library.home[i].x, library.home[i].y) }
+    }
+    func setLayoutRadius(_ id: String, _ r: Double) {
+        guard let i = library.index[id] else { return }
+        orbs.layoutRadius[i] = r
+    }
+    /// The places and scales changed since the last call (slots), for the reader.
+    func takeDirty() -> (places: [Int], scales: [Int]) {
+        defer { orbs.placeDirty.removeAll(keepingCapacity: true); orbs.scaleDirty.removeAll(keepingCapacity: true) }
+        return (orbs.placeDirty, orbs.scaleDirty)
+    }
+    /// End of a frame: every orb's static body rounds its place (what SpriteKit's physics pass does to each sprite after
+    /// the actions). Call after the frame's last place write and after the reader drew it.
+    func settleBodies() {
+        for i in orbs.place.indices {
+            let p = orbs.place[i]
+            orbs.place[i] = SIMD2(MapOrbFrame.bodyRounded(p.x), MapOrbFrame.bodyRounded(p.y))
+        }
+    }
+
+    // MARK: glides
+
+    var orbsTweening: Bool { !orbTweens.isEmpty }
+    func orbIsTweening(_ id: String) -> Bool { orbTweens.contains { $0.id == id } }
+    func runOrbTween(_ t: MapOrbTween) {
+        guard library.index[t.id] != nil else { return }
+        if let key = t.key { orbTweens.removeAll { $0.id == t.id && $0.key == key } }
+        orbTweens.append(t)
+    }
+    /// The drop-in: the orb falls 60 pt onto its place (0.45 s easeOut). Returns the impact the host fires.
+    func dropIn(_ id: String, to p: CGPoint) -> MapHapticEvent {
+        runOrbTween(MapOrbTween(id: id, key: nil, target: .place(SIMD2(p.x, p.y)), duration: 0.45, curve: .easeOut))
+        return MapHapticEvent(kind: .dropIn, id: id, intensity: 1)
+    }
+
+    /// One frame of every orb glide, in the order they started (end of `update`: where SpriteKit ran the actions).
+    func advanceOrbTweens(now: Double) {
+        guard !orbTweens.isEmpty else { return }
+        var done: [Int] = []
+        for k in orbTweens.indices {
+            guard let i = library.index[orbTweens[k].id] else { done.append(k); continue }
+            if orbTweens[k].t0 == nil { orbTweens[k].t0 = now }
+            let t = orbTweens[k]
+            let elapsed = now - t.t0! - t.delay
+            guard elapsed >= 0 else { continue }   // still waiting
+            if !t.started {
+                orbTweens[k].started = true
+                orbTweens[k].fromPlace = orbs.place[i]
+                orbTweens[k].fromScale = MapOrbFrame.stored(orbs.scale[i])
+            }
+            let tw = orbTweens[k]
+            let u = tw.duration > 0 ? min(max(elapsed / tw.duration, 0), 1) : 1
+            let e = MapTween.ease(tw.curve, u)
+            switch tw.target {
+            case .place(let to):
+                let p = u >= 1 ? to : tw.fromPlace + (to - tw.fromPlace) * e
+                orbs.setPlace(i, p.x, p.y)
+            case .scale(let to):
+                orbs.setScale(i, u >= 1 ? to : tw.fromScale + (to - tw.fromScale) * e)
+            }
+            if u >= 1 { done.append(k) }
+        }
+        for k in done.reversed() { orbTweens.remove(at: k) }
+    }
+
+    // MARK: push-apart
+
+    /// The push-apart and the graze haptic's history start over (the proof harness taking the clock).
+    func resetRelax() {
+        relaxLastScale = -1; relaxLastPos = CGPoint(x: -1e9, y: -1e9)
+        hapticNearestID = nil; lastHapticTime = 0
+    }
+
+    /// TRANSIENT push-apart for the magnified band. Enlarged orbs (restingScale × zoomRamp × annulusAmplify) shove each
+    /// other apart to keep the breathing gap, as a per-frame OFFSET from their saved place — the layout is never mutated.
+    /// The PBD is recomputed FROM the saved places each frame (a pure function of the camera, no feedback); each orb's
+    /// place then damped-lerps toward it (anti-jitter). An orb leaving the band eases home. Envelope 0 (above onset) →
+    /// everything eases home.
+    /// Skipped while the camera is still, nothing moved last frame (`movedLastFrame`, the host's latch) and no card is
+    /// open. `now` = the frame clock, read only when the haptic's nearest orb changes.
+    func relaxOrbs(cardOpen: Bool, movedLastFrame: Bool, now: () -> Double) -> MapRelaxResult {
+        var result = MapRelaxResult()
+        let lib = library
+        let cameraScale = camera.scale
+        let camPos = camera.position
+        // Brief AT — skip the all-orbs band scan when the camera is STATIC and the band already settled last frame.
+        let camStill = abs(cameraScale - relaxLastScale) < 0.0005
+            && abs(camPos.x - relaxLastPos.x) < 0.01 && abs(camPos.y - relaxLastPos.y) < 0.01
+        if camStill && !movedLastFrame && !cardOpen { return result }
+        relaxLastScale = cameraScale; relaxLastPos = camPos
+        let envelope = MapAnnulusTuning.envelope(cameraScale)
+        let lerp = MapAnnulusTuning.relaxLerp
+        // Damped move toward `target`; skips sub-pixel noise. Brief AY — only a PERCEPTIBLE move (> 0.5 pt) keeps the
+        // Map awake; the ease still runs down to the 0.05 pt dead-zone.
+        func ease(_ i: Int, _ target: CGPoint) {
+            let p = orbs.placePoint(i)
+            let dx = target.x - p.x, dy = target.y - p.y
+            if abs(dx) < 0.05 && abs(dy) < 0.05 { return }
+            orbs.setPlace(i, p.x + dx * lerp, p.y + dy * lerp)
+            if abs(dx) > 0.5 || abs(dy) > 0.5 { result.moved = true }
+        }
+        func home(_ i: Int) -> CGPoint { CGPoint(x: lib.home[i].x, y: lib.home[i].y) }
+
+        guard envelope > 0.001 else {
+            // Envelope closed → every displaced orb eases home; the haptic forgets its orb.
+            for i in 0..<lib.count { ease(i, home(i)) }
+            hapticNearestID = nil
+            return result
+        }
+
+        let ramp = MapLens.zoomRampScale(cameraScale)
+        // Band = orbs meaningfully amplified (by their HOME distance to the centre), CAPPED to the `maxBand` nearest the
+        // centre so the per-frame PBD stays O(maxBand²·passes) at any library size. The nearest orb drives the haptic.
+        var band: [(i: Int, dist: CGFloat, r: CGFloat, home: CGPoint)] = []
+        var nearest: Int? = nil
+        var nearestDist: CGFloat = .infinity
+        for i in 0..<lib.count {   // 2d · 1.1 — the fixed order: the band, its cap's ties and the pair passes follow it
+            let h = home(i)
+            let intrinsic = CGFloat(lib.radius[i])
+            let dist = hypot(h.x - camPos.x, h.y - camPos.y)
+            if dist < nearestDist { nearestDist = dist; nearest = i }
+            let amp = MapLens.annulusAmplify(dist, cameraScale: cameraScale, envelope: envelope)
+            if amp > 1.02 {
+                band.append((i, dist, intrinsic * (lib.restingScale[i].map { CGFloat($0) } ?? 1) * ramp * amp, h))
+            }
+        }
+        let centrality = nearest != nil ? MapLens.annulusFalloff(nearestDist, cameraScale: cameraScale) : 0
+        result.haptic = grazeHaptic(nearest.map { lib.ids[$0] }, envelope: envelope, centrality: centrality, now: now)
+        if band.count > MapAnnulusTuning.maxBand {
+            band.sort { $0.dist < $1.dist }
+            band.removeLast(band.count - MapAnnulusTuning.maxBand)
+        }
+        let rad = band.map(\.r)
+        var pos = band.map(\.home)
+        // Pairwise PBD push-apart from the saved places (transient, recomputed each frame). minDist = radA + radB + gap
+        // (the breathing gap, T's dialled floor).
+        let gap = MapAnnulusTuning.breathingGap
+        let n = band.count
+        for _ in 0..<max(0, MapAnnulusTuning.relaxPasses) {
+            for a in 0..<n {
+                for b in (a + 1)..<n {
+                    var pa = pos[a], pb = pos[b]
+                    let dx = pb.x - pa.x, dy = pb.y - pa.y
+                    let dist = hypot(dx, dy)
+                    let minDist = rad[a] + rad[b] + gap
+                    if dist > 0.001 && dist < minDist {
+                        let push = (minDist - dist) * 0.5
+                        let nx = dx / dist, ny = dy / dist
+                        pa.x -= nx * push; pa.y -= ny * push
+                        pb.x += nx * push; pb.y += ny * push
+                        pos[a] = pa; pos[b] = pb
+                    }
+                }
+            }
+        }
+        // Band orbs ease toward the ENVELOPE-scaled relaxed offset (the push-apart blooms in with the magnify); everyone
+        // else eases home. In the fixed order.
+        var bandSlot = [Int: Int](minimumCapacity: n)
+        for (k, e) in band.enumerated() { bandSlot[e.i] = k }
+        for i in 0..<lib.count {
+            let h = home(i)
+            if let k = bandSlot[i] {
+                let r = pos[k]
+                ease(i, CGPoint(x: h.x + (r.x - h.x) * envelope, y: h.y + (r.y - h.y) * envelope))
+            } else { ease(i, h) }
+        }
+        return result
+    }
+
+    /// Browse tick: a heavy impact scaled by `hapticIntensity × envelope` (SILENT when the annulus is off, blooming in
+    /// with the magnification), when the most-amplified orb (nearest the centre) CHANGES. Clamped to [minAudible, 1]
+    /// when it fires; throttled (frame clock).
+    private func grazeHaptic(_ nearestID: String?, envelope: CGFloat, centrality: CGFloat,
+                             now: () -> Double) -> MapHapticEvent? {
+        guard MapAnnulusTuning.hapticOn, let nearestID, nearestID != hapticNearestID else {
+            if let nearestID { hapticNearestID = nearestID }
+            return nil
+        }
+        hapticNearestID = nearestID
+        let t = now()
+        guard t - lastHapticTime > Self.hapticThrottle else { return nil }
+        var intensity = MapAnnulusTuning.hapticIntensity * envelope
+        if MapAnnulusTuning.hapticCentrality { intensity *= centrality }
+        intensity = min(1, max(MapAnnulusTuning.hapticMinAudible, intensity))
+        lastHapticTime = t
+        return MapHapticEvent(kind: .graze, id: nearestID, intensity: intensity)
+    }
 }

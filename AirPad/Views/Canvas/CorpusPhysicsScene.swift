@@ -398,9 +398,9 @@ final class CorpusPhysicsScene: SKScene {
     /// pulse would be stomped — emphasis, if wanted, belongs in that system.
     func focusNode(_ nodeID: String) {
         wakeFromRest("focusNode")   // R1
-        guard let shape = nodeSprites[nodeID] else { return }
+        guard let p = model.orbPlace(nodeID) else { return }   // 2d · 1.9 — the model's pushed place (was the sprite's)
         // 2d · 1.3 — a model glide (was an SKAction on the camera node, key "focus")
-        model.camera.run(MapTween(key: "focus", toCentre: SIMD2(shape.position.x, shape.position.y), duration: 0.38,
+        model.camera.run(MapTween(key: "focus", toCentre: SIMD2(p.x, p.y), duration: 0.38,
                                   curve: .easeInEaseOut))
     }
 
@@ -1831,16 +1831,18 @@ final class CorpusPhysicsScene: SKScene {
             for info in published {
                 guard let label = territoryLabelData.first(where: { $0.key == info.key }) else { continue }
                 var sum = CGPoint.zero, n: CGFloat = 0
-                for id in label.memberIDs { if let sp = nodeSprites[id] { sum.x += sp.position.x; sum.y += sp.position.y; n += 1 } }
+                for id in label.memberIDs { if let q = model.orbPlace(id) { sum.x += q.x; sum.y += q.y; n += 1 } }   // 2d · 1.9
                 guard n > 0 else { continue }
                 let p = model.camera.worldToView(CGPoint(x: sum.x / n, y: sum.y / n))   // 2d · 1.3
                 worst = max(worst, hypot(p.x - info.screenPosition.x, p.y - info.screenPosition.y))
             }
             Perf.probe(.labelGap, Double(worst))
         }
-        if let id = hoveredOrbID, let ring = hoverRing, let sprite = nodeSprites[id], let parent = sprite.parent {
-            let c = model.camera.worldToCamera(convert(sprite.position, from: parent))   // 2d · 1.3
-            Perf.probe(.ringGap, Double(hypot(c.x - ring.position.x, c.y - ring.position.y)))
+        // 2d · 1.9 — the orb's place and the ring's last placement, both the model's (the ring node is drawn from it)
+        if let id = hoveredOrbID, hoverRing != nil, let q = model.orbPlace(id) {
+            let c = model.camera.worldToCamera(q)   // 2d · 1.3
+            let r = model.hover.ringCentre
+            Perf.probe(.ringGap, Double(hypot(c.x - r.x, c.y - r.y)))
         }
     }
     #endif
@@ -2045,10 +2047,14 @@ final class CorpusPhysicsScene: SKScene {
         #if DEBUG
         if TitleSweep.on, !TitleSweep.done { return "titleSweep" }
         #endif
-        // 2d · 1.5 — the orbs' glides are the model's; the (dead) strand dimming's alpha fades are still SKActions.
+        // 2d · 1.5 — the orbs' glides are the model's.
+        // 2d · 1.9 — no node is asked `hasActions()` any more. Only dead code (no caller: the strand dimming, the legacy
+        // zoom, the über-node drill-down; `dead-parts.md`) still runs SKActions on orbs or the camera node, so dropping
+        // their check changes no live busy frame. The landing ripple stays a purely visual SKAction; it is busy while it
+        // is in the scene: its action is [expand 0.55 s, removeFromParent], so "in the scene" is exactly "its action is
+        // running" (the old `children.hasActions()` read, for the only live scene-child action).
         if model.orbsTweening { return "orbAction" }
-        for (_, n) in nodeSprites where n.hasActions() { return "orbAction" }
-        for n in children where n !== cameraNode && n.hasActions() { return "sceneAction" }   // ripples, über-node fades
+        if ripples.contains(where: { $0.parent != nil }) { return "sceneAction" }   // the landing ripple (visual)
         #if DEBUG || PANBENCH
         if PanBench.on, PanBench.state == nil || PanBench.state!.k < PanBench.state!.flicks.count { return "panBench" }
         #endif
@@ -2280,10 +2286,7 @@ final class CorpusPhysicsScene: SKScene {
            i + 1 < ProcessInfo.processInfo.arguments.count, let n = Int(ProcessInfo.processInfo.arguments[i + 1]), n > 1 {
             afterWaking(14) { [weak self] in
                 guard let self else { return }
-                let pts = self.nodeSprites.keys.sorted().compactMap { id -> CGPoint? in
-                    guard let s = self.nodeSprites[id], let p = s.parent else { return nil }
-                    return self.convert(s.position, from: p)
-                }
+                let pts = self.model.library.ids.compactMap { self.model.orbPlace($0) }   // 2d · 1.9 — sorted ids, the model's places
                 guard pts.count > n else { return }
                 var best = (CGFloat.infinity, CGPoint.zero)
                 for a in pts {
@@ -2303,7 +2306,7 @@ final class CorpusPhysicsScene: SKScene {
                 guard let self else { return }
                 let ids = self.nodeSprites.keys.sorted()
                 guard let pick = ids.max(by: { (self.nodeIntrinsicRadii[$0] ?? 0, $1) < (self.nodeIntrinsicRadii[$1] ?? 0, $0) }),
-                      let sp = self.nodeSprites[pick], let par = sp.parent else { return }
+                      let sp = self.nodeSprites[pick], let pickPlace = self.model.orbPlace(pick) else { return }
                 for (id, s) in self.nodeSprites where id != pick { s.isHidden = true }
                 self.swatchFramed = true
                 // one fixed colour (#2F6FD6) so every look's swatch is the same orb: the orb shader's attributes and the
@@ -2318,7 +2321,7 @@ final class CorpusPhysicsScene: SKScene {
                 if !self.washStyleKey.isEmpty { self.washStyleKey = "stale" }
                 if !self.study2StyleKey.isEmpty { self.study2StyleKey = "stale" }
                 let r = self.nodeIntrinsicRadii[pick] ?? 30
-                self.model.camera.position = self.convert(sp.position, from: par)
+                self.model.camera.position = pickPlace   // 2d · 1.9 — the model's place
                 self.model.camera.scale = 2 * r / (0.2 * self.size.width)
                 self.applyOrbScales()
                 NSLog("[SWATCH] id-hash=%d r=%.1f scale=%.3f", pick.hashValue & 0xffff, r, self.model.camera.scale)
@@ -3397,8 +3400,13 @@ final class CorpusPhysicsScene: SKScene {
 
     // MARK: - Landing ripple
 
+    /// 2d · 1.9 — the landing ripples still drawing (purely visual; the rest machinery's "sceneAction"). Pruned as they go.
+    private var ripples: [SKNode] = []
+
     private func playRipple(at position: CGPoint, radius: CGFloat) {
+        ripples.removeAll { $0.parent == nil }
         let ripple = SKShapeNode(circleOfRadius: 1)
+        ripples.append(ripple)
         ripple.position = position
         ripple.strokeColor = UIColor.white.withAlphaComponent(0.45)
         ripple.fillColor = .clear
@@ -3844,8 +3852,9 @@ final class CorpusPhysicsScene: SKScene {
         var scored: [(key: Double, sx: Double, sy: Double, mass: Double, reach: Double, fade: Double)] = []
         scored.reserveCapacity(nodeSprites.count)
         var titlesVisible = 0
-        for id in orderedIDs {   // 2d · 1.1 — fixed order (the field sums the packed orbs in it)
-            guard let sprite = nodeSprites[id] else { continue }
+        let wellLib = model.library, wellOrbs = model.orbs   // 2d · 1.9 — places and drawn scales from the model
+        for (slot, id) in wellLib.ids.enumerated() {   // 2d · 1.1 — fixed order (the field sums the packed orbs in it)
+            guard nodeSprites[id] != nil else { continue }
             // ONE derivation of on-screen size: read what applyOrbScales already measured (DIAMETER,
             // pt) from the cache — never recompute intrinsic × xScale / cs here (the two would drift).
             // A node not yet measured this launch is simply skipped for this frame.
@@ -3857,10 +3866,11 @@ final class CorpusPhysicsScene: SKScene {
             // every fade is 0 → every packed weight is 0 → the grid is exactly undistorted.
             let fade = Double(nodeTitleLodFade[id] ?? 0)
             if fade > 0 { titlesVisible += 1 }
-            let p = sprite.position
+            // 2d · 1.9 — last frame's pushed place and drawn scale (`stored`: the Float the sprite holds), from the model
+            let p = wellOrbs.placePoint(slot)
             let sx = 0.5 + Double((p.x - camPos.x) / cameraScale) / viewW
             let sy = 0.5 + Double((p.y - camPos.y) / cameraScale) / viewH
-            let rWorld = Double((nodeIntrinsicRadii[id] ?? 30) * sprite.xScale) / ramp
+            let rWorld = Double(CGFloat(wellLib.radius[slot]) * CGFloat(MapOrbFrame.stored(wellOrbs.scale[slot]))) / ramp
             // MASS LAW: displacement ∝ r^exponent, mixed against 1.0 by the influence dial (0 = uniform).
             let mass = min(massCeil, (1 - influence) + influence * pow(rWorld / refs.mass, exponent))
             // REACH in orb radii → px off THIS orb's live on-screen radius (annulus included). Wider for
@@ -4044,8 +4054,8 @@ final class CorpusPhysicsScene: SKScene {
         let byID = Dictionary(currentNodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let cam = model.camera.position
         groundInkQueue = nodeSprites.compactMap { id, sp -> (String, CGFloat)? in
-            guard Self.titleInkReadsGround(look, light: light, isMeta: byID[id]?.isMeta ?? false), let par = sp.parent else { return nil }
-            let p = convert(sp.position, from: par)
+            guard Self.titleInkReadsGround(look, light: light, isMeta: byID[id]?.isMeta ?? false), sp.parent != nil,
+                  let p = model.orbPlace(id) else { return nil }   // 2d · 1.9 — the model's pushed place
             return (id, hypot(p.x - cam.x, p.y - cam.y))
         }.sorted { $0.1 > $1.1 }.map(\.0)   // popped from the end → nearest first
         groundInkNodes = byID
@@ -5306,9 +5316,10 @@ final class CorpusPhysicsScene: SKScene {
                 guard let self else { return }
                 let n = self.nodeSprites.count
                 var pos: [String: CGPoint] = [:], moved: CGFloat = 0
-                for (id, sp) in self.nodeSprites {
-                    pos[id] = sp.position
-                    if let p = lastPos[id] { moved = max(moved, hypot(p.x - sp.position.x, p.y - sp.position.y)) } else { moved = .infinity }
+                for id in self.nodeSprites.keys {   // 2d · 1.9 — the model's places
+                    guard let q = self.model.orbPlace(id) else { continue }
+                    pos[id] = q
+                    if let p = lastPos[id] { moved = max(moved, hypot(p.x - q.x, p.y - q.y)) } else { moved = .infinity }
                 }
                 lastPos = pos
                 // …and the territories have coloured the orbs (positions settle before the territory tints land)
@@ -5463,11 +5474,11 @@ final class CorpusPhysicsScene: SKScene {
             for (k, e) in ids.enumerated() {
                 for (j, old) in [true, false].enumerated() {
                     afterWaking(Double(k * 2 + j) * 4) { [weak self] in
-                        guard let self, let sp = self.nodeSprites[e.0], let par = sp.parent else { return }
+                        guard let self, let sp = self.nodeSprites[e.0], sp.parent != nil, self.model.orbPlace(e.0) != nil else { return }
                         let r = self.nodeIntrinsicRadii[e.0] ?? 30
                         @MainActor func centre() {   // 2d · 1.3 — writes the model's camera (main actor)
                             self.model.camera.removeAllTweens()
-                            self.model.camera.position = self.convert(sp.position, from: par)
+                            self.model.camera.position = self.model.orbPlace(e.0) ?? self.model.camera.position   // 2d · 1.9
                             self.model.camera.scale = 2 * r / (0.2 * self.size.width)
                             self.applyOrbScales()
                         }
@@ -5479,7 +5490,8 @@ final class CorpusPhysicsScene: SKScene {
                         self.afterWaking(2.0) { [weak self] in
                             guard let self else { return }
                             // where the orb sits (view pt) + the twin's samples, so a still can be checked against the twin
-                            let c = self.convert(sp.position, from: par), rs = self.orbBaseWidth(sp) * sp.xScale / 2
+                            // 2d · 1.9 — the model's place and drawn scale (`stored`)
+                            let c = self.model.orbPlace(e.0) ?? .zero, rs = self.orbBaseWidth(sp) * (self.model.orbDrawnScale(e.0) ?? 1) / 2
                             let vc = self.model.camera.worldToView(c), ve = self.model.camera.worldToView(CGPoint(x: c.x + rs, y: c.y))
                             if !old, let node = self.currentNodes.first(where: { $0.id == e.0 }) {
                                 let fill = self.bubbleColor(for: node)
@@ -5681,7 +5693,7 @@ final class CorpusPhysicsScene: SKScene {
                 s.userData = ["r": r]
                 node.addChild(s); ring = s
             }
-            ring?.lineWidth = cs / max(abs(node.xScale), 0.0001) / px
+            ring?.lineWidth = cs / max(abs(model.orbDrawnScale(id) ?? 1), 0.0001) / px   // 2d · 1.9 — the model's scale
         }
     }
 
@@ -5845,8 +5857,8 @@ final class CorpusPhysicsScene: SKScene {
     /// Where an orb sits on screen for `titleGround` (only needed when the edited ground has a gradient).
     private func titleGroundOffset(_ nodeID: String) -> (SIMD2<Float>, SIMD2<Float>)? {
         guard MapGround.override(light: currentIsLight)?.gradient == true, let v = view,
-              let sp = nodeSprites[nodeID], let par = sp.parent else { return nil }
-        let p = model.camera.worldToView(convert(sp.position, from: par))   // 2d · 1.3
+              let sp = nodeSprites[nodeID], sp.parent != nil, let q = model.orbPlace(nodeID) else { return nil }
+        let p = model.camera.worldToView(q)   // 2d · 1.3; 2d · 1.9 — the model's pushed place
         let w = Float(v.bounds.width), h = Float(v.bounds.height)
         return (SIMD2(Float(p.x) - w / 2, h / 2 - Float(p.y)), SIMD2(w, h))
     }
@@ -7123,8 +7135,8 @@ extension CorpusPhysicsScene {
     /// X2 — the hover overlay in view points: ring centre + radius, label frame (nil when hidden).
     var debugHoverOverlay: (ringCentre: CGPoint, ringRadius: CGFloat, label: CGRect?, orbDiameter: CGFloat)? {
         guard let ring = hoverRing, let id = hoveredOrbID else { return nil }
-        func toView(_ p: CGPoint) -> CGPoint { model.camera.cameraToView(p) }   // 2d · 1.3
-        let c = toView(ring.position)
+        guard ring.parent != nil else { return nil }
+        let c = model.camera.cameraToView(model.hover.ringCentre)   // 2d · 1.9 — where the model put the ring (drawn from it)
         var label: CGRect?
         if let t = canvasState?.hoverTag, t.id == id {   // D0.4 — the SwiftUI tag's frame (its metrics are shared)
             label = CGRect(x: t.centre.x - hoverTagSize.width / 2, y: t.centre.y - hoverTagSize.height / 2,
@@ -7138,8 +7150,8 @@ extension CorpusPhysicsScene {
         return (p, d / 2)
     }
     func debugOrbViewPoint(_ id: String) -> CGPoint? {
-        guard let s = nodeSprites[id], let parent = s.parent else { return nil }
-        return model.camera.worldToView(convert(s.position, from: parent))   // 2d · 1.3
+        guard let s = nodeSprites[id], s.parent != nil, let p = model.orbPlace(id) else { return nil }
+        return model.camera.worldToView(p)   // 2d · 1.3; 2d · 1.9 — the model's pushed place
     }
     var debugOrbIDs: [String] { nodeSprites.keys.sorted() }
     var debugTitledOrbIDs: [String] { currentNodes.filter { !$0.title.isEmpty }.map(\.id) }
@@ -7170,7 +7182,7 @@ extension CorpusPhysicsScene {
         for info in published {
             guard let label = territoryLabelData.first(where: { $0.key == info.key }) else { continue }
             var sum = CGPoint.zero, n: CGFloat = 0
-            for id in label.memberIDs { if let sp = nodeSprites[id] { sum.x += sp.position.x; sum.y += sp.position.y; n += 1 } }
+            for id in label.memberIDs { if let q = model.orbPlace(id) { sum.x += q.x; sum.y += q.y; n += 1 } }   // 2d · 1.9
             guard n > 0 else { continue }
             let p = model.camera.worldToView(CGPoint(x: sum.x / n, y: sum.y / n))   // 2d · 1.3
             worst = max(worst, hypot(p.x - info.screenPosition.x, p.y - info.screenPosition.y))
@@ -7180,11 +7192,11 @@ extension CorpusPhysicsScene {
     }
     /// X2 — centre the camera on an orb at a scale.
     func debugCentre(on id: String, scale: CGFloat) {
-        guard let s = nodeSprites[id], let parent = s.parent else { return }
+        guard let s = nodeSprites[id], s.parent != nil, let p = model.orbPlace(id) else { return }
         wakeFromRest("debug")
         model.camera.removeAllTweens()
         model.camera.scale = scale
-        model.camera.position = convert(s.position, from: parent)
+        model.camera.position = p   // 2d · 1.9 — the model's pushed place
         applyOrbScales()
     }
     /// X2 — the scene through its camera rendered OFFSCREEN (SKRenderer, 2×) to a PNG: what the SKView would draw now,
@@ -7514,10 +7526,10 @@ extension CorpusPhysicsScene {
         }
         var orbs: [[String: Any]] = []
         for id in nodeSprites.keys.sorted() {
-            guard let sp = nodeSprites[id], let par = sp.parent else { continue }
-            let p = convert(sp.position, from: par)
-            var o: [String: Any] = ["id": id, "x": p.x, "y": p.y, "xScale": sp.xScale, "hidden": sp.isHidden, "alpha": sp.alpha,
-                                    "z": sp.zPosition]
+            guard let sp = nodeSprites[id], let par = sp.parent, let p = model.orbPlace(id) else { continue }
+            // 2d · 1.9 — place, drawn scale and the card's fade from the model (the rest is the renderer's own drawing)
+            var o: [String: Any] = ["id": id, "x": p.x, "y": p.y, "xScale": model.orbDrawnScale(id) ?? 1, "hidden": sp.isHidden,
+                                    "alpha": model.orbAlpha(id) ?? 1, "z": sp.zPosition]
             if let h = nodeRestingPositions[id] { let hp = convert(h, from: par); o["homeX"] = hp.x; o["homeY"] = hp.y }
             o["intrinsic"] = nodeIntrinsicRadii[id] ?? 0
             o["restingScale"] = nodeRestingScales[id] ?? 1
@@ -7773,7 +7785,7 @@ extension CorpusPhysicsScene {
         for (id, sprite) in nodeSprites {
             guard (nodeTitleLodFade[id] ?? 0) > 0,
                   let title = sprite.children.first(where: { $0.name == "titleLabel" }) else { continue }
-            let home = nodeRestingPositions[id] ?? sprite.position
+            guard let home = nodeRestingPositions[id] else { continue }   // 2d · 1.9 — no sprite fallback (every orb has a home)
             let r = (nodeOnScreenDiameter[id] ?? 0) / 2
             guard abs(home.x - cam.x) / cs <= size.width / 2 + r, abs(home.y - cam.y) / cs <= size.height / 2 + r else { continue }
             drawn += 1

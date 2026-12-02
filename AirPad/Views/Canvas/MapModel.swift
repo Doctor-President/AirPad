@@ -713,6 +713,10 @@ extension MapModel {
         orbs.setPlace(i, p.x, p.y)
     }
     func orbPlace(_ id: String) -> CGPoint? { library.index[id].map { orbs.placePoint($0) } }
+    /// 2d · 1.9 — the orb's scale as drawn (`stored`: the Float the sprite holds; what `sprite.xScale` read back).
+    func orbDrawnScale(_ id: String) -> CGFloat? { library.index[id].map { CGFloat(MapOrbFrame.stored(orbs.scale[$0])) } }
+    /// 2d · 1.9 — the orb's card fade (what `sprite.alpha` read back).
+    func orbAlpha(_ id: String) -> CGFloat? { library.index[id].map { CGFloat(orbs.alpha[$0]) } }
     /// Every orb back on its saved place, no glide (the proof harness taking the clock).
     func resetOrbsHome() {
         for i in 0..<library.count { orbs.setPlace(i, library.home[i].x, library.home[i].y) }

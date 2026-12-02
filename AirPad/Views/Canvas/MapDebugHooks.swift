@@ -1,5 +1,6 @@
 #if DEBUG
 import UIKit
+import QuartzCore
 
 /// 2d · stage 2 · 2.0 — what the Map's self-tests and the proof harness ask of the Map on screen, whichever renderer
 /// draws it (today: `CorpusPhysicsScene`; batch B: the Metal Map). DEBUG only (Release-inert). The Map registers itself
@@ -90,5 +91,146 @@ struct MapProofFrame {
 extension CorpusPhysicsScene: MapDebugHooks {
     var hookView: UIView? { view }
     var hookSize: CGSize { size }
+}
+// MARK: - 2d · stage 2 fix-ups — the real-event hook reader (DEBUG only; was the day window's injected scratch reader)
+
+/// Reads the Map's hooks (`MapHost.debugCurrent`) for a real-event window, so no DYLD injection is needed. Installed by the
+/// launch argument `-MapHookReader YES`; then driven by Darwin notifications (`notifyutil -p <name>`):
+///   com.airpad.mapreader.dump        one JSON line: camera, size, the view's screen origin (Mac), rest, hover, ring, tag,
+///                                    card, pan bounds, the new Map's ticks / presents / rest reason / pills
+///   com.airpad.mapreader.orbs        the 40 orbs nearest the view's centre: view pt, screen pt, on-screen radius, title fade
+///   com.airpad.mapreader.trace.on    sample every 1/120 s (`-MapHookReaderHz <n>` changes it) until …
+///   com.airpad.mapreader.trace.off   … then the samples are written
+/// Output: JSON lines in `<the app's container>/tmp/mapreader.log` (the injected reader's file and format, extended).
+@MainActor
+final class MapHookReader {
+    static let shared = MapHookReader()
+    private var fh: FileHandle?
+    private var timer: Timer?
+    private var traceLines: [String] = []
+    private(set) var path = ""
+
+    func install() {
+        guard fh == nil else { return }
+        path = NSTemporaryDirectory() + "mapreader.log"
+        FileManager.default.createFile(atPath: path, contents: nil)
+        fh = FileHandle(forWritingAtPath: path)
+        log("{\"ev\":\"start\",\"pid\":\(getpid())}")
+        let c = CFNotificationCenterGetDarwinNotifyCenter()
+        for n in ["dump", "orbs", "trace.on", "trace.off"] {
+            CFNotificationCenterAddObserver(c, nil, { _, _, name, _, _ in
+                let s = (name?.rawValue as String?) ?? ""
+                DispatchQueue.main.async { MainActor.assumeIsolated { MapHookReader.shared.handle(s) } }
+            }, ("com.airpad.mapreader." + n) as CFString, nil, .deliverImmediately)
+        }
+        NSLog("[MapHookReader] installed → %@", path)
+    }
+    private func log(_ s: String) { fh?.write(Data((s + "\n").utf8)) }
+    func handle(_ name: String) {
+        switch name {
+        case "com.airpad.mapreader.dump": log(dump())
+        case "com.airpad.mapreader.orbs": orbs()
+        case "com.airpad.mapreader.trace.on":
+            traceLines.removeAll(); timer?.invalidate()
+            let hz = max(1, UserDefaults.standard.integer(forKey: "MapHookReaderHz") > 0 ? UserDefaults.standard.integer(forKey: "MapHookReaderHz") : 120)
+            let t = Timer(timeInterval: 1.0 / Double(hz), repeats: true) { _ in MainActor.assumeIsolated { MapHookReader.shared.sample() } }
+            RunLoop.main.add(t, forMode: .common); timer = t
+            log("{\"ev\":\"trace.on\",\"ms\":\(ms()),\"hz\":\(hz)}")
+        case "com.airpad.mapreader.trace.off":
+            timer?.invalidate(); timer = nil
+            for l in traceLines { log(l) }
+            log("{\"ev\":\"trace.off\",\"ms\":\(ms()),\"n\":\(traceLines.count)}"); traceLines.removeAll()
+        default: break
+        }
+    }
+    private func ms() -> Int { Int(Date().timeIntervalSince1970 * 1000) }
+    private func f(_ v: CGFloat) -> String { String(format: "%.3f", Double(v)) }
+    private func pt(_ p: CGPoint?) -> String { p.map { "[\(f($0.x)),\(f($0.y))]" } ?? "null" }
+    private func q(_ s: String?) -> String {
+        s.map { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" } ?? "null"
+    }
+    private func controller(_ h: any MapDebugHooks) -> MapController? {
+        (h as? MapMetalView)?.controller ?? (h as? CorpusPhysicsScene)?.controller
+    }
+    /// The view's top-left in global screen points (top-left origin), through the NSWindow (Mac); nil on the iPhone.
+    private func screenOrigin(_ view: UIView) -> CGPoint? {
+        #if targetEnvironment(macCatalyst)
+        guard let w = view.window,
+              let app = (NSClassFromString("NSApplication") as? NSObject.Type)?.perform(NSSelectorFromString("sharedApplication"))?.takeUnretainedValue() as? NSObject,
+              let wins = app.value(forKey: "windows") as? [NSObject],
+              let ns = wins.first(where: { ($0.value(forKey: "isVisible") as? NSNumber)?.boolValue == true && String(describing: type(of: $0)).contains("UINSWindow") })
+        else { return nil }
+        let inWin = view.convert(CGPoint.zero, to: w)
+        let content = (ns.value(forKey: "contentView") as? NSObject)?.value(forKey: "frame") as? CGRect ?? .zero
+        let frame = ns.value(forKey: "frame") as? CGRect ?? .zero
+        let primary = ((NSClassFromString("NSScreen") as? NSObject.Type)?.value(forKey: "screens") as? [NSObject])?.first?.value(forKey: "frame") as? CGRect ?? .zero
+        let screenY = frame.origin.y + content.height - inWin.y
+        return CGPoint(x: frame.origin.x + inWin.x, y: primary.height - screenY)
+        #else
+        return nil
+        #endif
+    }
+    func dump() -> String {
+        guard let h = MapHost.debugCurrent else {
+            return "{\"ev\":\"dump\",\"ms\":\(ms()),\"map\":null,\"choice\":\"\(MapRendererSwitch.shared.choice)\"}"
+        }
+        let cam = h.debugCamera
+        var s = "{\"ev\":\"dump\",\"ms\":\(ms()),\"map\":\"\(type(of: h))\",\"choice\":\"\(MapRendererSwitch.shared.choice)\""
+        s += ",\"cam\":[\(f(cam.position.x)),\(f(cam.position.y)),\(String(format: "%.5f", Double(cam.scale)))]"
+        s += ",\"size\":[\(f(h.hookSize.width)),\(f(h.hookSize.height))]"
+        if let v = h.hookView { s += ",\"origin\":\(pt(screenOrigin(v)))" }
+        s += ",\"rest\":\(q(h.debugRestLine)),\"paused\":\(h.debugRestPaused)"
+        s += ",\"hover\":\(q(h.debugHoveredOrbID)),\"hoverTitle\":\(q(h.debugHoverTitle))"
+        if let o = h.debugHoverOverlay {
+            s += ",\"ring\":[\(f(o.ringCentre.x)),\(f(o.ringCentre.y)),\(f(o.ringRadius))],\"orbD\":\(f(o.orbDiameter))"
+            if let l = o.label { s += ",\"label\":[\(f(l.midX)),\(f(l.midY)),\(f(l.width)),\(f(l.height))]" }
+        }
+        let b = h.proofPanBounds
+        s += ",\"bounds\":[\(f(b.centre.x)),\(f(b.centre.y)),\(f(b.limit))]"
+        if let cs = controller(h)?.canvasState {
+            s += ",\"carded\":\(q(cs.cardedNodeID)),\"mapAtRest\":\(cs.mapAtRest)"
+            if let t = cs.hoverTag { s += ",\"tag\":{\"id\":\(q(t.id)),\"c\":\(pt(t.centre))}" } else { s += ",\"tag\":null" }
+        }
+        if let id = h.debugHoveredOrbID, let i = h.model.library.index[id] {
+            s += ",\"hoverFade\":\(h.model.orbs.titleFade[i].map { String(format: "%.3f", $0) } ?? "null"),\"hoverOrbPt\":\(pt(h.debugOrbViewPoint(id)))"
+        }
+        if let v = h as? MapMetalView {
+            s += ",\"fbOnly\":\((v.layer as? CAMetalLayer)?.framebufferOnly ?? false),\"pills\":\(v.renderer.pills.count)"
+            s += ",\"ticks\":\(v.ticks),\"presents\":\(v.presents),\"restReason\":\(q(v.restReason)),\"viewPaused\":\(v.viewPaused),\"sceneHidden\":\(v.sceneHidden)"
+        }
+        return s + "}"
+    }
+    func orbs() {
+        guard let h = MapHost.debugCurrent, let v = h.hookView else { log("{\"ev\":\"orbs\",\"map\":null}"); return }
+        let o = screenOrigin(v) ?? .zero
+        let mid = CGPoint(x: h.hookSize.width / 2, y: h.hookSize.height / 2)
+        let titled = Set(h.debugTitledOrbIDs)
+        var rows: [(String, CGPoint, CGFloat, Double)] = []
+        for id in h.debugOrbIDs {
+            guard let (p, r) = h.debugOrbCircle(id) else { continue }
+            let fade = h.model.library.index[id].flatMap { h.model.orbs.titleFade[$0] } ?? -1
+            rows.append((id, p, r, fade))
+        }
+        rows.sort { hypot($0.1.x - mid.x, $0.1.y - mid.y) < hypot($1.1.x - mid.x, $1.1.y - mid.y) }
+        log("{\"ev\":\"orbs\",\"ms\":\(ms()),\"n\":\(rows.count),\"origin\":\(pt(o))}")
+        for (id, p, r, fade) in rows.prefix(40) {
+            log("{\"ev\":\"orb\",\"id\":\(q(id)),\"v\":\(pt(p)),\"s\":\(pt(CGPoint(x: o.x + p.x, y: o.y + p.y))),\"r\":\(f(r)),\"fade\":\(String(format: "%.3f", fade)),\"titled\":\(titled.contains(id))}")
+        }
+    }
+    func sample() {
+        guard let h = MapHost.debugCurrent else { return }
+        let cam = h.debugCamera
+        var s = "{\"ev\":\"tr\",\"ms\":\(ms()),\"t\":\(String(format: "%.4f", CACurrentMediaTime())),\"cam\":[\(f(cam.position.x)),\(f(cam.position.y)),\(String(format: "%.5f", Double(cam.scale)))],\"hover\":\(q(h.debugHoveredOrbID))"
+        if let o = h.debugHoverOverlay { s += ",\"ring\":\(pt(o.ringCentre))" }
+        if let id = h.debugHoveredOrbID { s += ",\"orb\":\(pt(h.debugOrbViewPoint(id)))" }
+        if let cs = controller(h)?.canvasState {
+            if let t = cs.hoverTag { s += ",\"tag\":\(pt(t.centre))" }
+            s += ",\"carded\":\(q(cs.cardedNodeID))"
+        }
+        if let v = h as? MapMetalView {
+            s += ",\"ticks\":\(v.ticks),\"presents\":\(v.presents),\"paused\":\(v.restPaused),\"pills\":\(v.renderer.pills.count)"
+        }
+        traceLines.append(s + "}")
+    }
 }
 #endif

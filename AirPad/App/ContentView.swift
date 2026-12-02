@@ -205,6 +205,9 @@ struct ContentView: View {
                         NSLog("%@", await MapReattachSelfTest.run())
                     }
                 }
+                // 2d · stage 2 fix-ups — `-MapHookReader YES`: the Map's hooks read on Darwin notifications for a real-event
+                // window (MapDebugHooks.swift; replaces the injected scratch reader).
+                if UserDefaults.standard.bool(forKey: "MapHookReader") { MapHookReader.shared.install() }
                 // 2d · stage 2 · 2.5–2.6 — the new Map's self-tests and bench (NewMapSelfTest.swift; with `-OpenMap`).
                 for (arg, wait) in [("-NewMapGapSelfTest", 4.0), ("-NewMapRestSelfTest", 4.0), ("-MapFlipSelfTest", 4.0), ("-NewMapBench", 6.0),
                                   ("-MapCardHoverSelfTest", 4.0)]

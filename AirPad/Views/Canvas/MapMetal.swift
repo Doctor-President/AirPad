@@ -577,7 +577,16 @@ final class MapMetalView: UIView {
     var canvasState: CanvasState?
     var selection: SelectionService?
     var onFirstRender: (() -> Void)? { didSet { if drewFirst { onFirstRender?() } } }
-    var appearanceIsLight: Bool = true { didSet { if oldValue != appearanceIsLight { stylesStale = true }; wakeFromRest("appearanceIsLight") } }
+    var appearanceIsLight: Bool = true {
+        didSet { if oldValue != appearanceIsLight { stylesStale = true; setLayerGround() }; wakeFromRest("appearanceIsLight") }
+    }
+    /// 2d · stage 2 fix-ups (E, the mount flash) — the layer's own colour is the Map's ground, so before its first
+    /// drawable is presented the view shows the ground it is about to draw (not black, not the SwiftUI page). With it
+    /// the new Map is shown from mount (`CanvasView` does not hold it behind the reveal gate): no blank page, no fade.
+    private func setLayerGround() {
+        let g = MapMetalRenderer.groundLook(isLight: appearanceIsLight).ground
+        metalLayer.backgroundColor = CGColor(srgbRed: CGFloat(g.x), green: CGFloat(g.y), blue: CGFloat(g.z), alpha: 1)
+    }
 
     private var link: CADisplayLink?
     private let linkTarget = MapMetalLinkTarget()
@@ -632,6 +641,7 @@ final class MapMetalView: UIView {
         metalLayer.framebufferOnly = false
         metalLayer.isOpaque = true
         metalLayer.maximumDrawableCount = 3
+        setLayerGround()
         // The colour space stays untagged (as SKView's: the trial's d66b024f fix).
         linkTarget.view = self
         accessibilityIdentifier = "mapMetal"

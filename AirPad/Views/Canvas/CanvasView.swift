@@ -918,7 +918,9 @@ struct CanvasView: View {
             .animation(.easeInOut(duration: 0.25), value: canvasState.isZoomed)
             // White-flash fix: hidden until the scene's first frame; the labels
             // below carry the same gate so orbs + labels appear together.
-            .opacity(mapContentRevealed ? 1 : 0)
+            // 2d · stage 2 fix-ups (E) — the new Map is not gated: its layer shows its own ground until its first frame
+            // (no SpriteView mount backing to hide), so it is there from mount instead of a blank page + a 0.2 s fade.
+            .opacity(mapContentRevealed || map.choice == .new ? 1 : 0)
 
             if store.nodes(in: scope).isEmpty {
                 EmptyStateOverlay()

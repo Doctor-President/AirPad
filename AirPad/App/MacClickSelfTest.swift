@@ -723,6 +723,22 @@ enum MacCardSizeSelfTest {
                 String(format: "card x %.0f–%.0f y %.0f–%.0f · panel x %@ · Map %.0f–%.0f", card.minX, card.maxX, card.minY, card.maxY,
                        panel.map { String(format: "%.0f–%.0f", $0.minX, $0.maxX) } ?? "—", map.minX, map.maxX))
             rows.append("INFO still \(path ?? "none")")
+            // 2c follow-ups (item 2, explain) — the card is drawn on the orb's LIVE place; the camera glides to the orb's
+            // SAVED place (+ half a floating Librarian, G4) and stops there. Push-apart moves the magnified centre orb off its
+            // saved place, so with the Librarian docked the orb's offset from the stopped camera (= its saved place) is the
+            // card's offset from the visible centre. Read only (existing accessors: the camera, the orb's view point); the
+            // saved place itself is private to the scene, and the Sample layout is not in the store's `canvasLayout`.
+            let id = ids[k % ids.count]
+            let cam0 = mapSc.debugCamera; await settle(0.3); let cam = mapSc.debugCamera
+            if let liveView = mapSc.debugOrbViewPoint(id) {
+                let live = mapSc.convertPoint(fromView: liveView), sc = max(cam.scale, 0.0001)
+                let g4 = floats ? layout.floatingLibrarianWidth / 2 + 10 : 0   // where G4 puts the camera, right of the saved place
+                rows.append(String(format: "INFO %d pt %@ orb live − camera %+.0f, %+.0f pt (view; docked: = live − saved) · camera still %@ · G4 camera offset %.0f pt · card − visible %+.0f, %+.0f pt",
+                                   Int(width), mode, (live.x - cam.position.x) / sc, -(live.y - cam.position.y) / sc,
+                                   cam0.position == cam.position ? "yes" : "no", g4, card.midX - visible.midX, card.midY - visible.midY))
+            } else {
+                rows.append("INFO \(Int(width)) pt \(mode) orb's live place unreadable")
+            }
             canvas.cardedNodeID = nil
             mapSc.wakeFromRest("cardTest")
             await settle(1.2)

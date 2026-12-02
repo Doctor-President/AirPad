@@ -654,7 +654,9 @@ struct CanvasView: View {
             // drop-in animation only for nodes that landed in this canvas.
             let scopedNew = store.nodes(in: scope)
             let newIDs = Set(scopedNew.map { $0.id })
-            let addedID = newIDs.subtracting(previousNodeIDs).first
+            // 2d · 1.1 — the smallest new id, not `Set.first` (whose pick changed per launch: on the Sample seed, where every
+            // entry arrives at once, a different orb got the newcomer drop-in + halo each launch).
+            let addedID = newIDs.subtracting(previousNodeIDs).min()
             previousNodeIDs = newIDs
             print("[Canvas] onChange(nodes): \(old.count)→\(newNodes.count), addedID=\(addedID ?? "nil"), visibleNodes=\(store.visibleNodes(in: scope).count), layoutPositions=\(store.canvasLayout.positions.count)")
             syncScene(nodes: store.visibleNodes(in: scope), newNodeID: addedID)

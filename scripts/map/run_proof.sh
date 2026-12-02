@@ -46,10 +46,12 @@ else
   SHOTS=~/Library/Containers/com.doctorpresident.airpad.macA/Data/tmp/mapproof
   rm -rf $SHOTS
   [[ $HASHV == 1 ]] && export OPEN_ENV="SWIFT_DETERMINISTIC_HASHING=1"
-  # 2d · 1.0 — the sidebar's width is remembered in the isolated copy's defaults (another run left 288 → Map 911 pt):
-  # pin the default (232 → Map 967 × 800) in the argument domain.
+  # 2d · 1.0 / 1.1 — the Mac layout is remembered in the isolated copy's defaults, and other runs (the self-tests) change
+  # it: the sidebar's width (288 left → Map 911 pt) and whether the Librarian is open (open = floating over the Map at
+  # 1200 pt → the card's G4 camera offset). Pin both: the width in the argument domain (232 → Map 967 × 800), and -MacSidebar on / -MacLibrarian closed
+  # (MacLayout's launch flags; a Bool key can't be set from the argument domain: it reads `as? Bool`).
   PID=$(zsh $R/scripts/mac/kit/openapp.sh $APP $LOG -ApplePersistenceIgnoreState YES -MacWindowSize 1200x800 \
-        -mac.layout.sidebar.v1 YES -mac.layout.sidebarWidth.v1 232 $ARGS) || exit 1
+        -mac.layout.sidebarWidth.v1 232 -MacSidebar on -MacLibrarian closed -MacPanelFloat off $ARGS) || exit 1
   waitdone $PID 900; ok=$?
   rm -rf $OUT/stills $OUT/replay; cp -R $SHOTS/* $OUT/ 2>/dev/null
   kill $PID 2>/dev/null; for i in {1..20}; do kill -0 $PID 2>/dev/null || break; sleep 0.5; done

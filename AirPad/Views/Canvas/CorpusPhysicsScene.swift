@@ -533,6 +533,10 @@ final class CorpusPhysicsScene: SKScene {
             }
         }
 
+        if orderedIDs.count != nodeSprites.count || !newlyAddedIDs.isEmpty || incomingNodeIDs.count != existingNodeIDs.count {
+            orderedIDs = nodeSprites.keys.sorted()   // 2d · 1.1 — the one visiting order
+        }
+
         // Sync Über-nodes
         let incomingUberIDs = Set(uberNodeClusters.map { $0.id })
         let existingUberIDs = Set(uberNodeSprites.keys)
@@ -831,7 +835,8 @@ final class CorpusPhysicsScene: SKScene {
             let halfW = size.width / 2, halfH = size.height / 2
             var lodSum: Float = 0, onCount = 0
             var radii: [Float] = []; radii.reserveCapacity(nodeSprites.count)
-            for (id, home) in nodeRestingPositions {
+            for id in orderedIDs {   // 2d · 1.1 — fixed order (a Float sum)
+                guard let home = nodeRestingPositions[id] else { continue }
                 let sx = (home.x - camPos.x) / max(cameraScale, 0.0001)
                 let sy = (home.y - camPos.y) / max(cameraScale, 0.0001)
                 guard abs(sx) <= halfW, abs(sy) <= halfH else { continue }   // on-screen only
@@ -853,7 +858,8 @@ final class CorpusPhysicsScene: SKScene {
             }
             #endif
         }
-        for (nodeID, sprite) in nodeSprites {
+        for nodeID in orderedIDs {   // 2d · 1.1 — fixed order (the title tiles are wanted in it)
+            guard let sprite = nodeSprites[nodeID] else { continue }
             let resting = nodeRestingScales[nodeID] ?? 1.0
             var scale = resting * ramp
             if annulusOn {
@@ -1291,7 +1297,7 @@ final class CorpusPhysicsScene: SKScene {
 
         guard envelope > 0.001 else {
             // Envelope closed → relax every displaced node back home; drop the haptic key.
-            for (id, _) in nodeSprites { if let h = nodeRestingPositions[id] { ease(id, h) } }
+            for id in orderedIDs { if let h = nodeRestingPositions[id] { ease(id, h) } }   // 2d · 1.1 — fixed order
             annulusNearestID = nil
             return
         }
@@ -1305,7 +1311,7 @@ final class CorpusPhysicsScene: SKScene {
         var band: [(id: String, dist: CGFloat, r: CGFloat, home: CGPoint)] = []
         var nearestID: String? = nil
         var nearestDist: CGFloat = .infinity
-        for (id, _) in nodeSprites {
+        for id in orderedIDs {   // 2d · 1.1 — fixed order: the band, its cap's ties and the pair passes follow it
             guard let home = nodeRestingPositions[id], let intrinsic = nodeIntrinsicRadii[id] else { continue }
             let dist = hypot(home.x - camPos.x, home.y - camPos.y)
             if dist < nearestDist { nearestDist = dist; nearestID = id }
@@ -1354,7 +1360,7 @@ final class CorpusPhysicsScene: SKScene {
         // Ease band nodes toward the ENVELOPE-scaled relaxed offset (so push-apart
         // blooms in with the magnify); everyone else eases home.
         let bandSet = Set(ids)
-        for (id, _) in nodeSprites {
+        for id in orderedIDs {   // 2d · 1.1 — fixed order
             if bandSet.contains(id), let home = nodeRestingPositions[id] {
                 let r = pos[id]!
                 ease(id, CGPoint(x: home.x + (r.x - home.x) * envelope,
@@ -1392,6 +1398,13 @@ final class CorpusPhysicsScene: SKScene {
     // SKNode (not SKShapeNode) — unfocused orbs are SKSpriteNodes (shared-shader
     // substrate). Holds ONLY makeShape orbs; über nodes live in `uberNodeSprites`.
     private var nodeSprites: [String: SKNode] = [:]
+    /// 2d · 1.1 — every orb's id in ONE fixed order (sorted), rebuilt whenever `syncNodes` adds or removes a sprite. The
+    /// loops whose result depends on visiting order (the push-apart's Gauss-Seidel passes and its band, the ease, the
+    /// sums behind the reading weight and the wells' mass reference, the hover tag's side) walk this instead of
+    /// `nodeSprites`, whose Dictionary order changes with the per-launch hash seed (the same frame differed by up to
+    /// 8 pt between launches). Sorted ids: a pure function of the set, so independent of the store's order and of the
+    /// sync history.
+    private var orderedIDs: [String] = []
     var uberNodeSprites: [String: SKShapeNode] = [:]  // Accessed by CanvasView for drill-down
     private var positionMap: [String: CanvasPosition] = [:]
 
@@ -4366,7 +4379,8 @@ final class CorpusPhysicsScene: SKScene {
         var scored: [(key: Double, sx: Double, sy: Double, mass: Double, reach: Double, fade: Double)] = []
         scored.reserveCapacity(nodeSprites.count)
         var titlesVisible = 0
-        for (id, sprite) in nodeSprites {
+        for id in orderedIDs {   // 2d · 1.1 — fixed order (the field sums the packed orbs in it)
+            guard let sprite = nodeSprites[id] else { continue }
             // ONE derivation of on-screen size: read what applyOrbScales already measured (DIAMETER,
             // pt) from the cache — never recompute intrinsic × xScale / cs here (the two would drift).
             // A node not yet measured this launch is simply skipped for this frame.
@@ -4463,7 +4477,7 @@ final class CorpusPhysicsScene: SKScene {
             return (c.linear, c.mass)
         }
         var sum = 0.0, sumPow = 0.0
-        for id in nodeSprites.keys {
+        for id in orderedIDs {   // 2d · 1.1 — fixed order (a Double sum)
             let r = Double(nodeRadii[id] ?? nodeIntrinsicRadii[id] ?? 30)
             sum += r; sumPow += pow(r, exponent)
         }
@@ -6147,6 +6161,20 @@ final class CorpusPhysicsScene: SKScene {
         return abs(p.x - node.position.x) <= half && abs(p.y - node.position.y) <= half
     }
 
+    /// 2d · 1.1 — the orb under a scene point (tap, right-click, hover): of the orbs whose box contains it, the one whose
+    /// centre is nearest; ties go to the first in `orderedIDs`. Was the first hit in Dictionary order, which changed
+    /// per launch where boxes overlap.
+    private func orbHit(_ scenePoint: CGPoint) -> SKNode? {
+        var best: SKNode?, bestD = CGFloat.infinity
+        for id in orderedIDs {
+            guard let node = nodeSprites[id], orbContains(node, scenePoint) else { continue }
+            let p = node.parent.map { convert(scenePoint, to: $0) } ?? scenePoint
+            let d = hypot(p.x - node.position.x, p.y - node.position.y)
+            if d < bestD { bestD = d; best = node }
+        }
+        return best
+    }
+
     #if DEBUG
     // live-44 — orb-size audit. `-AuraLayoutRings` draws each orb's LAYOUT radius (the one the layout, physics and
     // title use) as a 1 px #FF00FF ring; `-AuraSizeScript <start-s>` runs launch · zoom out · zoom in · pan · look
@@ -7221,7 +7249,7 @@ final class CorpusPhysicsScene: SKScene {
         lastTapTime = currentTime
         lastTapLocation = scenePoint
 
-        if let shape = nodeSprites.values.first(where: { orbContains($0, scenePoint) }),
+        if let shape = orbHit(scenePoint),
                   let name = shape.name,
                   name.hasPrefix("node:") {
             let nodeID = String(name.dropFirst(5))
@@ -7497,7 +7525,7 @@ extension CorpusPhysicsScene {
     /// Mac batch C5 — the entry orb under a view point (nil off the orbs).
     func orbID(atViewPoint viewPoint: CGPoint) -> String? {
         let p = convertPoint(fromView: viewPoint)
-        guard let shape = nodeSprites.values.first(where: { orbContains($0, p) }), let name = shape.name, name.hasPrefix("node:")
+        guard let shape = orbHit(p), let name = shape.name, name.hasPrefix("node:")
         else { return nil }
         return String(name.dropFirst(5))
     }
@@ -7632,7 +7660,7 @@ extension CorpusPhysicsScene {
         if case .honeycomb = gestureState { dragging = true }
         if let viewPoint, !dragging {
             let p = convertPoint(fromView: viewPoint)
-            if let shape = nodeSprites.values.first(where: { orbContains($0, p) }), let name = shape.name, name.hasPrefix("node:") {
+            if let shape = orbHit(p), let name = shape.name, name.hasPrefix("node:") {
                 id = String(name.dropFirst(5))
             }
         }
@@ -7703,8 +7731,8 @@ extension CorpusPhysicsScene {
             let box = CGRect(x: c.x - labelSize.width / 2 - 3, y: c.y - labelSize.height / 2 - 2,
                              width: labelSize.width + 6, height: labelSize.height + 4)
             var total: CGFloat = 0
-            for (other, s) in nodeSprites where other != id {
-                guard let d = nodeOnScreenDiameter[other], let parent = s.parent else { continue }
+            for other in orderedIDs where other != id {   // 2d · 1.1 — fixed order (a sum of overlaps)
+                guard let s = nodeSprites[other], let d = nodeOnScreenDiameter[other], let parent = s.parent else { continue }
                 let o = cameraNode.convert(convert(s.position, from: parent), from: self)
                 let rr = d / 2
                 guard o.x + rr > box.minX, o.x - rr < box.maxX, o.y + rr > box.minY, o.y - rr < box.maxY else { continue }

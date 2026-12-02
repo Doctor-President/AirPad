@@ -1,0 +1,372 @@
+#if DEBUG
+import UIKit
+import SpriteKit
+import Metal
+
+// 2d · stage 2 · 2.5–2.6 — the new (Metal) Map's own self-tests and bench (DEBUG; Release-inert). Launched from
+// ContentView with `-OpenMap` on the Sample Library scratch:
+//   -NewMapGapSelfTest   (2.5, with -MapRenderer new) the pills and the hover ring drawn on their orbs: labelGap / ringGap
+//                        0 on the harness clock while the camera pans and zooms; control: a camera move with no new frame
+//                        shows the gap (the measurement sees a lag).
+//   -NewMapRestSelfTest  (2.6, with -MapRenderer new) the rest rule on the live link: 0 ticks / 0 presents in a 3 s window
+//                        from 1 s after a pan; control: the same counters > 0 during the pan, else INVALID.
+//   -MapFlipSelfTest     (2.6, with -MapRenderer today) Today → New → Today with a card open mid-glide: camera, card values
+//                        and places equal across each flip; today's two framings pixel-identical after the round trip.
+//   -NewMapBench         (2.6, with -MapRenderer new) offscreen at T's 1439 × 1027 pt × 2, the 12 pt circle + a zoom sweep
+//                        2.0 → 0.55 → 2.0, 600 frames × 2 rounds per case (blur on; blur off with framebufferOnly on / off).
+
+@MainActor
+enum MapNewMapSelfTest {
+    /// The gap rows are measured on every frame while a self-test asks (else only with the recorder on).
+    static var measuringGaps = false
+
+    static func head(_ name: String, _ lines: [String]) -> String {
+        let rows = lines.filter { $0.hasPrefix("PASS") || $0.hasPrefix("FAIL") }
+        let fails = rows.filter { $0.hasPrefix("FAIL") }.count
+        let invalid = lines.contains { $0.hasPrefix("INVALID") }
+        let verdict = invalid ? "INVALID" : fails == 0 ? "PASS" : "FAIL"
+        return (["[\(name)] \(verdict) — \(rows.count - fails)/\(rows.count)"] + lines).joined(separator: "\n")
+    }
+    static func f(_ v: CGFloat) -> String { String(format: "%.3f", Double(v)) }
+
+    // MARK: 2.5 — the pills and the ring on their orbs
+
+    static func runGaps() async -> String {
+        guard let v = MapHost.debugCurrent as? MapMetalView, let c = v.controller, !v.model.library.isEmpty else {
+            return "[NewMapGapSelfTest] FAIL — not on the new Map (launch with -MapRenderer new)"
+        }
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        let m = v.model
+        lines.append("INFO config: publishPills \(m.config.publishPills) · pinCardedOrb \(m.config.pinCardedOrb) · pills in the library \(m.library.labels.count) · SwiftUI pills published \(c.canvasState?.territoryLabels.count ?? -1)")
+        row("SwiftUI pills off on New", !m.config.publishPills && (c.canvasState?.territoryLabels.isEmpty ?? true),
+            "Config.publishPills \(m.config.publishPills), territoryLabels \(c.canvasState?.territoryLabels.count ?? -1)")
+        measuringGaps = true
+        defer { measuringGaps = false }
+        v.proofBegin()
+        let fr = MapProofHarness.framings(v)
+        guard let overview = fr.first else { v.proofEnd(); return "[NewMapGapSelfTest] FAIL — no framing" }
+        // Zoomed out (the pills show) and a hovered orb near the middle.
+        v.proofSetCamera(overview.position, scale: max(overview.scale, 1.6))
+        _ = MapProofHarness.stepToRest(v, min: 60)
+        let size = v.hookSize
+        let mid = CGPoint(x: size.width / 2, y: size.height / 2)
+        let target = m.library.ids.min { a, b in
+            let pa = v.debugOrbViewPoint(a) ?? .zero, pb = v.debugOrbViewPoint(b) ?? .zero
+            return hypot(pa.x - mid.x, pa.y - mid.y) < hypot(pb.x - mid.x, pb.y - mid.y)
+        }
+        if let id = target, let p = v.debugOrbViewPoint(id) { v.proofHover(at: p) }
+        v.proofStep(dt: MapProofHarness.dt)
+        var worstLabel: CGFloat = 0, worstRing: CGFloat = 0, pillFrames = 0, ringFrames = 0, frames = 0
+        var maxPills = 0
+        // 240 frames: a pan (a quarter of the view) then a zoom in and out around the middle, the pointer resting.
+        for k in 0..<240 {
+            if k < 120 { v.proofPan(by: CGPoint(x: 2.5, y: 1.0)) } else { v.proofZoom(by: k < 180 ? 0.985 : 1.015, at: mid) }
+            v.proofStep(dt: MapProofHarness.dt)
+            let g = v.debugMeasureGaps()
+            frames += 1
+            if g.pills > 0 { pillFrames += 1; worstLabel = max(worstLabel, g.label); maxPills = max(maxPills, g.pills) }
+            if g.ring { ringFrames += 1; worstRing = max(worstRing, g.ringGap) }
+        }
+        row("labelGap 0 (pills drawn from the frame's own orbs)", pillFrames > 0 && worstLabel <= 0.01,
+            "max \(f(worstLabel)) pt over \(pillFrames)/\(frames) frames with pills (up to \(maxPills) pills)")
+        row("ringGap 0 (the ring drawn on its orb as drawn)", ringFrames > 0 && worstRing <= 0.01,
+            "max \(f(worstRing)) pt over \(ringFrames)/\(frames) frames with the ring")
+        // Control: move the camera with no new frame: the measurement must see it (else a 0 above proves nothing).
+        v.proofPan(by: CGPoint(x: 12, y: 0))
+        c.applyPendingCamera()   // the Mac queues pointer movement until the frame: apply it, no frame
+        let g = v.debugMeasureGaps()
+        row("control: a 12 pt camera move without a frame shows in both rows", g.label > 5 && (!g.ring || g.ringGap > 5),
+            "labelGap \(f(g.label)) pt · ringGap \(g.ring ? f(g.ringGap) : "—") pt")
+        v.proofStep(dt: MapProofHarness.dt)
+        // The drawn pills: a still of the frame (pills + ring) for the sheet.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("newmapgap")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let path = dir.appendingPathComponent("pills-\(v.appearanceIsLight ? "light" : "dark").png").path
+        let ok = v.debugRenderStill(to: path)
+        let drawn = v.debugMeasureGaps()
+        row("pills drawn in the Metal pass (a still)", ok && drawn.pills > 0, "\(drawn.pills) pills, still \(ok ? path : "failed")")
+        lines.append("INFO blur \(v.renderer.pillBlur ? "on" : "off") · pill font \(MapPillStyle.font.atlasName)")
+        v.proofHover(at: nil)
+        v.proofEnd()
+        return head("NewMapGapSelfTest", lines)
+    }
+
+    // MARK: 2.6 — the rest rule on the live link
+
+    static func runRest() async -> String {
+        guard let v = MapHost.debugCurrent as? MapMetalView, let c = v.controller, !v.model.library.isEmpty else {
+            return "[NewMapRestSelfTest] FAIL — not on the new Map (launch with -MapRenderer new)"
+        }
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        // Let a launch's glides end first.
+        for _ in 0..<40 where v.restReason != nil || !v.restPaused { await sleep(0.25) }
+        lines.append("INFO before: rest \(v.restPaused) reason \(v.restReason ?? "-") · window \(v.window != nil) · screen \(v.window?.screen.bounds.size ?? .zero)")
+        // 1. A pan through the controller (the scroll path): 0.6 s of movement, then the lift (no coast).
+        let t0 = v.ticks, p0 = v.presents
+        c.pointerGestureBegan(.scroll)
+        for _ in 0..<36 {
+            c.noteMapInput(.scroll)
+            c.pointerPan(by: CGPoint(x: 3, y: 1))
+            await sleep(1.0 / 60)
+        }
+        c.pointerGestureEnded(.scroll, velocity: nil)
+        await sleep(0.1)
+        let inputTicks = v.ticks - t0, inputPresents = v.presents - p0
+        // 2. 1 s after the input, a 3 s window.
+        await sleep(0.9)
+        let t1 = v.ticks, p1 = v.presents
+        await sleep(3.0)
+        let restTicks = v.ticks - t1, restPresents = v.presents - p1
+        let valid = inputTicks > 0 && inputPresents > 0
+        if !valid {
+            lines.append("INVALID control: during the pan \(inputTicks) ticks, \(inputPresents) presents (a locked or sleeping display gives a false 0) — rerun by day")
+        } else {
+            row("control: the link ticks and presents during the pan", true, "\(inputTicks) ticks, \(inputPresents) presents")
+        }
+        row("at rest: 0 ticks and 0 presents in 3 s from 1 s after the input", restTicks == 0 && restPresents == 0,
+            "\(restTicks) ticks, \(restPresents) presents · rest \(v.restPaused) · mapAtRest \(c.canvasState?.mapAtRest ?? false)")
+        // 3. A hover change wakes it; it rests again.
+        let size = v.hookSize, mid = CGPoint(x: size.width / 2, y: size.height / 2)
+        let near = v.model.library.ids.min { a, b in
+            let pa = v.debugOrbViewPoint(a) ?? .zero, pb = v.debugOrbViewPoint(b) ?? .zero
+            return hypot(pa.x - mid.x, pa.y - mid.y) < hypot(pb.x - mid.x, pb.y - mid.y)
+        }
+        let t2 = v.ticks
+        if let id = near, let p = v.debugOrbViewPoint(id) { c.pointerHover(at: p) }
+        await sleep(0.2)
+        let hoverTicks = v.ticks - t2
+        await sleep(1.0)
+        let t3 = v.ticks
+        await sleep(2.0)
+        row("a hover change wakes the Map, then it rests", hoverTicks > 0 && v.ticks - t3 == 0,
+            "\(hoverTicks) ticks on the hover · \(v.ticks - t3) in 2 s from 1.2 s after")
+        c.pointerHover(at: nil)
+        // 4. A glide (⌘−, 0.3 s) keeps it awake (busy), then it rests.
+        await sleep(0.6)
+        let t4 = v.ticks
+        c.keyboardZoom(.zoomOut)
+        await sleep(0.35)
+        let glideTicks = v.ticks - t4
+        await sleep(0.9)
+        let t5 = v.ticks
+        await sleep(2.0)
+        row("a glide keeps it awake (busy), then it rests", glideTicks >= 10 && v.ticks - t5 == 0,
+            "\(glideTicks) ticks in the 0.35 s glide · \(v.ticks - t5) in 2 s after")
+        c.keyboardZoom(.zoomIn)
+        lines.append("INFO after: rest \(v.restPaused) reason \(v.restReason ?? "-")")
+        return head("NewMapRestSelfTest", lines)
+    }
+
+    // MARK: 2.6 — the live flip with a card open mid-glide
+
+    struct Snap {
+        var camera: (CGPoint, CGFloat)
+        var card: [String]
+        var places: [CGPoint]
+        var tweening: Bool
+    }
+    static func snap(_ c: MapController) -> Snap {
+        let m = c.model
+        var card: [String] = []
+        if let s = c.canvasState {
+            card = [s.currentFocalNodeID ?? "nil", s.disengagingFocalNodeID ?? "nil", f(s.focalNodeScreenPosition.x),
+                    f(s.focalNodeScreenPosition.y), f(s.focalNodeDiameter), f(s.focalNodeFinalDiameter),
+                    f(s.focalScaleProgress), f(s.focalMorph), s.focalNodeShadeHex ?? "nil", s.cardedNodeID ?? "nil", f(m.card.progress)]
+        }
+        return Snap(camera: (m.camera.position, m.camera.scale), card: card,
+                    places: m.library.ids.indices.map { m.orbs.placePoint($0) }, tweening: m.camera.isTweening)
+    }
+    static func compare(_ a: Snap, _ b: Snap) -> (cam: CGFloat, places: CGFloat, card: Bool) {
+        let cam = max(hypot(a.camera.0.x - b.camera.0.x, a.camera.0.y - b.camera.0.y), abs(a.camera.1 - b.camera.1))
+        var p: CGFloat = a.places.count == b.places.count ? 0 : .infinity
+        if a.places.count == b.places.count { for i in a.places.indices { p = max(p, hypot(a.places[i].x - b.places[i].x, a.places[i].y - b.places[i].y)) } }
+        return (cam, p, a.card == b.card)
+    }
+
+    static func runFlip() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        guard let scene0 = MapHost.debugCurrent as? CorpusPhysicsScene, let c = scene0.controller, !c.model.library.isEmpty else {
+            return "[MapFlipSelfTest] FAIL — not on today's Map (launch with -MapRenderer today)"
+        }
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return "[MapFlipSelfTest] FAIL — no Metal" }
+        let skr = SKRenderer(device: device)
+        func bytes(_ img: CGImage?) -> [UInt8] {
+            guard let img, let d = img.dataProvider?.data, let p = CFDataGetBytePtr(d) else { return [] }
+            return Array(UnsafeBufferPointer(start: p, count: CFDataGetLength(d)))
+        }
+        func captures(_ scene: CorpusPhysicsScene) -> [(px: [UInt8], json: String)] {
+            let scale = scene.view?.contentScaleFactor ?? 2
+            let clear = MapProofHarness.groundRGB(dark: !scene.appearanceIsLight)
+            return MapProofHarness.framings(scene).map { fr in
+                scene.proofBegin()
+                scene.proofSetCamera(fr.position, scale: fr.scale)
+                _ = MapProofHarness.stepToRest(scene)
+                let img = scene.proofRender(scale: scale, clear: clear, renderer: skr, device: device, queue: queue)
+                let json = MapProofHarness.frameJSON(scene.proofFrame(), ids: true)
+                scene.proofEnd()
+                return (bytes(img), json)
+            }
+        }
+        // Today's two framings, captured twice (the ground carries state across captures: compare second with second).
+        _ = captures(scene0)
+        let before = captures(scene0)
+        await sleep(0.5)
+        // A card mid-glide.
+        let ids = c.model.library.ids
+        let size = scene0.hookSize, mid = CGPoint(x: size.width / 2, y: size.height / 2)
+        let id = ids.min { a, b in
+            let pa = scene0.debugOrbViewPoint(a) ?? .zero, pb = scene0.debugOrbViewPoint(b) ?? .zero
+            return hypot(pa.x - mid.x - 120, pa.y - mid.y) < hypot(pb.x - mid.x - 120, pb.y - mid.y)
+        } ?? ids[0]
+        c.canvasState?.cardedNodeID = id
+        c.wakeFromRest("card")
+        c.focusNode(id)          // and a camera glide (0.38 s): both are mid-way at the flip
+        await sleep(0.06)
+        // Today → New
+        let a0 = snap(c)
+        c.switchRenderer(to: .new)
+        let a1 = snap(c)
+        MapRendererSwitch.shared.set(.new)   // CanvasView mounts the controller's new view (its switch is then a no-op)
+        let d1 = compare(a0, a1)
+        row("Today → New: the renderer is the Metal Map", c.choice == .new && c.metalView != nil && c.scene == nil,
+            "choice \(c.choice) · metal \(c.metalView != nil) · scene \(c.scene != nil)")
+        row("Today → New mid-glide: camera, card values, places equal", d1.cam == 0 && d1.places == 0 && d1.card,
+            "camera Δ \(f(d1.cam)) · places max Δ \(f(d1.places)) pt · card \(d1.card ? "equal" : "differs") · gliding \(a0.tweening) · card progress \(a0.card.last ?? "-")")
+        await sleep(0.2)
+        let v = c.metalView
+        lines.append("INFO on New 0.2 s: ticks \(v?.ticks ?? -1) · window \(v?.window != nil) · instances \(v?.drawnOrbCount ?? -1) · card progress \(f(c.model.card.progress))")
+        row("New builds every orb from the library", (v?.drawnOrbCount ?? 0) == c.model.library.count,
+            "\(v?.drawnOrbCount ?? -1) instances, \(c.model.library.count) slots")
+        // New → Today (still mid-glide when the link ticks: the morph takes ~0.6 s)
+        let b0 = snap(c)
+        c.switchRenderer(to: .today)
+        let b1 = snap(c)
+        MapRendererSwitch.shared.set(.today)
+        let d2 = compare(b0, b1)
+        row("New → Today: the renderer is today's scene", c.choice == .today && c.scene != nil && c.metalView == nil,
+            "choice \(c.choice) · scene \(c.scene != nil) · metal \(c.metalView != nil)")
+        row("New → Today: camera, card values, places equal", d2.cam == 0 && d2.places == 0 && d2.card,
+            "camera Δ \(f(d2.cam)) · places max Δ \(f(d2.places)) pt · card \(d2.card ? "equal" : "differs") · gliding \(b0.tweening)")
+        // Close the card, let the new scene mount and settle, then today's stills again.
+        c.canvasState?.cardedNodeID = nil
+        c.wakeFromRest("card")
+        for _ in 0..<40 where (MapHost.debugCurrent as? CorpusPhysicsScene) !== c.scene { await sleep(0.25) }
+        await sleep(2.5)
+        guard let scene1 = c.scene else { return head("MapFlipSelfTest", lines + ["FAIL no scene after the flip back"]) }
+        row("the new scene is the one on screen", MapHost.debugCurrent === scene1 && scene1 !== scene0,
+            "debugCurrent is the new scene \(MapHost.debugCurrent === scene1) · a new scene \(scene1 !== scene0) · sprites \(scene1.drawnOrbCount)")
+        _ = captures(scene1)
+        let after = captures(scene1)
+        for (k, name) in ["overview", "zoom"].enumerated() where k < before.count && k < after.count {
+            let x = before[k].px, y = after[k].px
+            let diff = x.count == y.count ? zip(x, y).filter { $0 != $1 }.count : -1
+            row("\(name): today's still pixel-identical after Today → New → Today", !x.isEmpty && diff == 0, "\(x.count) bytes, \(diff) differ")
+            row("\(name): today's frame record identical", before[k].json == after[k].json,
+                before[k].json == after[k].json ? "\(before[k].json.count) chars" : "differs")
+        }
+        if before.count > 1 {
+            let differs = before[0].px != before[1].px
+            row("control: two framings' pixels differ", differs, differs ? "the comparison sees a change" : "INVALID")
+        }
+        return head("MapFlipSelfTest", lines)
+    }
+
+    // MARK: 2.6 — the offscreen bench
+
+    static func runBench() async -> String {
+        guard let v = MapHost.debugCurrent as? MapMetalView, let c = v.controller, !v.model.library.isEmpty else {
+            return "[NEWMAPBENCH] FAIL — not on the new Map (launch with -MapRenderer new)"
+        }
+        let r = v.renderer, m = v.model
+        let pt = CGSize(width: 1439, height: 1027), k: CGFloat = 2
+        let W = Int(pt.width * k), H = Int(pt.height * k)
+        func target(readable: Bool) -> MTLTexture? {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapMetalRenderer.pixelFormat, width: W, height: H, mipmapped: false)
+            d.usage = readable ? [.renderTarget, .shaderRead] : [.renderTarget]; d.storageMode = .private
+            return r.device.makeTexture(descriptor: d)
+        }
+        guard let readT = target(readable: true), let fbT = target(readable: false) else { return "[NEWMAPBENCH] FAIL — no texture" }
+        let frames = Int(UserDefaults.standard.string(forKey: "NewMapBenchFrames") ?? "") ?? 600
+        let rounds = 2
+        // The Map at T's size (the frame phases see it), the link held off.
+        v.benchSize = pt
+        m.camera.viewSize = SIMD2(pt.width, pt.height)
+        m.invalidateGrowing(all: true)
+        canvasHoverOff(c)
+        let homes = m.library.home
+        var cx = 0.0, cy = 0.0
+        for h in homes { cx += Double(h.x); cy += Double(h.y) }
+        let centre = CGPoint(x: cx / Double(max(homes.count, 1)), y: cy / Double(max(homes.count, 1)))
+        // A rebuild (fills, order, title glyphs) timed on its own (the sync's buffer half).
+        let rb0 = CACurrentMediaTime()
+        r.rebuild(m, drawOrder: c.drawOrder, isLight: v.appearanceIsLight)
+        let rebuildMs = (CACurrentMediaTime() - rb0) * 1000
+        var lines: [String] = []
+        lines.append(String(format: "NEWMAPBENCH %dx%d px  orbs %d  glyphs %d  pills(library) %d  light %@  device %@  frames %d × %d rounds",
+                            W, H, m.library.count, r.glyphs.count, m.library.labels.count, v.appearanceIsLight ? "Y" : "n", r.device.name, frames, rounds))
+        lines.append(String(format: "INFO sync (launch: model sync + instances + title glyphs) %.1f ms · rebuild (instances + glyphs) %.1f ms",
+                            v.lastSyncMs, rebuildMs))
+        func pct(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? 0 : a.sorted()[min(a.count - 1, Int(Double(a.count) * q))] }
+        struct Case { let name: String; let blur: Bool; let readable: Bool }
+        let cases = [Case(name: "blur on (fbOnly off)", blur: true, readable: true),
+                     Case(name: "blur off, fbOnly on", blur: false, readable: false),
+                     Case(name: "blur off, fbOnly off", blur: false, readable: true)]
+        lines.append("case                      | CPU ms p50  p95  max | GPU ms p50  p95  max | pill frames | titles shown")
+        var t = CACurrentMediaTime()
+        for round in 1...rounds {
+            for cs in cases {
+                r.benchBlur = cs.blur
+                let tex = cs.readable ? readT : fbT
+                var cpu: [Double] = [], gpu: [Double] = []
+                var pillFrames = 0, titles = 0
+                for i in 0..<(frames + 30) {
+                    let u = Double(i % frames) / Double(frames)
+                    let tri = u < 0.5 ? u * 2 : (1 - u) * 2               // 0 → 1 → 0
+                    let s = 2.0 * pow(0.55 / 2.0, tri)                     // 2.0 → 0.55 → 2.0
+                    let ph = Double(i) * 2 * Double.pi / 480                // the 12 pt (on-screen) circle, 4 s at 120 Hz
+                    m.camera.removeAllTweens()
+                    m.camera.scale = CGFloat(s)
+                    m.camera.position = CGPoint(x: centre.x + CGFloat(12 * s * cos(ph)), y: centre.y + CGFloat(12 * s * sin(ph)))
+                    t += 1.0 / 120
+                    let c0 = CACurrentMediaTime()
+                    v.frame(now: t)
+                    guard let cb = r.queue.makeCommandBuffer(), let orbs = r.upload(gpu: true) else { continue }
+                    let sem = r.inFlight
+                    cb.addCompletedHandler { _ in sem.signal() }
+                    let F = v.benchUniforms(pxPerPt: k)
+                    r.encode(into: tex, commandBuffer: cb, frame: F, orbs: orbs)
+                    cb.commit()
+                    let c1 = CACurrentMediaTime()
+                    cb.waitUntilCompleted()
+                    if i >= 30 {   // 30 warm frames
+                        cpu.append((c1 - c0) * 1000); gpu.append((cb.gpuEndTime - cb.gpuStartTime) * 1000)
+                        if r.pillsShowing { pillFrames += 1 }
+                        titles = max(titles, m.library.ids.indices.filter { (m.orbs.titleFade[$0] ?? 0) > 0.5 }.count)
+                    }
+                }
+                lines.append(String(format: "r%d %-22@ | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %4d/%d | %d",
+                                    round, cs.name as NSString, pct(cpu, 0.5), pct(cpu, 0.95), cpu.max() ?? 0,
+                                    pct(gpu, 0.5), pct(gpu, 0.95), gpu.max() ?? 0, pillFrames, cpu.count, titles))
+            }
+        }
+        r.benchBlur = nil
+        lines.append(String(format: "INFO renderer memory (instance ring, title glyphs, atlases, blur chain) %.1f MB",
+                            Double(r.memoryBytes) / 1_048_576))
+        v.benchSize = nil
+        v.setNeedsLayout()
+        v.wakeFromRest("bench")
+        for l in lines { NSLog("[NEWMAPBENCH] %@", l) }
+        if let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            try? (lines.joined(separator: "\n") + "\n").write(to: dir.appendingPathComponent("newmapbench.txt"), atomically: true, encoding: .utf8)
+        }
+        NSLog("[NEWMAPBENCH] done")
+        return lines.joined(separator: "\n")
+    }
+    private static func canvasHoverOff(_ c: MapController) { c.pointerHover(at: nil) }
+}
+#endif

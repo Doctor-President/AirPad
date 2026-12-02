@@ -205,6 +205,20 @@ struct ContentView: View {
                         NSLog("%@", await MapReattachSelfTest.run())
                     }
                 }
+                // 2d · stage 2 · 2.5–2.6 — the new Map's self-tests and bench (NewMapSelfTest.swift; with `-OpenMap`).
+                for (arg, wait) in [("-NewMapGapSelfTest", 4.0), ("-NewMapRestSelfTest", 4.0), ("-MapFlipSelfTest", 4.0), ("-NewMapBench", 6.0)]
+                    where ProcessInfo.processInfo.arguments.contains(arg) {
+                    Task { @MainActor in
+                        for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: UInt64(wait * 1e9))
+                        switch arg {
+                        case "-NewMapGapSelfTest": NSLog("%@", await MapNewMapSelfTest.runGaps())
+                        case "-NewMapRestSelfTest": NSLog("%@", await MapNewMapSelfTest.runRest())
+                        case "-MapFlipSelfTest": NSLog("%@", await MapNewMapSelfTest.runFlip())
+                        default: _ = await MapNewMapSelfTest.runBench()
+                        }
+                    }
+                }
                 #if targetEnvironment(macCatalyst)
                 // Mac fix-up X1 — `-MapPinchReplaySelfTest`: magnify events replayed through the real pinch recogniser.
                 if ProcessInfo.processInfo.arguments.contains("-MapPinchReplaySelfTest") {

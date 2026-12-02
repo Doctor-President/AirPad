@@ -188,17 +188,19 @@ extension MSDFFont {
 
     /// The same layout as `MSDFLabel.addGlyphSprites` (lines centred, stacked by the line height, the block centred on the
     /// cap middle; spaces and glyphs the atlas lacks draw nothing), as quads. (The renderer trial's `livingQuads`.)
-    func mapQuads(lines: [String], pointSize: CGFloat, midCaps: CGFloat = 0.355) -> [MapQuad] {
+    /// 2d · 2.5 — `tracking` (pt between glyphs, as SwiftUI's `.tracking`) for the new Map's region pills; 0 = the titles.
+    func mapQuads(lines: [String], pointSize: CGFloat, midCaps: CGFloat = 0.355, tracking: CGFloat = 0) -> [MapQuad] {
         guard loaded, pointSize > 0 else { return [] }
         var out: [MapQuad] = []
         let lineSpacing = lineHeightEm * pointSize
         let topOffset = CGFloat(lines.count - 1) / 2 * lineSpacing
         for (li, line) in lines.enumerated() {
             let lineY = topOffset - CGFloat(li) * lineSpacing
-            var penX = -width(line, pointSize: pointSize) / 2
+            let n = CGFloat(line.unicodeScalars.count)
+            var penX = -(width(line, pointSize: pointSize) + tracking * max(n - 1, 0)) / 2
             for s in line.unicodeScalars {
                 let adv = advance(s.value)
-                defer { penX += adv * pointSize }
+                defer { penX += adv * pointSize + tracking }
                 guard let g = glyph(s.value), let pb = g.planeBounds, let ab = g.atlasBounds else { continue }
                 let plane = CGRect(x: penX + CGFloat(pb.left) * pointSize,
                                    y: (CGFloat(pb.bottom) - midCaps) * pointSize + lineY,

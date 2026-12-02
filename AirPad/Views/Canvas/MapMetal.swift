@@ -29,6 +29,53 @@ struct MMFrame {
     var dk2 = SIMD4<Float>()      // DARK: spec size, glow, defocus val, defocus sat
     var dk3 = SIMD4<Float>()      // DARK: AE inner glow opacity, glow size, 0, 0
     var dk4 = SIMD4<Float>()      // DARK: AE inner glow rgb, 0
+    // 2.5 — the hover ring and the region pills
+    var ring = SIMD4<Float>()     // hover ring centre x, y (view pt), radius (pt), on
+    var ringColor = SIMD4<Float>()// straight rgba
+    var pillMat = SIMD4<Float>()  // the material's stand-in tint rgb, amount
+    var pillTune = SIMD4<Float>() // the tuner's tint rgb, amount
+    var pillInk = SIMD4<Float>()  // text rgb, opacity
+    var pillMisc = SIMD4<Float>() // atlas distance range, atlas size, outline width (pt), blur (1) / flat (0)
+}
+/// 2.5 — one region pill (MapMetal.metal `MMPill`).
+struct MMPill {
+    var p0: SIMD4<Float>          // centre x, y (view pt), half width, half height
+    var p1: SIMD4<Float>          // text alpha, material alpha, 0, 0
+    var stroke: SIMD4<Float>      // outline rgb, opacity
+}
+
+/// 2d · 2.5 — the region pill's look for the new Map, from the same sources as today's SwiftUI `TerritoryLabelPill`
+/// (CanvasView.swift): `RegionLabelPillMetrics`, the text opacity / outline / tint of its `look` (the TestFlight /
+/// DEBUG dark tuner, else 0.95 text, the territory's colour at 0.95, 1.5 pt, no tint), the ink of the appearance
+/// (`AppearancePalette.ink`: dark #FFFFFF, light #232A2E), bold caps tracked 1.5 pt, in the app's Font.
+/// Not today's: the text is MSDF (the app Font's bold atlas where there is one: Source Serif 4, Lato; SF Pro → Lato,
+/// New York → Source Serif 4), and `.ultraThinMaterial` (a system material with no app colour) is the blurred Map under a
+/// tint (`materialTint`). Both are for T's eye (stage 3) and the stage-5 pixel gate.
+enum MapPillStyle {
+    static let tracking: CGFloat = 1.5
+    /// The system material's stand-in over the blurred Map: tint (hex) and how much of it.
+    static func materialTint(light: Bool) -> (hex: String, amount: Float) { light ? ("FFFFFF", 0.34) : ("1C1C20", 0.34) }
+    struct Look { var textOpacity: Double; var tint: SIMD3<Float>?; var tintAmount: Double
+                  var outline: SIMD3<Float>?; var outlineOpacity: Double; var outlineWidth: CGFloat }
+    /// `TerritoryLabelPill.look`'s values.
+    static func look(light: Bool) -> Look {
+        #if DEBUG || TESTFLIGHT
+        if !light, let m = AppearanceTuning.mapDark {
+            return Look(textOpacity: m.pillTextOpacity, tint: m.pillTintAmount > 0 ? m.pillTint.simd : nil,
+                        tintAmount: m.pillTintAmount, outline: m.pillOutlineCustom ? m.pillOutline.simd : nil,
+                        outlineOpacity: m.pillOutlineOpacity, outlineWidth: CGFloat(m.pillOutlineWidth))
+        }
+        #endif
+        return Look(textOpacity: 0.95, tint: nil, tintAmount: 0, outline: nil, outlineOpacity: 0.95, outlineWidth: 1.5)
+    }
+    /// The app Font's MSDF face (read when the pills are built, as the SwiftUI pill reads `appBodyFont`).
+    static var font: MSDFFont {
+        let face = EntryBodyFont(rawValue: UserDefaults.standard.string(forKey: EntryBodyFont.defaultStorageKey) ?? "") ?? .fallback
+        switch face {
+        case .sourceSerif4, .newYork: return MSDFFont.orb(atlas: MapOrbFont.sourceSerif.atlasName)
+        case .lato, .sfPro: return MSDFFont.orb(atlas: MapOrbFont.lato.atlasName)
+        }
+    }
 }
 struct MMOrb {
     var p0: SIMD4<Float>          // place x, y (world), base radius, drawn scale
@@ -53,6 +100,12 @@ final class MapMetalRenderer {
     private let groundPipe: MTLRenderPipelineState
     private let orbPipe: MTLRenderPipelineState
     private let titlePipe: MTLRenderPipelineState
+    // 2.5 — the hover ring, the pills, their text and blur
+    private let ringPipe: MTLRenderPipelineState
+    private let pillPipe: MTLRenderPipelineState
+    private let pillTextPipe: MTLRenderPipelineState
+    private let blurDownPipe: MTLRenderPipelineState
+    private let blurUpPipe: MTLRenderPipelineState
     static let pixelFormat: MTLPixelFormat = .bgra8Unorm
 
     /// The orbs, one instance each in draw order (the CPU's copy; `upload` copies it into the ring buffer the GPU reads).
@@ -82,9 +135,13 @@ final class MapMetalRenderer {
             return try? device.makeRenderPipelineState(descriptor: d)
         }
         guard let g = make("mm_ground_v", "mm_ground_f", blend: false), let o = make("mm_orb_v", "mm_orb_f", blend: true),
-              let t = make("mm_title_v", "mm_glyph_f", blend: true)
+              let t = make("mm_title_v", "mm_glyph_f", blend: true),
+              let rg = make("mm_ring_v", "mm_ring_f", blend: true), let pl = make("mm_pill_v", "mm_pill_f", blend: true),
+              let pt = make("mm_pilltext_v", "mm_glyph_f", blend: true),
+              let bd = make("mm_blur_v", "mm_kawase_down_f", blend: false), let bu = make("mm_blur_v", "mm_kawase_up_f", blend: false)
         else { return nil }
         self.device = device; queue = q; groundPipe = g; orbPipe = o; titlePipe = t
+        ringPipe = rg; pillPipe = pl; pillTextPipe = pt; blurDownPipe = bd; blurUpPipe = bu
     }
 
     // MARK: the orbs' instances
@@ -201,11 +258,73 @@ final class MapMetalRenderer {
         uploaded = b
         return b
     }
+    /// The CPU's copy of slot `i` (what this frame's upload gives the GPU).
+    func drawnCPU(slot i: Int) -> MMOrb? { i < instanceOfSlot.count && instanceOfSlot[i] < instances.count ? instances[instanceOfSlot[i]] : nil }
     /// The GPU's copy of slot `i` (what the last upload gave it).
     func drawn(slot i: Int) -> MMOrb? {
         guard let b = uploaded, i < instanceOfSlot.count else { return nil }
         return b.contents().bindMemory(to: MMOrb.self, capacity: instances.count)[instanceOfSlot[i]]
     }
+
+    // MARK: 2.5 — the region pills (from the model's labels, this frame)
+
+    /// This frame's pills and their glyphs (rebuilt each frame they show; nothing while none shows).
+    private(set) var pills: [MMPill] = []
+    private var pillGlyphs: [MMGlyph] = []
+    private var pillFont: MSDFFont?
+    private var pillAtlas: MTLTexture?
+    /// Text layout per (face, name): glyph quads (pt, from the pill's centre) and the text width.
+    private var pillTextCache: [String: (quads: [MSDFFont.MapQuad], width: CGFloat)] = [:]
+    /// The blur's chain (½, ¼, ⅛, ¼, ½ of the target), made for the target's size.
+    private var blurTex: [MTLTexture] = []
+    /// The pill blur is on (DEBUG `-MapPillBlur off` draws them flat; the bench sets `benchBlur` per case).
+    var pillBlur: Bool { benchBlur ?? Self.defaultBlur }
+    var benchBlur: Bool?
+    private static let defaultBlur: Bool = {
+        #if DEBUG
+        return UserDefaults.standard.string(forKey: "MapPillBlur") != "off"
+        #else
+        return true
+        #endif
+    }()
+
+    /// The pills to draw this frame: `labels` = the model's (`labels.drawn`), placed and faded by it; nil = none.
+    func setPills(_ labels: [CanvasState.TerritoryLabelInfo]?, isLight: Bool) {
+        pills.removeAll(keepingCapacity: true)
+        pillGlyphs.removeAll(keepingCapacity: true)
+        guard let labels, !labels.isEmpty else { return }
+        let font = MapPillStyle.font
+        if pillFont !== font { pillFont = font; pillAtlas = atlasTexture(font); pillTextCache = [:] }
+        let look = MapPillStyle.look(light: isLight)
+        let pt = RegionLabelPillMetrics.fontSize
+        let h = max(RegionLabelPillMetrics.fontSize + RegionLabelPillMetrics.vPad * 2, RegionLabelPillMetrics.minHeight)
+        for l in labels {
+            let textA = Float(l.lodAlpha * l.declutterAlpha), matA = Float(l.materialAlpha * l.declutterAlpha)
+            guard textA > 0.001 || matA > 0.001 else { continue }
+            let key = l.name
+            let t: (quads: [MSDFFont.MapQuad], width: CGFloat)
+            if let c = pillTextCache[key] { t = c } else {
+                let n = CGFloat(l.name.uppercased().unicodeScalars.count)
+                let q = font.mapQuads(lines: [l.name.uppercased()], pointSize: pt, tracking: MapPillStyle.tracking)
+                let w = (q.map(\.plane.maxX).max() ?? 0) - (q.map(\.plane.minX).min() ?? 0)
+                t = (q, w + (n > 0 ? MapPillStyle.tracking : 0))   // SwiftUI's tracking also follows the last letter
+                pillTextCache[key] = t
+            }
+            let w = t.width + RegionLabelPillMetrics.hPad * 2
+            let outline = look.outline ?? MapMetalRenderer.rgb(l.colorHex)
+            let k = Float(pills.count)
+            pills.append(MMPill(p0: SIMD4(Float(l.screenPosition.x), Float(l.screenPosition.y), Float(w / 2), Float(h / 2)),
+                                p1: SIMD4(textA, matA, 0, 0), stroke: SIMD4(outline, Float(look.outlineOpacity))))
+            for q in t.quads {
+                pillGlyphs.append(MMGlyph(plane: SIMD4(Float(q.plane.minX), Float(q.plane.minY), Float(q.plane.width), Float(q.plane.height)),
+                                          uv: SIMD4(Float(q.uv.minX), Float(q.uv.minY), Float(q.uv.width), Float(q.uv.height)),
+                                          ink: SIMD4(1, 1, 1, 1), g3: SIMD4(k, Float(pt), Float(font.distanceRange), Float(font.atlasSize))))
+            }
+        }
+        if pillTextCache.count > 512 { pillTextCache = [:] }
+    }
+    /// Pills show this frame (their pass and, with the blur, a readable target are needed).
+    var pillsShowing: Bool { !pills.isEmpty }
 
     // MARK: a frame
 
@@ -232,7 +351,20 @@ final class MapMetalRenderer {
         F.dk2 = SIMD4(Float(D.specSize), Float(D.glow), MapCompTuning.dim * fs, MapCompTuning.desat * fs)
         F.dk3 = SIMD4(Float(m.orbGlowOpacity), MapCompTuning.glowSizeRel, 0, 0)
         F.dk4 = SIMD4(m.orbGlow.simd, 0)
+        // 2.5 — the hover ring's colour (the scene's ring node: light black 0.35, dark white 0.5) and the pills' look
+        F.ringColor = isLight ? SIMD4(0, 0, 0, 0.35) : SIMD4(1, 1, 1, 0.5)
+        let mt = MapPillStyle.materialTint(light: isLight)
+        F.pillMat = SIMD4(rgb(mt.hex), mt.amount)
+        let look = MapPillStyle.look(light: isLight)
+        F.pillTune = SIMD4(look.tint ?? SIMD3(1, 1, 1), look.tint == nil ? 0 : Float(look.tintAmount))
+        F.pillInk = isLight ? SIMD4(rgb("232A2E"), 1) : SIMD4(1, 1, 1, Float(look.textOpacity))
+        F.pillMisc = SIMD4(0, 1, Float(look.outlineWidth), 0)
         return F
+    }
+    /// 2.5 — the hover ring in this frame's uniforms: centre in view pt, radius pt (nil = none).
+    static func setRing(_ F: inout MMFrame, centre: CGPoint?, radius: CGFloat) {
+        guard let c = centre, radius > 0 else { F.ring = SIMD4(0, 0, 0, 0); return }
+        F.ring = SIMD4(Float(c.x), Float(c.y), Float(radius), 1)
     }
     /// The Map's dark tuning as today's scene reads it (`mapTuning`: the baked values; TestFlight / DEBUG: the tuner's).
     static func darkTuning() -> MapDarkTuning {
@@ -282,7 +414,88 @@ final class MapMetalRenderer {
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: glyphs.count)
             }
         }
-        enc.endEncoding()
+        if F.ring.w > 0.5 {   // 2.5 — the hover ring (screen space, above the orbs and titles, below the pills)
+            enc.setRenderPipelineState(ringPipe)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+        guard !pills.isEmpty else { enc.endEncoding(); return }
+        // 2.5 — the pills: with the blur, end the pass, blur a half-size copy of it, draw them over it in a second pass
+        // (the target must be readable: a drawable with framebufferOnly off, or a shader-readable texture).
+        let readable = !texture.isFramebufferOnly && texture.usage.contains(.shaderRead)
+        if pillBlur, readable, makeBlurTextures(for: texture) {
+            enc.endEncoding()
+            let chain: [(MTLTexture, MTLTexture, Bool)] = [(texture, blurTex[0], true), (blurTex[0], blurTex[1], true),
+                                                           (blurTex[1], blurTex[2], true), (blurTex[2], blurTex[3], false),
+                                                           (blurTex[3], blurTex[4], false)]
+            for (src, dst, down) in chain {
+                let bp = MTLRenderPassDescriptor()
+                bp.colorAttachments[0].texture = dst
+                bp.colorAttachments[0].loadAction = .dontCare
+                bp.colorAttachments[0].storeAction = .store
+                guard let be = cb.makeRenderCommandEncoder(descriptor: bp) else { continue }
+                be.setRenderPipelineState(down ? blurDownPipe : blurUpPipe)
+                var half = SIMD2<Float>(0.5 / Float(dst.width), 0.5 / Float(dst.height))
+                be.setFragmentTexture(src, index: 0)
+                be.setFragmentBytes(&half, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+                be.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                be.endEncoding()
+            }
+            let pp = MTLRenderPassDescriptor()
+            pp.colorAttachments[0].texture = texture
+            pp.colorAttachments[0].loadAction = .load
+            pp.colorAttachments[0].storeAction = .store
+            guard let pe = cb.makeRenderCommandEncoder(descriptor: pp) else { return }
+            F.pillMisc.w = 1
+            encodePills(pe, &F, blur: blurTex[4])
+            pe.endEncoding()
+        } else {
+            F.pillMisc.w = 0
+            encodePills(enc, &F, blur: nil)
+            enc.endEncoding()
+        }
+    }
+
+    private func encodePills(_ enc: MTLRenderCommandEncoder, _ F: inout MMFrame, blur: MTLTexture?) {
+        guard let font = pillFont else { return }
+        F.pillMisc.x = Float(font.distanceRange); F.pillMisc.y = Float(font.atlasSize)
+        enc.setVertexBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
+        enc.setFragmentBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
+        func bind<T>(_ a: [T], _ index: Int) {
+            let n = MemoryLayout<T>.stride * a.count
+            a.withUnsafeBytes { b in
+                guard let base = b.baseAddress else { return }
+                if n <= 4096 { enc.setVertexBytes(base, length: n, index: index) }
+                else if let buf = device.makeBuffer(bytes: base, length: n, options: .storageModeShared) { enc.setVertexBuffer(buf, offset: 0, index: index) }
+            }
+        }
+        bind(pills, 1)
+        enc.setRenderPipelineState(pillPipe)
+        enc.setFragmentTexture(blur, index: 0)
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: pills.count)
+        if !pillGlyphs.isEmpty, let pillAtlas {
+            bind(pillGlyphs, 2)
+            enc.setRenderPipelineState(pillTextPipe)
+            enc.setFragmentTexture(pillAtlas, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: pillGlyphs.count)
+        }
+    }
+
+    private func makeBlurTextures(for target: MTLTexture) -> Bool {
+        let w = target.width, h = target.height
+        if blurTex.count == 5, blurTex[0].width == max(1, w / 2), blurTex[0].height == max(1, h / 2) { return true }
+        blurTex = [2, 4, 8, 4, 2].compactMap { k in
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.pixelFormat, width: max(1, w / k), height: max(1, h / k), mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+            return device.makeTexture(descriptor: d)
+        }
+        return blurTex.count == 5
+    }
+    /// Bytes held by the renderer's buffers and textures (the bench's memory row).
+    var memoryBytes: Int {
+        var n = (ring.compactMap { $0?.length }.reduce(0, +)) + (glyphBuffer?.length ?? 0)
+        n += atlasTextures.values.reduce(0) { $0 + $1.allocatedSize }
+        n += blurTex.reduce(0) { $0 + $1.allocatedSize }
+        return n
     }
 }
 
@@ -326,14 +539,12 @@ final class MapMetalView: UIView {
     private var animatingThisFrame = false
     private var orbsMovedLastFrame = false
     private var restWakePending = false
-    private var lastActivityTime: TimeInterval = 0
-    private var lastCamForIdle = (x: CGFloat.nan, y: CGFloat.nan, s: CGFloat.nan)
     private var lastCardProgressForIdle: CGFloat = 0
     private(set) var restPaused = false
     /// The newcomer halos' fade (alpha per id; drawn in stage 4).
     private var haloAlpha: [String: CGFloat] = [:]
     private static let haloFadeDuration: TimeInterval = 300
-    /// The scene's idle delay: 0.4 s without activity → rest.
+    /// 2.6 — the input window: 0.4 s after the last input the Map may rest.
     private static let idleDelay: TimeInterval = 0.4
 
     // Hover (the scene's ring node and tag, without the node: the ring is drawn in stage 2.5)
@@ -405,7 +616,7 @@ final class MapMetalView: UIView {
         let s = metalLayer.contentsScale
         let px = CGSize(width: max(1, bounds.width * s), height: max(1, bounds.height * s))
         if metalLayer.drawableSize != px { metalLayer.drawableSize = px }
-        if model.camera.viewSize != SIMD2(bounds.width, bounds.height) {
+        if benchSize == nil, model.camera.viewSize != SIMD2(bounds.width, bounds.height) {
             model.camera.viewSize = SIMD2(bounds.width, bounds.height)   // the model's projection (the scene's didChangeSize)
             wakeFromRest("size")
         }
@@ -422,14 +633,27 @@ final class MapMetalView: UIView {
 
     fileprivate func tick(_ l: CADisplayLink) {
         #if DEBUG
-        if MapProofClock.owns { return }   // the proof harness steps the Map itself
+        if MapProofClock.owns || benchSize != nil { return }   // the proof harness / the bench step the Map themselves
         #endif
         let now = CACurrentMediaTime()
+        ticks &+= 1
         frame(now: now)
         draw()
+        let ms = (CACurrentMediaTime() - now) * 1000
+        Perf.probe(.newMapFrame, ms)
+        Perf.mapFrame(updateMs: ms)
         if !drewFirst { drewFirst = true; onFirstRender?() }
         decideRest(now: now)
     }
+    /// 2.6 — the last sync + instance / glyph build (ms).
+    private(set) var lastSyncMs: Double = 0
+    /// 2.6 — link ticks and presented drawables since launch (the rest self-test counts them; DEBUG reads them).
+    private(set) var ticks = 0
+    private(set) var presents = 0
+    /// 2.6 — DEBUG `-NewMapBench`: the Map's size while the bench drives it offscreen (T's 1439 × 1027 pt); nil = the view's.
+    var benchSize: CGSize?
+    /// The size the frame phases see (the view's, or the bench's).
+    private var mapSize: CGSize { benchSize ?? bounds.size }
 
     /// The controller's frame phases, back to back, in today's order (the scene's `update` + `didFinishUpdate` without
     /// its SpriteKit passes), then the orbs' upload.
@@ -463,7 +687,7 @@ final class MapMetalView: UIView {
 
     /// The growing pass (scale, on-screen size, title fade, focus): also run mid-pinch, between frames.
     private func grow() {
-        if model.growOrbs(viewSize: bounds.size, cardID: model.card.activeID, cardProgress: model.card.progress,
+        if model.growOrbs(viewSize: mapSize, cardID: model.card.activeID, cardProgress: model.card.progress,
                           force: false) != nil { allChanged = true }
     }
 
@@ -476,12 +700,12 @@ final class MapMetalView: UIView {
         let now: Double = 0, occlusion: CGFloat = 0
         #endif
         if model.stepCard(MapCardInput(carded: canvasState?.cardedNodeID, now: now, occlusion: occlusion,
-                                       viewSize: bounds.size)) { restWakePending = true }
+                                       viewSize: mapSize)) { restWakePending = true }
         model.publish(to: canvasState)
     }
 
     private func stepLabels(now: TimeInterval, previous: TimeInterval) {
-        model.stepLabels(viewBounds: bounds, now: now, previous: previous)
+        model.stepLabels(viewBounds: CGRect(origin: .zero, size: mapSize), now: now, previous: previous)
         model.publish(to: canvasState)
     }
 
@@ -495,27 +719,46 @@ final class MapMetalView: UIView {
         }
     }
 
-    /// The scene's activity bookkeeping (what keeps the Map awake), without its frame-rate machinery.
+    /// The frame's bookkeeping for the rest rule: the input clock, the card's morph, the push-apart's settling.
     private func noteActivity(_ now: TimeInterval) {
-        let cam = model.camera.position, s = model.camera.scale
-        let camMoved = !(abs(cam.x - lastCamForIdle.x) <= 0.01) || !(abs(cam.y - lastCamForIdle.y) <= 0.01)
-            || !(abs(s - lastCamForIdle.s) <= 0.0001)
-        let cardMoving = abs(model.card.progress - lastCardProgressForIdle) > 0.0005
-        lastCamForIdle = (cam.x, cam.y, s); lastCardProgressForIdle = model.card.progress
-        let wasAnimating = animatingThisFrame
-        if restWakePending { restWakePending = false; lastActivityTime = now }
-        if controller?.takeInputSinceLastFrame() == true { lastActivityTime = now }
-        let held = !(controller?.heldInputs.isEmpty ?? true)
-        if held || model.camera.coastVelocity != .zero || camMoved || cardMoving || wasAnimating { lastActivityTime = now }
-        orbsMovedLastFrame = wasAnimating
+        cardMoving = abs(model.card.progress - lastCardProgressForIdle) > 0.0005
+        lastCardProgressForIdle = model.card.progress
+        if controller?.takeInputSinceLastFrame() == true { lastInputTime = now }
+        if restWakePending { restWakePending = false; frameAsked = true }
+        orbsMovedLastFrame = animatingThisFrame
         animatingThisFrame = false
     }
+    private var cardMoving = false
+    /// A change asked for a frame (a sync, the looks, the size, an attach): this frame drew it.
+    private var frameAsked = false
+    /// The last input (scroll, pinch, a touch or click-drag moving, a hover change, a touch down).
+    private var lastInputTime: TimeInterval = 0
 
-    /// Rest: nothing moved, held or pending for the idle delay, and the model is not busy → the link pauses (0 frames).
+    /// 2.6 — the rest rule, structural (design §5 2.6): the link runs only while one of these holds. Nothing else keeps
+    /// it awake (no "something moved" catch-all): input in the last 0.4 s, an input held, a coast, queued pointer
+    /// movement, the model busy (a camera or orb glide, a label fade, the ripple), the card morphing, the push-apart
+    /// settling, or a change that asked for one frame. Waking: a touch down, a scroll / pinch, a hover change
+    /// (`wakeFromRest` with those reasons stamps the input clock) and every change (`wakeFromRest`).
+    var restReason: String? {
+        let now = CACurrentMediaTime()
+        if now - lastInputTime < Self.idleDelay { return "input" }
+        if !(controller?.heldInputs.isEmpty ?? true) { return "held" }
+        if model.camera.coastVelocity != .zero { return "coast" }
+        if model.camera.pending.events > 0 { return "pending" }
+        if let b = model.busyReason { return b }
+        if cardMoving { return "card" }
+        if orbsMovedLastFrame { return "relax" }
+        if frameAsked { return "frame" }
+        return nil
+    }
     private func decideRest(now: TimeInterval) {
-        let busy = model.busyReason != nil || model.labels.fading
-        if busy { lastActivityTime = now }
-        if now - lastActivityTime >= Self.idleDelay { link?.isPaused = true; restPaused = true }
+        let reason = restReason
+        frameAsked = false
+        guard reason == nil else { return }
+        link?.isPaused = true
+        restPaused = true
+        if canvasState?.mapAtRest == false { canvasState?.mapAtRest = true }   // the SwiftUI overlays' timelines pause too
+        Perf.probe(.pause, 0)
     }
 
     /// Bring the instances (the CPU's copy) up to date with the model.
@@ -551,12 +794,80 @@ final class MapMetalView: UIView {
         guard let orbs = renderer.upload(gpu: true) else { return }
         let sem = renderer.inFlight
         cb.addCompletedHandler { _ in sem.signal() }
+        let F = frameUniforms(pxPerPt: metalLayer.contentsScale)
+        // 2.5 — the pill blur reads the drawable back: framebufferOnly is off only while pills show (design §8).
+        let wantRead = renderer.pillsShowing && renderer.pillBlur
+        if metalLayer.framebufferOnly == wantRead { metalLayer.framebufferOnly = !wantRead }
+        let w0 = CACurrentMediaTime()
         guard let drawable = metalLayer.nextDrawable() else { cb.commit(); return }
-        let F = MapMetalRenderer.frame(camera: model.camera, viewSize: bounds.size, pxPerPt: metalLayer.contentsScale,
-                                       isLight: appearanceIsLight)
+        Perf.probe(.drawableWait, (CACurrentMediaTime() - w0) * 1000)   // 2.6 — row 19: the drawable is taken last
         renderer.encode(into: drawable.texture, commandBuffer: cb, frame: F, orbs: orbs)
+        #if targetEnvironment(simulator)
+        presents &+= 1   // the Simulator has no presented handler: count the presents asked for
+        #else
+        drawable.addPresentedHandler { [weak self] d in
+            let shown = d.presentedTime > 0
+            DispatchQueue.main.async { if shown { self?.presents &+= 1 } }
+            Perf.probe(.presented, shown ? 1 : 0)
+        }
+        #endif
+        #if DEBUG || DEVSWITCHES
+        if PerfRecorder.on {   // row 38: the frame's GPU time
+            cb.addCompletedHandler { cb in
+                let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+                DispatchQueue.main.async { Perf.probe(.newMapGPU, ms) }
+            }
+        }
+        #endif
         cb.present(drawable)
         cb.commit()
+    }
+
+    /// 2.5 — this frame's uniforms with the hover ring, and the renderer given this frame's pills (the model's labels,
+    /// placed at the end of the frame: drawn in the same pass as the orbs they sit on, so their gap is 0 by construction).
+    private func frameUniforms(pxPerPt: CGFloat) -> MMFrame {
+        var F = MapMetalRenderer.frame(camera: model.camera, viewSize: bounds.size, pxPerPt: pxPerPt, isLight: appearanceIsLight)
+        let ringOn = hoverRingOn && model.hover.id != nil
+        MapMetalRenderer.setRing(&F, centre: ringOn ? model.camera.cameraToView(hoverRingCentre) : nil, radius: hoverRingRadius)
+        renderer.setPills(model.config.publishPills ? nil : model.labels.drawn, isLight: appearanceIsLight)
+        measureOverlayGaps()
+        return F
+    }
+
+    /// 2.5 — the `labelGap` / `ringGap` rows (as today's scene measures them before it draws): how far the pills and the
+    /// hover ring sit from their orbs with the camera as it is NOW. Drawn from the same frame's model, they are 0.
+    private(set) var lastLabelGap: CGFloat = 0
+    private(set) var lastRingGap: CGFloat = 0
+    private func measureOverlayGaps() {
+        #if DEBUG || DEVSWITCHES
+        #if DEBUG
+        let forced = MapNewMapSelfTest.measuringGaps
+        #else
+        let forced = false
+        #endif
+        guard PerfRecorder.on || forced else { return }
+        if !model.config.publishPills, !model.labels.drawn.isEmpty {
+            var worst: CGFloat = 0
+            for info in model.labels.drawn {
+                guard let label = model.library.labels.first(where: { $0.key == info.key }) else { continue }
+                var sum = CGPoint.zero, n: CGFloat = 0
+                for id in label.memberIDs {
+                    guard let i = model.library.index[id], let g = renderer.drawnCPU(slot: i) else { continue }
+                    sum.x += CGFloat(g.p0.x); sum.y += CGFloat(g.p0.y); n += 1   // the orbs as this frame draws them
+                }
+                guard n > 0 else { continue }
+                let p = model.camera.worldToView(CGPoint(x: sum.x / n, y: sum.y / n))
+                worst = max(worst, hypot(p.x - info.screenPosition.x, p.y - info.screenPosition.y))
+            }
+            lastLabelGap = worst
+            Perf.probe(.labelGap, Double(worst))
+        }
+        if hoverRingOn, let id = model.hover.id, let i = model.library.index[id], let g = renderer.drawnCPU(slot: i) {
+            let c = model.camera.worldToCamera(CGPoint(x: CGFloat(g.p0.x), y: CGFloat(g.p0.y)))   // the orb as drawn
+            lastRingGap = hypot(c.x - hoverRingCentre.x, c.y - hoverRingCentre.y)                  // the ring as drawn
+            Perf.probe(.ringGap, Double(lastRingGap))
+        }
+        #endif
     }
 
     // MARK: hover (the scene's `hoverChanged` / `updateHoverOverlay`: the model decides, this draws the tag)
@@ -606,12 +917,20 @@ extension MapMetalView: MapRendering {
                    territoryColors: [String: UIColor], territorySlots: [String: Int]) {
         wakeFromRest("syncNodes")
         guard let controller else { return }
+        let t0 = CACurrentMediaTime()
+        #if DEBUG
+        // `-MapSyntheticEntries <n>` (as today's scene: the library tiled into copies up to n entries; the bench's 5,235)
+        var nodes = nodes, layoutPositions = layoutPositions, nodeRadii = nodeRadii
+        CorpusPhysicsScene.syntheticLibrary(&nodes, &layoutPositions, &nodeRadii)
+        #endif
         _ = controller.sync(nodes, layoutPositions: layoutPositions, tagColors: tagColors, newNodeID: newNodeID,
                             uberNodeClusters: uberNodeClusters, expandingFrom: expandingFrom,
                             neighborhoodCache: neighborhoodCache, nodeRadii: nodeRadii, territoryColors: territoryColors,
                             territorySlots: territorySlots, halos: showsNewcomerHalos)
         stylesStale = true
         syncInstances()
+        lastSyncMs = (CACurrentMediaTime() - t0) * 1000
+        Perf.probe(.newMapSync, lastSyncMs)
         #if DEBUG
         if MapProofClock.owns { upload() }   // the proof reads the buffer back (no frame is drawn while it runs)
         #endif
@@ -628,10 +947,14 @@ extension MapMetalView: MapRendering {
 
     func wakeFromRest(_ reason: String, soft: Bool) {
         if !soft { restWakePending = true }
+        if Self.inputReasons.contains(reason) { lastInputTime = CACurrentMediaTime() }   // 2.6 — touch down, hover change
         guard let link, window != nil else { return }
-        if link.isPaused { link.isPaused = false }
-        if restPaused { restPaused = false; lastActivityTime = CACurrentMediaTime() }
+        if link.isPaused { link.isPaused = false; Perf.probe(.wake, MapProbeWake.code(reason)) }
+        if restPaused { restPaused = false }
+        if canvasState?.mapAtRest == true { canvasState?.mapAtRest = false }
     }
+    /// The wake reasons that are input (they count on the input clock, as a moved finger does).
+    private static let inputReasons: Set<String> = ["touch", "scroll", "pinch", "hover"]
     var viewPaused: Bool { link?.isPaused ?? true }
     func raiseRateForInput() {}
 
@@ -737,6 +1060,14 @@ extension MapMetalView: MapDebugHooks {
         }.joined(separator: " ")
     }
     func debugSceneUnder(_ p: CGPoint) -> CGPoint { model.camera.viewToWorld(p) }
+    /// 2.5 — this frame's pills and ring measured against the orbs as drawn (the gap rows), and how many pills draw.
+    func debugMeasureGaps() -> (label: CGFloat, pills: Int, ring: Bool, ringGap: CGFloat) {
+        lastLabelGap = 0; lastRingGap = 0
+        _ = frameUniforms(pxPerPt: metalLayer.contentsScale)
+        return (lastLabelGap, renderer.pills.count, hoverRingOn && model.hover.id != nil, lastRingGap)
+    }
+    /// 2.6 — the bench's uniforms (the frame's, with the pills and the ring).
+    func benchUniforms(pxPerPt: CGFloat) -> MMFrame { frameUniforms(pxPerPt: pxPerPt) }
 
     // The proof harness (as the scene's: the same resets, the same fixed clock, the controller's input paths).
     func proofBegin() {
@@ -834,7 +1165,7 @@ extension MapMetalView: MapDebugHooks {
             if let a = haloAlpha[id], model.haloBorn(id) != nil { haloAlphas.append("[\(Self.js(id)),\(Self.f(a))]") }
         }
         actions += model.ripplePlaying ? 1 : 0
-        let pills = (canvasState?.territoryLabels ?? []).map {
+        let pills = (model.config.publishPills ? canvasState?.territoryLabels ?? [] : model.labels.drawn).map {
             ($0.key, $0.screenPosition.x, $0.screenPosition.y, $0.lodAlpha * $0.declutterAlpha)
         }.sorted { $0.0 < $1.0 }
         var card = "[]"
@@ -895,7 +1226,7 @@ extension MapMetalView: MapDebugHooks {
         desc.storageMode = .shared
         guard w > 0, h > 0, let tex = renderer.device.makeTexture(descriptor: desc), let cb = renderer.queue.makeCommandBuffer()
         else { return nil }
-        let F = MapMetalRenderer.frame(camera: model.camera, viewSize: bounds.size, pxPerPt: scale, isLight: appearanceIsLight)
+        let F = frameUniforms(pxPerPt: scale)
         renderer.encode(into: tex, commandBuffer: cb, frame: F, orbs: renderer.uploaded)
         cb.commit(); cb.waitUntilCompleted()
         var bytes = [UInt8](repeating: 0, count: w * h * 4)

@@ -539,6 +539,7 @@
 		F37D50BEE893123479290739 /* SolarFlareTuning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33AB8A695AFDD807BC72EBE9 /* SolarFlareTuning.swift */; };
 		F39A0B2613577ADDA29F4230 /* HDBSCANTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31AC6EC9380F63E183E91CFC /* HDBSCANTree.swift */; };
 		F59A93CA70C8FE71BC12E118 /* NodeItemType.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED3DACE683F20031A4F5E03 /* NodeItemType.swift */; };
+		F671947F3F80C8CFBABEF4A4 /* NewMapSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EA632D8E043B99658A1079F /* NewMapSelfTest.swift */; };
 		F6CAEE543F6F38B6B7198993 /* FieldPairsGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 217AB37B8F4C87CAF915AFD6 /* FieldPairsGrid.swift */; };
 		F80AAF8B81F515034F4CAE93 /* LayoutService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 239B75A26B2BA53534F71428 /* LayoutService.swift */; };
 		F89E6B927D36543A7B3D7D9F /* DocumentHandoffName.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21B33F87387E58BCADB5C823 /* DocumentHandoffName.swift */; };
@@ -800,6 +801,7 @@
 		5CBFC13F8D66EB937FAA1B1E /* ShareImportItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareImportItems.swift; sourceTree = "<group>"; };
 		5D1408F7F32D1B41467621B6 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		5D1F41D45475B641E3F64573 /* NoteTableBlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteTableBlock.swift; sourceTree = "<group>"; };
+		5EA632D8E043B99658A1079F /* NewMapSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewMapSelfTest.swift; sourceTree = "<group>"; };
 		5F181BCF785ACC71A99CCDC6 /* MacHoverAlive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHoverAlive.swift; sourceTree = "<group>"; };
 		6005A33A7E6D6D1064AE551C /* LibrarianSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarianSurface.swift; sourceTree = "<group>"; };
 		604EE7366522CD33DB9E8344 /* PickedFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PickedFolder.swift; sourceTree = "<group>"; };
@@ -1221,6 +1223,7 @@
 				A0D55750B768E0F4B6B5743F /* MapTitleLayout.swift */,
 				03E923FC9841272766621A1B /* ModelProcessingIndicator.swift */,
 				7F66121EACBDE4B0316AC715 /* MSDFLabel.swift */,
+				5EA632D8E043B99658A1079F /* NewMapSelfTest.swift */,
 				A64E46FB41D72CA1748DFFE9 /* TitleInkRule.swift */,
 			);
 			path = Canvas;
@@ -2606,6 +2609,7 @@
 				2813856C0295021A410E3FE1 /* ModelRouter.swift in Sources */,
 				79EBBD07CEAF35CA5E4CF8A3 /* Neighborhood.swift in Sources */,
 				0284EB1329A9A5B1C0DF85D6 /* NeighborhoodService.swift in Sources */,
+				F671947F3F80C8CFBABEF4A4 /* NewMapSelfTest.swift in Sources */,
 				6ABE3E503556A6148E29F602 /* Node.swift in Sources */,
 				D5798CF8FC6B57BE009D8F88 /* NodeBlock.swift in Sources */,
 				679810DFF18BC3D51A25E8E0 /* NodeCardView.swift in Sources */,

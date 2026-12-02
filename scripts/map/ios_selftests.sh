@@ -13,16 +13,17 @@ xcrun simctl bootstatus $SIM -b >/dev/null 2>&1
 ARGS=(-UITestLibrary -UITestSampleLibrary -UITestLibraryFresh -EmbedCPUOnly -OpenMap -NoMapDebugHUD)
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do ARGS+=(-com.airpad.callouts.$k YES); done
 FAIL=0
-for T in MapPointerSelfTest EntryMenuSelfTest MapPauseSelfTest MapReattachSelfTest; do
+[[ -n ${EXTRA:-} ]] && ARGS+=(${=EXTRA})   # 2d · 2.5: EXTRA="-MapRenderer new" runs them on the new Map
+for T in ${=TESTS:-MapPointerSelfTest EntryMenuSelfTest MapPauseSelfTest MapReattachSelfTest}; do
   [[ -n ${ONLY:-} && " $ONLY " != *" $T "* ]] && continue
   xcrun simctl terminate $SIM $APPID >/dev/null 2>&1
   xcrun simctl install $SIM $APP || exit 1
   LOG=$OUT/$T.log; : > $LOG
   xcrun simctl launch --console-pty $SIM $APPID $ARGS -$T > $LOG 2>&1 &
   LP=$!
-  for i in {1..300}; do grep -q "\[$T\] \(PASS\|FAIL\)" $LOG 2>/dev/null && break; sleep 1; done
+  for i in {1..300}; do grep -q "\[$T\] \(PASS\|FAIL\|INVALID\)" $LOG 2>/dev/null && break; sleep 1; done
   sleep 2; xcrun simctl terminate $SIM $APPID >/dev/null 2>&1; kill $LP 2>/dev/null
-  sed 's/^[0-9-]* [0-9:.]* AirPad\[[0-9:a-f]*\] //' $LOG | sed -n "/\[$T\] [PF]A/,\$p" | grep -v "^\[AI\]\|^\[FM\]\|^\[Embed" > $OUT/$T.txt
+  sed 's/^[0-9-]* [0-9:.]* AirPad\[[0-9:a-f]*\] //' $LOG | sed -n "/\[$T\] [PFI][AN]/,\$p" | grep -v "^\[AI\]\|^\[FM\]\|^\[Embed" > $OUT/$T.txt
   line=$(head -1 $OUT/$T.txt); [[ -z $line ]] && line="[$T] FAIL — no result in 300 s"
   echo "ios $T :: $line" >> $OUT/summary.txt
   [[ $line == *"] PASS"* ]] || FAIL=1

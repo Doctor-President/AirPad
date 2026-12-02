@@ -185,6 +185,10 @@ final class MapModel {
         /// (the orb's home), not on a pushed place (P14: docked, the card sat up to 29 pt off). On for the new Map; OFF
         /// for today's Map (no default flipped without T). `-MapPinCardedOrb` (DEBUG) turns it on for testing.
         var pinCardedOrb: Bool
+        /// 2d · 2.5 — the region pills go to `CanvasState.territoryLabels` (today's SwiftUI pill layer). Off for the new
+        /// Map, which draws them in its own Metal pass from `labels.drawn` (CanvasView then mounts no SwiftUI pill
+        /// layer). One flag back: if the Metal pill reads wrong, New can show the SwiftUI layer again.
+        var publishPills: Bool = true
         static var today: Config {
             #if targetEnvironment(macCatalyst)
             var c = Config(publishLabelsAtEnd: true, pinCardedOrb: false)
@@ -197,7 +201,7 @@ final class MapModel {
             return c
         }
         /// The new Map (stage 2 on): pills at the end of the frame, the carded orb pinned.
-        static var newMap: Config { Config(publishLabelsAtEnd: true, pinCardedOrb: true) }
+        static var newMap: Config { Config(publishLabelsAtEnd: true, pinCardedOrb: true, publishPills: false) }
     }
     var config = Config.today
     private(set) var library = MapLibrary()
@@ -1179,7 +1183,10 @@ extension MapModel {
             if let shadeHex { s?.focalNodeShadeHex = shadeHex }
         }
         card.out = .none
-        if let out = labels.out { s?.territoryLabels = out; labels.out = nil }   // 2d · 1.7 — the pills
+        if let out = labels.out {   // 2d · 1.7 — the pills (2d · 2.5: only where they are SwiftUI)
+            if config.publishPills { s?.territoryLabels = out }
+            labels.out = nil
+        }
     }
 
     /// The card's fade on an orb (the reader writes `sprite.alpha`).
@@ -1221,7 +1228,9 @@ struct MapLabels {
     /// A pill is still easing this frame (a pause would freeze it half-faded).
     var fading = false
     /// This frame's pills for `CanvasState.territoryLabels` (nil: nothing to write).
-    var out: [CanvasState.TerritoryLabelInfo]?
+    var out: [CanvasState.TerritoryLabelInfo]? { didSet { if let out { drawn = out } } }
+    /// 2d · 2.5 — the pills as last computed (what a renderer that draws them itself draws; kept after `publish`).
+    var drawn: [CanvasState.TerritoryLabelInfo] = []
 }
 
 extension MapModel {

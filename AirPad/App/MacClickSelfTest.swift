@@ -650,6 +650,14 @@ enum MacZoomFitSelfTest {
 /// E fix-up G4 — `-MacCardSizeSelfTest` (with `-OpenMap`): an orb's preview card at 1,180 / 1,350 / 1,920 pt with the
 /// Librarian floating and docked: at most 420 pt wide, centred in the VISIBLE Map (the Map minus a floating Librarian),
 /// never under the floating panel, its 5:7 height inside the Map. Stills `<tmp>/macshots/g4-<width>-<mode>.png`.
+/// 2d · 2.5 — what MacCardSizeSelfTest reads of the Map (today's scene or the new Map).
+@MainActor protocol MapCardSizeTarget: MapDebugHooks {
+    var canvasState: CanvasState? { get }
+    func wakeFromRest(_ reason: String, soft: Bool)
+}
+extension CorpusPhysicsScene: MapCardSizeTarget {}
+extension MapMetalView: MapCardSizeTarget {}
+
 @MainActor
 enum MacCardSizeSelfTest {
     static func run(store: CorpusStore, router: AppRouter) async -> String {
@@ -682,7 +690,11 @@ enum MacCardSizeSelfTest {
             return "\(type(of: v)) scene=\(sc.map { "\(type(of: $0))" } ?? "nil") orbs=\((sc as? CorpusPhysicsScene)?.debugOrbIDs.count ?? -1)"
         }
         rows.append("INFO place \(router.entryMode) · view \(store.filterState(for: .corpus).viewMode.rawValue) · SKViews: \(diag.joined(separator: "; ")) · debugCurrent orbs \(MapHost.debugCurrent?.debugOrbIDs.count ?? -1)")
-        guard let mapSc = mapScene(), mapSc.debugOrbIDs.count > 4 else { return "[MacCardSizeSelfTest] FAIL — no Map scene in the window\n" + rows.joined(separator: "\n") }
+        // 2d · 2.5 — the Map on screen: today's scene, or the new (Metal) Map when the switch says New.
+        let mapSc: any MapCardSizeTarget
+        if let sc = mapScene(), sc.debugOrbIDs.count > 4 { mapSc = sc }
+        else if let mv = MapHost.debugCurrent as? MapMetalView, mv.debugOrbIDs.count > 4 { mapSc = mv; rows.append("INFO renderer: the new Map (Metal)") }
+        else { return "[MacCardSizeSelfTest] FAIL — no Map scene in the window\n" + rows.joined(separator: "\n") }
         let ids = mapSc.debugOrbIDs   // the orbs this Map draws
         let canvas = mapSc.canvasState ?? storeCanvas
         guard ids.count > 4 else { return "[MacCardSizeSelfTest] FAIL — no orbs on the Map (\(ids.count))" }
@@ -696,12 +708,12 @@ enum MacCardSizeSelfTest {
             await resize(width)
             layout.sidebarVisible = side; layout.librarianWidth = lib
             await settle(1.0)
-            guard let sk = mapSc.view, let win = sk.window else { row("\(Int(width)) \(mode): Map on screen", false); continue }
+            guard let sk = mapSc.hookView, let win = sk.window else { row("\(Int(width)) \(mode): Map on screen", false); continue }
             let floats = layout.librarianFloats
             row("\(Int(width)) pt \(mode): the Librarian \(mode == "floating" ? "floats" : "is docked")", floats == (mode == "floating"),
                 "floats \(floats) · Map \(Int(sk.bounds.width)) pt")
             canvas.cardedNodeID = ids[k % ids.count]
-            mapSc.wakeFromRest("cardTest")   // as a tap does
+            mapSc.wakeFromRest("cardTest", soft: false)   // as a tap does
             await settle(2.8)
             let d = canvas.focalNodeFinalDiameter
             let c = sk.convert(canvas.focalNodeScreenPosition, to: win)
@@ -731,7 +743,7 @@ enum MacCardSizeSelfTest {
             let id = ids[k % ids.count]
             let cam0 = mapSc.debugCamera; await settle(0.3); let cam = mapSc.debugCamera
             if let liveView = mapSc.debugOrbViewPoint(id) {
-                let live = mapSc.convertPoint(fromView: liveView), sc = max(cam.scale, 0.0001)
+                let live = mapSc.debugSceneUnder(liveView), sc = max(cam.scale, 0.0001)
                 let g4 = floats ? layout.floatingLibrarianWidth / 2 + 10 : 0   // where G4 puts the camera, right of the saved place
                 rows.append(String(format: "INFO %d pt %@ orb live − camera %+.0f, %+.0f pt (view; docked: = live − saved) · camera still %@ · G4 camera offset %.0f pt · card − visible %+.0f, %+.0f pt",
                                    Int(width), mode, (live.x - cam.position.x) / sc, -(live.y - cam.position.y) / sc,
@@ -740,7 +752,7 @@ enum MacCardSizeSelfTest {
                 rows.append("INFO \(Int(width)) pt \(mode) orb's live place unreadable")
             }
             canvas.cardedNodeID = nil
-            mapSc.wakeFromRest("cardTest")
+            mapSc.wakeFromRest("cardTest", soft: false)
             await settle(1.2)
         }
         if let r = scene.sizeRestrictions { r.minimumSize = restore.0 ?? .zero; r.maximumSize = restore.1 ?? .zero }

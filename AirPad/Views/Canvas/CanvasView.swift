@@ -927,8 +927,12 @@ struct CanvasView: View {
 
             clusterLabelOverlay
                 .opacity(mapContentRevealed ? 1 : 0)
-            territoryLabelOverlay
-                .opacity(mapContentRevealed ? 1 : 0)
+            // 2d · 2.5 — the SwiftUI region pills only where the model publishes them (today's Map); the new Map draws
+            // its pills in its Metal pass (`MapModel.Config.publishPills`).
+            if pillsAreSwiftUI {
+                territoryLabelOverlay
+                    .opacity(mapContentRevealed ? 1 : 0)
+            }
             focalEngagementOverlay
             nodeSummaryLayer
             // Mac D0.4 (T N1) — the hover tag draws above everything on the Map, region pills included.
@@ -940,6 +944,12 @@ struct CanvasView: View {
             drillDownBackButton
 
         }
+    }
+
+    /// 2d · 2.5 — the mounted Map's Config publishes the region pills to SwiftUI (re-read after a flip).
+    private var pillsAreSwiftUI: Bool {
+        let _ = mapRendererMounted
+        return map.model.config.publishPills
     }
 
     /// 2d · stage 2 · 2.3 — exactly one Map view: today's `SpriteView`, or the new Metal Map (the switch "Map (testing)"

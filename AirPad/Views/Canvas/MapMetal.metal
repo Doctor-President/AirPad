@@ -22,6 +22,13 @@ struct MMFrame {
     float4 dk2;      // DARK: spec size (uv), glow, defocus val, defocus sat
     float4 dk3;      // DARK: AE inner glow opacity, glow size (uv), 0, 0
     float4 dk4;      // DARK: AE inner glow rgb, 0
+    // 2.5 — the hover ring and the region pills
+    float4 ring;     // hover ring: centre x, y (view pt), radius (pt), on (1) / off (0)
+    float4 ringColor;// straight rgba (the scene's: light black 0.35, dark white 0.5), width in .. (2 pt fixed)
+    float4 pillMat;  // the material's stand-in: tint rgb, tint amount
+    float4 pillTune; // the tuner's tint rgb (dark, TestFlight / DEBUG), amount (0 = none, today)
+    float4 pillInk;  // text rgb, text opacity
+    float4 pillMisc; // atlas distance range (texels), atlas size (px per em), outline width (pt), blur (1) / flat (0)
 };
 
 struct MMOrb {
@@ -232,4 +239,123 @@ fragment float4 mm_glyph_f(MMGlyphOut in [[stage_in]], texture2d<float> atlas [[
     float opacity = clamp(in.pxRange * (sd - 0.5) + 0.5, 0.0, 1.0);
     float a = in.ink.a * opacity * in.alpha;
     return float4(in.ink.rgb * a, a);
+}
+
+// MARK: 2.5 — the hover ring (the scene's ring node: screen space, 2 pt stroke, radius = the model's, centre = the model's)
+
+struct MMRingOut { float4 pos [[position]]; float2 lp; };
+vertex MMRingOut mm_ring_v(uint vid [[vertex_id]], constant MMFrame &F [[buffer(0)]]) {
+    float ext = F.ring.z + 2.0;
+    float2 lp = kCorner[vid] * ext;
+    MMRingOut o;
+    o.pos = F.ring.w > 0.5 ? toClip(F.ring.xy + lp, F) : float4(-2.0, -2.0, 0.0, 1.0);
+    o.lp = lp;
+    return o;
+}
+fragment float4 mm_ring_f(MMRingOut in [[stage_in]], constant MMFrame &F [[buffer(0)]]) {
+    float d = abs(length(in.lp) - F.ring.z);                 // SKShapeNode strokes centred on the path: 1 pt each side
+    float aa = 1.0 / F.cam.y;
+    float k = 1.0 - smoothstep(1.0 - aa * 0.5, 1.0 + aa * 0.5, d);
+    float a = k * F.ringColor.a;
+    return float4(F.ringColor.rgb * a, a);
+}
+
+// MARK: 2.5 — the region pills (today's TerritoryLabelPill: a capsule of glass = the blurred Map + the material's tint,
+// the territory outline, a soft shadow, the name in bold caps; text and material on their own alphas)
+
+struct MMPill {
+    float4 p0;       // centre x, y (view pt), half width, half height (pt)
+    float4 p1;       // text alpha (lod × declutter), material alpha (material × declutter), 0, 0
+    float4 stroke;   // outline rgb, opacity
+};
+struct MMPillOut {
+    float4 pos [[position]];
+    float2 lp;
+    float2 hs;
+    float4 stroke;
+    float mat;
+};
+vertex MMPillOut mm_pill_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
+                           const device MMPill *pills [[buffer(1)]]) {
+    MMPill l = pills[iid];
+    float2 hs = l.p0.zw;
+    float2 lp = kCorner[vid] * (hs + 8.0);                    // room for the shadow (radius 4, y + 1) and the outline
+    MMPillOut o;
+    o.pos = l.p1.y > 0.001 ? toClip(l.p0.xy + lp, F) : float4(-2.0, -2.0, 0.0, 1.0);
+    o.lp = lp; o.hs = hs; o.stroke = l.stroke; o.mat = l.p1.y;
+    return o;
+}
+static float mmCapsule(float2 lp, float2 hs) {
+    float r = hs.y;
+    float2 q = abs(lp) - hs + r;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;  // pt, < 0 inside
+}
+fragment float4 mm_pill_f(MMPillOut in [[stage_in]], constant MMFrame &F [[buffer(0)]],
+                          texture2d<float> blur [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float aa = 1.0 / F.cam.y;
+    float d = mmCapsule(in.lp, in.hs);
+    float inside = 1.0 - smoothstep(-aa, 0.0, d);
+    // shadow: black 0.25, radius 4, 1 pt down (SwiftUI's .shadow), outside the capsule
+    float ds = mmCapsule(in.lp - float2(0.0, 1.0), in.hs);
+    float sh = 0.25 * (1.0 - smoothstep(-2.0, 4.0, ds)) * (1.0 - inside);
+    float3 under = F.pillMat.rgb;
+    if (F.pillMisc.w > 0.5) {
+        float2 uv = in.pos.xy / float2(blur.get_width() * 2.0, blur.get_height() * 2.0);
+        under = blur.sample(s, uv).rgb;
+    }
+    float3 fill = mix(under, F.pillMat.rgb, F.pillMisc.w > 0.5 ? F.pillMat.a : 1.0);
+    fill = mix(fill, F.pillTune.rgb, F.pillTune.a);
+    float flatA = F.pillMisc.w > 0.5 ? 1.0 : 0.62;
+    float4 c = float4(fill * inside * flatA, inside * flatA);
+    c = c + float4(0.0, 0.0, 0.0, sh) * (1.0 - c.a);
+    float hw = F.pillMisc.z * 0.5;                            // the outline, centred on the edge
+    float sk = 1.0 - smoothstep(hw - aa * 0.5, hw + aa * 0.5, abs(d));
+    float sa = sk * in.stroke.a;
+    c = float4(in.stroke.rgb * sa, sa) + c * (1.0 - sa);
+    return c * in.mat;
+}
+vertex MMGlyphOut mm_pilltext_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
+                                const device MMPill *pills [[buffer(1)]], const device MMGlyph *glyphs [[buffer(2)]]) {
+    MMGlyph g = glyphs[iid];
+    MMPill l = pills[int(g.g3.x)];
+    float a = l.p1.x;
+    float2 corner = (kCorner[vid] + 1.0) * 0.5;
+    float2 q = g.plane.xy + corner * g.plane.zw;               // pt, y up, from the pill's centre
+    MMGlyphOut o;
+    o.pos = a > 0.001 ? toClip(l.p0.xy + float2(q.x, -q.y), F) : float4(-2.0, -2.0, 0.0, 1.0);
+    o.uv = g.uv.xy + float2(corner.x, 1.0 - corner.y) * g.uv.zw;
+    o.ink = float4(F.pillInk.rgb, F.pillInk.a);
+    o.pxRange = max(1.0, F.pillMisc.x * g.g3.y * F.cam.y / F.pillMisc.y);
+    o.alpha = a;
+    return o;
+}
+
+// MARK: 2.5 — the pills' blur: dual Kawase on a half-size copy of the pass (½ → ¼ → ⅛ → ¼ → ½)
+
+struct MMBlurOut { float4 pos [[position]]; float2 uv; };
+vertex MMBlurOut mm_blur_v(uint vid [[vertex_id]]) {
+    float2 p = float2(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0);
+    MMBlurOut o; o.pos = float4(p, 0.0, 1.0); o.uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); return o;
+}
+fragment float4 mm_kawase_down_f(MMBlurOut in [[stage_in]], texture2d<float> src [[texture(0)]], constant float2 &h [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 uv = in.uv;
+    float4 c = src.sample(s, uv) * 4.0;
+    c += src.sample(s, uv - h); c += src.sample(s, uv + h);
+    c += src.sample(s, uv + float2(h.x, -h.y)); c += src.sample(s, uv - float2(h.x, -h.y));
+    return c / 8.0;
+}
+fragment float4 mm_kawase_up_f(MMBlurOut in [[stage_in]], texture2d<float> src [[texture(0)]], constant float2 &h [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float2 uv = in.uv;
+    float4 c = src.sample(s, uv + float2(-h.x * 2.0, 0.0));
+    c += src.sample(s, uv + float2(-h.x, h.y)) * 2.0;
+    c += src.sample(s, uv + float2(0.0, h.y * 2.0));
+    c += src.sample(s, uv + float2(h.x, h.y)) * 2.0;
+    c += src.sample(s, uv + float2(h.x * 2.0, 0.0));
+    c += src.sample(s, uv + float2(h.x, -h.y)) * 2.0;
+    c += src.sample(s, uv + float2(0.0, -h.y * 2.0));
+    c += src.sample(s, uv + float2(-h.x, -h.y)) * 2.0;
+    return c / 12.0;
 }

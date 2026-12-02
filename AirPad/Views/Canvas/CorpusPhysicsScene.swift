@@ -2275,6 +2275,9 @@ final class CorpusPhysicsScene: SKScene {
         if MapProofClock.owns && !MapProofClock.stepping { view?.isPaused = true; return }
         #endif
         if isPaused { Perf.probe(.updateEarlyReturn); return }
+        // 2d · 2.6 — a detached scene (the live flip let it go; SwiftUI may tick it once more before it unmounts) steps
+        // nothing: the model is the new renderer's now.
+        if controller == nil { return }
         #if DEBUG
         if MapProofClock.stepping { MapProofClock.updates += 1 }
         #endif

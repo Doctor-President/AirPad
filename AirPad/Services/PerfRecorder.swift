@@ -114,6 +114,10 @@ enum MapProbe: UInt8 {
     case labelGap = 34          // at a tick: largest distance (pt) between a region pill's published position and its orbs now
     case ringGap = 35           // at a tick: distance (pt) between the hover ring and its orb now
     case coastSeeded = 36       // a scroll's lift launched a coast: value = speed (pt per 60 Hz frame)
+    // 2d · stage 2 · 2.6 — the new (Metal) Map: only drawn frames are recorded, so 0 rows at rest.
+    case newMapFrame = 37       // a tick's main-thread work (phases + upload + encode + commit): value = ms
+    case newMapGPU = 38         // its command buffer finished: value = GPU ms (gpuEnd − gpuStart)
+    case newMapSync = 39        // a sync + instance / title-glyph build: value = ms
     // Good Flow 1 — the Good Flow surfaces (GoodFlowSurfaceView): only drawn frames are recorded, so 0 rows at rest.
     case goodFlowDraw = 40      // a frame encoded: value = its pixels (+ live, − a still)
     case goodFlowFrame = 41     // its command buffer finished: value = GPU ms

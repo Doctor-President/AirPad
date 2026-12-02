@@ -16,15 +16,32 @@ import simd
 /// GPU layouts (MapMetal.metal; all float4).
 struct MMFrame {
     var view = SIMD4<Float>()     // view w, h (pt), camera x, y
-    var cam = SIMD4<Float>()      // camera scale, px per pt, orb opacity, 0
+    var cam = SIMD4<Float>()      // camera scale, px per pt, orb opacity, light (1) / dark (0)
     var ground = SIMD4<Float>()   // ground rgb, dot opacity
     var dot = SIMD4<Float>()      // dot rgb, dot radius (pt)
     var grid = SIMD4<Float>()     // dot period, ratio, LOD levels, 0
+    // 2.4 — the Flat look's uniforms (today's orbSpriteShader's, same sources)
+    var lt0 = SIMD4<Float>()      // LIGHT: hue shift (turns), sat ×, val add, focus
+    var lt1 = SIMD4<Float>()      // LIGHT: OKLCH L offset, C ×, H rotate (rad), 0
+    var lt2 = SIMD4<Float>()      // LIGHT: the orbs' ground rgb, 0
+    var dk0 = SIMD4<Float>()      // DARK: sat ×, val ×, rim, rim width
+    var dk1 = SIMD4<Float>()      // DARK: sphere, light dir x, y, spec
+    var dk2 = SIMD4<Float>()      // DARK: spec size, glow, defocus val, defocus sat
+    var dk3 = SIMD4<Float>()      // DARK: AE inner glow opacity, glow size, 0, 0
+    var dk4 = SIMD4<Float>()      // DARK: AE inner glow rgb, 0
 }
 struct MMOrb {
     var p0: SIMD4<Float>          // place x, y (world), base radius, drawn scale
     var fill: SIMD4<Float>        // straight rgba
     var p2: SIMD4<Float>          // alpha, defocus, title fade, slot
+    var stroke = SIMD4<Float>()   // straight rgba (2.4)
+    var p4 = SIMD4<Float>()       // stroke width (uv of the diameter), title glyphs, 0, 0 (2.4)
+}
+struct MMGlyph {
+    var plane: SIMD4<Float>       // x0, y0, w, h (pt at the title's point size, y up, from the orb's centre)
+    var uv: SIMD4<Float>          // atlas u0, v0, w, h
+    var ink: SIMD4<Float>         // straight rgba
+    var g3: SIMD4<Float>          // owner instance, point size, distance range (texels), atlas size (px per em)
 }
 
 /// Encodes one frame of the Map into a texture. Pipelines are built here, once (no first-frame hitch); `init` fails
@@ -35,6 +52,7 @@ final class MapMetalRenderer {
     let queue: MTLCommandQueue
     private let groundPipe: MTLRenderPipelineState
     private let orbPipe: MTLRenderPipelineState
+    private let titlePipe: MTLRenderPipelineState
     static let pixelFormat: MTLPixelFormat = .bgra8Unorm
 
     /// The orbs, one instance each in draw order (the CPU's copy; `upload` copies it into the ring buffer the GPU reads).
@@ -63,15 +81,44 @@ final class MapMetalRenderer {
             }
             return try? device.makeRenderPipelineState(descriptor: d)
         }
-        guard let g = make("mm_ground_v", "mm_ground_f", blend: false), let o = make("mm_orb_v", "mm_orb_f", blend: true)
+        guard let g = make("mm_ground_v", "mm_ground_f", blend: false), let o = make("mm_orb_v", "mm_orb_f", blend: true),
+              let t = make("mm_title_v", "mm_glyph_f", blend: true)
         else { return nil }
-        self.device = device; queue = q; groundPipe = g; orbPipe = o
+        self.device = device; queue = q; groundPipe = g; orbPipe = o; titlePipe = t
     }
 
     // MARK: the orbs' instances
 
-    /// Every instance from the library, in `drawOrder` (the order the orbs arrived on the Map).
-    func rebuild(_ model: MapModel, drawOrder: [String], isLight: Bool) {
+    // 2.4 — the titles: one glyph instance per drawable glyph, built with the instances (a sync, an attach, the
+    // appearance, the Orb font); immutable between rebuilds (a new buffer each time: frames in flight keep the old one).
+    private(set) var glyphs: [MMGlyph] = []
+    private var glyphBuffer: MTLBuffer?
+    private var atlasTextures: [String: MTLTexture] = [:]
+    private var atlas: MTLTexture?
+    /// Title layouts by (face, radius, text): a rebuild re-inks, it does not re-wrap.
+    private var titleCache: [String: MapTitleLayout.Title] = [:]
+
+    /// One MSDF atlas as a data texture (RGBX, no sRGB decode), cached by name.
+    private func atlasTexture(_ font: MSDFFont) -> MTLTexture? {
+        if let t = atlasTextures[font.atlasName] { return t }
+        let a = font.atlasBytes
+        guard a.width > 0, a.bytes.count >= a.width * a.height * 4 else { return nil }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: a.width, height: a.height, mipmapped: false)
+        d.usage = .shaderRead
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        a.bytes.withUnsafeBytes { buf in
+            if let base = buf.baseAddress {
+                t.replace(region: MTLRegionMake2D(0, 0, a.width, a.height), mipmapLevel: 0, withBytes: base, bytesPerRow: a.width * 4)
+            }
+        }
+        atlasTextures[font.atlasName] = t
+        return t
+    }
+
+    /// Every instance from the library, in `drawOrder` (the order the orbs arrived on the Map), with the Flat look's
+    /// per-orb fill and stroke (the scene's `styleUnfocusedOrb`) and the titles. `fills` = each slot's Map colour
+    /// (`bubbleColor`; nil → the library's base fill).
+    func rebuild(_ model: MapModel, drawOrder: [String], isLight: Bool, fills: [UIColor]? = nil) {
         let lib = model.library
         var order: [Int] = []
         order.reserveCapacity(lib.count)
@@ -80,13 +127,54 @@ final class MapMetalRenderer {
         for i in 0..<lib.count where !seen[i] { order.append(i) }   // defensive: every slot is drawn
         instanceOfSlot = [Int](repeating: 0, count: lib.count)
         instances = order.enumerated().map { k, i in instanceOfSlot[i] = k; return instance(model, i, isLight: isLight) }
+        buildTitles(model, order: order, isLight: isLight, fills: fills)
+    }
+
+    private func buildTitles(_ model: MapModel, order: [Int], isLight: Bool, fills: [UIColor]?) {
+        let lib = model.library
+        var out: [MMGlyph] = []
+        var face: MSDFFont?
+        for (k, i) in order.enumerated() {
+            let text = lib.displayTitle[i]
+            guard !text.isEmpty else { continue }
+            let r = CGFloat(lib.radius[i])
+            let key = "\(MapOrbFont.current.atlasName)|\(lib.radius[i])|\(text)"
+            let t = titleCache[key] ?? MapTitleLayout.title(text, radius: r)
+            titleCache[key] = t
+            face = t.font
+            let quads = t.font.mapQuads(lines: t.lines, pointSize: t.pointSize)
+            guard !quads.isEmpty else { continue }
+            let f = lib.baseFill[i]
+            let fill = fills.map { $0[i] } ?? UIColor(red: CGFloat(f.x), green: CGFloat(f.y), blue: CGFloat(f.z), alpha: 1)
+            let ink = MapTitleLayout.flatInk(fill: fill, isMeta: lib.isMeta[i], light: isLight, inkBox: t.inkBox)
+            let g3 = SIMD4<Float>(Float(k), Float(t.pointSize), Float(t.font.distanceRange), Float(t.font.atlasSize))
+            for q in quads {
+                out.append(MMGlyph(plane: SIMD4(Float(q.plane.minX), Float(q.plane.minY), Float(q.plane.width), Float(q.plane.height)),
+                                   uv: SIMD4(Float(q.uv.minX), Float(q.uv.minY), Float(q.uv.width), Float(q.uv.height)),
+                                   ink: SIMD4(ink, 1), g3: g3))
+            }
+            instances[k].p4.y = Float(quads.count)
+        }
+        if titleCache.count > 4 * max(lib.count, 64) { titleCache = [:] }   // a font change or many re-titles: start over
+        atlas = face.flatMap { atlasTexture($0) }
+        glyphs = out
+        glyphBuffer = out.isEmpty ? nil : out.withUnsafeBytes {
+            device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+        }
     }
     private func instance(_ model: MapModel, _ i: Int, isLight: Bool) -> MMOrb {
         let lib = model.library, o = model.orbs
         let f = lib.baseFill[i]
+        // The scene's `styleUnfocusedOrb`: fill at the meta alpha; dark stroke white 0.12 (meta: purple 0.7), 1 pt (meta
+        // 1.5) of the base diameter; light: no stroke.
+        let meta = lib.isMeta[i]
+        var stroke: SIMD4<Float> = meta ? SIMD4(0.7, 0.5, 1.0, 0.7) : SIMD4(1, 1, 1, 0.12)
+        if isLight { stroke.w = 0 }
+        let lineWidth: Float = meta ? 1.5 : 1.0
         return MMOrb(p0: SIMD4(Float(o.place[i].x), Float(o.place[i].y), Float(lib.radius[i]), Float(o.scale[i])),
-                     fill: SIMD4(f.x, f.y, f.z, lib.isMeta[i] ? 0.55 : 1),
-                     p2: SIMD4(Float(o.alpha[i]), o.defocus[i], Float(o.titleFade[i] ?? 0), Float(i)))
+                     fill: SIMD4(f.x, f.y, f.z, meta ? 0.55 : 1),
+                     p2: SIMD4(Float(o.alpha[i]), o.defocus[i], Float(o.titleFade[i] ?? 0), Float(i)),
+                     stroke: stroke, p4: SIMD4(lineWidth / max(1, Float(lib.radius[i]) * 2), 0, 0, 0))
     }
     /// The per-frame values of these slots (place, scale, alpha, defocus, title fade).
     func update(_ model: MapModel, slots: some Sequence<Int>) {
@@ -125,12 +213,34 @@ final class MapMetalRenderer {
     static func frame(camera: MapCamera, viewSize: CGSize, pxPerPt: CGFloat, isLight: Bool) -> MMFrame {
         var F = MMFrame()
         F.view = SIMD4(Float(viewSize.width), Float(viewSize.height), Float(camera.position.x), Float(camera.position.y))
-        F.cam = SIMD4(Float(camera.scale), Float(pxPerPt), 1, 0)
+        F.cam = SIMD4(Float(camera.scale), Float(pxPerPt), isLight ? MapCompTuning.orbOpacity : 1, isLight ? 1 : 0)
         let g = groundLook(isLight: isLight)
         F.ground = SIMD4(g.ground, g.dotOpacity)
         F.dot = SIMD4(g.dot, 0.5)                 // the Map's dot: 0.5 pt (CorpusPhysicsScene's grid)
         F.grid = SIMD4(83, 5, 3, 0)               // period 83 pt, ratio 5, 3 levels
+        // 2.4 — the Flat look (the scene's orbSpriteShader uniforms: its init values, `applyMapComp`, `applyMapDarkTuning`)
+        typealias D = CorpusPhysicsScene.DarkOrbTuning
+        F.lt0 = SIMD4(MapCompTuning.lightHueShift, MapCompTuning.lightSatMul, MapCompTuning.lightValAdd,
+                      MapCompTuning.lightFocusBase * MapCompTuning.lightFocus)
+        F.lt1 = SIMD4(MapCompTuning.palLightness, MapCompTuning.palChroma, MapCompTuning.palHueDeg * Float.pi / 180, 0)
+        let lg = CorpusPhysicsScene.lightGroundRGB
+        F.lt2 = SIMD4(lg.x, lg.y, lg.z, 0)
+        let m = darkTuning()
+        let fs = MapCompTuning.defFocusStrength
+        F.dk0 = SIMD4(Float(D.sat), Float(D.val), Float(D.rim), Float(D.rimWidth))
+        F.dk1 = SIMD4(Float(D.sphere), Float(D.lightDirX), Float(D.lightDirY), Float(D.spec))
+        F.dk2 = SIMD4(Float(D.specSize), Float(D.glow), MapCompTuning.dim * fs, MapCompTuning.desat * fs)
+        F.dk3 = SIMD4(Float(m.orbGlowOpacity), MapCompTuning.glowSizeRel, 0, 0)
+        F.dk4 = SIMD4(m.orbGlow.simd, 0)
         return F
+    }
+    /// The Map's dark tuning as today's scene reads it (`mapTuning`: the baked values; TestFlight / DEBUG: the tuner's).
+    static func darkTuning() -> MapDarkTuning {
+        #if DEBUG || TESTFLIGHT
+        return AppearanceTuning.mapDark ?? MapDarkTuning.today
+        #else
+        return MapDarkTuning.today
+        #endif
     }
     /// The ground and dots as today's grid draws them (dark: the Map tuning's ground and dots; light: T's #FFEEED and the
     /// light dots). No Pro ground, no wells yet (stage 3).
@@ -139,11 +249,7 @@ final class MapMetalRenderer {
             let d = AppearancePalette.mapGridDotRGB(dark: false)
             return (rgb(MapCompTuning.lightGroundHex), SIMD3(d.r, d.g, d.b), AppearancePalette.mapGridDotOpacity(dark: false))
         }
-        #if DEBUG || TESTFLIGHT
-        let m = AppearanceTuning.mapDark ?? MapDarkTuning.today
-        #else
-        let m = MapDarkTuning.today
-        #endif
+        let m = darkTuning()
         return (m.ground.simd, m.dot.simd, Float(m.dotOpacity))
     }
     static func rgb(_ hex: String) -> SIMD3<Float> {
@@ -169,6 +275,12 @@ final class MapMetalRenderer {
             enc.setRenderPipelineState(orbPipe)
             enc.setVertexBuffer(orbs, offset: 0, index: 1)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
+            if let gb = glyphBuffer, let atlas, !glyphs.isEmpty {   // 2.4 — the titles, above every orb
+                enc.setRenderPipelineState(titlePipe)
+                enc.setVertexBuffer(gb, offset: 0, index: 2)
+                enc.setFragmentTexture(atlas, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: glyphs.count)
+            }
         }
         enc.endEncoding()
     }
@@ -411,7 +523,7 @@ final class MapMetalView: UIView {
         if stylesStale, let controller {
             stylesStale = false; allChanged = false
             _ = model.takeDirty()
-            renderer.rebuild(model, drawOrder: controller.drawOrder, isLight: appearanceIsLight)
+            renderer.rebuild(model, drawOrder: controller.drawOrder, isLight: appearanceIsLight, fills: slotFills(controller))
         } else {
             let d = model.takeDirty()
             if allChanged { allChanged = false; renderer.update(model, slots: 0..<model.library.count) }
@@ -419,6 +531,13 @@ final class MapMetalView: UIView {
                 renderer.update(model, slots: Set(d.places + d.scales + d.alphas))
             }
         }
+    }
+    /// Each library slot's Map colour (`bubbleColor`, as today's sprites are styled from it).
+    private func slotFills(_ controller: MapController) -> [UIColor] {
+        let lib = model.library
+        var out = lib.baseFill.map { UIColor(red: CGFloat($0.x), green: CGFloat($0.y), blue: CGFloat($0.z), alpha: 1) }
+        for node in controller.currentNodes { if let i = lib.index[node.id] { out[i] = controller.bubbleColor(for: node) } }
+        return out
     }
     /// Up to date, and copied into a buffer the GPU (or the proof's read-back) can see.
     private func upload() {
@@ -744,9 +863,13 @@ extension MapMetalView: MapDebugHooks {
         let lib = model.library
         let rows = lib.ids.indices.compactMap { i -> String? in
             guard let g = renderer.drawn(slot: i) else { return nil }
-            return "[\(Self.js(lib.ids[i])),\(Self.f(CGFloat(g.p0.z * g.p0.w))),\(Self.f(CGFloat(lib.radius[i])))]"
+            return "[\(Self.js(lib.ids[i])),\(Self.f(CGFloat(g.p0.z * g.p0.w))),\(Self.f(CGFloat(lib.radius[i]))),\(Int(g.p4.y))]"
         }
-        return ",\"renderer\":\"metal\",\"dr\":[" + rows.joined(separator: ",") + "]"
+        // 2.4 — the glyphs drawn: every glyph instance of an orb whose title shows (fade > 0.5).
+        let tg = lib.ids.indices.reduce(0) { n, i in
+            (model.orbs.titleFade[i] ?? 0) > 0.5 ? n + Int(renderer.drawn(slot: i)?.p4.y ?? 0) : n
+        }
+        return ",\"renderer\":\"metal\",\"tg\":\(tg),\"dr\":[" + rows.joined(separator: ",") + "]"
     }
     var proofHaloIDs: [String] { model.haloIDs }
     var proofHomes: [String: CGPoint] {

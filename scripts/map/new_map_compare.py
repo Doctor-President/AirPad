@@ -50,7 +50,9 @@ for f in sorted(N):
     dc = max(max(abs(ot[k][0] - on[k][0]), abs(ot[k][1] - on[k][1])) for k in ot)
     drad = max(abs(dr[k][1] * ot[k][2] - dr[k][0]) for k in ot) if dr else float("inf")
     dcam = max(abs(x - y) for x, y in zip(t["c"], n["c"]))
-    tt = {k for k in ot if ot[k][4] > 0.5}; tn = {k for k in on if on[k][4] > 0.5}
+    tt = {k for k in ot if ot[k][4] > 0.5}
+    # the new Map's titles: fade > 0.5 AND glyphs drawn for the orb (2.4's "dr" rows carry the glyph count)
+    tn = {k for k in on if on[k][4] > 0.5 and (len(n.get("dr", [[]])[0]) < 4 or any(r[0] == k and r[3] > 0 for r in n["dr"]))}
     good = dc <= a.tol_pt and drad <= a.tol_pt and dcam <= a.tol_pt and tt == tn
     ok &= good
     ia = np.asarray(Image.open(os.path.join(a.today, f)).convert("RGB")).astype(np.int16)

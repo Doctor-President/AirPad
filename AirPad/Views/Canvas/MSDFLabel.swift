@@ -179,6 +179,43 @@ final class MSDFFont {
     }
 }
 
+// MARK: - 2d · stage 2 · 2.4 — the atlas and glyph quads for the new (Metal) Map
+
+extension MSDFFont {
+    /// One glyph quad: its plane rect in points (at `pointSize`, from the title block's centre, y up) and its atlas rect
+    /// in texture coordinates (v = 0 is the atlas's top row, as `atlasBytes` uploads it).
+    struct MapQuad { let plane: CGRect; let uv: CGRect }
+
+    /// The same layout as `MSDFLabel.addGlyphSprites` (lines centred, stacked by the line height, the block centred on the
+    /// cap middle; spaces and glyphs the atlas lacks draw nothing), as quads. (The renderer trial's `livingQuads`.)
+    func mapQuads(lines: [String], pointSize: CGFloat, midCaps: CGFloat = 0.355) -> [MapQuad] {
+        guard loaded, pointSize > 0 else { return [] }
+        var out: [MapQuad] = []
+        let lineSpacing = lineHeightEm * pointSize
+        let topOffset = CGFloat(lines.count - 1) / 2 * lineSpacing
+        for (li, line) in lines.enumerated() {
+            let lineY = topOffset - CGFloat(li) * lineSpacing
+            var penX = -width(line, pointSize: pointSize) / 2
+            for s in line.unicodeScalars {
+                let adv = advance(s.value)
+                defer { penX += adv * pointSize }
+                guard let g = glyph(s.value), let pb = g.planeBounds, let ab = g.atlasBounds else { continue }
+                let plane = CGRect(x: penX + CGFloat(pb.left) * pointSize,
+                                   y: (CGFloat(pb.bottom) - midCaps) * pointSize + lineY,
+                                   width: CGFloat(pb.right - pb.left) * pointSize,
+                                   height: CGFloat(pb.top - pb.bottom) * pointSize)
+                let uv = CGRect(x: CGFloat(ab.left) / atlasW, y: 1 - CGFloat(ab.top) / atlasH,
+                                width: CGFloat(ab.right - ab.left) / atlasW, height: CGFloat(ab.top - ab.bottom) / atlasH)
+                out.append(MapQuad(plane: plane, uv: uv))
+            }
+        }
+        return out
+    }
+
+    /// The atlas texels (RGBX, row 0 = top) for a Metal texture.
+    var atlasBytes: (bytes: [UInt8], width: Int, height: Int) { (pixels, pixelW, pixelH) }
+}
+
 // MARK: - MSDF label helper
 
 enum MSDFLabel {

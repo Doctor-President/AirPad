@@ -195,6 +195,14 @@ struct DashboardView: View {
             macPriorityPane
         }
         .frame(maxWidth: 860)
+        #if DEBUG
+        // 2c follow-ups (item 1) — `-MacBatchESelfTest`: the home column as laid out (window coords). On macOS 27.2.1 the
+        // accessibility frame keeps its first width after a resize, so the test reads this.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+            let k = initialRoute == .recents ? "recents" : "today"
+            KeptPlaceProbe.home[k] = $0; KeptPlaceProbe.homeWidthRead[k] = macWidth
+        }
+        #endif
         .frame(maxWidth: .infinity)
         .padding(.trailing, macFloatingInset)
         .accessibilityElement(children: .contain)

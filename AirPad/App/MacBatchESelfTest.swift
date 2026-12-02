@@ -50,11 +50,35 @@ enum MacBatchESelfTest {
 
         // E3 — Today = the compact home: one column (≤ 860, centred), Activity | Priority, Pick up again, no collections.
         router.entryMode = .dashboard; await settle(1.8)
+        func sz(_ s: CGSize?) -> String { s.map { "\(Int($0.width))×\(Int($0.height))" } ?? "nil" }
+        /// 2c follow-ups (item 1): what each kept place is laid out at vs the column (sizes only).
+        func placeSizes() -> String {
+            "column \(sz(KeptPlaceProbe.column)) · Today laid out \(sz(KeptPlaceProbe.laidOut["today"])) held \(sz(KeptPlaceProbe.heldSize["today"]))"
+            + " · Recents laid out \(sz(KeptPlaceProbe.laidOut["recents"])) held \(sz(KeptPlaceProbe.heldSize["recents"]))"
+            + " · floating footprint \(layout.librarianFloats ? Int(layout.floatingPanelFootprint) : 0)"
+        }
+        /// 2c follow-ups (item 1) — Today's home column as laid out (window coords, DEBUG probe) vs its accessibility frame. On
+        /// macOS 27.2.1 the accessibility frame keeps its FIRST width after a resize (the origin follows; seen on the
+        /// 5e619f8f base too), so the E3 row measures the laid-out frame; the element's id still says which layout is shown.
+        func homeProbe() -> String {
+            let h = KeptPlaceProbe.home["today"]
+            let ax = ["macTodayHome-1", "macTodayHome-2"].compactMap { id in els(id).first.map { "\(id) \(Int($0.accessibilityFrame.width)) at \(Int($0.accessibilityFrame.midX - win().minX))" } }
+            return "laid out \(h.map { "\(Int($0.width)) at \(Int($0.midX))" } ?? "nil") (Dashboard width \(Int(KeptPlaceProbe.homeWidthRead["today"] ?? -1))) · a11y " + (ax.isEmpty ? "none" : ax.joined(separator: " · "))
+        }
         for (w, side, want) in [(1350, true, 2), (1920, true, 2), (900, true, 1)] as [(CGFloat, Bool, Int)] {
             await resize(w); layout.sidebarVisible = side
             if w == 900 { layout.sidebarWidth = 300 }
             await settle(1.0)
-            let home = els("macTodayHome-\(want)").first?.accessibilityFrame
+            if w == 1920, MacKeptPlaces.on {
+                // 2c follow-ups (item 1) — deterministic: Recents shown at the 1920 pt column, then hidden, so at 900 pt it is
+                // held wider than the column (before, the hold came from the launch pre-warm's timing: 746 at 1350).
+                router.entryMode = .recents; await settle(1.2)
+                router.entryMode = .dashboard; await settle(1.2)
+            }
+            if w == 900 { rows.append("INFO E3 900 pt sizes: \(placeSizes())") }
+            rows.append("INFO E3 \(Int(w)) pt home: \(homeProbe())")
+            let home: CGRect? = els("macTodayHome-\(want)").isEmpty ? nil
+                : KeptPlaceProbe.home["today"].map { $0.offsetBy(dx: win().minX, dy: win().minY) }   // screen points, as below
             let content = frame("macLibrarianColumn").map { lib -> CGRect in
                 let left = win().minX + (layout.sidebarVisible ? layout.sidebarWidth + 1 : 0)
                 // E fix-up 4 (K6) — a floating panel covers the content's right side; Today centres in what's left.
@@ -67,7 +91,28 @@ enum MacBatchESelfTest {
                 home != nil && (home?.width ?? 999) <= 861 && centred && !collectionsShown
                 && !els("macTodayRecent").isEmpty && !els("macTodayPriority").isEmpty && els("macTodayActivity").isEmpty,
                 "home \(home.map { "\(Int($0.width)) at \(Int($0.midX - win().minX))" } ?? "nil") · content mid \(content.map { Int($0.midX - win().minX) } ?? -1)")
+            if w == 900, MacKeptPlaces.on {
+                let col = KeptPlaceProbe.column.width, today = KeptPlaceProbe.laidOut["today"]?.width ?? -1
+                let held = KeptPlaceProbe.heldSize["recents"]?.width ?? -1
+                row("E3 a hidden place held wider than the column (Recents) leaves the shown one (Today) at the column's width",
+                    held > col + 1 && abs(today - col) < 1, placeSizes())
+            }
             layout.sidebarWidth = MacLayout.sidebarWidthDefault
+        }
+        if MacKeptPlaces.on {
+            // The mirror case: Today held wide (shown at 1920, then hidden), Recents shown at 900 pt.
+            await resize(1920); layout.sidebarVisible = true; await settle(1.0)
+            router.entryMode = .dashboard; await settle(1.2)
+            router.entryMode = .recents; await settle(1.2)
+            await resize(900); layout.sidebarWidth = 300; await settle(1.2)
+            let col = KeptPlaceProbe.column.width, recents = KeptPlaceProbe.laidOut["recents"]?.width ?? -1
+            let held = KeptPlaceProbe.heldSize["today"]?.width ?? -1
+            row("E3 a hidden place held wider than the column (Today) leaves the shown one (Recents) at the column's width",
+                held > col + 1 && abs(recents - col) < 1, placeSizes())
+            layout.sidebarWidth = MacLayout.sidebarWidthDefault
+            router.entryMode = .dashboard; await settle(1.0)
+        } else {
+            rows.append("INFO kept places off (-MacPerfAB oldplaces): the held-place rows don't apply")
         }
         await resize(1350)
         let pickUp = Set(els("macTodayPickUpTile").map { Int($0.accessibilityFrame.minX.rounded()) }).count

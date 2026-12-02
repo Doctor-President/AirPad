@@ -62,6 +62,14 @@ private struct PlaceActivityWatcher: View {
     static var liveReads: [String: Int] = [:]
     static var held: [String: Bool] = [:]
     static func live(_ place: String) { liveReads[place, default: 0] += 1 }
+    /// 2c follow-ups (item 1) — `-MacBatchESelfTest`'s reads: the column's size, each kept place's laid-out size, and the
+    /// size each hidden place is held at (nil = shown or not held). Sizes only.
+    static var column: CGSize = .zero
+    static var laidOut: [String: CGSize] = [:]
+    static var heldSize: [String: CGSize] = [:]
+    /// Today's compact home as laid out (window coords) and the Dashboard width it reads (`macWidth`), per place.
+    static var home: [String: CGRect] = [:]
+    static var homeWidthRead: [String: CGFloat] = [:]
 }
 #endif
 
@@ -100,35 +108,54 @@ struct MacPlaceHost<Other: View>: View {
         // must not push the column, the frame and the toolbar's inset around).
         ZStack { Color.clear; other }   // (a base that is there when `other` is empty: Today, Recents)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // 2c follow-ups (item 1) — one overlay per place, not one shared ZStack: each place is proposed the column's size
+            // and a hidden place held at an older size overflows its own overlay (invisible, no hits) without sizing the
+            // other. Before, a place held wider than the column (Recents held at 746 pt, the column 599 at a 900 pt window)
+            // made the shared ZStack that wide, and the ZStack proposed its own size to the SHOWN place too (Today laid out
+            // 746 wide: off-centre, under the floating Librarian).
             .overlay(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    if keepToday || mode == .dashboard {
-                        KeptDashboard(initialRoute: nil).equatable()
-                            .modifier(MacKeptPlace(active: mode == .dashboard, held: todayHeld, activity: todayActivity))
-                            .onAppear { keepToday = true }
-                    }
-                    if keepRecents || mode == .recents {
-                        KeptDashboard(initialRoute: .recents).equatable()
-                            .modifier(MacKeptPlace(active: mode == .recents, held: recentsHeld, activity: recentsActivity))
-                            .onAppear { keepRecents = true }
-                    }
+                if keepToday || mode == .dashboard {
+                    KeptDashboard(initialRoute: nil).equatable()
+                        .modifier(MacKeptPlace(name: "today", active: mode == .dashboard, held: todayHeld, activity: todayActivity))
+                        .onAppear { keepToday = true }
                 }
             }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .overlay(alignment: .topLeading) {
+                if keepRecents || mode == .recents {
+                    KeptDashboard(initialRoute: .recents).equatable()
+                        .modifier(MacKeptPlace(name: "recents", active: mode == .recents, held: recentsHeld, activity: recentsActivity))
+                        .onAppear { keepRecents = true }
+                }
+            }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                size = $0
+                #if DEBUG
+                KeptPlaceProbe.column = $0
+                #endif
+            }
             .onChange(of: mode, initial: true) { _, m in
                 if todayActivity.active != (m == .dashboard) { todayActivity.active = m == .dashboard }
                 if recentsActivity.active != (m == .recents) { recentsActivity.active = m == .recents }
                 todayHeld = m == .dashboard || size == .zero ? nil : (todayHeld ?? size)
                 recentsHeld = m == .recents || size == .zero ? nil : (recentsHeld ?? size)
+                #if DEBUG
+                KeptPlaceProbe.heldSize["today"] = todayHeld; KeptPlaceProbe.heldSize["recents"] = recentsHeld
+                #endif
             }
             .task {
                 // Pre-warm: the places not yet visited, in idle time after launch (one per quiet moment).
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 await MacIdle.wait()
                 if !keepRecents { recentsHeld = size == .zero ? nil : size; keepRecents = true }
+                #if DEBUG
+                KeptPlaceProbe.heldSize["recents"] = recentsHeld
+                #endif
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 await MacIdle.wait()
                 if !keepToday { todayHeld = size == .zero ? nil : size; keepToday = true }
+                #if DEBUG
+                KeptPlaceProbe.heldSize["today"] = todayHeld
+                #endif
             }
     }
 }
@@ -144,12 +171,16 @@ private struct KeptDashboard: View, Equatable {
 
 /// A kept place: shown, or invisible / inert while another place shows (at the size it was hidden at).
 private struct MacKeptPlace: ViewModifier {
+    let name: String
     let active: Bool
     let held: CGSize?
     let activity: MacPlaceActivity
     func body(content: Content) -> some View {
         content
             .frame(width: active ? nil : held?.width, height: active ? nil : held?.height)
+            #if DEBUG
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { KeptPlaceProbe.laidOut[name] = $0 }
+            #endif
             .environment(\.macPlaceActivity, activity)   // the same object always: only its readers update
             .opacity(active ? 1 : 0)
             .allowsHitTesting(active)

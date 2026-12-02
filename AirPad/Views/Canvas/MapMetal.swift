@@ -91,8 +91,47 @@ struct MMGlyph {
     var g3: SIMD4<Float>          // owner instance, point size, distance range (texels), atlas size (px per em)
 }
 
-/// Encodes one frame of the Map into a texture. Pipelines are built here, once (no first-frame hitch); `init` fails
-/// (→ today's Map) when the device, library or a pipeline is missing — never a `try!`.
+/// 2d · stage 2 fix-ups (review should-fix 1) — the device, queue, library and the 8 pipeline states, built ONCE per
+/// process and shared by every `MapMetalRenderer` (SwiftUI evaluates `CanvasView`'s `@State` initial value on every
+/// `CanvasChrome` body, so a renderer is made and thrown away often: it must cost nothing). nil = no Metal device or a
+/// pipeline failed (→ today's Map), decided once.
+@MainActor
+final class MapMetalPipelines {
+    static let shared: MapMetalPipelines? = MapMetalPipelines()
+    /// How many times the set was built (DEBUG rows: 1 per process).
+    static private(set) var builds = 0
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    let ground, orb, title, ring, pill, pillText, blurDown, blurUp: MTLRenderPipelineState
+    private init?() {
+        guard let device = MTLCreateSystemDefaultDevice(), let q = device.makeCommandQueue(),
+              let lib = device.makeDefaultLibrary() else { return nil }
+        func make(_ v: String, _ f: String, blend: Bool) -> MTLRenderPipelineState? {
+            guard let vf = lib.makeFunction(name: v), let ff = lib.makeFunction(name: f) else { return nil }
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = vf; d.fragmentFunction = ff
+            d.colorAttachments[0].pixelFormat = MapMetalRenderer.pixelFormat
+            if blend, let c = d.colorAttachments[0] {   // premultiplied over
+                c.isBlendingEnabled = true
+                c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one
+                c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
+            return try? device.makeRenderPipelineState(descriptor: d)
+        }
+        guard let g = make("mm_ground_v", "mm_ground_f", blend: false), let o = make("mm_orb_v", "mm_orb_f", blend: true),
+              let t = make("mm_title_v", "mm_glyph_f", blend: true),
+              let rg = make("mm_ring_v", "mm_ring_f", blend: true), let pl = make("mm_pill_v", "mm_pill_f", blend: true),
+              let pt = make("mm_pilltext_v", "mm_glyph_f", blend: true),
+              let bd = make("mm_blur_v", "mm_kawase_down_f", blend: false), let bu = make("mm_blur_v", "mm_kawase_up_f", blend: false)
+        else { return nil }
+        self.device = device; queue = q
+        ground = g; orb = o; title = t; ring = rg; pill = pl; pillText = pt; blurDown = bd; blurUp = bu
+        Self.builds += 1
+    }
+}
+
+/// Encodes one frame of the Map into a texture. The pipelines are the process's shared set (`MapMetalPipelines`, built
+/// once: no first-frame hitch, nothing per `CanvasView` init); `init` fails (→ today's Map) when there is none.
 @MainActor
 final class MapMetalRenderer {
     let device: MTLDevice
@@ -120,28 +159,10 @@ final class MapMetalRenderer {
     /// Frames in flight (signalled from the command buffer's completion, off the main thread).
     nonisolated let inFlight = DispatchSemaphore(value: 3)
 
-    init?(device: MTLDevice) {
-        guard let q = device.makeCommandQueue(), let lib = device.makeDefaultLibrary() else { return nil }
-        func make(_ v: String, _ f: String, blend: Bool) -> MTLRenderPipelineState? {
-            guard let vf = lib.makeFunction(name: v), let ff = lib.makeFunction(name: f) else { return nil }
-            let d = MTLRenderPipelineDescriptor()
-            d.vertexFunction = vf; d.fragmentFunction = ff
-            d.colorAttachments[0].pixelFormat = Self.pixelFormat
-            if blend, let c = d.colorAttachments[0] {   // premultiplied over
-                c.isBlendingEnabled = true
-                c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one
-                c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-            }
-            return try? device.makeRenderPipelineState(descriptor: d)
-        }
-        guard let g = make("mm_ground_v", "mm_ground_f", blend: false), let o = make("mm_orb_v", "mm_orb_f", blend: true),
-              let t = make("mm_title_v", "mm_glyph_f", blend: true),
-              let rg = make("mm_ring_v", "mm_ring_f", blend: true), let pl = make("mm_pill_v", "mm_pill_f", blend: true),
-              let pt = make("mm_pilltext_v", "mm_glyph_f", blend: true),
-              let bd = make("mm_blur_v", "mm_kawase_down_f", blend: false), let bu = make("mm_blur_v", "mm_kawase_up_f", blend: false)
-        else { return nil }
-        self.device = device; queue = q; groundPipe = g; orbPipe = o; titlePipe = t
-        ringPipe = rg; pillPipe = pl; pillTextPipe = pt; blurDownPipe = bd; blurUpPipe = bu
+    init?() {
+        guard let p = MapMetalPipelines.shared else { return nil }
+        device = p.device; queue = p.queue; groundPipe = p.ground; orbPipe = p.orb; titlePipe = p.title
+        ringPipe = p.ring; pillPipe = p.pill; pillTextPipe = p.pillText; blurDownPipe = p.blurDown; blurUpPipe = p.blurUp
     }
 
     // MARK: the orbs' instances
@@ -513,7 +534,7 @@ final class MapMetalView: UIView {
 
     /// The new Map, or nil when there is no Metal device or a pipeline failed (the controller shows Today).
     static func make() -> MapMetalView? {
-        guard let d = MTLCreateSystemDefaultDevice(), let r = MapMetalRenderer(device: d) else { return nil }
+        guard let r = MapMetalRenderer() else { return nil }
         return MapMetalView(renderer: r)
     }
 
@@ -571,7 +592,10 @@ final class MapMetalView: UIView {
         isMultipleTouchEnabled = true
         metalLayer.device = renderer.device
         metalLayer.pixelFormat = MapMetalRenderer.pixelFormat
-        metalLayer.framebufferOnly = true
+        // 2d · stage 2 fix-ups (review should-fix 3) — off once, for good: the pill blur reads the drawable back, and a
+        // per-frame toggle would rebuild the drawable pool on every frame that crosses the pills' zoom (the bench: off
+        // costs nothing, ±0.01 ms GPU).
+        metalLayer.framebufferOnly = false
         metalLayer.isOpaque = true
         metalLayer.maximumDrawableCount = 3
         // The colour space stays untagged (as SKView's: the trial's d66b024f fix).
@@ -580,9 +604,56 @@ final class MapMetalView: UIView {
     }
     required init?(coder: NSCoder) { nil }
 
+    // 2d · stage 2 fix-ups (review note 8) — what today's scene wakes for (`installRestObservers`): the defaults (the
+    // TestFlight / DEBUG tuners), heat, ground, foreground, power, reduce motion; a new display scale (a Mac window
+    // dragged to another display); and no frames while the window's scene is in the background (iPhone backgrounded, a
+    // Mac window minimised or its app hidden), where `nextDrawable` can block.
+    private var observers: [NSObjectProtocol] = []
+    private var traitRegistration: (any UITraitChangeRegistration)?
+    /// The window's scene is in the background: the link stays paused and a wake does not unpause it.
+    private(set) var sceneHidden = false
+    private func installObservers() {
+        guard observers.isEmpty else { return }
+        let nc = NotificationCenter.default
+        let wakes: [(Notification.Name, String)] = [
+            (UserDefaults.didChangeNotification, "defaults"), (.mapHeatGuardChanged, "heat"), (.mapGroundChanged, "ground"),
+            (UIApplication.willEnterForegroundNotification, "foreground"), (UIApplication.didBecomeActiveNotification, "active"),
+            (.NSProcessInfoPowerStateDidChange, "power"), (UIAccessibility.reduceMotionStatusDidChangeNotification, "reduceMotion"),
+        ]
+        for (name, reason) in wakes {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.wakeFromRest(reason) }
+            })
+        }
+        for (name, hidden) in [(UIScene.didEnterBackgroundNotification, true), (UIScene.willEnterForegroundNotification, false)] {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                MainActor.assumeIsolated {
+                    guard let self, let scene = n.object as? UIScene, scene === self.window?.windowScene else { return }
+                    self.setSceneHidden(hidden)
+                }
+            })
+        }
+        traitRegistration = registerForTraitChanges([UITraitDisplayScale.self]) { (v: MapMetalView, _: UITraitCollection) in
+            v.displayScaleChanged()
+        }
+    }
+    private func displayScaleChanged() {
+        guard let w = window, metalLayer.contentsScale != w.traitCollection.displayScale else { return }
+        metalLayer.contentsScale = w.traitCollection.displayScale
+        setNeedsLayout()
+        wakeFromRest("scale")
+    }
+    func setSceneHidden(_ hidden: Bool) {
+        guard hidden != sceneHidden else { return }
+        sceneHidden = hidden
+        if hidden { link?.isPaused = true } else { wakeFromRest("foreground") }
+    }
+
     /// Stop the link (the flip tears the view down; the run loop would otherwise keep it).
     func tearDown() {
         link?.invalidate(); link = nil
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        observers = []
         #if DEBUG
         if MapHost.debugCurrent === self { MapHost.debugCurrent = nil }
         #endif
@@ -592,8 +663,11 @@ final class MapMetalView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard let w = window else { link?.isPaused = true; return }
+        // 2d · stage 2 fix-ups (review note 5) — off the window the link goes (Map → List → Map left a paused link and its
+        // target in the run loop per close); the next window makes a new one.
+        guard let w = window else { link?.invalidate(); link = nil; return }
         metalLayer.contentsScale = w.traitCollection.displayScale
+        installObservers()
         if link == nil {
             let l = CADisplayLink(target: linkTarget, selector: #selector(MapMetalLinkTarget.step(_:)))
             var rate: Float = 120
@@ -681,6 +755,7 @@ final class MapMetalView: UIView {
         model.settleBodies()
         #endif
         if model.config.publishLabelsAtEnd { stepLabels(now: currentTime, previous: previousUpdateTime) }
+        controller.followHoverWithCamera()   // 2d · stage 2 fix-ups — the hover follows a camera move under a still pointer
         if model.hover.id != nil { updateHoverOverlay() }
         syncInstances()
     }
@@ -694,8 +769,7 @@ final class MapMetalView: UIView {
     private func stepCard() {
         #if targetEnvironment(macCatalyst)
         let now = mapClockNow()
-        let l = MacLayout.shared
-        let occlusion: CGFloat = l.rightPanelOpen && l.librarianFloats ? l.floatingLibrarianWidth + 20 : 0
+        let occlusion = MapCardInput.macOcclusion
         #else
         let now: Double = 0, occlusion: CGFloat = 0
         #endif
@@ -795,9 +869,6 @@ final class MapMetalView: UIView {
         let sem = renderer.inFlight
         cb.addCompletedHandler { _ in sem.signal() }
         let F = frameUniforms(pxPerPt: metalLayer.contentsScale)
-        // 2.5 — the pill blur reads the drawable back: framebufferOnly is off only while pills show (design §8).
-        let wantRead = renderer.pillsShowing && renderer.pillBlur
-        if metalLayer.framebufferOnly == wantRead { metalLayer.framebufferOnly = !wantRead }
         let w0 = CACurrentMediaTime()
         guard let drawable = metalLayer.nextDrawable() else { cb.commit(); return }
         Perf.probe(.drawableWait, (CACurrentMediaTime() - w0) * 1000)   // 2.6 — row 19: the drawable is taken last
@@ -901,6 +972,7 @@ extension MapMetalView: MapRendering {
         model.invalidateGrowing(all: true)
         if pointerInput == nil, window != nil { pointerInput = MapPointerInput(target: controller, view: self) }
         syncInstances()
+        if let id = model.hover.id { hoverChanged(to: id) }   // 2d · stage 2 fix-ups (review note 6): the ring and tag come back
         wakeFromRest("attach")
     }
     func detach() {
@@ -908,6 +980,10 @@ extension MapMetalView: MapRendering {
         hoverRingOn = false; hoverTitle = nil; hoverRingRadius = 0
         if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
         link?.isPaused = true
+        // 2d · stage 2 fix-ups (review should-fix 2) — a detached view writes nothing shared (`layoutSubviews` writes the
+        // camera's view size, `decideRest` / a wake `mapAtRest`): a throwaway model, no bridge.
+        canvasState = nil
+        model = MapModel()
         controller = nil
     }
 
@@ -948,7 +1024,7 @@ extension MapMetalView: MapRendering {
     func wakeFromRest(_ reason: String, soft: Bool) {
         if !soft { restWakePending = true }
         if Self.inputReasons.contains(reason) { lastInputTime = CACurrentMediaTime() }   // 2.6 — touch down, hover change
-        guard let link, window != nil else { return }
+        guard let link, window != nil, !sceneHidden else { return }
         if link.isPaused { link.isPaused = false; Perf.probe(.wake, MapProbeWake.code(reason)) }
         if restPaused { restPaused = false }
         if canvasState?.mapAtRest == true { canvasState?.mapAtRest = false }

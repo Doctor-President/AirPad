@@ -92,6 +92,108 @@ enum MapNewMapSelfTest {
         return head("NewMapGapSelfTest", lines)
     }
 
+    // MARK: stage 2 fix-ups (builder K) — the day window's three shared bugs, the hover on attach, a detached renderer
+
+    /// `-MapCardHoverSelfTest` (with `-OpenMap`; Today or `-MapRenderer new`; Mac and iPhone), on the harness clock. The
+    /// three bugs are older than stage 1 (51211ea7 has them, reproduced headless), so they are fixed behind
+    /// `MapModel.Config` flags that only `Config.newMap` turns on: on New each row asks for the fix; on Today each row asks
+    /// that today's behaviour is unchanged, which is also the positive control (the measurement sees the bug).
+    ///  1. `regrowAfterCard`: an orb's card opens (the camera glides it to the centre) and closes: its on-screen radius
+    ///     equals one forced growing pass's (Today: about half of it, until the camera moves).
+    ///  2. `hoverTagYieldsToCard`: the pointer on the carded orb shows the ring but no tag (Today: the tag, over the card).
+    ///  3. `hoverFollowsCamera`: a 300 pt pan under a still pointer hands the hover to the orb now under it, or none
+    ///     (Today: the hover stays on the orb that panned away).
+    ///  4. (review note 6, both Maps) detach + attach with an orb hovered: the ring and tag are drawn again.
+    ///  5. (review should-fix 2, both Maps) a detached renderer holds no bridge and not the controller's model.
+    ///  6. (review should-fix 1, New) three more `MapController`s made and dropped build no pipeline set.
+    static func runCardHover() async -> String {
+        guard let h = MapHost.debugCurrent, !h.model.library.isEmpty else { return "[MapCardHoverSelfTest] FAIL — no Map" }
+        let scene = h as? CorpusPhysicsScene, metal = h as? MapMetalView
+        guard let c = scene?.controller ?? metal?.controller else { return "[MapCardHoverSelfTest] FAIL — no controller" }
+        let cfg = h.model.config
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func step(_ n: Int) { for _ in 0..<n { h.proofStep(dt: MapProofHarness.dt) } }
+        func short(_ id: String?) -> String { id.map { String($0.prefix(8)) } ?? "none" }
+        lines.append("INFO \(metal != nil ? "New" : "Today") · regrowAfterCard \(cfg.regrowAfterCard) · hoverTagYieldsToCard \(cfg.hoverTagYieldsToCard) · hoverFollowsCamera \(cfg.hoverFollowsCamera) · view \(h.hookSize)")
+        h.proofBegin()
+        // The titled orb nearest the layout's centre, 150 pt left of the view's centre at scale 1.185 (the annulus full on).
+        let homes = h.proofHomes, titled = h.proofTitledIDs
+        let n = CGFloat(max(homes.count, 1))
+        let mid = CGPoint(x: homes.values.map(\.x).reduce(0, +) / n, y: homes.values.map(\.y).reduce(0, +) / n)
+        guard let x = titled.filter({ homes[$0] != nil }).sorted().min(by: {
+            hypot(homes[$0]!.x - mid.x, homes[$0]!.y - mid.y) < hypot(homes[$1]!.x - mid.x, homes[$1]!.y - mid.y) }),
+              let hx = homes[x] else { h.proofEnd(); return "[MapCardHoverSelfTest] FAIL — no titled orb" }
+        let scale: CGFloat = 1.185
+        h.proofSetCamera(CGPoint(x: hx.x + 150 * scale, y: hx.y), scale: scale)
+        step(60)
+        let r0 = h.debugOrbCircle(x)?.1 ?? -1
+        // 1 + 2 — the card opens; the pointer comes to rest on its orb.
+        h.proofCard(x); step(150)
+        let p = h.debugOrbViewPoint(x) ?? .zero
+        h.proofHover(at: p); step(3)
+        let ov = h.debugHoverOverlay
+        let tagUp = ov?.label != nil
+        if cfg.hoverTagYieldsToCard {
+            row("2 · no hover tag over the open card (its ring stays)", h.debugHoveredOrbID == x && ov != nil && !tagUp,
+                "hovered \(short(h.debugHoveredOrbID)) · ring \(ov != nil) · tag \(ov?.label.map { "\($0)" } ?? "none")")
+        } else {
+            row("2 · Today unchanged (control): the tag shows over the open card", h.debugHoveredOrbID == x && tagUp,
+                "hovered \(short(h.debugHoveredOrbID)) · tag \(ov?.label.map { "\($0)" } ?? "none")")
+        }
+        h.proofHover(at: nil)
+        h.proofCard(nil); step(150)
+        let r1 = h.debugOrbCircle(x)?.1 ?? -1
+        h.model.invalidateGrowing(all: true); step(1)   // one forced growing pass at the same camera
+        let r2 = h.debugOrbCircle(x)?.1 ?? -1
+        let stuck = abs(r2 - r1) / max(r2, 0.01) > 0.01
+        let d1 = "before the card r \(f(r0)) (off centre) · after it closed r \(f(r1)) · one forced growing pass r \(f(r2))"
+        if cfg.regrowAfterCard { row("1 · the orb regrows when its card closes", !stuck && r2 > 0, d1) }
+        else { row("1 · Today unchanged (control): the orb stays small after its card", stuck, d1) }
+        // 3 — the pointer rests on the orb, the camera pans 300 pt under it.
+        let p3 = h.debugOrbViewPoint(x) ?? .zero
+        h.proofHover(at: p3); step(3)
+        let before = h.debugHoveredOrbID
+        h.proofPan(by: CGPoint(x: 300, y: 0)); step(30)
+        let after = h.debugHoveredOrbID
+        let q = h.debugOrbViewPoint(x) ?? .zero
+        let under = h.model.hitTest(view: p3)
+        let ring = h.debugHoverOverlay
+        let d3 = "hovered \(short(before)) → after the pan \(short(after)); that orb \(f(hypot(q.x - p3.x, q.y - p3.y))) pt from the pointer; under the pointer now \(short(under)) · ring \(ring.map { "at \(f($0.ringCentre.x)),\(f($0.ringCentre.y))" } ?? "none")"
+        if cfg.hoverFollowsCamera {
+            let ringOK = under == nil ? ring == nil : ring.map { hypot($0.ringCentre.x - p3.x, $0.ringCentre.y - p3.y) <= $0.ringRadius } ?? false
+            row("3 · the hover follows a camera move under a still pointer", before == x && after == under && after != x && ringOK, d3)
+        } else {
+            row("3 · Today unchanged (control): the hover stays on the orb that panned away", before == x && after == x && under != x, d3)
+        }
+        // 4 — the hover drawn again after detach + attach (pointer on an orb: the one under p3, or x put back under it).
+        if h.debugHoveredOrbID == nil { h.proofHover(at: nil); h.proofHover(at: h.debugOrbViewPoint(x) ?? p3) }
+        step(2)
+        let hovered = h.debugHoveredOrbID
+        let r = c.renderer
+        c.detach()
+        // 5 — a detached renderer writes nothing shared.
+        let detachedBridge = scene?.canvasState ?? metal?.canvasState
+        let sharedModel = (scene.map { $0.model === c.model } ?? false) || (metal.map { $0.model === c.model } ?? false)
+        row("5 · a detached renderer holds no bridge and not the controller's model", detachedBridge == nil && !sharedModel,
+            "canvasState \(detachedBridge == nil ? "nil" : "kept") · model \(sharedModel ? "the controller's" : "a throwaway")")
+        if let r { c.attach(r) }
+        step(2)
+        let back = h.debugHoverOverlay
+        row("4 · the hover ring is drawn again after detach + attach", hovered != nil && back != nil && h.debugHoveredOrbID == hovered,
+            "hovered \(short(hovered)) · after attach: \(short(h.debugHoveredOrbID)), ring \(back != nil)")
+        h.proofHover(at: nil)
+        h.proofEnd()
+        // 6 — the pipeline set is the process's (New only: Today makes none).
+        if metal != nil {
+            let b0 = MapMetalPipelines.builds
+            for _ in 0..<3 { _ = MapController() }
+            row("6 · three more MapControllers build no pipeline set (the static one)", b0 == 1 && MapMetalPipelines.builds == 1,
+                "builds \(b0) → \(MapMetalPipelines.builds)")
+        }
+        return head("MapCardHoverSelfTest", lines)
+    }
+
     // MARK: 2.6 — the rest rule on the live link
 
     static func runRest() async -> String {

@@ -29,6 +29,10 @@ final class MapController {
     var inputSinceLastFrame = false
     /// The touches down and the gesture they make (a finger on the iPhone, a click-drag on the Mac).
     var touches = MapTouchTracker()
+    /// 2d · stage 2 fix-ups — the pointer's last place over the Map (nil: off the Map) and the camera the hover was last
+    /// decided under (`Config.hoverFollowsCamera`: a camera move under a resting pointer decides it again).
+    var hoverPoint: CGPoint?
+    var hoverDecidedCamera: SIMD3<Double>?
 
     // 2d · 2.2 — the last sync's inputs (MapSync.swift; were the scene's).
     /// The layout's places (SwiftUI convention, y-down).

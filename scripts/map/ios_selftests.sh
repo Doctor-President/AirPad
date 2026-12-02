@@ -14,7 +14,7 @@ ARGS=(-UITestLibrary -UITestSampleLibrary -UITestLibraryFresh -EmbedCPUOnly -Ope
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do ARGS+=(-com.airpad.callouts.$k YES); done
 FAIL=0
 [[ -n ${EXTRA:-} ]] && ARGS+=(${=EXTRA})   # 2d · 2.5: EXTRA="-MapRenderer new" runs them on the new Map
-for T in ${=TESTS:-MapPointerSelfTest EntryMenuSelfTest MapPauseSelfTest MapReattachSelfTest}; do
+for T in ${=TESTS:-MapPointerSelfTest EntryMenuSelfTest MapPauseSelfTest MapReattachSelfTest MapCardHoverSelfTest}; do
   [[ -n ${ONLY:-} && " $ONLY " != *" $T "* ]] && continue
   xcrun simctl terminate $SIM $APPID >/dev/null 2>&1
   xcrun simctl install $SIM $APP || exit 1

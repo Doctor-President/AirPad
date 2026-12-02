@@ -1553,10 +1553,7 @@ final class CorpusPhysicsScene: SKScene {
 
     #if targetEnvironment(macCatalyst)
     /// The Map's trailing strip a floating Librarian covers (its width and the 10 pt inset either side), view points.
-    private var macCardOcclusion: CGFloat {
-        let l = MacLayout.shared
-        return l.rightPanelOpen && l.librarianFloats ? l.floatingLibrarianWidth + 20 : 0
-    }
+    private var macCardOcclusion: CGFloat { MapCardInput.macOcclusion }   // 2d · stage 2 fix-ups — one rule for both Maps
     #endif
 
     // (The GRAZE-ERA constants that lived here — baselineScreenFraction, positionCompressionFalloff,
@@ -2262,6 +2259,7 @@ final class CorpusPhysicsScene: SKScene {
         if MapProofClock.stepping { MapProofClock.finishes += 1 }
         #endif
         Perf.probe(.didFinishUpdate)
+        controller?.followHoverWithCamera()   // 2d · stage 2 fix-ups — Config.hoverFollowsCamera (off on Today: returns)
         if hoveredOrbID != nil { updateHoverOverlay() }
         #if DEBUG
         if Self.debugLabelLagOn { debugMeasureLabelLag() }
@@ -7343,6 +7341,7 @@ extension CorpusPhysicsScene: MapRendering {
         if !washStyleKey.isEmpty { washStyleKey = "stale" }
         if !study2StyleKey.isEmpty { study2StyleKey = "stale" }
         refreshSelectionOutlines()
+        if let id = model.hover.id { hoverChanged(to: id) }   // 2d · stage 2 fix-ups (review note 6): the ring and tag come back
         wakeFromRest("attach")
     }
 
@@ -7358,6 +7357,10 @@ extension CorpusPhysicsScene: MapRendering {
         hoverRing?.removeFromParent(); hoverRing = nil
         hoverTitle = nil; hoverRingRadius = 0
         if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
+        // 2d · stage 2 fix-ups (review should-fix 2) — a detached scene writes nothing shared: SwiftUI may still present it
+        // (its window watcher's `viewLeftWindow` would set `mapAtRest`, `didChangeSize` the camera's view size).
+        canvasState = nil
+        model = MapModel()
         controller = nil
     }
 

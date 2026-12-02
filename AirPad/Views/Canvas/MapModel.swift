@@ -189,6 +189,15 @@ final class MapModel {
         /// Map, which draws them in its own Metal pass from `labels.drawn` (CanvasView then mounts no SwiftUI pill
         /// layer). One flag back: if the Metal pill reads wrong, New can show the SwiftUI layer again.
         var publishPills: Bool = true
+        // 2d · stage 2 fix-ups (builder K) — three bugs the day window found, all older than stage 1 (51211ea7 has them):
+        // fixed for the new Map only; today's Map keeps them until T says (offers in the stage-2 log).
+        /// The growing pass runs once more after the card lets go of its orb. Without it the orb keeps the scale it had
+        /// under the card (its annulus damped to none) until the camera next moves: about half size after Esc.
+        var regrowAfterCard: Bool = false
+        /// No hover tag while a card is presented: the tag layer draws above the card (over its text).
+        var hoverTagYieldsToCard: Bool = false
+        /// A camera move under a resting pointer decides the hover again (else it stays on an orb that panned away).
+        var hoverFollowsCamera: Bool = false
         static var today: Config {
             #if targetEnvironment(macCatalyst)
             var c = Config(publishLabelsAtEnd: true, pinCardedOrb: false)
@@ -201,7 +210,10 @@ final class MapModel {
             return c
         }
         /// The new Map (stage 2 on): pills at the end of the frame, the carded orb pinned.
-        static var newMap: Config { Config(publishLabelsAtEnd: true, pinCardedOrb: true, publishPills: false) }
+        static var newMap: Config {
+            Config(publishLabelsAtEnd: true, pinCardedOrb: true, publishPills: false, regrowAfterCard: true,
+                   hoverTagYieldsToCard: true, hoverFollowsCamera: true)
+        }
     }
     var config = Config.today
     private(set) var library = MapLibrary()
@@ -213,6 +225,8 @@ final class MapModel {
     private var growLastScale: CGFloat = -1
     private var growLastPos = CGPoint(x: -1e9, y: -1e9)
     private var growLastCount = -1
+    /// The last growing pass ran with a card presented (`Config.regrowAfterCard`: one more pass once it lets go).
+    private var growLastHadCard = false
     /// 2d · 1.5 — the orbs' running glides (were SKActions on the sprites), in the order they started.
     private(set) var orbTweens: [MapOrbTween] = []
     /// 2d · 1.5 — the push-apart's camera-still skip (was the scene's `lastBand*`).
@@ -624,7 +638,9 @@ extension MapModel {
         let camPos = camera.position
         let camStill = abs(cameraScale - growLastScale) < 0.0005
             && abs(camPos.x - growLastPos.x) < 0.01 && abs(camPos.y - growLastPos.y) < 0.01
-        if camStill && cardID == nil && lib.count == growLastCount && !force { return nil }
+        if camStill && cardID == nil && lib.count == growLastCount && !force
+            && !(config.regrowAfterCard && growLastHadCard) { return nil }
+        growLastHadCard = cardID != nil
         growLastScale = cameraScale
         growLastPos = camPos
         growLastCount = lib.count
@@ -804,6 +820,9 @@ extension MapModel {
     func skipGlides(by gap: Double) {
         camera.shiftTweens(by: gap)
         for k in orbTweens.indices where orbTweens[k].t0 != nil { orbTweens[k].t0! += gap }
+        // 2d · stage 2 fix-ups (review note 4) — the landing ripple's clock too (SpriteKit's ripple action resumes where
+        // it was; without this the model's ended on the first frame and the Map could rest with the ripple half-played).
+        for k in ripples.indices where ripples[k].t0 != nil { ripples[k].t0! += gap }
     }
 
     /// One frame of every orb glide, in the order they started (end of `update`: where SpriteKit ran the actions).
@@ -1052,6 +1071,17 @@ struct MapCardInput {
     /// The Map view's size (nil: no view — no recentre, nothing published, as before).
     var viewSize: CGSize?
 }
+
+#if targetEnvironment(macCatalyst)
+extension MapCardInput {
+    /// G4 — the Map's trailing strip a floating Librarian covers (pt): the card centres in what is left. One rule for
+    /// both Maps (2d · stage 2 fix-ups, review note 9: it was derived twice).
+    @MainActor static var macOcclusion: CGFloat {
+        let l = MacLayout.shared
+        return l.rightPanelOpen && l.librarianFloats ? l.floatingLibrarianWidth + 20 : 0
+    }
+}
+#endif
 
 extension MapModel {
     /// The proof harness taking the clock: the Mac morph's step restarts.
@@ -1378,7 +1408,8 @@ extension MapModel {
         let r = radius + 4
         hover.ringCentre = centre
         hover.ringRadius = r
-        guard let size = hover.tagSize, 2 * radius < maxOrbDiameter, hasView else {
+        let cardUp = config.hoverTagYieldsToCard && card.activeID != nil
+        guard let size = hover.tagSize, 2 * radius < maxOrbDiameter, hasView, !cardUp else {
             hover.tagCentre = nil
             return true
         }

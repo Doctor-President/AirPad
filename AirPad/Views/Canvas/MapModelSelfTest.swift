@@ -397,6 +397,21 @@ enum MapPauseSelfTest {
             row("\(name): control — skip off, the 1 s pause jumps to the end", dc <= tol,
                 "first frame after \(fmt(rc[at])), end \(fmt(end)) (Δ \(String(format: "%.2g", dc)))")
         }
+        // 2d · stage 2 fix-ups (review note 4) — the landing ripple's clock (0.55 s, busy while it plays) across a gap: it
+        // carries on like the glides (one frame late), so the Map cannot rest with it half-played. Frames it plays for.
+        let rip: () -> SIMD3<Double> = { SIMD3(scene.model.ripplePlaying ? 1 : 0, 0, 0) }
+        let startRip = { scene.model.startRipple() }
+        func playing(_ r: [SIMD3<Double>]) -> Int { r.filter { $0.x > 0 }.count }
+        MapModel.debugNoGlideGapSkip = false
+        let ripRef = playing(glide(scene, start: startRip, read: rip, frames: 120, pauseAt: nil, pause: 0))
+        let ripPaused = playing(glide(scene, start: startRip, read: rip, frames: 120, pauseAt: 10, pause: 1.5))
+        row("landing ripple: a 1.5 s pause at frame 10 carries on (one frame late)", ripPaused == ripRef + 1,
+            "plays \(ripPaused) frames, unpaused \(ripRef)")
+        MapModel.debugNoGlideGapSkip = true
+        let ripCtl = playing(glide(scene, start: startRip, read: rip, frames: 120, pauseAt: 10, pause: 1.5))
+        MapModel.debugNoGlideGapSkip = false
+        row("landing ripple: control — skip off, the pause ends it at once", ripCtl <= 12 && ripCtl < ripRef,
+            "plays \(ripCtl) frames (unpaused \(ripRef))")
         return fails
     }
 

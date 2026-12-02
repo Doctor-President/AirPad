@@ -206,7 +206,8 @@ struct ContentView: View {
                     }
                 }
                 // 2d · stage 2 · 2.5–2.6 — the new Map's self-tests and bench (NewMapSelfTest.swift; with `-OpenMap`).
-                for (arg, wait) in [("-NewMapGapSelfTest", 4.0), ("-NewMapRestSelfTest", 4.0), ("-MapFlipSelfTest", 4.0), ("-NewMapBench", 6.0)]
+                for (arg, wait) in [("-NewMapGapSelfTest", 4.0), ("-NewMapRestSelfTest", 4.0), ("-MapFlipSelfTest", 4.0), ("-NewMapBench", 6.0),
+                                  ("-MapCardHoverSelfTest", 4.0)]
                     where ProcessInfo.processInfo.arguments.contains(arg) {
                     Task { @MainActor in
                         for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
@@ -215,6 +216,7 @@ struct ContentView: View {
                         case "-NewMapGapSelfTest": NSLog("%@", await MapNewMapSelfTest.runGaps())
                         case "-NewMapRestSelfTest": NSLog("%@", await MapNewMapSelfTest.runRest())
                         case "-MapFlipSelfTest": NSLog("%@", await MapNewMapSelfTest.runFlip())
+                        case "-MapCardHoverSelfTest": NSLog("%@", await MapNewMapSelfTest.runCardHover())   // 2d · stage 2 fix-ups
                         default: _ = await MapNewMapSelfTest.runBench()
                         }
                     }

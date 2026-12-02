@@ -169,8 +169,11 @@ enum Sweep2cStep2SelfTest {
         for c in BrainStrength.cases {
             row("2.6 \(c.0)", BrainStrength.strongerAvailable(answering: c.1, available: c.2) == c.3)
         }
+        for (name, want) in BrainStrength.sizeCases {
+            row("2.6 size \(name) → \(want)", (BrainStrength.of(tag: name) ?? 0) == want)
+        }
         let wrongBefore = BrainStrength.cases.filter { ($0.2.count > 1) != $0.3 }.count
-        row("2.6 control (before): 2b's rule (more than one brain) is wrong in 4 of the table's cases", wrongBefore == 4, "\(wrongBefore)")
+        row("2.6 control (before): 2b's rule (more than one brain) is wrong in 5 of the table's cases", wrongBefore == 5, "\(wrongBefore)")
         row("2.6 the answer carries the line only when told a stronger brain exists",
             LibrarianSelfAnswer.text(apple: true, modelName: "", web: .on, strongerExists: true).hasSuffix(LibrarianSelfAnswer.strongerBrain)
             && !LibrarianSelfAnswer.text(apple: false, modelName: "Qwen3.5 9B", web: .on, strongerExists: false).contains(LibrarianSelfAnswer.strongerBrain))

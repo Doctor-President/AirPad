@@ -65,8 +65,8 @@ enum LibrarianSelfAnswer {
 /// | Apple Intelligence (on-device)                | `appleIntelligenceB` (3)| fixed: Apple's on-device model is about 3B    |
 /// | Host model (Qwen3 4B, Qwen3.5 9B, Qwen3 30B)  | 4 / 9 / 30              | the size in the tag, else the display name    |
 /// | Own-server model (Ollama / LM Studio)         | the size in its tag     | as above ("gemma3:12b" → 12, "smollm:360m" → 0.36) |
-/// | Mixture of experts ("qwen3:30b-a3b")          | the total (30)          | the first plain size token; "a3b" is not one  |
-/// | A model whose size can't be read ("phi4")     | unknown                 | never counted as stronger                     |
+/// | Mixture of experts ("qwen3:30b-a3b", 35B-A3B) | the total (30, 35)      | the first plain size token; "a3b" is not one  |
+/// | A model whose size can't be read ("phi4")     | unknown (counted 0)     | never counted as stronger                     |
 ///
 /// Rule: the line shows when some brain available on THIS device (Apple Intelligence when it runs here, each model
 /// installed on the paired Host, each on the user's reachable server) is STRICTLY larger than the one answering. Ties
@@ -113,8 +113,23 @@ enum BrainStrength {
             ("an unknown-size model answering, Apple available → no line (no claim)", of(tag: "phi4:latest"), [apple], false),
             ("own server 12B answering, the same server has 27B → line", of(tag: "gemma3:12b"), [of(tag: "gemma3:12b"), of(tag: "gemma3:27b")], true),
             ("size from the display name when the tag has none", of(tag: "custom-model", display: "Custom 14B"), [apple], false),
+            // 2d · outcome 3 (T, 12-01: "yes") — a mixture of experts counts by its TOTAL size (35B-A3B = 35, not 3).
+            ("9B answering, a 35B-A3B installed → line", of(tag: "qwen3.5:9b"), [of(tag: "qwen3.5:9b"), of(tag: "qwen3.6:35b-a3b")], true),
+            ("35B-A3B answering, a 30B-A3B installed → no line (read by active size it would be 3 < 30)",
+             of(tag: "qwen3.6:35b-a3b"), [of(tag: "qwen3.6:35b-a3b"), of(tag: "qwen3:30b-a3b"), apple], false),
         ]
     }
+
+    /// The sizes the order reads (2d · outcome 3): (name, strength expected). An unreadable name is strength 0 —
+    /// `of` gives nil and the rule counts it 0, so it is never stronger than anything.
+    static let sizeCases: [(String, Double)] = [
+        ("qwen3:4b-instruct-2507-q4_K_M", 4), ("Qwen3 4B", 4),
+        ("qwen3.5:9b", 9), ("Qwen3.5 9B", 9),
+        ("qwen3:30b-a3b", 30), ("Qwen3-30B-A3B", 30),
+        ("qwen3.6:35b-a3b", 35), ("Qwen3.6-35B-A3B", 35), ("hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:Q4_K_M", 35),
+        ("smollm2:360m", 0.36), ("hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M", 8),
+        ("phi4:latest", 0), ("my-model", 0), ("Apple Intelligence", 0),
+    ]
     #endif
 }
 
@@ -158,6 +173,11 @@ enum LibrarianSelfAnswerSelfTest {
         for c in BrainStrength.cases {
             let got = BrainStrength.strongerAvailable(answering: c.1, available: c.2)
             row("stronger-brain: \(c.0)", got == c.3, "answering \(c.1.map { "\($0)" } ?? "unknown") · available \(c.2.map { $0.map { "\($0)" } ?? "?" })")
+        }
+        // 2d · outcome 3 — one row per size the order reads (4B, 9B, 30B-A3B → 30, 35B-A3B → 35, unreadable → 0).
+        for (name, want) in BrainStrength.sizeCases {
+            let got = BrainStrength.of(tag: name) ?? 0
+            row("stronger-brain: size \(name) → \(want)", got == want, "read \(got)")
         }
         row("stronger-brain: sizes read", BrainStrength.billions("qwen3:4b-instruct-2507-q4_K_M") == 4 && BrainStrength.billions("Qwen3.5 9B") == 9
             && BrainStrength.billions("qwen3:30b-a3b") == 30 && BrainStrength.billions("smollm2:360m") == 0.36

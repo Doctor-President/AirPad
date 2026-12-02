@@ -17,7 +17,7 @@ import UIKit
 @MainActor
 enum MapModelSelfTest {
     static func run() async -> String {
-        guard let scene = CorpusPhysicsScene.debugCurrent, !scene.model.library.isEmpty else {
+        guard let scene = MapHost.debugCurrent, !scene.model.library.isEmpty else {
             return "[MapModelSelfTest] FAIL — no Map library"
         }
         var lines: [String] = [], fails = 0
@@ -312,7 +312,7 @@ enum MapPauseSelfTest {
         var lines: [String] = [], fails = 0
         // 2 — the model's glides on the live Map, through the proof harness's clock (deterministic): a pause = time
         // passing with no frame.
-        if let scene = CorpusPhysicsScene.debugCurrent, !scene.model.library.isEmpty {
+        if let scene = MapHost.debugCurrent, !scene.model.library.isEmpty {
             fails += modelRows(scene, into: &lines)
         } else { lines.append("FAIL no Map library"); fails += 1 }
         if ProcessInfo.processInfo.arguments.contains("-MapPauseProbeSpriteKit") {
@@ -324,7 +324,7 @@ enum MapPauseSelfTest {
 
     /// One glide on the fixed 1/120 s clock, `frames` frames from its start; `pause` seconds pass (no frame) just before
     /// frame `pauseAt`. Returns the value read after each frame.
-    static func glide(_ scene: CorpusPhysicsScene, start: () -> Void, read: () -> SIMD3<Double>, frames: Int,
+    static func glide(_ scene: any MapDebugHooks, start: () -> Void, read: () -> SIMD3<Double>, frames: Int,
                       pauseAt: Int?, pause: Double) -> [SIMD3<Double>] {
         let dt = 1.0 / 120
         scene.proofBegin()
@@ -340,7 +340,7 @@ enum MapPauseSelfTest {
         return out
     }
 
-    static func modelRows(_ scene: CorpusPhysicsScene, into lines: inout [String]) -> Int {
+    static func modelRows(_ scene: any MapDebugHooks, into lines: inout [String]) -> Int {
         var fails = 0
         func row(_ name: String, _ ok: Bool, _ detail: String) { lines.append("\(ok ? "PASS" : "FAIL") \(name) — \(detail)"); if !ok { fails += 1 } }
         func fmt(_ v: SIMD3<Double>) -> String { String(format: "(%.2f, %.2f, %.4f)", v.x, v.y, v.z) }

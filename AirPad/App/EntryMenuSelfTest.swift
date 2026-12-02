@@ -104,8 +104,8 @@ enum EntryMenuSelfTest {
         }
 
         // 3. The Map's orb menu.
-        if let scene = CorpusPhysicsScene.debugCurrent {
-            let size = scene.view?.bounds.size ?? .zero
+        if let scene = MapHost.debugCurrent {
+            let size = scene.hookView?.bounds.size ?? .zero
             let on = scene.debugOrbIDs.compactMap { scene.debugOrbViewPoint($0) }
                 .first { $0.x > 20 && $0.x < size.width - 20 && $0.y > 20 && $0.y < size.height - 20 }
             if let on {

@@ -67,9 +67,9 @@ enum MapProofHarness {
         guard asked else { return }
         Task { @MainActor in
             log("waiting for the Map")
-            var scene: CorpusPhysicsScene?
+            var scene: (any MapDebugHooks)?
             for _ in 0..<240 {
-                if let s = CorpusPhysicsScene.debugCurrent, s.proofHomes.count > 1, s.view?.window != nil { scene = s; break }
+                if let s = MapHost.debugCurrent, s.proofHomes.count > 1, s.hookView?.window != nil { scene = s; break }
                 await settle(0.25)
             }
             guard let scene else { log("FAIL — no Map"); return }
@@ -99,12 +99,12 @@ enum MapProofHarness {
     /// Two framings from the layout alone (the same in every run on a platform): the overview fits every home with a
     /// margin; the zoom centres the titled orb nearest the layout's centre at scale 0.75 (titles readable, the
     /// push-apart's envelope fully open: it opens below 3.0 and is full at 1.5).
-    static func framings(_ scene: CorpusPhysicsScene) -> [Framing] {
+    static func framings(_ scene: any MapDebugHooks) -> [Framing] {
         let homes = scene.proofHomes
         let xs = homes.values.map(\.x), ys = homes.values.map(\.y)
         let minX = xs.min() ?? 0, maxX = xs.max() ?? 0, minY = ys.min() ?? 0, maxY = ys.max() ?? 0
         let centre = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
-        let size = scene.size
+        let size = scene.hookSize
         let fit = max((maxX - minX + 160) / max(size.width, 1), (maxY - minY + 160) / max(size.height, 1))
         let overview = Framing(name: "overview", position: centre, scale: min(max(fit, 0.25), 4))
         let titled = scene.proofTitledIDs
@@ -119,12 +119,12 @@ enum MapProofHarness {
 
     // MARK: appearance
 
-    static func setAppearance(_ scene: CorpusPhysicsScene, dark: Bool) async {
-        guard let window = scene.view?.window else { return }
+    static func setAppearance(_ scene: any MapDebugHooks, dark: Bool) async {
+        guard let window = scene.hookView?.window else { return }
         window.overrideUserInterfaceStyle = dark ? .dark : .light
         for _ in 0..<40 {
             await settle(0.25)
-            if scene.appearanceIsLight == !dark && (scene.view?.traitCollection.userInterfaceStyle == .light) == !dark { break }
+            if scene.appearanceIsLight == !dark && (scene.hookView?.traitCollection.userInterfaceStyle == .light) == !dark { break }
         }
         await settle(1.5)   // the territory tints are re-pushed for the appearance (CanvasView.flipMapColorsForAppearance)
     }
@@ -143,7 +143,7 @@ enum MapProofHarness {
     static let dt: TimeInterval = 1.0 / 120.0
 
     /// Step at least `min` frames, then until settled (at most `max`); returns the frames stepped.
-    static func stepToRest(_ scene: CorpusPhysicsScene, min: Int = 150, max: Int = 1200) -> Int {
+    static func stepToRest(_ scene: any MapDebugHooks, min: Int = 150, max: Int = 1200) -> Int {
         var k = 0
         while k < min || (!scene.proofSettled && k < max) { scene.proofStep(dt: dt); k += 1 }
         // Two more frames: the pills are published at the end of a frame from that frame's fades.
@@ -157,7 +157,7 @@ enum MapProofHarness {
     static func esc(_ s: String) -> String {
         s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     }
-    static func frameJSON(_ fr: CorpusPhysicsScene.ProofFrame, ids: Bool) -> String {
+    static func frameJSON(_ fr: MapProofFrame, ids: Bool) -> String {
         let cam = "[\(f(fr.camera.x)),\(f(fr.camera.y)),\(f(fr.camera.scale))]"
         let orbs = fr.orbs.map { o in
             (ids ? "\"\(esc(o.id))\"," : "") + "\(f(o.x)),\(f(o.y)),\(f(o.scale)),\(f(o.diameter)),\(f(o.title))"
@@ -169,7 +169,7 @@ enum MapProofHarness {
     /// while an orb is not on the Map), the pills, the card's 8 values, the hover ring + tag, the haptics fired this
     /// frame, the haptic nearest, the busy reason and the halos (`CorpusPhysicsScene.proofFrame().extras`).
     static let replayFields = "[\"x\",\"y\",\"scale\",\"diameter\",\"title\",\"alpha\"]"
-    static func replayFrameJSON(_ fr: CorpusPhysicsScene.ProofFrame, ids: [String], haptics: [(kind: String, id: String, value: CGFloat)]) -> String {
+    static func replayFrameJSON(_ fr: MapProofFrame, ids: [String], haptics: [(kind: String, id: String, value: CGFloat)]) -> String {
         let cam = "[\(f(fr.camera.x)),\(f(fr.camera.y)),\(f(fr.camera.scale))]"
         var byID: [String: Int] = [:]
         for (i, o) in fr.orbs.enumerated() { byID[o.id] = i }
@@ -197,16 +197,16 @@ enum MapProofHarness {
 
     // MARK: -MapLookStills
 
-    static func runStills(_ scene: CorpusPhysicsScene, name: String) async {
+    static func runStills(_ scene: any MapDebugHooks, name: String) async {
         let out = dir(name)
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { log("FAIL — no Metal"); return }
         let renderer = SKRenderer(device: device)
-        let scale = scene.view?.contentScaleFactor ?? 2
+        let scale = scene.hookView?.contentScaleFactor ?? 2
         let frs = framings(scene)
         var manifest: [String] = []
         let pickedBefore = MapLookChoice.picked
-        log("stills → \(out.path) cells=\(cells.count) framings=\(frs.map(\.name)) scale=\(scale) size=\(scene.size)")
-        var header = "{\"kind\":\"stills\",\"platform\":\"\(platform)\",\"size\":[\(f(scene.size.width)),\(f(scene.size.height))]"
+        log("stills → \(out.path) cells=\(cells.count) framings=\(frs.map(\.name)) scale=\(scale) size=\(scene.hookSize)")
+        var header = "{\"kind\":\"stills\",\"platform\":\"\(platform)\",\"size\":[\(f(scene.hookSize.width)),\(f(scene.hookSize.height))]"
         header += ",\"pxPerPt\":\(f(scale)),\"orbs\":\(scene.proofHomes.count),\"framings\":["
         header += frs.map { "{\"name\":\"\($0.name)\",\"c\":[\(f($0.position.x)),\(f($0.position.y)),\(f($0.scale))]}" }.joined(separator: ",")
         header += "],\"halos\":[\(scene.proofHaloIDs.map { "\"\($0)\"" }.joined(separator: ","))]"
@@ -228,7 +228,9 @@ enum MapProofHarness {
                 scene.proofSetCamera(fr.position, scale: fr.scale)
                 let k = stepToRest(scene)
                 let file = "\(cell.name)-\(fr.name).png"
-                guard let img = scene.proofRender(scale: scale, clear: clear, renderer: renderer, device: device, queue: queue),
+                // 2d · 2.0 — the render is SpriteKit's own (today's Map); the rest goes through the Map's hooks.
+                guard let img = (scene as? CorpusPhysicsScene)?.proofRender(scale: scale, clear: clear, renderer: renderer,
+                                                                            device: device, queue: queue),
                       let png = UIImage(cgImage: img).pngData() else { log("FAIL — render \(file)"); continue }
                 try? png.write(to: out.appendingPathComponent(file))
                 let frame = scene.proofFrame()
@@ -268,7 +270,7 @@ enum MapProofHarness {
         return i
     }
 
-    static func runReplay(_ scene: CorpusPhysicsScene, name: String) async {
+    static func runReplay(_ scene: any MapDebugHooks, name: String) async {
         let out = dir(name)
         await setAppearance(scene, dark: true)
         let pickedBefore = MapLookChoice.picked
@@ -278,12 +280,12 @@ enum MapProofHarness {
         scene.proofBegin()
         scene.proofSetCamera(start, scale: 2.0)
         _ = stepToRest(scene, min: 120)
-        let mid = CGPoint(x: scene.size.width / 2, y: scene.size.height / 2)
+        let mid = CGPoint(x: scene.hookSize.width / 2, y: scene.hookSize.height / 2)
         let first = scene.proofFrame()
         var lines: [String] = []
         let ids = first.orbs.map { "\"\(esc($0.id))\"" }.joined(separator: ",")
         lines.append("{\"kind\":\"replay\",\"platform\":\"\(platform)\",\"dt\":\(dt),\"frames\":\(replayFrames)"
-            + ",\"size\":[\(f(scene.size.width)),\(f(scene.size.height))],\"fields\":\(replayFields)"
+            + ",\"size\":[\(f(scene.hookSize.width)),\(f(scene.hookSize.height))],\"fields\":\(replayFields)"
             + ",\"halos\":[\(scene.proofHaloIDs.map { "\"\($0)\"" }.joined(separator: ","))]"
             + ",\"hashSeed\":\"\(ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] ?? "")\",\"ids\":[\(ids)]}")
         var maxActions = 0, maxTitles = 0, minScale = CGFloat.infinity
@@ -318,7 +320,9 @@ enum MapProofHarness {
 
     /// Seven probe nodes (never drawn) start the SKActions the Map uses, at the same synthetic frame, and every frame
     /// logs their value: proves the actions run on the harness's clock (two launches equal) and measures each curve.
-    static func runCurves(_ scene: CorpusPhysicsScene, out: URL) {
+    static func runCurves(_ hooks: any MapDebugHooks, out: URL) {
+        // 2d · 2.0 — SpriteKit's own curves: today's Map only.
+        guard let scene = hooks as? CorpusPhysicsScene else { log("curves skipped — not SpriteKit"); return }
         scene.proofBegin()
         let specs: [(name: String, make: () -> SKAction)] = [
             ("linear-1.0", { SKAction.move(to: CGPoint(x: 1000, y: 0), duration: 1.0) }),
@@ -362,7 +366,7 @@ enum MapProofHarness {
     /// clock; `input(k)` runs before frame k is stepped and names what it did (logged with the frame). Every frame logs
     /// the camera, every orb of `ids` (x, y, scale, diameter, title, alpha), pills, the card's 8 values, hover ring +
     /// tag, haptics, the haptic nearest, the busy reason. → `scenario-<name>.jsonl`.
-    static func runScenario(_ scene: CorpusPhysicsScene, out: URL, name: String, camera: CGPoint, scale: CGFloat,
+    static func runScenario(_ scene: any MapDebugHooks, out: URL, name: String, camera: CGPoint, scale: CGFloat,
                             frames: Int, extraIDs: [String] = [], info: String = "", _ input: (Int) -> String?) {
         scene.proofBegin()
         scene.proofSetCamera(camera, scale: scale)
@@ -370,7 +374,7 @@ enum MapProofHarness {
         _ = takeHaptics()
         let ids = Array(Set(scene.proofFrame().orbs.map(\.id) + extraIDs)).sorted()
         var lines = ["{\"kind\":\"scenario\",\"name\":\"\(name)\",\"platform\":\"\(platform)\",\"dt\":\(dt),\"frames\":\(frames)"
-            + ",\"size\":[\(f(scene.size.width)),\(f(scene.size.height))],\"start\":[\(f(camera.x)),\(f(camera.y)),\(f(scale))]"
+            + ",\"size\":[\(f(scene.hookSize.width)),\(f(scene.hookSize.height))],\"start\":[\(f(camera.x)),\(f(camera.y)),\(f(scale))]"
             + ",\"fields\":\(replayFields)" + (info.isEmpty ? "" : ",\(info)")
             + ",\"hashSeed\":\"\(ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] ?? "")\""
             + ",\"ids\":[\(ids.map { "\"\(esc($0))\"" }.joined(separator: ","))]}"]
@@ -389,12 +393,12 @@ enum MapProofHarness {
         log("scenario \(name) frames=\(frames) orbs=\(ids.count) events=\(events) haptics=\(haptics) maxActions=\(maxActions) busy=\(busy.sorted())")
     }
 
-    static func runScenarios(_ scene: CorpusPhysicsScene, out: URL) {
+    static func runScenarios(_ scene: any MapDebugHooks, out: URL) {
         let frs = framings(scene)
         let overview = frs[0].position, pick = frs[1].position
         let homes = scene.proofHomes
         let pickID = homes.filter { $0.value == pick }.map(\.key).sorted().first ?? homes.keys.sorted()[0]
-        let w = scene.size.width, h = scene.size.height
+        let w = scene.hookSize.width, h = scene.hookSize.height
         let mid = CGPoint(x: w / 2, y: h / 2)
         let bounds = scene.proofPanBounds
 

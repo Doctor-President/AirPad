@@ -433,8 +433,8 @@ struct CanvasView: View {
             formTerritories(nodes: nodes, trigger: "card-vectors-warm")
             guard let frozen = territory else { return }
             // SwiftUI-space → SpriteKit (y-up), same as `reblendMap`.
-            scene.rearrangeToPositions(frozen.layout.positions.mapValues { CGPoint(x: $0.x, y: -$0.y) })
-            scene.applyTerritoryColors(nodeTints(frozen))
+            map.rearrangeToPositions(frozen.layout.positions.mapValues { CGPoint(x: $0.x, y: -$0.y) })
+            map.applyTerritoryColors(nodeTints(frozen))
         }
     }
 
@@ -476,13 +476,13 @@ struct CanvasView: View {
     /// `restyleUnfocusedOrbs`; the grid-warp uniforms are appearance-independent. So colour is the
     /// only thing that needs an explicit push.
     private func flipMapColorsForAppearance() {
-        scene.appearanceIsLight = (mapColorScheme == .light)
+        map.appearanceIsLight = (mapColorScheme == .light)
         // Non-Map / cold (no frozen formation): the didSet restyle above already re-tinted every orb
         // through `bubbleColor`'s substrate/neighborhood fallback — nothing territory-specific to push.
         guard let frozen = territory else { return }
         // Tints: sets the dict THEN restyles against the new palette (the ordering that fixes the
         // late wash). Same tints `syncScene` would compute for this frozen formation.
-        scene.applyTerritoryColors(nodeTints(frozen))
+        map.applyTerritoryColors(nodeTints(frozen))
         // Label pill hexes are PER APPEARANCE and live in the SwiftUI overlay via `setTerritoryLabels`,
         // which only `syncScene` used to rebuild — so the colour-only path must re-push them. Built
         // identically to `syncScene`'s tag-anchored branch with no drifted node (a flip adds none).
@@ -496,7 +496,7 @@ struct CanvasView: View {
                 colorHex: keyHex[t.key] ?? "#BBBBBB", memberIDs: members
             )
         }
-        scene.setTerritoryLabels(labels)
+        map.setTerritoryLabels(labels)
     }
 
     /// Re-derive Map positions + tint live (weight or tint-toggle change — a
@@ -506,8 +506,8 @@ struct CanvasView: View {
         let nodes = store.visibleNodes(in: scope)
         formTerritories(nodes: nodes, trigger: "reblend")
         guard let frozen = territory else { return }
-        scene.rearrangeToPositions(frozen.layout.positions.mapValues { CGPoint(x: $0.x, y: -$0.y) })
-        scene.applyTerritoryColors(nodeTints(frozen))
+        map.rearrangeToPositions(frozen.layout.positions.mapValues { CGPoint(x: $0.x, y: -$0.y) })
+        map.applyTerritoryColors(nodeTints(frozen))
     }
 
     /// Shift a base color within its hue family — brightness (+ a touch of
@@ -525,12 +525,9 @@ struct CanvasView: View {
     /// over the correct `mapBackground` instead of the host's opaque mount-backing.
     @State private var mapContentRevealed = false
 
-    @State private var scene: CorpusPhysicsScene = {
-        let s = CorpusPhysicsScene(size: CGSize(width: 393, height: 852))
-        s.scaleMode = .resizeFill
-        s.backgroundColor = .clear
-        return s
-    }()
+    /// 2d · stage 2 · 2.0 — the Map's owner: its model, and the renderer (today's SpriteKit scene, made by the controller
+    /// as this view made it). Every call into the Map goes through it.
+    @State private var map = MapController()
 
     // MARK: - Body
 
@@ -601,18 +598,18 @@ struct CanvasView: View {
             // Push the authoritative light/dark into the scene so the orbs stop
             // reading it through a nil-prone `view?.traitCollection` (dropped
             // transmission on Analyze re-formation). Same signal as AppearancePalette.
-            scene.appearanceIsLight = (mapColorScheme == .light)
+            map.appearanceIsLight = (mapColorScheme == .light)
             // White-flash fix (queue.md:879): reveal the SpriteView + labels only
             // once the scene has actually rendered its first frame, so its opaque
             // mount-backing (the gray/white flash) never shows — the correct
             // `mapBackground` covers the gap. Fires immediately if the scene has
             // already rendered (set-after-render race guard in the scene).
             mapContentRevealed = false
-            scene.onFirstRender = {
+            map.onFirstRender = {
                 withAnimation(.easeOut(duration: 0.2)) { mapContentRevealed = true }
             }
-            scene.canvasState = canvasState
-            scene.selection = selection
+            map.canvasState = canvasState
+            map.selection = selection
             store.canvasState = canvasState
             #if DEBUG
             // live-26 (3b) — `-MapCardNode <id>`: open that entry's card on the Map (the popover still), as a tap would.
@@ -629,7 +626,7 @@ struct CanvasView: View {
             // start (territory == nil); a valid cache is only rendered. Deliberate
             // re-formation is Analyze/idle/anchor/weights/batch — not appear.
             syncScene(nodes: store.visibleNodes(in: scope))
-            scene.refreshSelectionOutlines()
+            map.refreshSelectionOutlines()
             kickOffSubstrateAutoFitIfNeeded()
             kickOffClusterLabelingIfNeeded()
             warmCardVectorsThenReform()
@@ -714,8 +711,8 @@ struct CanvasView: View {
                 // clear the tint + frozen cache.
                 territory = nil
                 let sk = store.canvasLayout.positions.mapValues { CGPoint(x: $0.x, y: -$0.y) }
-                scene.rearrangeToPositions(sk)
-                scene.applyTerritoryColors([:])
+                map.rearrangeToPositions(sk)
+                map.applyTerritoryColors([:])
             } else if let restored = restoredTerritory(nodes: nodes) {
                 // 1.0r S1d — the anchors ARRIVING with the library at launch (none → the loaded set) is not a
                 // user's anchor change: the saved layout still matches the whole corpus, so it is restored, not
@@ -744,7 +741,7 @@ struct CanvasView: View {
         .onChange(of: tintByRecency) { _, _ in reblendMap() }
         // Brief BF addendum — Orb-font switch: rebuild every orb title in the new face,
         // in place (no territory re-form, no orb movement, warp/LOD untouched).
-        .onChange(of: orbFontRaw) { _, _ in scene.reloadOrbTitles() }
+        .onChange(of: orbFontRaw) { _, _ in map.reloadOrbTitles() }
         .onChange(of: store.filterState.sortOrder) { _, newOrder in
             rearrangeForSortOrder(newOrder, nodes: store.visibleNodes(in: scope))
         }
@@ -755,10 +752,10 @@ struct CanvasView: View {
             // Batch import is a DELIBERATE bulk placement → re-form territories so the
             // imported nodes land in geography (single-node drift can't cover a bulk add).
             previousNodeIDs = Set(store.nodes(in: scope).map { $0.id })
-            print("[Canvas] canvasNeedsSync: forcing full resync — visibleNodes=\(store.visibleNodes(in: scope).count) layoutPositions=\(store.canvasLayout.positions.count) sprites=\(scene.spriteCount)")
+            print("[Canvas] canvasNeedsSync: forcing full resync — visibleNodes=\(store.visibleNodes(in: scope).count) layoutPositions=\(store.canvasLayout.positions.count) sprites=\(map.spriteCount)")
             formTerritories(nodes: store.visibleNodes(in: scope), trigger: "batch-resync")
             syncScene(nodes: store.visibleNodes(in: scope))
-            print("[Canvas] canvasNeedsSync: after syncScene sprites=\(scene.spriteCount)")
+            print("[Canvas] canvasNeedsSync: after syncScene sprites=\(map.spriteCount)")
         }
         .onChange(of: canvasState.drilledInto) { oldValue, newValue in
             // Drill-down state changed — resync to show only child nodes or full canvas
@@ -766,15 +763,9 @@ struct CanvasView: View {
 
             // Find Über-node position for expansion animation
             let expandingFrom: CGPoint?
-            if let drilledClusterID = newValue,
-               let uberSprite = scene.uberNodeSprites[drilledClusterID] {
-                expandingFrom = uberSprite.position
-                // Freeze physics during transition
-                scene.physicsWorld.speed = 0
-                // Restore after 0.5s
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    scene.physicsWorld.speed = 1.0
-                }
+            // (The Über-node's place; the physics frozen for 0.5 s during the transition — `MapController.beginDrill`.)
+            if let drilledClusterID = newValue, let p = map.beginDrill(into: drilledClusterID) {
+                expandingFrom = p
             } else {
                 expandingFrom = nil
             }
@@ -790,10 +781,10 @@ struct CanvasView: View {
             canvasState.pendingNavigationNodeID = nil
         }
         .onChange(of: selection.isActive) { _, _ in
-            scene.refreshSelectionOutlines()
+            map.refreshSelectionOutlines()
         }
         .onChange(of: selection.selected) { _, _ in
-            scene.refreshSelectionOutlines()
+            map.refreshSelectionOutlines()
         }
     }
 
@@ -858,15 +849,15 @@ struct CanvasView: View {
             // #3 — shared focus signal: Map flies the camera to the node's orb
             // in place (no view-mode switch, no Detail push).
             .onFocusRequest { id in
-                scene.focusNode(id)
+                map.focusNode(id)
             }
             // #3 focus highlight on Map — a persistent cyan ring around the
             // focused orb (leverages the batch-select ring primitive). Shown
             // while `focusedHighlightNodeID` is set, cleared (nil) on next touch.
             .onChange(of: router.focusedHighlightNodeID) { _, id in
-                scene.applyFocusOutline(nodeID: id)
+                map.applyFocusOutline(nodeID: id)
             }
-            .onAppear { scene.applyFocusOutline(nodeID: router.focusedHighlightNodeID) }
+            .onAppear { map.applyFocusOutline(nodeID: router.focusedHighlightNodeID) }
             // Mac batch C2 — View › Zoom In / Out / to Fit (⌘+ ⌘− ⌘0; fix-up X10).
             .onAppear { router.mapShowing = true }
             .onDisappear { router.mapShowing = false }
@@ -875,7 +866,7 @@ struct CanvasView: View {
                 guard [.zoomIn, .zoomOut, .zoomFit, .closePreview].contains(c), navigationPath.isEmpty,
                       store.filterState(for: scope).viewMode == .systemGraph else { return }
                 if c == .closePreview { canvasState.cardedNodeID = nil; return }
-                scene.keyboardZoom(c)
+                map.keyboardZoom(c)
             }
             .onChange(of: navigationPath.count) { _, newCount in
                 // Authoritative depth signal. `navigationPath` only ever
@@ -920,11 +911,11 @@ struct CanvasView: View {
                 .animation(nil, value: mapColorScheme)
 
             SpriteView(
-                scene: scene,
+                scene: map.scene,
                 preferredFramesPerSecond: 120,
                 options: [.allowsTransparency, .ignoresSiblingOrder],
                 debugOptions: mapDebugOptions,
-                shouldRender: { [scene] t in scene.shouldRenderTick(at: t) }   // sweep 2b · 2.1: Mac paces the Map by display ticks
+                shouldRender: { [scene = map.scene] t in scene.shouldRenderTick(at: t) }   // sweep 2b · 2.1: Mac paces the Map by display ticks
             )
             .ignoresSafeArea()
             .blur(radius: (canvasState.isZoomed || isDismissing) ? 8 : 0)
@@ -1044,7 +1035,7 @@ struct CanvasView: View {
     /// this was a computed property of CanvasView those reads made the whole CanvasView body (and its observers) run
     /// every morph frame — on the Mac the open ran at 30–40 fps, stretching the per-frame morph to ~0.55 s.
     private var focalEngagementOverlay: some View {
-        MapFocalOverlay(canvasState: canvasState, isDismissing: isDismissing, cardDragY: $cardDragY, scene: scene)
+        MapFocalOverlay(canvasState: canvasState, isDismissing: isDismissing, cardDragY: $cardDragY, map: map)
     }
 
     @ViewBuilder
@@ -1055,7 +1046,7 @@ struct CanvasView: View {
             // Full-screen tap target for dismiss
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture { scene.resetZoom() }
+                .onTapGesture { map.resetZoom() }
                 .ignoresSafeArea()
 
             // Detail content overlay positioned at screen center
@@ -1064,7 +1055,7 @@ struct CanvasView: View {
                 canvasState: canvasState,
                 isDismissing: $isDismissing,
                 navigationPath: $navigationPath,
-                scene: scene
+                map: map
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea()
@@ -1174,7 +1165,7 @@ struct CanvasView: View {
             }
         }
 
-        scene.rearrangeToPositions(positions)
+        map.rearrangeToPositions(positions)
     }
 
     /// True when there's at least one user (non-system) collection — collections
@@ -1238,7 +1229,7 @@ struct CanvasView: View {
     }
 
     private func syncScene(nodes: [Node], newNodeID: String? = nil, expandingFrom: CGPoint? = nil) {
-        print("[Canvas] syncScene: \(nodes.count) nodes, expandingFrom=\(expandingFrom != nil), sprites before=\(scene.spriteCount)")
+        print("[Canvas] syncScene: \(nodes.count) nodes, expandingFrom=\(expandingFrom != nil), sprites before=\(map.spriteCount)")
 
         let tagColorMap = Dictionary(
             store.tags.compactMap { tag -> (String, UIColor)? in
@@ -1317,7 +1308,7 @@ struct CanvasView: View {
                     // only positions sprites it CREATES. Same 0.55s move `reblendMap` uses: the
                     // settling vocabulary the map already has, not a new animation. No-op when the
                     // sprite doesn't exist yet (`rearrangeToPositions` guards on that).
-                    scene.rearrangeToPositions([
+                    map.rearrangeToPositions([
                         newNodeID: CGPoint(x: placement.position.x, y: -placement.position.y)
                     ])
                     if let key = placement.key {
@@ -1431,7 +1422,7 @@ struct CanvasView: View {
 
         let uberClusters = canvasState.drilledInto == nil ? (store.uberNodeCache?.clusters ?? []) : []
 
-        scene.syncNodes(
+        map.syncNodes(
             nodes,
             layoutPositions: layoutPositions,
             tagColors: tagColorMap,
@@ -1445,9 +1436,9 @@ struct CanvasView: View {
         )
         // Tag-anchored Map — territory name labels (empty in non-Map modes,
         // which clears any previously drawn labels).
-        scene.setTerritoryLabels(territoryLabels)
-        scene.refreshSelectionOutlines()
-        print("[Canvas] syncScene: \(scene.spriteCount) sprites after, \(uberClusters.count) Über-nodes")
+        map.setTerritoryLabels(territoryLabels)
+        map.refreshSelectionOutlines()
+        print("[Canvas] syncScene: \(map.spriteCount) sprites after, \(uberClusters.count) Über-nodes")
     }
 
     /// SB139 Stage 4c2 commit D — FM cluster-label generation trigger.
@@ -1549,7 +1540,7 @@ struct NodeDetailOverlay: View {   // internal: live-20 (3) stills (TextRunsGall
     @Bindable var canvasState: CanvasState
     @Binding var isDismissing: Bool
     @Binding var navigationPath: NavigationPath
-    let scene: CorpusPhysicsScene
+    let map: MapController
 
     @Environment(CorpusStore.self) private var store
     @State private var isExpanded = false
@@ -1637,7 +1628,7 @@ struct NodeDetailOverlay: View {   // internal: live-20 (3) stills (TextRunsGall
                 ZStack(alignment: .topTrailing) {
                     Color.clear
                     Button {
-                        scene.resetZoom()
+                        map.resetZoom()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 12))
@@ -1660,7 +1651,7 @@ struct NodeDetailOverlay: View {   // internal: live-20 (3) stills (TextRunsGall
         .onTapGesture {
             // Tap card to navigate to NodeDetailView
             navigationPath.append(node)
-            scene.resetZoom()
+            map.resetZoom()
         }
         .onAppear {
             // Phase 1: Morph shape from circle to rounded rect (0.25s)
@@ -2164,7 +2155,7 @@ private struct MapFocalOverlay: View {
     let canvasState: CanvasState
     let isDismissing: Bool
     @Binding var cardDragY: CGFloat
-    let scene: CorpusPhysicsScene
+    let map: MapController
     @Environment(CorpusStore.self) private var store
     @Environment(AppRouter.self) private var router
     @Environment(\.appBodyFont) private var appFont
@@ -2357,13 +2348,13 @@ private struct MapFocalOverlay: View {
             // change that comes with no pointer over the Map (Esc / View › Close Preview) cleared the card's state but
             // never ran its shrink, so the card stayed drawn without its ×. (The × worked: the pointer's hover wakes
             // the Map.) Every change of the presented card wakes it. (iPhone: every change comes with a touch.)
-            if RunningOnMac.isMac { scene.wakeFromRest("card") }
+            if RunningOnMac.isMac { map.wakeFromRest("card") }
         }
         #if targetEnvironment(macCatalyst)
         // Sweep 1 · N14 — a panel switch / open / close / resize or a window resize with a card open: wake the Map so the
         // scene re-centres the card in what's visible (the change comes with no pointer over the Map).
         .onChange(of: macCardLayoutKey) { _, _ in
-            if canvasState.cardedNodeID != nil { scene.wakeFromRest("cardLayout") }
+            if canvasState.cardedNodeID != nil { map.wakeFromRest("cardLayout") }
         }
         #endif
     }

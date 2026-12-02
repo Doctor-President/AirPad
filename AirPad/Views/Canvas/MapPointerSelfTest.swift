@@ -18,7 +18,7 @@ enum MapPointerSelfTest {
         func f(_ p: CGPoint) -> String { String(format: "(%.1f, %.1f)", p.x, p.y) }
         func atRest(_ label: String) async {
             var paused = false
-            for _ in 0..<20 { await settle(0.25); if CorpusPhysicsScene.debugCurrent?.debugRestPaused == true { paused = true; break } }
+            for _ in 0..<20 { await settle(0.25); if MapHost.debugCurrent?.debugRestPaused == true { paused = true; break } }
             row("rest/\(label) → paused (0 frames)", paused)
         }
 
@@ -26,13 +26,13 @@ enum MapPointerSelfTest {
         guard ProcessInfo.processInfo.arguments.contains("-UITestLibraryFresh") else {
             return "[MapPointerSelfTest] FAIL — needs -UITestLibraryFresh (a fresh Sample scratch; a drifted shared one leaves too few orbs on screen)"
         }
-        guard let scene = CorpusPhysicsScene.debugCurrent else { return "[MapPointerSelfTest] FAIL — no Map" }
+        guard let scene = MapHost.debugCurrent else { return "[MapPointerSelfTest] FAIL — no Map" }
         row("recognizers on the Map's view", scene.debugRecognizers.contains("pinch") && scene.debugRecognizers.contains("scroll")
             && scene.debugRecognizers.contains("hover"), scene.debugRecognizers)
         await atRest("before")
 
         // Pick an orb near the middle of the view.
-        let size = scene.view?.bounds.size ?? .zero
+        let size = scene.hookView?.bounds.size ?? .zero
         let mid = CGPoint(x: size.width / 2, y: size.height / 2)
         let ids = scene.debugOrbIDs
         let pick = ids.compactMap { id in scene.debugOrbViewPoint(id).map { (id, $0) } }
@@ -104,7 +104,7 @@ enum MapPointerSelfTest {
         }
         // X4 — the view switcher (bottom right) is the round 60 pt button whose click opens its menu (on the Mac it was a
         // small pull-down chip). SwiftUI backs it with a UIButton: menu set, shown as its primary action.
-        if let window = scene.view?.window {
+        if let window = scene.hookView?.window {
             var buttons: [UIButton] = []
             func scan(_ v: UIView) {
                 if let b = v as? UIButton, b.menu != nil, b.showsMenuAsPrimaryAction { buttons.append(b) }
@@ -175,7 +175,7 @@ enum MapPinchReplaySelfTest {
     }
 
     static func run() async -> String {
-        guard let scene = CorpusPhysicsScene.debugCurrent, let view = scene.view else { return "[MapPinchReplaySelfTest] FAIL — no Map" }
+        guard let scene = MapHost.debugCurrent, let view = scene.hookView else { return "[MapPinchReplaySelfTest] FAIL — no Map" }
         let mid = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         guard let (window, _) = globalPoint(mid, in: view) else { return "[MapPinchReplaySelfTest] FAIL — no NSWindow" }
         // A gesture event happens where the cursor IS (AppKit takes its location from the cursor, not the event), and this
@@ -275,8 +275,8 @@ enum MapPinchReplaySelfTest {
         return "[MapPinchReplaySelfTest] \(fails == 0 ? "PASS" : "FAIL") — \(fails) fail\n" + lines.joined(separator: "\n")
     }
 
-    private static func router(scale: CGFloat, scene: CorpusPhysicsScene) { scene.debugSetCameraScale(scale) }
-    private static func settleRest(_ scene: CorpusPhysicsScene) async {
+    private static func router(scale: CGFloat, scene: any MapDebugHooks) { scene.debugSetCameraScale(scale) }
+    private static func settleRest(_ scene: any MapDebugHooks) async {
         for _ in 0..<20 { try? await Task.sleep(nanoseconds: 250_000_000); if scene.debugRestPaused { return } }
     }
 }
@@ -289,7 +289,7 @@ enum MapPinchReplaySelfTest {
 @MainActor
 enum MapHoverStillsSelfTest {
     static func run(look: String) async -> String {
-        guard let scene = CorpusPhysicsScene.debugCurrent, let view = scene.view else { return "[MapHoverStillsSelfTest] FAIL — no Map" }
+        guard let scene = MapHost.debugCurrent, let view = scene.hookView else { return "[MapHoverStillsSelfTest] FAIL — no Map" }
         var lines: [String] = [], fails = 0
         func row(_ name: String, _ ok: Bool, _ detail: String) { lines.append("\(ok ? "PASS" : "FAIL") \(name) — \(detail)"); if !ok { fails += 1 } }
         func settle(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }

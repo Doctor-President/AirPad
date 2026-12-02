@@ -47,7 +47,7 @@ struct TextRunsGallery: View {
             if let n = store.nodes.first(where: { $0.id == "seed-runs" }) {
                 NodeDetailOverlay(node: n, canvasState: CanvasState(), isDismissing: .constant(false),
                                   navigationPath: .constant(NavigationPath()),
-                                  scene: CorpusPhysicsScene(size: CGSize(width: 400, height: 800)))
+                                  map: MapController())
             }
         default:
             Text("unknown textruns page: \(page)")

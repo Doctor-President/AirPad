@@ -1213,8 +1213,16 @@ final class CorpusPhysicsScene: SKScene {
     /// sync history.
     private var orderedIDs: [String] { model.library.ids }
     /// 2d · 1.2 — the Map's state apart from SpriteKit (MapModel.swift). The per-library dictionaries below are views of
-    /// `model.library`, built in `syncNodes`.
-    let model = MapModel()
+    /// `model.library`, built in `syncNodes`. 2d · 2.0 — the controller's (`MapController` owns it; `attach(to:)`).
+    private(set) var model = MapModel()
+    /// 2d · 2.0 — the Map's owner (it holds this scene; the scene draws its model).
+    private(set) weak var controller: MapController?
+    /// 2d · 2.0 — draw this controller's model (called once, before the first sync, by `MapController.init`).
+    func attach(to controller: MapController) {
+        precondition(model.library.isEmpty, "attach before the first sync")
+        self.controller = controller
+        model = controller.model
+    }
     var uberNodeSprites: [String: SKShapeNode] = [:]  // Accessed by CanvasView for drill-down
     private var positionMap: [String: CanvasPosition] = [:]
 
@@ -1764,10 +1772,6 @@ final class CorpusPhysicsScene: SKScene {
     private var hoverTint: UIColor = .gray
     private var hoverTagSize: CGSize = .zero
     private var hoverRingRadius: CGFloat = 0
-    #if DEBUG
-    /// C2 self-test: the Map on screen.
-    static weak var debugCurrent: CorpusPhysicsScene?
-    #endif
     private var lastActivityTime: TimeInterval = 0
     private var recentRenderTimes: [TimeInterval] = []   // for renderFPS (actual SKView renders / s)
     private var desiredMapFPS: Int = 120
@@ -2228,7 +2232,7 @@ final class CorpusPhysicsScene: SKScene {
         #endif
         if pointerInput == nil { pointerInput = MapPointerInput(scene: self, view: view) }   // Mac batch C2
         #if DEBUG
-        Self.debugCurrent = self
+        MapHost.debugCurrent = self   // 2d · 2.0 — the self-tests and the proof harness reach the Map through its hooks
         #endif
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-MapNoHalo") { enableNewcomerHalo = false }   // R1 gate: no halo step frames
@@ -7168,7 +7172,7 @@ extension CorpusPhysicsScene {
     }
     var debugOrbIDs: [String] { nodeSprites.keys.sorted() }
     var debugTitledOrbIDs: [String] { currentNodes.filter { !$0.title.isEmpty }.map(\.id) }
-    func debugPointerGesture(_ body: (CorpusPhysicsScene) -> Void) {
+    func debugPointerGesture(_ body: (any MapDebugHooks) -> Void) {
         pointerGestureBegan(.scroll); body(self); applyPendingCamera(); pointerGestureEnded(.scroll)
     }
     func debugPointerZoom(by f: CGFloat, at p: CGPoint) { pointerZoom(by: f, at: p) }
@@ -8063,14 +8067,7 @@ extension CorpusPhysicsScene {
     /// fade, alpha), the region pills as published, how many nodes carry actions / halos, and (1.0) the frame's other
     /// outputs as a JSON fragment: the card's 8 published values, the hover ring + tag, the haptic nearest, the rest
     /// machinery's busy reason, the newcomer halos' alpha.
-    struct ProofFrame {
-        var camera: (x: CGFloat, y: CGFloat, scale: CGFloat)
-        var orbs: [(id: String, x: CGFloat, y: CGFloat, scale: CGFloat, diameter: CGFloat, title: CGFloat, alpha: CGFloat)]
-        var pills: [(key: String, x: CGFloat, y: CGFloat, alpha: CGFloat)]
-        var actions: Int
-        var halos: Int
-        var extras: String
-    }
+    typealias ProofFrame = MapProofFrame   // 2d · 2.0 — the hooks' type (MapDebugHooks.swift)
     func proofFrame() -> ProofFrame {
         var orbs: [(id: String, x: CGFloat, y: CGFloat, scale: CGFloat, diameter: CGFloat, title: CGFloat, alpha: CGFloat)] = []
         orbs.reserveCapacity(nodeSprites.count)

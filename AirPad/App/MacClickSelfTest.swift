@@ -553,7 +553,7 @@ enum MacZoomFitSelfTest {
             NSLog("[G3] %@", rows.last ?? "")
         }
         func settle(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
-        guard let scene = CorpusPhysicsScene.debugCurrent, let view = scene.view else { return "[MacZoomFitSelfTest] FAIL — no Map" }
+        guard let scene = MapHost.debugCurrent, let view = scene.hookView else { return "[MacZoomFitSelfTest] FAIL — no Map" }
         /// Waits up to `limit` s for rest; the samples on the way.
         func untilRest(_ label: String, limit: Double = 6) async -> (Bool, Double) {
             let t0 = CACurrentMediaTime()
@@ -681,7 +681,7 @@ enum MacCardSizeSelfTest {
             let sc = (v as? SKView)?.scene
             return "\(type(of: v)) scene=\(sc.map { "\(type(of: $0))" } ?? "nil") orbs=\((sc as? CorpusPhysicsScene)?.debugOrbIDs.count ?? -1)"
         }
-        rows.append("INFO place \(router.entryMode) · view \(store.filterState(for: .corpus).viewMode.rawValue) · SKViews: \(diag.joined(separator: "; ")) · debugCurrent orbs \(CorpusPhysicsScene.debugCurrent?.debugOrbIDs.count ?? -1)")
+        rows.append("INFO place \(router.entryMode) · view \(store.filterState(for: .corpus).viewMode.rawValue) · SKViews: \(diag.joined(separator: "; ")) · debugCurrent orbs \(MapHost.debugCurrent?.debugOrbIDs.count ?? -1)")
         guard let mapSc = mapScene(), mapSc.debugOrbIDs.count > 4 else { return "[MacCardSizeSelfTest] FAIL — no Map scene in the window\n" + rows.joined(separator: "\n") }
         let ids = mapSc.debugOrbIDs   // the orbs this Map draws
         let canvas = mapSc.canvasState ?? storeCanvas

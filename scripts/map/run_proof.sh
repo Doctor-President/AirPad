@@ -14,6 +14,7 @@ for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode 
 NEED=0
 [[ $WHAT == stills || $WHAT == both ]] && { ARGS+=(-MapLookStills stills); NEED=$((NEED+1)); }
 [[ $WHAT == replay || $WHAT == both ]] && { ARGS+=(-MapReplay replay); NEED=$((NEED+1)); }
+[[ -n ${EXTRA_ARGS:-} ]] && ARGS+=(${=EXTRA_ARGS})   # e.g. EXTRA_ARGS=-MapProofDirectStep (stage 0's stepping, the 1.0 control)
 HASHV=${HASH:-1}
 LOG=$OUT/app.log; : > $LOG
 waitdone() {   # waitdone <pid-or-empty> <secs>
@@ -31,6 +32,7 @@ if [[ $P == ios ]]; then
   xcrun simctl bootstatus $SIM -b >/dev/null 2>&1
   xcrun simctl terminate $SIM $APPID >/dev/null 2>&1
   xcrun simctl install $SIM $APP || exit 1
+  rm -rf "$(xcrun simctl get_app_container $SIM $APPID data)/tmp/mapproof"   # 2d · 1.0 — no stale outputs from an earlier run
   [[ $HASHV == 1 ]] && export SIMCTL_CHILD_SWIFT_DETERMINISTIC_HASHING=1
   xcrun simctl launch --console-pty $SIM $APPID $ARGS > $LOG 2>&1 &
   LP=$!
@@ -44,7 +46,10 @@ else
   SHOTS=~/Library/Containers/com.doctorpresident.airpad.macA/Data/tmp/mapproof
   rm -rf $SHOTS
   [[ $HASHV == 1 ]] && export OPEN_ENV="SWIFT_DETERMINISTIC_HASHING=1"
-  PID=$(zsh $R/scripts/mac/kit/openapp.sh $APP $LOG -ApplePersistenceIgnoreState YES -MacWindowSize 1200x800 $ARGS) || exit 1
+  # 2d · 1.0 — the sidebar's width is remembered in the isolated copy's defaults (another run left 288 → Map 911 pt):
+  # pin the default (232 → Map 967 × 800) in the argument domain.
+  PID=$(zsh $R/scripts/mac/kit/openapp.sh $APP $LOG -ApplePersistenceIgnoreState YES -MacWindowSize 1200x800 \
+        -mac.layout.sidebar.v1 YES -mac.layout.sidebarWidth.v1 232 $ARGS) || exit 1
   waitdone $PID 900; ok=$?
   rm -rf $OUT/stills $OUT/replay; cp -R $SHOTS/* $OUT/ 2>/dev/null
   kill $PID 2>/dev/null; for i in {1..20}; do kill -0 $PID 2>/dev/null || break; sleep 0.5; done

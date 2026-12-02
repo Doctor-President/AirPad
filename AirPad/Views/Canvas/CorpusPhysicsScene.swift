@@ -812,7 +812,7 @@ final class CorpusPhysicsScene: SKScene {
         TitleTiles.shared.beginPass()
         // The want box: the screen plus `titleWantMargin` all round, stretched along the camera's motion by
         // `titleWantLookahead` seconds of it (screen pt, signed, relative to the camera).
-        let wantNow = CACurrentMediaTime()
+        let wantNow = mapClockNow()   // 2d · 1.0 — the frame clock (synthetic under the proof harness)
         let wantDT = wantNow - titleWantLastT
         var lookX: CGFloat = 0, lookY: CGFloat = 0
         if wantDT > 0, wantDT < 0.25 {
@@ -1374,12 +1374,15 @@ final class CorpusPhysicsScene: SKScene {
             return
         }
         annulusNearestID = nearestID
-        let now = CACurrentMediaTime()
+        let now = mapClockNow()   // 2d · 1.0 — the frame clock (the proof harness's synthetic time while it runs)
         guard now - lastAnnulusHapticTime > annulusHapticThrottle else { return }
         var intensity = AnnulusTuning.hapticIntensity * envelope
         if AnnulusTuning.hapticCentrality { intensity *= centrality }
         intensity = min(1, max(AnnulusTuning.hapticMinAudible, intensity))
         MapHaptics.graze(intensity: intensity)   // set's graze style × the computed intensity
+        #if DEBUG
+        MapProofClock.note("graze", nearestID, intensity)   // 2d · 1.0 — the replay logs each haptic
+        #endif
         lastAnnulusHapticTime = now
     }
 
@@ -2661,6 +2664,7 @@ final class CorpusPhysicsScene: SKScene {
     override func didFinishUpdate() {
         #if DEBUG
         if MapProofClock.owns && !MapProofClock.stepping { return }   // 2d stage 0 — the proof harness owns the clock
+        if MapProofClock.stepping { MapProofClock.finishes += 1 }
         #endif
         Perf.probe(.didFinishUpdate)
         if hoveredOrbID != nil { updateHoverOverlay() }
@@ -2681,6 +2685,9 @@ final class CorpusPhysicsScene: SKScene {
         if MapProofClock.owns && !MapProofClock.stepping { view?.isPaused = true; return }
         #endif
         if isPaused { Perf.probe(.updateEarlyReturn); return }
+        #if DEBUG
+        if MapProofClock.stepping { MapProofClock.updates += 1 }
+        #endif
         Perf.probe(.update, Double(askedMapFPS))
         #if DEBUG || DEVSWITCHES
         if Perf.isAvailable, let v = view {
@@ -2954,7 +2961,7 @@ final class CorpusPhysicsScene: SKScene {
         #endif
         #if targetEnvironment(macCatalyst)
         // E fix-up 5 (L2) — the Mac's timing (MacCardMorph), on the wall clock; nil = the iPhone's per-frame step.
-        let now = CACurrentMediaTime()
+        let now = mapClockNow()   // 2d · 1.0 — the proof harness's synthetic time while it runs (else CACurrentMediaTime)
         let frameDt = cardLastStepTime > 0 ? min(max(now - cardLastStepTime, 0), 0.1) : 1.0 / 60
         cardLastStepTime = now
         cardProgress += (target - cardProgress) * (MacCardMorph.step(dt: frameDt) ?? cardMorphLerp)
@@ -3598,6 +3605,9 @@ final class CorpusPhysicsScene: SKScene {
             shape.run(drop)
 
             playRipple(at: finalPosition, radius: radius)
+            #if DEBUG
+            MapProofClock.note("dropIn", node.id, 1)   // 2d · 1.0 — the replay logs each haptic
+            #endif
             DispatchQueue.main.async {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             }
@@ -3730,7 +3740,7 @@ final class CorpusPhysicsScene: SKScene {
         if sprite.userData == nil {
             sprite.userData = NSMutableDictionary()
         }
-        sprite.userData?["haloCreatedAt"] = CACurrentMediaTime()
+        sprite.userData?["haloCreatedAt"] = mapClockNow()   // 2d · 1.0 — the frame clock (synthetic under the proof harness)
 
         sprite.addChild(halo)
         print("[Halo] Newcomer halo spawned for node \(sprite.name ?? "unknown")")
@@ -7615,7 +7625,7 @@ extension CorpusPhysicsScene {
     /// leaves. Draws only when the orb under the pointer changes; at rest the Map stays paused.
     fileprivate func pointerHover(at viewPoint: CGPoint?) {
         #if DEBUG
-        if MapProofClock.owns { return }   // 2d stage 0 — no hover while the proof harness runs
+        if MapProofClock.owns && !MapProofClock.hoverDriven { return }   // 2d stage 0 — only the harness's own hover while it runs
         #endif
         var id: String?
         var dragging = false
@@ -8439,23 +8449,50 @@ enum MacCardMorph {
 }
 #endif
 
+/// 2d · 1.0 — the clock the Map's maths reads where it used to read the wall clock (the Mac card morph, the newcomer
+/// halo's birth, the graze haptic's throttle): `CACurrentMediaTime()`, or — DEBUG only, while the proof harness owns
+/// the scene's clock — the harness's synthetic frame time. Release: exactly `CACurrentMediaTime()`.
+@inline(__always) func mapClockNow() -> CFTimeInterval {
+    #if DEBUG
+    if MapProofClock.owns { return MapProofClock.t }
+    #endif
+    return CACurrentMediaTime()
+}
+
 #if DEBUG
-// MARK: - 2d stage 0 — the proof harness's hooks (DEBUG only — Release-inert; MapProofHarness.swift drives them)
+// MARK: - 2d stage 0 / 1.0 — the proof harness's hooks (DEBUG only — Release-inert; MapProofHarness.swift drives them)
 
 /// The proof harness's clock. While `owns`, the SKView's own ticks do nothing in `update` / `didFinishUpdate`; the
-/// harness calls them itself with `t` on a fixed timestep (`proofStep`), so two runs see the same frames. SKActions are
-/// NOT evaluated on harness steps (nothing in the harness's paths starts one; `proofFrame` reports any that exist).
+/// harness steps the scene itself on a fixed timestep (`proofStep`) through an SKRenderer, which runs SpriteKit's whole
+/// frame — `update`, the SKActions, physics, `didFinishUpdate` — at the synthetic time, so two runs see the same frames,
+/// actions included (2d · 1.0). `mapClockNow()` returns `t` meanwhile.
 enum MapProofClock {
     static var owns = false
     static var stepping = false
+    /// The harness's own pointer hover (real pointer events stay ignored while it owns the clock).
+    static var hoverDriven = false
     static var t: TimeInterval = 0
+    /// Steps the scene's frame (`SKRenderer.update(atTime:)`).
+    static var stepper: SKRenderer?
+    /// `didFinishUpdate` calls during harness steps (whether the renderer ran it, or the harness must).
+    static var finishes = 0
+    static var updates = 0
+    /// Steps the renderer refused (a synthetic time at or before its last frame): must stay 0.
+    static var refused = 0
+    /// `-MapProofDirectStep`: step as stage 0 did (`update` + `didFinishUpdate` called directly: no SKActions, no
+    /// physics pass). The control for 1.0: the SpriteKit frame (renderer) writes the orbs' places back through their
+    /// static physics bodies in Float (≤ 0.0007 pt), which the stage-0 golden never saw.
+    static let directStep = ProcessInfo.processInfo.arguments.contains("-MapProofDirectStep")
+    /// Haptics fired since the harness last collected them: (kind, orb id, intensity).
+    static var events: [(kind: String, id: String, value: CGFloat)] = []
+    static func note(_ kind: String, _ id: String, _ value: CGFloat) { if owns { events.append((kind, id, value)) } }
 }
 
 extension CorpusPhysicsScene {
     /// Take the clock: pause the view, reset every piece of transient state that carries history from the wall-clock
     /// frames before (the push-apart's eased sprite places, the label fades, coast, queued input, hover, the Glass tilt
-    /// smoothing, the passes' still-camera skips), and start the synthetic clock at a fixed offset from the shader
-    /// clock's origin (so `u_time` = 100 + k·dt in every run).
+    /// smoothing, the passes' still-camera skips, the graze haptic's last orb and time, the card morph's last step),
+    /// and start the synthetic clock at a fixed offset from the shader clock's origin (so `u_time` = 100 + k·dt).
     func proofBegin() {
         MapProofClock.owns = false
         pointerHover(at: nil)   // before taking the clock: a pointer over the window is ignored from here on
@@ -8474,10 +8511,19 @@ extension CorpusPhysicsScene {
         lastBandCameraScale = -1; lastBandCameraPos = CGPoint(x: -1e9, y: -1e9)
         fieldBuiltOnce = false
         orbsMovedLastFrame = false; animatingThisFrame = false
+        annulusNearestID = nil; lastAnnulusHapticTime = 0   // 1.0 — the graze haptic's history
+        titleWantLastT = 0                                   // 1.0 — the title look-ahead's last frame time
+        #if targetEnvironment(macCatalyst)
+        cardLastStepTime = 0                                 // 1.0 — the Mac card morph's last step (wall clock before)
+        #endif
+        MapProofClock.events = []
+        // A fresh stepper: an SKRenderer ignores `update(atTime:)` at or before its last frame's time, and every
+        // framing restarts the synthetic clock at the same t.
+        MapProofClock.stepper = nil
         MapProofClock.t = shaderStartTime + 100
         lastUpdateTime = MapProofClock.t
-        // A newcomer halo fades on the wall clock (age = frame time − CACurrentMediaTime at its spawn): give every halo
-        // the same age, 60 s, at the start of each framing.
+        // A newcomer halo fades on the frame clock (age = frame time − its birth): give every halo the same age, 60 s,
+        // at the start of each framing.
         for (_, sp) in nodeSprites where sp.userData?["haloCreatedAt"] != nil { sp.userData?["haloCreatedAt"] = MapProofClock.t - 60 }
         frameDT = 1.0 / 120.0
     }
@@ -8489,19 +8535,44 @@ extension CorpusPhysicsScene {
         wakeFromRest("proof")
         view?.isPaused = false
     }
-    /// One frame on the synthetic clock: `update` + `didFinishUpdate`, as SpriteKit calls them (minus actions).
-    func proofStep(dt: TimeInterval) {
-        MapProofClock.t += dt
+    private func stepperUpdate(_ t: TimeInterval) {
+        if MapProofClock.directStep {   // `-MapProofDirectStep`: stage 0's stepping (update + didFinishUpdate, no actions)
+            MapProofClock.stepping = true; isPaused = false
+            update(t); didFinishUpdate()
+            MapProofClock.stepping = false
+            return
+        }
+        if MapProofClock.stepper == nil, let device = MTLCreateSystemDefaultDevice() { MapProofClock.stepper = SKRenderer(device: device) }
+        guard let r = MapProofClock.stepper else { update(t); didFinishUpdate(); return }
+        if r.scene !== self { r.scene = self }
         MapProofClock.stepping = true
         isPaused = false
-        update(MapProofClock.t)
-        didFinishUpdate()
+        let before = MapProofClock.finishes, updatesBefore = MapProofClock.updates
+        // The scene is `.resizeFill`: under an SKRenderer that has never drawn, `update(atTime:)` resizes it to the
+        // renderer's (empty) viewport. `.fill` keeps its size (= the SKView's) for the step; restored right after.
+        let mode = scaleMode
+        scaleMode = .fill
+        r.update(atTime: t)
+        scaleMode = mode
+        if MapProofClock.updates == updatesBefore {
+            // The renderer ran no frame (it refuses a time at or before its last one): step the scene directly, without
+            // actions, and count it — a valid run has none (`proofFrame` / the harness log report `refused`).
+            MapProofClock.refused += 1
+            update(t)
+        }
+        if MapProofClock.finishes == before { didFinishUpdate() }   // the renderer's frame did not reach it: as the view does
         MapProofClock.stepping = false
     }
-    /// Put the camera somewhere directly (no glide), stopping any coast.
+    /// One frame on the synthetic clock, as the SKView runs it: `update`, the SKActions, physics, `didFinishUpdate`.
+    func proofStep(dt: TimeInterval) {
+        MapProofClock.t += dt
+        stepperUpdate(MapProofClock.t)
+    }
+    /// Put the camera somewhere directly (no glide), stopping any coast or camera glide.
     func proofSetCamera(_ position: CGPoint, scale: CGFloat) {
         coastVelocity = .zero
         pendingCamera = PendingCamera()
+        cameraNode.removeAllActions()
         cameraNode.setScale(scale)
         cameraNode.position = position
     }
@@ -8510,38 +8581,108 @@ extension CorpusPhysicsScene {
     func proofPan(by t: CGPoint) { pointerPan(by: t) }
     func proofZoom(by f: CGFloat, at p: CGPoint) { pointerZoom(by: f, at: p) }
     func proofCoast(_ v: CGPoint) { coastVelocity = v }
+    /// 1.0 — a scroll gesture's start and end (the end springs the camera back inside the pan bounds; Mac: on the next
+    /// frame, after its queued movement; and seeds the coast from `velocity`, pt/s).
+    func proofGestureBegan() { pointerGestureBegan(.scroll) }
+    func proofGestureEnded(velocity: CGPoint? = nil) { pointerGestureEnded(.scroll, velocity: velocity) }
+    /// 1.0 — View › Zoom In / Zoom Out / Zoom to Fit (⌘+ / ⌘− / ⌘0).
+    func proofKeyboard(_ c: AppCommand) { keyboardZoom(c) }
+    /// 1.0 — the pointer over the Map at a view point (nil = it left): today's hover path.
+    func proofHover(at p: CGPoint?) {
+        MapProofClock.hoverDriven = true
+        pointerHover(at: p)
+        MapProofClock.hoverDriven = false
+    }
+    /// 1.0 — open a card on an orb, hop to another, close it (nil): what a committing tap / Esc writes.
+    func proofCard(_ id: String?) { canvasState?.cardedNodeID = id }
+    /// 1.0 — re-sync the Map with a changed library (an entry added: `newNodeID`; an Analyze relayout: new positions /
+    /// radii) through today's `syncNodes`, with the colours and the rest of the last sync.
+    var proofLibrary: (nodes: [Node], positions: [String: CanvasPosition], radii: [String: CGFloat]) {
+        (currentNodes, positionMap, nodeRadii)
+    }
+    var proofHasUberNodes: Bool { !uberNodeSprites.isEmpty }
+    /// The stepper's bookkeeping: frames the renderer ran (`update` / `didFinishUpdate`) and refused (must be 0).
+    var proofClockLine: String {
+        "updates=\(MapProofClock.updates) finishes=\(MapProofClock.finishes) refused=\(MapProofClock.refused) size=\(size)"
+    }
+    func proofSync(nodes: [Node], positions: [String: CanvasPosition], radii: [String: CGFloat], newNodeID: String?) {
+        syncNodes(nodes, layoutPositions: positions, tagColors: tagColors, newNodeID: newNodeID, uberNodeClusters: [],
+                  neighborhoodCache: neighborhoodCache, nodeRadii: radii, territoryColors: territoryColors,
+                  territorySlots: territorySlots)
+    }
+    var proofPanBounds: (centre: CGPoint, limit: CGFloat) { (panBoundsCentre, panBoundsLimit) }
     var proofCoasting: Bool { coastVelocity != .zero }
-    /// Nothing left that the next frames would still change: titles built, no fade or ease running, no queued ink.
+    /// Any SKAction still running (the camera's glides, the orbs' tweens, a ripple).
+    var proofActionsRunning: Bool {
+        cameraNode.hasActions() || nodeSprites.values.contains { $0.hasActions() }
+            || children.contains { $0 !== cameraNode && $0.hasActions() }
+    }
+    /// Nothing left that the next frames would still change: titles built, no fade, ease or action running, no queued ink.
     var proofSettled: Bool {
         !TitleTiles.shared.pending && !TitleTiles.shared.needsPass && !regionLabelsFading && groundInkQueue.isEmpty
-            && !orbsMovedLastFrame && coastVelocity == .zero
+            && !orbsMovedLastFrame && coastVelocity == .zero && !proofActionsRunning
     }
     /// What the frame drew: the camera, every orb (id, place in scene coords, drawn scale, on-screen diameter pt, title
-    /// fade), the region pills as published, and how many nodes carry actions / halos (both must stay 0 for a valid run).
+    /// fade, alpha), the region pills as published, how many nodes carry actions / halos, and (1.0) the frame's other
+    /// outputs as a JSON fragment: the card's 8 published values, the hover ring + tag, the haptic nearest, the rest
+    /// machinery's busy reason, the newcomer halos' alpha.
     struct ProofFrame {
         var camera: (x: CGFloat, y: CGFloat, scale: CGFloat)
-        var orbs: [(id: String, x: CGFloat, y: CGFloat, scale: CGFloat, diameter: CGFloat, title: CGFloat)]
+        var orbs: [(id: String, x: CGFloat, y: CGFloat, scale: CGFloat, diameter: CGFloat, title: CGFloat, alpha: CGFloat)]
         var pills: [(key: String, x: CGFloat, y: CGFloat, alpha: CGFloat)]
         var actions: Int
         var halos: Int
+        var extras: String
     }
     func proofFrame() -> ProofFrame {
-        var orbs: [(id: String, x: CGFloat, y: CGFloat, scale: CGFloat, diameter: CGFloat, title: CGFloat)] = []
+        var orbs: [(id: String, x: CGFloat, y: CGFloat, scale: CGFloat, diameter: CGFloat, title: CGFloat, alpha: CGFloat)] = []
         orbs.reserveCapacity(nodeSprites.count)
         var actions = cameraNode.hasActions() ? 1 : 0, halos = 0
+        var haloAlphas: [String] = []
         for id in nodeSprites.keys.sorted() {
             guard let sp = nodeSprites[id] else { continue }
             let p = sp.parent === self || sp.parent == nil ? sp.position : convert(sp.position, from: sp.parent!)
-            orbs.append((id, p.x, p.y, sp.xScale, nodeOnScreenDiameter[id] ?? -1, nodeTitleLodFade[id] ?? -1))
+            orbs.append((id, p.x, p.y, sp.xScale, nodeOnScreenDiameter[id] ?? -1, nodeTitleLodFade[id] ?? -1, sp.alpha))
             if sp.hasActions() { actions += 1 }
-            if sp.userData?["haloCreatedAt"] != nil { halos += 1 }
+            if sp.userData?["haloCreatedAt"] != nil {
+                halos += 1
+                if let h = sp.children.first(where: { $0.name == "newcomerHalo" }) as? SKShapeNode {
+                    var a: CGFloat = 0; h.strokeColor.getWhite(nil, alpha: &a)
+                    haloAlphas.append("[\(Self.proofJS(id)),\(Self.proofF(a))]")
+                }
+            }
         }
         for n in children where n !== cameraNode && n.hasActions() { actions += 1 }
         let pills = (canvasState?.territoryLabels ?? []).map {
             ($0.key, $0.screenPosition.x, $0.screenPosition.y, $0.lodAlpha * $0.declutterAlpha)
         }.sorted { $0.0 < $1.0 }
+        // The card's 8 values as published (P14), plus the carded id.
+        var card = "[]"
+        if let s = canvasState {
+            card = "[\(Self.proofJS(s.currentFocalNodeID)),\(Self.proofJS(s.disengagingFocalNodeID)),"
+                + "\(Self.proofF(s.focalNodeScreenPosition.x)),\(Self.proofF(s.focalNodeScreenPosition.y)),"
+                + "\(Self.proofF(s.focalNodeDiameter)),\(Self.proofF(s.focalNodeFinalDiameter)),"
+                + "\(Self.proofF(s.focalScaleProgress)),\(Self.proofF(s.focalMorph)),\(Self.proofJS(s.focalNodeShadeHex)),"
+                + "\(Self.proofJS(s.cardedNodeID))]"
+        }
+        // The hover ring (view pt: centre, radius) and the hover tag (id, centre view pt).
+        var hover = "[]"
+        if let ring = hoverRing, let id = hoveredOrbID {
+            let c = convertPoint(toView: convert(ring.position, from: cameraNode))
+            let t = canvasState?.hoverTag
+            hover = "[\(Self.proofJS(id)),\(Self.proofF(c.x)),\(Self.proofF(c.y)),\(Self.proofF(hoverRingRadius)),"
+                + "\(Self.proofJS(t?.id)),\(Self.proofF(t?.centre.x ?? 0)),\(Self.proofF(t?.centre.y ?? 0))]"
+        }
+        let busy = restBusyReason ?? ""
+        let extras = "\"k\":\(card),\"hv\":\(hover),\"hn\":\(Self.proofJS(annulusNearestID)),"
+            + "\"b\":\(Self.proofJS(busy)),\"ha\":[\(haloAlphas.joined(separator: ","))]"
         return ProofFrame(camera: (cameraNode.position.x, cameraNode.position.y, cameraNode.xScale), orbs: orbs,
-                          pills: pills, actions: actions, halos: halos)
+                          pills: pills, actions: actions, halos: halos, extras: extras)
+    }
+    static func proofF(_ v: CGFloat) -> String { String(format: "%.4f", Double(v)) }
+    static func proofJS(_ s: String?) -> String {
+        guard let s else { return "null" }
+        return "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
     /// The orbs wearing a newcomer halo (the Sample seed's reactive sync admits one).
     var proofHaloIDs: [String] { nodeSprites.filter { $0.value.userData?["haloCreatedAt"] != nil }.map(\.key).sorted() }

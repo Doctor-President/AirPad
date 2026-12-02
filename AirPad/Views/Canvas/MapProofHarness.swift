@@ -15,6 +15,16 @@ import Metal
 /// - `-MapReplay <name>`: a fixed synthetic camera path on a fixed 1/120 s timestep (pan + coast, pinch in to titles,
 ///   pan across + coast, pinch out and in; 16 s of simulated time), every frame's camera + every orb's drawn place /
 ///   scale / on-screen size + the pills written to `replay.jsonl`.
+///   2d · 1.0 — then, same launch and clock, SpriteKit's own tween curves (`curves.jsonl`) and the action-driven
+///   scenarios (`scenario-<name>.jsonl`): `spring` (the pan-boundary spring: drag out + release, release with a lift
+///   velocity, a coast across), `keyzoom` (⌘+ ⌘+ ⌘− interrupting, ⌘0, ⌘+ taken over by a scroll), `graze` (the graze
+///   haptic's nearest at three pan speeds), `hover` (ring + tag sweep, a pan under the pointer, a sweep while zooming in),
+///   `card` (open → hop → close: the 8 published values; Mac: MacCardMorph on the frame clock), `added` (an entry
+///   dropped in: tween + ripple + halo + haptic, then removed), `relayout` (an Analyze-style move + grow over 1.5 s, and
+///   back). Each frame logs the camera, every orb's place / scale / size / title / alpha, the pills, the card's 8 values,
+///   the hover ring + tag, the haptics fired, the haptic nearest, the busy reason. The scene is stepped through an
+///   SKRenderer (`MapProofClock.stepper`): `update`, the SKActions, physics and `didFinishUpdate` all at the synthetic
+///   time; the Map's wall-clock reads go through `mapClockNow()`, which returns that time while the harness runs.
 /// Both write under `<tmp>/mapproof/<name>/` and log `[MAPPROOF] done <dir>`. Determinism: the harness owns the scene's
 /// clock (`MapProofClock`: the view's own ticks do nothing), resets the transient state at the start of every framing
 /// (`proofBegin`), forces the heat guard to normal, and the Glass tilt to zero. Run with `-UITestLibrary
@@ -155,6 +165,27 @@ enum MapProofHarness {
         let pills = fr.pills.map { "[\"\(esc($0.key))\",\(f($0.x)),\(f($0.y)),\(f($0.alpha))]" }.joined(separator: ",")
         return "\"c\":\(cam),\"o\":[\(orbs)],\"l\":[\(pills)],\"a\":\(fr.actions),\"h\":\(fr.halos)"
     }
+    /// 2d · 1.0 — a replay / scenario frame: every orb of `ids` in that order (x, y, scale, diameter, title, alpha; nulls
+    /// while an orb is not on the Map), the pills, the card's 8 values, the hover ring + tag, the haptics fired this
+    /// frame, the haptic nearest, the busy reason and the halos (`CorpusPhysicsScene.proofFrame().extras`).
+    static let replayFields = "[\"x\",\"y\",\"scale\",\"diameter\",\"title\",\"alpha\"]"
+    static func replayFrameJSON(_ fr: CorpusPhysicsScene.ProofFrame, ids: [String], haptics: [(kind: String, id: String, value: CGFloat)]) -> String {
+        let cam = "[\(f(fr.camera.x)),\(f(fr.camera.y)),\(f(fr.camera.scale))]"
+        var byID: [String: Int] = [:]
+        for (i, o) in fr.orbs.enumerated() { byID[o.id] = i }
+        let orbs = ids.map { id -> String in
+            guard let i = byID[id] else { return "null,null,null,null,null,null" }
+            let o = fr.orbs[i]
+            return "\(f(o.x)),\(f(o.y)),\(f(o.scale)),\(f(o.diameter)),\(f(o.title)),\(f(o.alpha))"
+        }.joined(separator: ",")
+        let pills = fr.pills.map { "[\"\(esc($0.key))\",\(f($0.x)),\(f($0.y)),\(f($0.alpha))]" }.joined(separator: ",")
+        let hp = haptics.map { "[\"\($0.kind)\",\"\(esc($0.id))\",\(f($0.value))]" }.joined(separator: ",")
+        return "\"c\":\(cam),\"o\":[\(orbs)],\"l\":[\(pills)],\"a\":\(fr.actions),\"h\":\(fr.halos),\"hp\":[\(hp)],\(fr.extras)"
+    }
+    /// The haptics noted since the last call.
+    static func takeHaptics() -> [(kind: String, id: String, value: CGFloat)] {
+        let e = MapProofClock.events; MapProofClock.events = []; return e
+    }
 
     /// FNV-1a over a CGImage's pixel bytes (a quick equality key; the compare script diffs the PNGs themselves).
     static func pixelHash(_ img: CGImage) -> String {
@@ -252,10 +283,12 @@ enum MapProofHarness {
         var lines: [String] = []
         let ids = first.orbs.map { "\"\(esc($0.id))\"" }.joined(separator: ",")
         lines.append("{\"kind\":\"replay\",\"platform\":\"\(platform)\",\"dt\":\(dt),\"frames\":\(replayFrames)"
-            + ",\"size\":[\(f(scene.size.width)),\(f(scene.size.height))],\"fields\":[\"x\",\"y\",\"scale\",\"diameter\",\"title\"]"
+            + ",\"size\":[\(f(scene.size.width)),\(f(scene.size.height))],\"fields\":\(replayFields)"
             + ",\"halos\":[\(scene.proofHaloIDs.map { "\"\($0)\"" }.joined(separator: ","))]"
             + ",\"hashSeed\":\"\(ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] ?? "")\",\"ids\":[\(ids)]}")
         var maxActions = 0, maxTitles = 0, minScale = CGFloat.infinity
+        let idList = first.orbs.map(\.id)
+        _ = takeHaptics()
         for k in 0..<replayFrames {
             let i = input(k)
             if i.pan != .zero { scene.proofPan(by: i.pan) }
@@ -267,13 +300,235 @@ enum MapProofHarness {
             maxActions = max(maxActions, fr.actions)
             maxTitles = max(maxTitles, fr.orbs.filter { $0.title > 0.5 }.count)
             minScale = min(minScale, fr.camera.scale)
-            lines.append("{\"f\":\(k)," + frameJSON(fr, ids: false) + "}")
+            lines.append("{\"f\":\(k)," + replayFrameJSON(fr, ids: idList, haptics: takeHaptics()) + "}")
         }
-        scene.proofEnd()
-        MapLookChoice.picked = pickedBefore
         try? (lines.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("replay.jsonl"), atomically: true, encoding: .utf8)
         log("replay frames=\(replayFrames) orbs=\(first.orbs.count) minScale=\(f(minScale)) maxTitles=\(maxTitles) maxActions=\(maxActions)")
+        // 2d · 1.0 — the action-driven paths, each from its own start (proofBegin), same launch, same clock.
+        runCurves(scene, out: out)
+        runScenarios(scene, out: out)
+        scene.proofEnd()
+        MapLookChoice.picked = pickedBefore
+        log("clock \(scene.proofClockLine)")
+        if MapProofClock.refused > 0 { log("FAIL — the renderer refused \(MapProofClock.refused) steps (actions not evaluated there)") }
         log("done \(out.path)")
+    }
+
+    // MARK: 2d · 1.0 — SpriteKit's own tween curves (what step 1.3 matches)
+
+    /// Seven probe nodes (never drawn) start the SKActions the Map uses, at the same synthetic frame, and every frame
+    /// logs their value: proves the actions run on the harness's clock (two launches equal) and measures each curve.
+    static func runCurves(_ scene: CorpusPhysicsScene, out: URL) {
+        scene.proofBegin()
+        let specs: [(name: String, make: () -> SKAction)] = [
+            ("linear-1.0", { SKAction.move(to: CGPoint(x: 1000, y: 0), duration: 1.0) }),
+            ("spring-easeOut-0.35", { let a = SKAction.move(to: CGPoint(x: 1000, y: 0), duration: 0.35); a.timingMode = .easeOut; return a }),
+            ("keyzoom-easeInEaseOut-0.3", { let a = SKAction.move(to: CGPoint(x: 1000, y: 0), duration: 0.3); a.timingMode = .easeInEaseOut; return a }),
+            ("relayout-easeOut-1.5", { let a = SKAction.move(to: CGPoint(x: 1000, y: 0), duration: 1.5); a.timingMode = .easeOut; return a }),
+            ("dropIn-easeOut-0.45", { let a = SKAction.move(to: CGPoint(x: 1000, y: 0), duration: 0.45); a.timingMode = .easeOut; return a }),
+            ("scale-easeInEaseOut-0.3", { let a = SKAction.scale(to: 2, duration: 0.3); a.timingMode = .easeInEaseOut; return a }),
+            ("custom-0.55", { SKAction.customAction(withDuration: 0.55) { n, e in n.position.x = e * 1000 } }),
+        ]
+        let probes = specs.map { _ -> SKNode in let n = SKNode(); n.name = "proofProbe"; scene.addChild(n); return n }
+        var lines = ["{\"kind\":\"curves\",\"platform\":\"\(platform)\",\"dt\":\(dt),\"start\":10,\"names\":[" + specs.map { "\"\($0.name)\"" }.joined(separator: ",") + "]}"]
+        let t0 = MapProofClock.t
+        for k in 0..<220 {
+            if k == 10 { for (i, s) in specs.enumerated() { probes[i].run(s.make()) } }
+            scene.proofStep(dt: dt)
+            let v = probes.enumerated().map { i, n in specs[i].name.hasPrefix("scale") ? f(n.xScale) : f(n.position.x) }
+            lines.append("{\"f\":\(k),\"t\":\(String(format: "%.6f", MapProofClock.t - t0)),\"v\":[\(v.joined(separator: ","))]}")
+        }
+        probes.forEach { $0.removeFromParent() }
+        // Does a SpriteKit frame round a node's place? One node with a static body like the orbs', one without, both at
+        // the same unrepresentable-in-Float x, stepped 3 frames.
+        let withBody = SKNode(), without = SKNode()
+        let x0: CGFloat = 1520.4558123
+        withBody.position = CGPoint(x: x0, y: -x0); without.position = CGPoint(x: x0, y: -x0)
+        let body = SKPhysicsBody(circleOfRadius: 30); body.isDynamic = false; body.affectedByGravity = false
+        withBody.physicsBody = body
+        scene.addChild(withBody); scene.addChild(without)
+        for _ in 0..<3 { scene.proofStep(dt: dt) }
+        log(String(format: "curves place round-trip: static body x=%.7f y=%.7f · no body x=%.7f (set %.7f)",
+                   withBody.position.x, withBody.position.y, without.position.x, x0))
+        withBody.removeFromParent(); without.removeFromParent()
+        _ = takeHaptics()
+        try? (lines.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("curves.jsonl"), atomically: true, encoding: .utf8)
+        log("curves frames=220 probes=\(specs.count)")
+    }
+
+    // MARK: 2d · 1.0 — the action-driven scenarios
+
+    /// One scenario: from its own start (`proofBegin`, the camera set, stepped to rest), `frames` frames on the fixed
+    /// clock; `input(k)` runs before frame k is stepped and names what it did (logged with the frame). Every frame logs
+    /// the camera, every orb of `ids` (x, y, scale, diameter, title, alpha), pills, the card's 8 values, hover ring +
+    /// tag, haptics, the haptic nearest, the busy reason. → `scenario-<name>.jsonl`.
+    static func runScenario(_ scene: CorpusPhysicsScene, out: URL, name: String, camera: CGPoint, scale: CGFloat,
+                            frames: Int, extraIDs: [String] = [], info: String = "", _ input: (Int) -> String?) {
+        scene.proofBegin()
+        scene.proofSetCamera(camera, scale: scale)
+        _ = stepToRest(scene, min: 120)
+        _ = takeHaptics()
+        let ids = Array(Set(scene.proofFrame().orbs.map(\.id) + extraIDs)).sorted()
+        var lines = ["{\"kind\":\"scenario\",\"name\":\"\(name)\",\"platform\":\"\(platform)\",\"dt\":\(dt),\"frames\":\(frames)"
+            + ",\"size\":[\(f(scene.size.width)),\(f(scene.size.height))],\"start\":[\(f(camera.x)),\(f(camera.y)),\(f(scale))]"
+            + ",\"fields\":\(replayFields)" + (info.isEmpty ? "" : ",\(info)")
+            + ",\"hashSeed\":\"\(ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] ?? "")\""
+            + ",\"ids\":[\(ids.map { "\"\(esc($0))\"" }.joined(separator: ","))]}"]
+        var events = 0, haptics = 0, maxActions = 0, busy = Set<String>()
+        for k in 0..<frames {
+            let e = input(k)
+            scene.proofStep(dt: dt)
+            let fr = scene.proofFrame()
+            let hp = takeHaptics()
+            haptics += hp.count; maxActions = max(maxActions, fr.actions)
+            if let e { events += 1; _ = e }
+            if let r = fr.extras.range(of: "\"b\":\"") { busy.insert(String(fr.extras[r.upperBound...].prefix { $0 != "\"" })) }
+            lines.append("{\"f\":\(k),\"e\":\(e.map { "\"\(esc($0))\"" } ?? "null")," + replayFrameJSON(fr, ids: ids, haptics: hp) + "}")
+        }
+        try? (lines.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("scenario-\(name).jsonl"), atomically: true, encoding: .utf8)
+        log("scenario \(name) frames=\(frames) orbs=\(ids.count) events=\(events) haptics=\(haptics) maxActions=\(maxActions) busy=\(busy.sorted())")
+    }
+
+    static func runScenarios(_ scene: CorpusPhysicsScene, out: URL) {
+        let frs = framings(scene)
+        let overview = frs[0].position, pick = frs[1].position
+        let homes = scene.proofHomes
+        let pickID = homes.filter { $0.value == pick }.map(\.key).sorted().first ?? homes.keys.sorted()[0]
+        let w = scene.size.width, h = scene.size.height
+        let mid = CGPoint(x: w / 2, y: h / 2)
+        let bounds = scene.proofPanBounds
+
+        // The spring at the pan boundary: a scroll drags the camera out past the disc (rubber band) and lets go (the
+        // spring, an SKAction, 0.35 s easeOut); a diagonal drag with a lift velocity (Mac: a coast); a coast across the
+        // boundary (the coast hands over to the spring).
+        let edge = CGPoint(x: bounds.centre.x + bounds.limit * 0.9, y: bounds.centre.y)
+        runScenario(scene, out: out, name: "spring", camera: edge, scale: 2.0, frames: 480,
+                    info: "\"bounds\":[\(f(bounds.centre.x)),\(f(bounds.centre.y)),\(f(bounds.limit))]") { k in
+            switch k {
+            case 20: scene.proofGestureBegan(); scene.proofPan(by: CGPoint(x: -8, y: 0)); return "drag out"
+            case 21..<80: scene.proofPan(by: CGPoint(x: -8, y: 0)); return nil
+            case 80: scene.proofGestureEnded(); return "release (spring)"
+            case 200: scene.proofGestureBegan(); scene.proofPan(by: CGPoint(x: -6, y: 6)); return "drag diagonal"
+            case 201..<230: scene.proofPan(by: CGPoint(x: -6, y: 6)); return nil
+            case 230: scene.proofGestureEnded(velocity: CGPoint(x: -900, y: 900)); return "release with velocity"
+            case 340: scene.proofCoast(CGPoint(x: -24, y: 0)); return "coast across"
+            default: return nil
+            }
+        }
+
+        // ⌘+ / ⌘− / ⌘0: keyboard zoom glides (SKAction group, 0.3 s easeInEaseOut), one interrupted by the next, and one
+        // taken over by a scroll.
+        runScenario(scene, out: out, name: "keyzoom", camera: overview, scale: 1.5, frames: 480) { k in
+            switch k {
+            case 30: scene.proofKeyboard(.zoomIn); return "zoomIn"
+            case 90: scene.proofKeyboard(.zoomIn); return "zoomIn"
+            case 110: scene.proofKeyboard(.zoomOut); return "zoomOut (interrupts)"
+            case 220: scene.proofKeyboard(.zoomFit); return "zoomFit"
+            case 330: scene.proofKeyboard(.zoomIn); return "zoomIn"
+            case 345: scene.proofGestureBegan(); scene.proofPan(by: CGPoint(x: 3, y: -2)); return "scroll takes over"
+            case 346..<370: scene.proofPan(by: CGPoint(x: 3, y: -2)); return nil
+            case 370: scene.proofGestureEnded(); return "scroll ends"
+            default: return nil
+            }
+        }
+
+        // The graze haptic: the nearest orb changes under a pan at three speeds (the fast one inside the 50 ms throttle).
+        runScenario(scene, out: out, name: "graze", camera: pick, scale: 0.75, frames: 360) { k in
+            switch k {
+            case 20..<140: scene.proofPan(by: CGPoint(x: 1.0, y: 0.3)); return k == 20 ? "pan slow" : nil
+            case 140..<200: scene.proofPan(by: CGPoint(x: 6, y: -2)); return k == 140 ? "pan fast" : nil
+            case 200..<320: scene.proofPan(by: CGPoint(x: -0.5, y: 0.8)); return k == 200 ? "pan slower" : nil
+            default: return nil
+            }
+        }
+
+        // Hover: the pointer sweeps across the Map (ring + tag on each orb it crosses), holds while the Map pans under
+        // it (the overlay follows its orb), leaves, then sweeps diagonally while zooming in (the tag hides once the orb
+        // is big enough for its own title).
+        runScenario(scene, out: out, name: "hover", camera: pick, scale: 1.6, frames: 600) { k in
+            switch k {
+            case 20..<260:
+                let u = CGFloat(k - 20) / 240
+                scene.proofHover(at: CGPoint(x: w * (0.15 + 0.7 * u), y: h * (0.5 + 0.1 * sin(u * 6 * .pi))))
+                return k == 20 ? "sweep" : nil
+            case 260..<380: scene.proofPan(by: CGPoint(x: 1.5, y: 0)); return k == 260 ? "pan under the pointer" : nil
+            case 380: scene.proofHover(at: nil); return "leave"
+            case 400..<520:
+                let u = CGFloat(k - 400) / 120
+                scene.proofHover(at: CGPoint(x: w * (0.3 + 0.4 * u), y: h * (0.3 + 0.4 * u)))
+                scene.proofZoom(by: pow(0.4, 1.0 / 120), at: mid)
+                return k == 400 ? "sweep + zoom in" : nil
+            case 560: scene.proofHover(at: nil); return "leave"
+            default: return nil
+            }
+        }
+
+        // A card: open on the titled orb nearest the layout centre, hop to its nearest titled neighbour, close (the 8
+        // values every frame; Mac: MacCardMorph's timing on the frame clock).
+        let titled = scene.proofTitledIDs
+        let a = pickID
+        let b = homes.filter { titled.contains($0.key) && $0.key != a }
+            .min { x, y in
+                let dx = hypot(x.value.x - pick.x, x.value.y - pick.y), dy = hypot(y.value.x - pick.x, y.value.y - pick.y)
+                return dx != dy ? dx < dy : x.key < y.key
+            }?.key ?? a
+        #if targetEnvironment(macCatalyst)
+        let cardInfo = "\"card\":[\"\(a)\",\"\(b)\"],\"macTiming\":\(MacCardMorph.usesMacTiming)"
+        #else
+        let cardInfo = "\"card\":[\"\(a)\",\"\(b)\"]"
+        #endif
+        runScenario(scene, out: out, name: "card", camera: pick, scale: 1.0, frames: 600, info: cardInfo) { k in
+            switch k {
+            case 30: scene.proofCard(a); return "open"
+            case 210: scene.proofCard(b); return "hop"
+            case 390: scene.proofCard(nil); return "close"
+            default: return nil
+            }
+        }
+
+        // The mutating ones last (each puts the library back at its end).
+        guard !scene.proofHasUberNodes else { log("WARN — über-nodes on the Map: skipping the add / relayout scenarios"); return }
+        let lib = scene.proofLibrary
+
+        // An entry added: today's drop-in (0.45 s easeOut from 60 pt above), the ripple (0.55 s), the newcomer halo (on
+        // the frame clock) and the drop-in haptic; then removed again.
+        let newID = "PROOF-ADDED-0001"
+        if let src = lib.nodes.first(where: { $0.id == a }), let data = try? JSONEncoder().encode(src),
+           var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            obj["id"] = newID
+            obj["title"] = "Proof entry"
+            if let d2 = try? JSONSerialization.data(withJSONObject: obj), let node = try? JSONDecoder().decode(Node.self, from: d2) {
+                var pos = lib.positions, radii = lib.radii
+                let p = lib.positions[a] ?? CanvasPosition(x: 0, y: 0)
+                pos[newID] = CanvasPosition(x: p.x + 60, y: p.y - 40)
+                radii[newID] = lib.radii[a] ?? 30
+                runScenario(scene, out: out, name: "added", camera: pick, scale: 1.0, frames: 420, extraIDs: [newID]) { k in
+                    switch k {
+                    case 30: scene.proofSync(nodes: [node] + lib.nodes, positions: pos, radii: radii, newNodeID: newID); return "add"
+                    case 300: scene.proofSync(nodes: lib.nodes, positions: lib.positions, radii: lib.radii, newNodeID: nil); return "remove"
+                    default: return nil
+                    }
+                }
+            } else { log("WARN — could not make the added entry") }
+        }
+
+        // An Analyze relayout: a third of the orbs move one way, a third another (> 5 pt: the 1.5 s easeOut tween) and
+        // every 11th grows 25 % (the 1.5 s scale tween); then the layout goes back (the same tweens home).
+        let order = lib.nodes.map(\.id).sorted()
+        var moved = lib.positions, grown = lib.radii
+        for (i, id) in order.enumerated() {
+            guard let p = lib.positions[id] else { continue }
+            if i % 3 == 0 { moved[id] = CanvasPosition(x: p.x + 48, y: p.y - 32) }
+            if i % 3 == 1 { moved[id] = CanvasPosition(x: p.x - 24, y: p.y + 40) }
+            if i % 11 == 0, let r = lib.radii[id] { grown[id] = r * 1.25 }
+        }
+        runScenario(scene, out: out, name: "relayout", camera: overview, scale: 1.2, frames: 630) { k in
+            switch k {
+            case 30: scene.proofSync(nodes: lib.nodes, positions: moved, radii: grown, newNodeID: nil); return "analyze"
+            case 330: scene.proofSync(nodes: lib.nodes, positions: lib.positions, radii: lib.radii, newNodeID: nil); return "back"
+            default: return nil
+            }
+        }
     }
 
     static var platform: String {

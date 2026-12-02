@@ -108,6 +108,19 @@ enum MacSelectionSelfTest {
             // 4 — Esc: mode off, 0 selected.
             let took = await esc()
             row("\(tag) 4 \(r)Esc: mode off, 0 selected", took && !selection.isActive && selection.count == 0 && lastLine("sel").contains("via=esc"), lastLine("sel"))
+            // 2c follow-ups (item 5, walk W4) — the mode ended: no item keeps the cursor's mark; the index is kept (L12), and
+            // the next ↓ draws the mark again, one row on from the last clicked item.
+            func marked() -> [Int] {
+                (0..<n).filter { i in c.indexPath(for: c.order[i]).flatMap { cv.cellForItem(at: $0) as? MacEntryHoverCell }?.cursorOn == true }
+            }
+            let marked4 = marked()
+            row("\(tag) 4b \(r)after Esc no item keeps the cursor's mark; the cursor's place is kept",
+                marked4.isEmpty && c.keyIndex == 2, "marked \(marked4) · cursor \(c.keyIndex.map(String.init) ?? "nil")")
+            let keysAfterEsc = cv.keysLive
+            cv.listKeyDown(); await settle(0.2)
+            let want4c = min(2 + cols, n - 1)
+            row("\(tag) 4c \(r)↓ after Esc: the mark comes back, one row on (\(want4c)), on that item only",
+                c.keyIndex == want4c && marked() == [want4c], "keys live \(keysAfterEsc) · cursor \(c.keyIndex.map(String.init) ?? "nil") · marked \(marked())")
 
             // 5 / 6 — ⌘-click (no mode) enters with that one; ⌘-click a second, then the first again → the second.
             c.click(at: at(3), modifiers: .command); await settle(0.3)

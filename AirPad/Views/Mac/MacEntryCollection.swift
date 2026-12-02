@@ -217,6 +217,9 @@ struct MacEntryCollectionView: UIViewRepresentable {
         private(set) var listCollectionColumn = false
         /// List: the keyboard cursor's row (L12; an index, as today: not cleared on a click, a sort or an open).
         private(set) var keyIndex: Int?
+        /// 2c follow-ups (item 5, walk W4) — whether the cursor's mark is drawn. The mode ending hides it (a card kept a
+        /// dark ring after Esc); the index stays (L12), and the next arrow key or click in the mode shows it again there.
+        private(set) var cursorShown = true
         /// Row and header heights, measured once per font from today's SwiftUI rows (they're one line each).
         private(set) var listRowHeight: CGFloat = 54
         private(set) var recentsRowHeight: CGFloat = 62.5
@@ -512,7 +515,10 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.observingMode = false
-                    if !(self.selection?.isActive ?? false) { self.anchorID = nil; self.rangeBase = []; self.bandBase = [] }
+                    if !(self.selection?.isActive ?? false) {
+                        self.anchorID = nil; self.rangeBase = []; self.bandBase = []
+                        self.showCursor(false)
+                    }
                     self.collectionView?.updateKeyboardScrolling()
                     self.observeMode()
                 }
@@ -779,7 +785,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
         private func setAnchor(_ id: String?) {
             anchorID = id
             rangeBase = selection?.selected ?? []
-            if let id, let i = orderIndex[id] { setKeyIndex(i) }
+            if let id, let i = orderIndex[id] { showCursor(true); setKeyIndex(i) }
         }
 
         /// The ids from `a` to `b` in the order shown, both included.
@@ -920,6 +926,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
                 to = (arrow == .down || arrow == .right) ? 0 : n - 1
             }
             let from = keyIndex ?? to
+            showCursor(true)
             setKeyIndex(to)
             if extend, enterMode(via: "arrow"), let selection {
                 if anchorID == nil || orderIndex[anchorID!] == nil { anchorID = order[from]; rangeBase = selection.selected }
@@ -948,13 +955,21 @@ struct MacEntryCollectionView: UIViewRepresentable {
             open(node, via: "return")
         }
 
-        func isCursor(_ id: String) -> Bool { keyIndex != nil && orderIndex[id] == keyIndex }
+        func isCursor(_ id: String) -> Bool { cursorShown && keyIndex != nil && orderIndex[id] == keyIndex }
+
+        /// Show / hide the cursor's mark on its item, keeping the index.
+        private func showCursor(_ on: Bool) {
+            guard on != cursorShown else { return }
+            cursorShown = on
+            guard let i = keyIndex, order.indices.contains(i), let ip = indexPath(for: order[i]) else { return }
+            (collectionView?.cellForItem(at: ip) as? MacEntryHoverCell)?.setCursor(on)
+        }
 
         private func setKeyIndex(_ i: Int?) {
             guard i != keyIndex, let cv = collectionView else { keyIndex = i; return }
             let old = keyIndex
             keyIndex = i
-            for (x, on) in [(old, false), (i, true)] {
+            for (x, on) in [(old, false), (i, cursorShown)] {
                 guard let x, order.indices.contains(x), let ip = indexPath(for: order[x]) else { continue }
                 (cv.cellForItem(at: ip) as? MacEntryHoverCell)?.setCursor(on)
             }

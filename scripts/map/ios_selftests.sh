@@ -1,7 +1,7 @@
 #!/bin/zsh
 # 2d · 1.1 — the Map self-tests that also run on the iPhone Simulator (their dispatch in ContentView is DEBUG, not
 # Mac-only): -MapPointerSelfTest (pinch/scroll/keyboard zoom, hover ring + title, rest) and -EntryMenuSelfTest (the orb's
-# entry menu: hit-test on/off orbs). On the ONE Simulator "CC 2d", Sample Library fresh scratch, the Debug build.
+# entry menu: hit-test on/off orbs) and -MapPauseSelfTest (a pause mid-glide). On the ONE Simulator "CC 2d", Sample Library fresh scratch, the Debug build.
 #   scripts/map/ios_selftests.sh <out_dir>        (APP= the Debug .app; ONLY="A B" picks)   → <out>/summary.txt
 set -uo pipefail
 OUT=${1:?out}; OUT=${OUT:A}; mkdir -p $OUT; : > $OUT/summary.txt
@@ -13,7 +13,7 @@ xcrun simctl bootstatus $SIM -b >/dev/null 2>&1
 ARGS=(-UITestLibrary -UITestSampleLibrary -UITestLibraryFresh -EmbedCPUOnly -OpenMap -NoMapDebugHUD)
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do ARGS+=(-com.airpad.callouts.$k YES); done
 FAIL=0
-for T in MapPointerSelfTest EntryMenuSelfTest; do
+for T in MapPointerSelfTest EntryMenuSelfTest MapPauseSelfTest; do
   [[ -n ${ONLY:-} && " $ONLY " != *" $T "* ]] && continue
   xcrun simctl terminate $SIM $APPID >/dev/null 2>&1
   xcrun simctl install $SIM $APP || exit 1

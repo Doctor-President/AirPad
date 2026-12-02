@@ -187,6 +187,15 @@ struct ContentView: View {
                         NSLog("%@", await GridPauseCheck.run(store: store, router: router))
                     }
                 }
+                // 2d · stage 1 · review fix — `-MapPauseSelfTest` (with `-OpenMap`): a pause mid-glide (SpriteKit's own
+                // actions, then the model's glides on the live Map).
+                if ProcessInfo.processInfo.arguments.contains("-MapPauseSelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await MapPauseSelfTest.run())
+                    }
+                }
                 #if targetEnvironment(macCatalyst)
                 // Mac fix-up X1 — `-MapPinchReplaySelfTest`: magnify events replayed through the real pinch recogniser.
                 if ProcessInfo.processInfo.arguments.contains("-MapPinchReplaySelfTest") {

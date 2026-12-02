@@ -1,6 +1,8 @@
 import Foundation
 import CoreGraphics
 import QuartzCore
+import SpriteKit
+import UIKit
 
 #if DEBUG
 /// 2d · stage 1 · 1.11 — `-MapModelSelfTest` (with `-OpenMap`; DEBUG): the MapModel on its own, off the live Map.
@@ -222,6 +224,202 @@ enum MapModelSelfTest {
 }
 
 /// A tiny fixed-seed generator (the round-trip points are the same every run).
+/// 2d · stage 1 · review fix — `-MapPauseSelfTest` (with `-OpenMap`; DEBUG; iPhone and Mac): what a pause does to a glide.
+///   Rows (the live Map through the proof harness's clock; a pause = time passing with no frame): a ⌘0 camera glide and a
+///   relayout orb glide, paused 1 s and 2 s mid-way, carry on from where they were (the model skips a frame gap over
+///   `MapModel.glideGapLimit`, as SpriteKit's actions did); a 0.5 s pause counts in full (as SpriteKit's did); control:
+///   with the skip off the 1 s pause jumps the glide to its end.
+///   `-MapPauseProbeSpriteKit` adds (INFO):
+///   1. **SpriteKit's own answer** (a small SKView of its own, in the key window): a 2 s linear `moveBy` (500 pt/s) is
+///      started, then 0.5 s in the run is interrupted for 1 s by: nothing (control), `SKView.isPaused`, `SKScene.isPaused`,
+///      or a main-thread stall. Reported: the node's x just before, during and just after, and when the action ended
+///      (2.0 s after its start = paused time counted; 3.0 s = excluded). Per frame: `update`'s currentTime gap.
+@MainActor
+enum MapPauseSelfTest {
+    final class ProbeScene: SKScene {
+        let node = SKNode()
+        var frames: [(t: TimeInterval, x: CGFloat, wall: CFTimeInterval)] = []
+        override func didMove(to view: SKView) { if node.parent == nil { addChild(node) } }
+        override func update(_ currentTime: TimeInterval) { frames.append((currentTime, node.position.x, CACurrentMediaTime())) }
+    }
+
+    static func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+
+    static var keyWindow: UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first
+    }
+
+    /// One interruption kind → a result line.
+    static func probe(_ mode: String, seconds: Double = 1.0, in win: UIWindow) async -> String {
+        let v = SKView(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
+        let s = ProbeScene(size: CGSize(width: 48, height: 48))
+        win.addSubview(v)
+        v.presentScene(s)
+        await sleep(0.4)   // the view runs
+        s.node.run(SKAction.moveBy(x: 1000, y: 0, duration: 2.0), withKey: "m")   // linear: 500 pt per s
+        let t0 = CACurrentMediaTime()
+        await sleep(0.5)
+        let xBefore = s.node.position.x, tBefore = CACurrentMediaTime() - t0
+        let gapFrom = s.frames.count
+        switch mode {
+        case "viewPaused": v.isPaused = true; await sleep(seconds)
+        case "scenePaused": s.isPaused = true; await sleep(seconds)
+        case "stall": usleep(UInt32(seconds * 1e6))
+        case "background":   // the script sends the app to the background for `seconds` (another app), then back
+            var left = false, back = false
+            let o1 = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in left = true }
+            let o2 = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in if left { back = true } }
+            NSLog("MAPPAUSE-BACKGROUND-NOW %.1f", seconds)
+            for _ in 0..<600 where !back { await sleep(0.02) }
+            NotificationCenter.default.removeObserver(o1); NotificationCenter.default.removeObserver(o2)
+        default: await sleep(seconds)
+        }
+        let xDuring = s.node.position.x
+        switch mode {
+        case "viewPaused": v.isPaused = false
+        case "scenePaused": s.isPaused = false
+        default: break
+        }
+        let tResume = CACurrentMediaTime() - t0
+        await sleep(0.1)
+        let xAfter = s.node.position.x, tAfter = CACurrentMediaTime() - t0
+        var tEnd = -1.0
+        for _ in 0..<800 { if s.node.action(forKey: "m") == nil { tEnd = CACurrentMediaTime() - t0; break }; await sleep(0.01) }
+        // The largest frame gap after the interruption began (update's currentTime vs the wall clock).
+        var maxGap = 0.0, maxWallGap = 0.0, firstAfter = ""
+        let fr = s.frames
+        if fr.count > gapFrom + 1 {
+            for k in max(gapFrom, 1)..<fr.count {
+                let g = fr[k].t - fr[k - 1].t, w = fr[k].wall - fr[k - 1].wall
+                if w > maxWallGap {
+                    maxWallGap = w; maxGap = g
+                    firstAfter = String(format: "x %.1f → %.1f across it", fr[k - 1].x, fr[k].x)
+                }
+            }
+        }
+        // The frames around the interruption: wall time and update's currentTime (from the run's start), x.
+        let pauseWall = t0 + tBefore, resumeWall = t0 + tResume, ct0 = fr.first { $0.wall >= t0 }?.t ?? 0
+        let around = fr.filter { ($0.wall > pauseWall - 0.04 && $0.wall < pauseWall + 0.04) || ($0.wall > resumeWall - 0.04 && $0.wall < resumeWall + 0.08) }
+        let trace = around.map { String(format: "%.3f/%.3f:%.1f", $0.wall - t0, $0.t - ct0, $0.x) }.joined(separator: " ")
+        let during = fr.filter { $0.wall > pauseWall + 0.05 && $0.wall < resumeWall - 0.05 }.count
+        v.presentScene(nil); v.removeFromSuperview()
+        return "frames (wall/currentTime s from start : x) " + trace + " · \(during) update calls inside the interruption\n     " + String(format: "%@ %.1f s: x %.1f at %.2f s · %.1f during · %.1f at %.2f s (resumed %.2f s) · action ended %.2f s after start (2.00 + 0 = the interruption counted, 2.00 + its length = excluded) · largest frame gap: wall %.3f s, update's currentTime %.3f s, %@",
+                      mode, seconds, xBefore, tBefore, xDuring, xAfter, tAfter, tResume, tEnd, maxWallGap, maxGap, firstAfter)
+    }
+
+    static func run() async -> String {
+        var lines: [String] = [], fails = 0
+        // 2 — the model's glides on the live Map, through the proof harness's clock (deterministic): a pause = time
+        // passing with no frame.
+        if let scene = CorpusPhysicsScene.debugCurrent, !scene.model.library.isEmpty {
+            fails += modelRows(scene, into: &lines)
+        } else { lines.append("FAIL no Map library"); fails += 1 }
+        if ProcessInfo.processInfo.arguments.contains("-MapPauseProbeSpriteKit") {
+            lines.append(contentsOf: await spriteKitProbe())
+        }
+        return "[MapPauseSelfTest] \(fails == 0 ? "PASS" : "FAIL") — \(lines.filter { $0.hasPrefix("PASS") }.count) rows pass, \(fails) fail\n"
+            + lines.joined(separator: "\n")
+    }
+
+    /// One glide on the fixed 1/120 s clock, `frames` frames from its start; `pause` seconds pass (no frame) just before
+    /// frame `pauseAt`. Returns the value read after each frame.
+    static func glide(_ scene: CorpusPhysicsScene, start: () -> Void, read: () -> SIMD3<Double>, frames: Int,
+                      pauseAt: Int?, pause: Double) -> [SIMD3<Double>] {
+        let dt = 1.0 / 120
+        scene.proofBegin()
+        scene.proofSetCamera(scene.proofPanBounds.centre, scale: 1.5)
+        for _ in 0..<60 { scene.proofStep(dt: dt) }
+        start()
+        var out: [SIMD3<Double>] = []
+        for k in 0..<frames {
+            if k == pauseAt { MapProofClock.t += pause }
+            scene.proofStep(dt: dt)
+            out.append(read())
+        }
+        return out
+    }
+
+    static func modelRows(_ scene: CorpusPhysicsScene, into lines: inout [String]) -> Int {
+        var fails = 0
+        func row(_ name: String, _ ok: Bool, _ detail: String) { lines.append("\(ok ? "PASS" : "FAIL") \(name) — \(detail)"); if !ok { fails += 1 } }
+        func fmt(_ v: SIMD3<Double>) -> String { String(format: "(%.2f, %.2f, %.4f)", v.x, v.y, v.z) }
+        func maxDiff(_ a: ArraySlice<SIMD3<Double>>, _ b: ArraySlice<SIMD3<Double>>) -> Double {
+            zip(a, b).map { max(abs($0.x - $1.x), abs($0.y - $1.y), abs($0.z - $1.z)) }.max() ?? .infinity
+        }
+        let lib = scene.proofLibrary
+        defer {   // the live Map back as it was
+            scene.proofBegin()
+            scene.proofSync(nodes: lib.nodes, positions: lib.positions, radii: lib.radii, newNodeID: nil)
+            for _ in 0..<240 { scene.proofStep(dt: 1.0 / 120) }
+            scene.proofEnd()
+            MapModel.debugNoGlideGapSkip = false
+        }
+        // ⌘0: the camera's 0.3 s easeInEaseOut glide (36 frames), interrupted at frame 12.
+        let cam: () -> SIMD3<Double> = { SIMD3(Double(scene.model.camera.position.x), Double(scene.model.camera.position.y), Double(scene.model.camera.scale)) }
+        let zoomFit = { scene.proofKeyboard(.zoomFit) }
+        // The relayout: the first orb (sorted ids) moves 48, −32 (the 1.5 s easeOut glide, 180 frames), interrupted at frame 60.
+        let ids = lib.nodes.map(\.id).sorted()
+        guard let id = ids.first, let p0 = lib.positions[id] else { row("relayout setup", false, "no orb"); return fails }
+        var moved = lib.positions; moved[id] = CanvasPosition(x: p0.x + 48, y: p0.y - 32)
+        let orb: () -> SIMD3<Double> = { let p = scene.model.orbPlace(id) ?? .zero; return SIMD3(Double(p.x), Double(p.y), 0) }
+        let relayout = { scene.proofSync(nodes: lib.nodes, positions: moved, radii: lib.radii, newNodeID: nil) }
+        let back = { scene.proofSync(nodes: lib.nodes, positions: lib.positions, radii: lib.radii, newNodeID: nil); for _ in 0..<240 { scene.proofStep(dt: 1.0 / 120) } }
+
+        let runs: [(String, () -> Void, () -> SIMD3<Double>, Int, Int, () -> Void)] = [
+            ("⌘0 camera glide (0.3 s)", zoomFit, cam, 60, 12, {}), ("relayout orb glide (1.5 s)", relayout, orb, 220, 60, back)]
+        // Places are Float as SpriteKit stores them: a start time shifted by the gap can move the rounding by an ulp.
+        let tol = 0.001
+        for (name, start, read, frames, at, reset) in runs {
+            MapModel.debugNoGlideGapSkip = false
+            let ref = glide(scene, start: start, read: read, frames: frames, pauseAt: nil, pause: 0); reset()
+            let end = ref.last!
+            for pause in [1.0, 2.0] {
+                let r = glide(scene, start: start, read: read, frames: frames, pauseAt: at, pause: pause); reset()
+                // The frame across the gap advances no glide; from there on the glide is the reference one frame late.
+                let d = maxDiff(r[at...].dropLast(0), ref[(at - 1)...].dropLast(1))
+                let jump = maxDiff(r[at...at], r[(at - 1)...(at - 1)])
+                row("\(name): a \(pause) s pause at frame \(at) carries on from where it was", d <= tol && r[at] != end,
+                    "before the pause \(fmt(r[at - 1])), first frame after \(fmt(r[at])) (moved \(String(format: "%.4f", jump))), +10 frames \(fmt(r[min(at + 10, frames - 1)])), end \(fmt(end)); vs the unpaused glide one frame late: max Δ \(String(format: "%.2g", d))")
+            }
+            // A short pause (0.5 s) counts in full, as SpriteKit's did: the glide is 60 frames further on.
+            let r5 = glide(scene, start: start, read: read, frames: frames, pauseAt: at, pause: 0.5); reset()
+            let want = ref[min(at + 60, frames - 1)]
+            let d5 = maxDiff(r5[at...at], [want][0...0])
+            row("\(name): a 0.5 s pause at frame \(at) counts (as SpriteKit's did)", d5 <= tol,
+                "first frame after \(fmt(r5[at])) = the unpaused glide 60 frames on \(fmt(want)) (Δ \(String(format: "%.2g", d5)))")
+            // Positive control: the gap skip off, the 1 s pause jumps the glide to its end (the review's finding).
+            MapModel.debugNoGlideGapSkip = true
+            let rc = glide(scene, start: start, read: read, frames: frames, pauseAt: at, pause: 1.0); reset()
+            MapModel.debugNoGlideGapSkip = false
+            let dc = maxDiff(rc[at...at], [end][0...0])
+            row("\(name): control — skip off, the 1 s pause jumps to the end", dc <= tol,
+                "first frame after \(fmt(rc[at])), end \(fmt(end)) (Δ \(String(format: "%.2g", dc)))")
+        }
+        return fails
+    }
+
+    /// 1 — SpriteKit's own answer (`-MapPauseProbeSpriteKit`).
+    static func spriteKitProbe() async -> [String] {
+        guard let win = keyWindow else { return ["INFO SpriteKit probe: no window"] }
+        var lines: [String] = []
+        let cases: [(String, Double)] = [("control", 1.0)]
+            + [0.3, 0.5, 0.8, 1.0, 1.0, 1.0, 1.2, 1.5, 2.0, 3.0, 5.0].map { ("viewPaused", $0) }
+            + [("scenePaused", 1.0), ("scenePaused", 3.0)]
+            + [0.3, 0.5, 0.8, 0.95, 1.05, 1.2, 2.0].map { ("stall", $0) }
+            + (ProcessInfo.processInfo.arguments.contains("-MapPauseBackground") ? [("background", 3.0), ("background", 3.0)] : [])
+        for (mode, secs) in cases {
+            lines.append("INFO SpriteKit " + (await probe(mode, seconds: secs, in: win)))
+        }
+        return lines
+    }
+}
+
+extension MapModel {
+    /// `MapPauseSelfTest`'s positive control: the scene does not skip long frame gaps (the glides read absolute time).
+    static var debugNoGlideGapSkip = false
+}
+
 private struct SplitMix {
     var state: UInt64
     init(seed: UInt64) { state = seed }

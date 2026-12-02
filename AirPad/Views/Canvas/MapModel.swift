@@ -322,6 +322,10 @@ struct MapCamera {
     mutating func run(_ t: MapTween) { removeTween(t.key); tweens.append(t) }
     mutating func removeTween(_ key: String) { tweens.removeAll { $0.key == key } }
     mutating func removeAllTweens() { tweens.removeAll() }
+    /// The running glides start `seconds` later (a frame gap the glides skip: `MapModel.skipGlides`).
+    mutating func shiftTweens(by seconds: Double) {
+        for i in tweens.indices where tweens[i].t0 != nil { tweens[i].t0! += seconds }
+    }
 
     /// One frame of every glide, in the order they started.
     mutating func advanceTweens(now: Double) {
@@ -770,6 +774,20 @@ extension MapModel {
     func dropIn(_ id: String, to p: CGPoint) -> MapHapticEvent {
         runOrbTween(MapOrbTween(id: id, key: nil, target: .place(SIMD2(p.x, p.y)), duration: 0.45, curve: .easeOut))
         return MapHapticEvent(kind: .dropIn, id: id, intensity: 1)
+    }
+
+    /// 2d · stage 1 review fix — SpriteKit's actions did not advance across a frame gap longer than about this: a paused
+    /// view (the Map switched away, the Mac's off-window pause), the app in the background. Measured (`-MapPauseSelfTest
+    /// -MapPauseProbeSpriteKit`, iPhone Simulator and Mac): a 2 s linear action interrupted 0.5 s in ran on to the
+    /// interruption's end in full for view pauses of 0.3–0.8 s, but for pauses of 1–5 s it resumed where it was (it
+    /// skipped 0–0.8 s of its time, never the whole pause), and after 3 s in the background it resumed where it was.
+    /// The model's glides read absolute time (`u = (now − t0) / duration`), so without this they jumped to their end.
+    static let glideGapLimit: Double = 1.0
+    /// A frame gap longer than `glideGapLimit`: every running glide (the camera's and the orbs') starts `gap` later, so
+    /// this frame advances none of them and they carry on from where they were. Per-frame maths unchanged.
+    func skipGlides(by gap: Double) {
+        camera.shiftTweens(by: gap)
+        for k in orbTweens.indices where orbTweens[k].t0 != nil { orbTweens[k].t0! += gap }
     }
 
     /// One frame of every orb glide, in the order they started (end of `update`: where SpriteKit ran the actions).

@@ -2480,6 +2480,16 @@ final class CorpusPhysicsScene: SKScene {
         #endif
         // Frame delta (s), captured before the per-frame passes consume it. Clamp against a stall.
         frameDT = lastUpdateTime > 0 ? min(max(currentTime - lastUpdateTime, 0), 0.1) : 1.0 / 120.0
+        // 2d · stage 1 review fix — a frame gap over `MapModel.glideGapLimit` (the view was paused, the app was in the
+        // background) does not advance the model's glides, as SpriteKit's actions did not: they carry on from where they
+        // were instead of jumping to their end.
+        if lastUpdateTime > 0, currentTime - lastUpdateTime > MapModel.glideGapLimit {
+            #if DEBUG
+            if !MapModel.debugNoGlideGapSkip { model.skipGlides(by: currentTime - lastUpdateTime) }
+            #else
+            model.skipGlides(by: currentTime - lastUpdateTime)
+            #endif
+        }
 
         // White-flash fix (queue.md:879): first non-paused frame → tell CanvasView
         // to reveal the map (orbs + labels) now that the host has real content.

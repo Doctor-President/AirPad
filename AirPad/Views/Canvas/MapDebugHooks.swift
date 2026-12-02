@@ -70,6 +70,8 @@ extension MapDebugHooks {
 @MainActor
 enum MapHost {
     static weak var debugCurrent: (any MapDebugHooks)?
+    /// E fix-up G3 — how often ⌘0 / ⌘± reached the Map (2d · 2.1: counted by the controller's keyboard zoom).
+    static var debugKeyboardZooms = 0
 }
 
 /// What a frame drew: the camera, every orb (id, place in scene coords, drawn scale, on-screen diameter pt, title fade,

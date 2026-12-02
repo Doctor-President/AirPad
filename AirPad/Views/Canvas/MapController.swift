@@ -14,6 +14,16 @@ final class MapController {
     /// Today's renderer: the SpriteKit scene the `SpriteView` presents.
     let scene: CorpusPhysicsScene
 
+    // 2d · 2.1 — the input's state (MapInput.swift; was the scene's).
+    /// Sweep 2b · 2.1 — the inputs held down right now. Each source sets and clears ONLY its own flag: a trackpad pinch
+    /// (or the magnify stream a two-finger scroll can bring along) ending mid-scroll no longer clears the scroll's.
+    var heldInputs: MapInputSources = []
+    /// Sweep 2b · 2.1 — the one input clock: ANY pointer event (scroll / pinch `.changed`, touch moves, a hover change)
+    /// since the last frame. The next frame counts it as activity, so a held-then-moved finger never meets a paused Map.
+    var inputSinceLastFrame = false
+    /// The touches down and the gesture they make (a finger on the iPhone, a click-drag on the Mac).
+    var touches = MapTouchTracker()
+
     init() {
         // As `CanvasView`'s `@State scene` made it (2d · 2.0 moved here unchanged).
         let s = CorpusPhysicsScene(size: CGSize(width: 393, height: 852))
@@ -66,8 +76,6 @@ final class MapController {
     func refreshSelectionOutlines() { scene.refreshSelectionOutlines() }
     func applyFocusOutline(nodeID: String?) { scene.applyFocusOutline(nodeID: nodeID) }
     func reloadOrbTitles() { scene.reloadOrbTitles() }
-    func focusNode(_ id: String) { scene.focusNode(id) }
-    func keyboardZoom(_ command: AppCommand) { scene.keyboardZoom(command) }
     func wakeFromRest(_ reason: String) { scene.wakeFromRest(reason) }
     /// The legacy detail-preview zoom (`centerAndZoomNode`'s undo; dead-parts #7).
     func resetZoom() { scene.resetZoom() }

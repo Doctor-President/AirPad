@@ -599,14 +599,14 @@ enum MacZoomFitSelfTest {
         row("control: rests after pans + pinches (no ⌘0)", rc, String(format: "%.1f s", tc))
 
         for k in 1...3 {
-            let zBefore = CorpusPhysicsScene.debugKeyboardZooms
+            let zBefore = MapHost.debugKeyboardZooms
             var r1 = false, t1 = 0.0
             await lag("the ⌘0 #\(k) glide") {
                 router.perform(.zoomFit)
                 await settle(0.05)
                 (r1, t1) = await untilRest("after ⌘0 #\(k)")
             }
-            row("⌘0 #\(k) reaches the Map once", CorpusPhysicsScene.debugKeyboardZooms == zBefore + 1, "\(CorpusPhysicsScene.debugKeyboardZooms - zBefore) calls")
+            row("⌘0 #\(k) reaches the Map once", MapHost.debugKeyboardZooms == zBefore + 1, "\(MapHost.debugKeyboardZooms - zBefore) calls")
             row("⌘0 #\(k): the Map comes back to rest", r1, String(format: "%.1f s · %@", t1, scene.debugRestLine))
             // pan right away; at ⌘0's full zoom-out the pans run past the bounds and the spring brings the camera back
             var r2 = false, t2 = 0.0
@@ -627,11 +627,11 @@ enum MacZoomFitSelfTest {
         var st = store.filterState(for: .corpus); st.viewMode = .grid; store.setFilterState(st, for: .corpus)
         await settle(2.0)
         NodeGridView.macCardWidthStore.set(300.0, forKey: "mac.cards.width.v1"); await settle(0.5)
-        let zBefore = CorpusPhysicsScene.debugKeyboardZooms
+        let zBefore = MapHost.debugKeyboardZooms
         router.perform(.zoomFit); await settle(0.6)
         let w = NodeGridView.macCardWidthStore.double(forKey: "mac.cards.width.v1")
         row("Cards: ⌘0 sets the default card size", abs(w - 210) < 0.5, "width \(w)")
-        row("Cards: ⌘0 doesn't reach the (hidden) Map", CorpusPhysicsScene.debugKeyboardZooms == zBefore, "\(CorpusPhysicsScene.debugKeyboardZooms - zBefore) Map zooms")
+        row("Cards: ⌘0 doesn't reach the (hidden) Map", MapHost.debugKeyboardZooms == zBefore, "\(MapHost.debugKeyboardZooms - zBefore) Map zooms")
         st.viewMode = .systemGraph; store.setFilterState(st, for: .corpus); await settle(2.0)
         // Map showing → ⌘0 doesn't touch the card size.
         NodeGridView.macCardWidthStore.set(300.0, forKey: "mac.cards.width.v1"); await settle(0.3)

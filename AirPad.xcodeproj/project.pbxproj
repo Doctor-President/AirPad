@@ -220,6 +220,7 @@
 		62343BA6D7974D3B5B7001CF /* LibrarianFloatingPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 296A6F341B3C366497500A55 /* LibrarianFloatingPanel.swift */; };
 		629990192B6017CAA6D5DF1D /* UberNode.swift in Sources */ = {isa = PBXBuildFile; fileRef = F98C5EDB7B8428ABB080668F /* UberNode.swift */; };
 		63AAFF05F80D2F390E77DC86 /* AppleNaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = E04317C484DBF0C7715402A4 /* AppleNaming.swift */; };
+		640AB9B9252927781C1F5291 /* MapInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6915E76A22D9337FC27C0447 /* MapInput.swift */; };
 		643E19C62EC2CA05EEDF1DA0 /* LibrarianBench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2907A5F2E0E9E6DEA91AC112 /* LibrarianBench.swift */; };
 		64E84AB89CB8924A7DBBDE56 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 4E0964276540E3E750A93B94 /* PrivacyInfo.xcprivacy */; };
 		6527693949A1FC7B2109F80A /* bigshouldersbold_msdf.png in Resources */ = {isa = PBXBuildFile; fileRef = BFEEDFEDD44210E97589A4FE /* bigshouldersbold_msdf.png */; };
@@ -813,6 +814,7 @@
 		688537782A3AA4A7F0B436F9 /* CollectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionView.swift; sourceTree = "<group>"; };
 		68BC1C6F6322A33290F95FDE /* DocumentViewModeToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentViewModeToggle.swift; sourceTree = "<group>"; };
 		690BB36E8E88F29E08913FC6 /* AttachmentName.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentName.swift; sourceTree = "<group>"; };
+		6915E76A22D9337FC27C0447 /* MapInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapInput.swift; sourceTree = "<group>"; };
 		6968739D865F9DEBD9EA5A77 /* ArcBVoiceTranscriptRender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArcBVoiceTranscriptRender.swift; sourceTree = "<group>"; };
 		69902D1D994B371BD68A2D71 /* AirPadWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = AirPadWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		6AD361DF778E4F885E259B82 /* PrivateEntries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateEntries.swift; sourceTree = "<group>"; };
@@ -1194,6 +1196,7 @@
 				A86A204A4B913E467EDBA6B6 /* MapAdaptiveRate.swift */,
 				A48E1FF3016EEC4280202AF0 /* MapController.swift */,
 				686FE41A0973A50294D58862 /* MapDebugHooks.swift */,
+				6915E76A22D9337FC27C0447 /* MapInput.swift */,
 				ED15C691B3F98B0D96B05496 /* MapLaunchFrameLog.swift */,
 				D4B8DB8C12A968A46E78E157 /* MapModel.swift */,
 				3B89C5E88E55FAD4043F6DBC /* MapModelSelfTest.swift */,
@@ -2562,6 +2565,7 @@
 				3B6801F816A54E8556578089 /* MapAdaptiveRate.swift in Sources */,
 				4DE3C36A987609BCAFC36EEE /* MapController.swift in Sources */,
 				A683E41345BA2D61A6EFA40C /* MapDebugHooks.swift in Sources */,
+				640AB9B9252927781C1F5291 /* MapInput.swift in Sources */,
 				824B29BC3D593E9E1D016DB9 /* MapLaunchFrameLog.swift in Sources */,
 				3C3B91B887F3D3990FFB9388 /* MapModel.swift in Sources */,
 				26C142AF912CDC64692D2005 /* MapModelSelfTest.swift in Sources */,

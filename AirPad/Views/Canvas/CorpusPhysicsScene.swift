@@ -388,21 +388,7 @@ final class CorpusPhysicsScene: SKScene {
         }
     }
 
-    /// #3 (search-navigates-by-view) — fly the camera to a node's orb WITHOUT
-    /// the detail-preview treatment `centerAndZoomNode` does: no node scale-up,
-    /// no fade-to-α0, no overlay, no physics removal. This is the Map consumer
-    /// of the shared focus request (`requestFocus`) — "show me where it lives, in
-    /// the view I'm already in." Same 0.38s ease as the grid scroll so the four
-    /// views feel consistent. A scale-pulse emphasis is deliberately omitted:
-    /// `applyOrbScales` rewrites each orb's scale every frame, so a hardcoded
-    /// pulse would be stomped — emphasis, if wanted, belongs in that system.
-    func focusNode(_ nodeID: String) {
-        wakeFromRest("focusNode")   // R1
-        guard let p = model.orbPlace(nodeID) else { return }   // 2d · 1.9 — the model's pushed place (was the sprite's)
-        // 2d · 1.3 — a model glide (was an SKAction on the camera node, key "focus")
-        model.camera.run(MapTween(key: "focus", toCentre: SIMD2(p.x, p.y), duration: 0.38,
-                                  curve: .easeInEaseOut))
-    }
+    // (2d · 2.1 — `focusNode` is the controller's: MapInput.swift.)
 
     /// Reset camera and node scale to original state
     func resetZoom() {
@@ -1608,40 +1594,14 @@ final class CorpusPhysicsScene: SKScene {
         return shader
     }
 
-    // Touch tracking
-    private var activeTouches: [UITouch: CGPoint] = [:]    // screen-space positions
-    private var tapStartInfo: (screenPoint: CGPoint, time: TimeInterval)?
-    private var lastPinchDistance: CGFloat?
-    private var lastTapTime: TimeInterval = 0
-    private var lastTapLocation: CGPoint = .zero
-
-    // Honeycomb gesture state machine. Browse ≠ commit: no grace sub-machine —
-    // a drag is browse (honeycomb), a clean lift is a tap (commit → card).
-    private enum GestureState {
-        case idle
-        case tapCandidate(initialPosition: CGPoint, startTime: TimeInterval)
-        case honeycomb(initialPosition: CGPoint, lastPanPosition: CGPoint)
-    }
-
-    private var gestureState: GestureState = .idle
-    private let dragThreshold: CGFloat = 10.0
-    private let panMultiplier: CGFloat = 1.5
-
-    // SB83c: Momentum scrolling on pan release.
-    // Samples are screen-space touch positions; velocity is screen px/frame.
-    // Coast applies the same `* panMultiplier * model.camera.scale` math as touchesMoved (SB83a).
-    private var panSamples: [(time: TimeInterval, position: CGPoint)] = []
-    private let panSampleWindow: TimeInterval = 0.1
+    // 2d · 2.1 — the touch state (`MapTouchTracker`) and the input's constants (`MapInputTuning`) are the controller's
+    // (MapInput.swift). These views keep the scene's other users (the coast, PanBench) reading the same values.
+    private var panMultiplier: CGFloat { MapInputTuning.panMultiplier }
     /// 2d · 1.3 — the model's (`model.camera.coast`).
     private var coastVelocity: CGPoint {
         get { model.camera.coastVelocity }
         set { model.camera.coastVelocity = newValue }
     }
-    private let coastFriction: CGFloat = 0.95
-    private let coastStopThreshold: CGFloat = 0.5
-    private let coastLaunchThreshold: CGFloat = 2.0
-    // SB83d: True for any tapCandidate → honeycomb transition (idle navigation OR grace-exit pan).
-    private var momentumEligible: Bool = false
 
     // MARK: - Tap-driven card presentation (browse ≠ commit)
     /// 2d · 1.6 — the card is the model's (`MapModel.stepCard`: its morph, commit glide, Mac recentre, fade and the 8
@@ -1746,11 +1706,14 @@ final class CorpusPhysicsScene: SKScene {
     private var lastCardProgressForIdle: CGFloat = -1
     /// Sweep 2b · 2.1 — the inputs held down right now. Each source sets and clears ONLY its own flag: a trackpad pinch
     /// (or the magnify stream a two-finger scroll can bring along) ending mid-scroll no longer clears the scroll's.
-    private var heldInputs: MapInputSources = []
+    private var heldInputs: MapInputSources {   // 2d · 2.1 — the controller's
+        get { controller?.heldInputs ?? [] }
+        set { controller?.heldInputs = newValue }
+    }
     private var isTouchingMap: Bool { !heldInputs.isEmpty }
     /// Sweep 2b · 2.1 — the one input clock: ANY pointer event (scroll / pinch `.changed`, touch moves, a hover change)
     /// since the last frame. The next frame counts it as activity, so a held-then-moved finger never meets a paused Map.
-    private var inputSinceLastFrame = false
+    // (2d · 2.1 — the controller's: `MapController.inputSinceLastFrame`, taken once a frame in `updateHeatAndIdle`.)
     /// Sweep 2b · 2.1 (Mac) — pointer / drag camera movement queued for the next `update`.
     var pendingCamera: PendingCamera {   // 2d · 1.3 — the model's (`model.camera.pending`)
         get { model.camera.pending }
@@ -1851,10 +1814,10 @@ final class CorpusPhysicsScene: SKScene {
     }
     #endif
 
-    private func wakeMap(_ source: MapInputSources = .touch) {
-        wakeFromRest(source == .scroll ? "scroll" : source == .pinch ? "pinch" : "touch")
-        model.camera.removeTween(Self.keyboardZoomKey)   // G3 — a touch takes over from a keyboard glide
-        heldInputs.insert(source)
+    /// 2d · 2.1 — the controller's (`MapController.wakeMap`: wake, stop a keyboard glide, hold the source, raise the rate).
+    private func wakeMap(_ source: MapInputSources = .touch) { controller?.wakeMap(source) }
+    /// The renderer's half of an input's wake: the full frame rate THIS event, and a new gesture for the adaptive rate.
+    func raiseRateForInput() {
         adaptiveTouchStart = true
         desiredMapFPS = activeFPSNow
         setMapRate(desiredMapFPS)
@@ -1888,7 +1851,7 @@ final class CorpusPhysicsScene: SKScene {
         lastCamPosForIdle = cam; lastCamScaleForIdle = scale; lastCardProgressForIdle = cardProgress
         let wasAnimating = animatingThisFrame
         if restWakePending { restWakePending = false; lastActivityTime = currentTime }   // R1 — a change woke the Map
-        if inputSinceLastFrame { inputSinceLastFrame = false; lastActivityTime = currentTime }   // 2b · 2.1 — input clock
+        if controller?.takeInputSinceLastFrame() == true { lastActivityTime = currentTime }   // 2b · 2.1 — input clock
         let active = isTouchingMap || coastVelocity != .zero || camMoved || cardMoving || wasAnimating
         let tiltMoved = glassTiltMoved
         glassTiltMoved = false
@@ -2230,7 +2193,7 @@ final class CorpusPhysicsScene: SKScene {
             Perf.mark("map view \(Int(MapProbeID.of(view))) scene \(Int(MapProbeID.of(self))): delegate \(view.delegate.map { String(describing: type(of: $0)) } ?? "none") async \(view.isAsynchronous ? 1 : 0) rate \(view.preferredFramesPerSecond) layer \(String(describing: type(of: view.layer)))")
         }
         #endif
-        if pointerInput == nil { pointerInput = MapPointerInput(scene: self, view: view) }   // Mac batch C2
+        if pointerInput == nil, let controller { pointerInput = MapPointerInput(target: controller, view: view) }   // Mac batch C2 (2d · 2.1: the controller's input)
         #if DEBUG
         MapHost.debugCurrent = self   // 2d · 2.0 — the self-tests and the proof harness reach the Map through its hooks
         #endif
@@ -2478,22 +2441,12 @@ final class CorpusPhysicsScene: SKScene {
         #if DEBUG
         titleSweepTick(currentTime)   // fix-up F1 — `-TitleSweep`
         #endif
-        #if targetEnvironment(macCatalyst)
-        applyPendingCamera()   // Sweep 2b · 2.1 — this frame's scroll / pinch / drag movement, before anything reads the camera
-        if springDueAfterPending { springDueAfterPending = false; springCameraInsideBounds() }
-        #endif
+        // 2d · 2.1 — the input's frame start (the controller's): (Mac) this frame's queued scroll / pinch / drag movement
+        // and the spring after it, then the glide-gap skip (a gap over `MapModel.glideGapLimit` does not advance the
+        // model's glides, as SpriteKit's actions did not).
+        controller?.beginFrame(now: currentTime, last: lastUpdateTime)
         // Frame delta (s), captured before the per-frame passes consume it. Clamp against a stall.
         frameDT = lastUpdateTime > 0 ? min(max(currentTime - lastUpdateTime, 0), 0.1) : 1.0 / 120.0
-        // 2d · stage 1 review fix — a frame gap over `MapModel.glideGapLimit` (the view was paused, the app was in the
-        // background) does not advance the model's glides, as SpriteKit's actions did not: they carry on from where they
-        // were instead of jumping to their end.
-        if lastUpdateTime > 0, currentTime - lastUpdateTime > MapModel.glideGapLimit {
-            #if DEBUG
-            if !MapModel.debugNoGlideGapSkip { model.skipGlides(by: currentTime - lastUpdateTime) }
-            #else
-            model.skipGlides(by: currentTime - lastUpdateTime)
-            #endif
-        }
 
         // White-flash fix (queue.md:879): first non-paused frame → tell CanvasView
         // to reveal the map (orbs + labels) now that the host has real content.
@@ -2518,33 +2471,7 @@ final class CorpusPhysicsScene: SKScene {
         syncLayoutRings()     // live-44 — `-AuraLayoutRings` audit overlay
         #endif
 
-        // SB83c: Coast camera with friction. Same pan math as SB83a (`* model.camera.scale`).
-        if coastVelocity != .zero {
-            #if targetEnvironment(macCatalyst)
-            // Sweep 2b · 2.1 — the coast is in pt per 60 Hz frame: at 120 the same flick travels as far in the same time.
-            let k = CGFloat(min(max(frameDT * 60, 0.25), 4))
-            #else
-            let k: CGFloat = 1
-            #endif
-            let panDx = coastVelocity.x * panMultiplier * k
-            let panDy = coastVelocity.y * panMultiplier * k
-            let desired = CGPoint(x: model.camera.position.x - panDx * model.camera.scale,
-                                  y: model.camera.position.y + panDy * model.camera.scale)
-            // ★ A hard SWIPE escapes during the COAST, not under the finger — clamping only the drag
-            // would leave the reported bug unfixed. Compress the same way here, then hand the crossing
-            // to the one spring (which zeroes the velocity, so the two never fight).
-            model.camera.position = rubberBanded(desired)
-            if hypot(desired.x - panBoundsCentre.x, desired.y - panBoundsCentre.y) > panBoundsLimit {
-                springCameraInsideBounds()
-            } else {
-                let f = k == 1 ? coastFriction : pow(coastFriction, k)
-                coastVelocity.x *= f
-                coastVelocity.y *= f
-                if hypot(coastVelocity.x, coastVelocity.y) < coastStopThreshold {
-                    coastVelocity = .zero
-                }
-            }
-        }
+        controller?.stepCoast(frameDT: frameDT)   // 2d · 2.1 — SB83c's coast (the controller's), here as before
 
         let elapsed = currentTime - shaderStartTime
         nodeFillShader.uniforms.first(where: { $0.name == "u_time" })?.floatValue = Float(elapsed)
@@ -6488,250 +6415,32 @@ final class CorpusPhysicsScene: SKScene {
     }
 
     // MARK: - Touch handling
+    // 2d · 2.1 — the touch / click-drag logic is the controller's (`MapController.touches…`, MapInput.swift): the scene
+    // forwards its touches.
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let view else { return }
-        Perf.probe(.touchBegan)
-
-        wakeMap()   // Brief AY — restore 120 fps THIS touch, before the gesture moves anything (no wake hitch)
-
-        // SB83c: Touch-down kills momentum unconditionally — every touch, no exceptions.
-        coastVelocity = .zero
-        panSamples.removeAll()
-        momentumEligible = false
-
-        // Resting state: no physics wake needed (continuous forces disabled)
-
-        for touch in touches {
-            activeTouches[touch] = touch.location(in: view)
-        }
-
-        if activeTouches.count == 1, let touch = touches.first {
-            let screenPoint = touch.location(in: view)
-            tapStartInfo = (screenPoint: screenPoint, time: CACurrentMediaTime())
-
-            // Browse ≠ commit: no grace sub-machine. Every touch-down just starts a
-            // tap candidate; a drag promotes to honeycomb (browse), a clean lift
-            // taps (commit → card). The card itself is a SwiftUI overlay.
-            gestureState = .tapCandidate(
-                initialPosition: screenPoint,
-                startTime: CACurrentMediaTime()
-            )
-        }
-
-        if activeTouches.count >= 2 {
-            let pts = Array(activeTouches.values)
-            lastPinchDistance = hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
-            tapStartInfo = nil  // cancel tap if two fingers
-            gestureState = .idle  // cancel honeycomb
-        }
+        controller?.touchesBegan(touches, in: view)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let view else { return }
-        Perf.probe(.touchMoved, restPaused ? 1 : 0)
-        noteMapInput(.touch)
-
-        let touchCount = activeTouches.count
-
-        if touchCount == 1, let touch = touches.first {
-            let current = touch.location(in: view)
-            activeTouches[touch] = current
-
-            // Honeycomb gesture state machine
-            switch gestureState {
-            case .tapCandidate(let initialPosition, _):
-                // Check if drag threshold exceeded
-                let dx = current.x - initialPosition.x
-                let dy = current.y - initialPosition.y
-                let distance = sqrt(dx * dx + dy * dy)
-
-                if distance > dragThreshold {
-                    // Browse = PAN only now (the engagement machine is retired; the
-                    // annulus magnifies off camera.position every frame). RE-GRAZE
-                    // DISMISS: starting a pan clears any open card.
-                    if canvasState?.cardedNodeID != nil {
-                        DispatchQueue.main.async { [weak self] in self?.canvasState?.cardedNodeID = nil }
-                    }
-
-                    // Transition to pan (honeycomb) mode
-                    gestureState = .honeycomb(
-                        initialPosition: initialPosition,
-                        lastPanPosition: current
-                    )
-                    momentumEligible = true   // pan → coast-eligible
-                    MapHaptics.prepareGraze()   // warm the browse-tick generator
-                }
-
-            case .honeycomb(let initialPosition, let lastPanPosition):
-                // Apply pan to camera
-                let panDx = (current.x - lastPanPosition.x) * panMultiplier
-                let panDy = (current.y - lastPanPosition.y) * panMultiplier
-
-                // Update camera position (inverted: drag right = pan left in scene), rubber-banded
-                // past the corpus disc so a pan resists like scrolling past the end of a page.
-                #if targetEnvironment(macCatalyst)
-                // Sweep 2b · 2.1 — a mouse drag moves the camera inside `update`, as the scroll does.
-                _ = (panDx, panDy)
-                pendingCamera.pan.x += current.x - lastPanPosition.x; pendingCamera.pan.y += current.y - lastPanPosition.y
-                pendingCamera.events += 1
-                #else
-                let desired = CGPoint(x: model.camera.position.x - panDx * model.camera.scale,
-                                      y: model.camera.position.y + panDy * model.camera.scale)  // y-inverted in SpriteKit
-                model.camera.position = rubberBanded(desired)
-                #endif
-
-                // SB83c: Sample touch position into the 100ms ring buffer for velocity calc on release.
-                let sampleTime = CACurrentMediaTime()
-                panSamples.append((time: sampleTime, position: current))
-                let cutoff = sampleTime - panSampleWindow
-                panSamples.removeAll(where: { $0.time < cutoff })
-
-                // Update state with new pan position
-                gestureState = .honeycomb(
-                    initialPosition: initialPosition,
-                    lastPanPosition: current
-                )
-
-            default:
-                break
-            }
-
-        } else if touchCount >= 2 {
-            // Pinch: use stored previous distance, then update positions.
-            let prevPinchDist = lastPinchDistance
-            for touch in touches {
-                activeTouches[touch] = touch.location(in: view)
-            }
-            let pts = Array(activeTouches.values)
-            let dist = hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
-            if let prev = prevPinchDist, prev > 0 {
-                // prevDist / currDist > 1 when pinching in → scale up camera (zoom out)
-                let factor = prev / dist
-                let newScale = (model.camera.scale * factor).clamped(to: 0.25...4.0)
-                model.camera.scale = newScale
-                applyOrbScales()   // annulus + zoom ramp live with the pinch
-            }
-            lastPinchDistance = dist
-        }
+        controller?.touchesMoved(touches, in: view)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let view else { return }
-        Perf.probe(.touchEnded)
-
-        defer {
-            for touch in touches { activeTouches.removeValue(forKey: touch) }
-            if activeTouches.isEmpty {
-                lastPinchDistance = nil
-                tapStartInfo = nil
-                heldInputs.remove(.touch)   // Brief AY — coast (if any) keeps it awake; else it idles after the delay
-                Perf.probe(.touchFlagCleared, 3)
-            }
-        }
-
-        // Pan lift: launch momentum/coast from the windowed velocity, then idle.
-        // Nothing to disengage — the annulus is persistent (per-frame off
-        // camera.position), so nothing snaps back.
-        if case .honeycomb(_, _) = gestureState {
-            if let first = panSamples.first, let last = panSamples.last, momentumEligible {
-                let dt = last.time - first.time
-                if dt > 0 {
-                    let vxPerFrame = ((last.position.x - first.position.x) / CGFloat(dt)) / 60.0
-                    let vyPerFrame = ((last.position.y - first.position.y) / CGFloat(dt)) / 60.0
-                    if hypot(vxPerFrame, vyPerFrame) >= coastLaunchThreshold {
-                        coastVelocity = CGPoint(x: vxPerFrame, y: vyPerFrame)
-                    }
-                }
-            }
-            panSamples.removeAll()
-            momentumEligible = false
-            gestureState = .idle
-            // Released past the boundary → spring to it. Runs AFTER the coast launch above, and
-            // `springCameraInsideBounds` zeroes `coastVelocity`, so a flick that ends outside springs
-            // rather than coasting further out. Inside the disc this is a no-op.
-            #if targetEnvironment(macCatalyst)
-            springDueAfterPending = true   // Sweep 2b · 2.1 — after the drag's queued movement (next update)
-            #else
-            springCameraInsideBounds()
-            #endif
-            return
-        }
-
-        // Only evaluate tap if this is the last touch lifting
-        guard activeTouches.count == 1,
-              let touch = touches.first,
-              let info = tapStartInfo else { return }
-
-        let endPoint = touch.location(in: view)
-        let duration = CACurrentMediaTime() - info.time
-        let dist = hypot(endPoint.x - info.screenPoint.x, endPoint.y - info.screenPoint.y)
-
-        guard duration < 0.3, dist < 14 else { return }
-
-        // Convert screen point to scene coordinates (accounts for camera position + scale)
-        let scenePoint = model.camera.viewToWorld(endPoint)   // 2d · 1.3 — the model's projection
-
-        // Check for double-tap (within 0.3s of last tap, within 30pt radius)
-        let currentTime = CACurrentMediaTime()
-        let timeSinceLastTap = currentTime - lastTapTime
-        let distFromLastTap = hypot(scenePoint.x - lastTapLocation.x, scenePoint.y - lastTapLocation.y)
-        let isDoubleTap = timeSinceLastTap < 0.3 && distFromLastTap < 30
-
-        // Update last tap tracking
-        lastTapTime = currentTime
-        lastTapLocation = scenePoint
-
-        if let nodeID = model.hitTest(world: scenePoint) {   // 2d · 1.8 — the model's hit-test
-
-            // Selection mode: tap toggles, does not commit a card.
-            if selection?.isActive == true {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    self.selection?.toggle(nodeID)
-                    let nowPicked = self.selection?.isSelected(nodeID) ?? false
-                    self.applySelectionOutline(nodeID: nodeID, isSelected: nowPicked)
-                }
-                return
-            }
-
-            // COMMIT: a clean tap on an orb morphs its CARD up. Reassigning while a
-            // card is already up is a free NEIGHBOR-HOP (the morph re-points to the
-            // new orb — no teardown). Card→detail + X + swipe live in the SwiftUI overlay.
-            MapHaptics.commit()   // the set's "firmer grab" tick
-            DispatchQueue.main.async { [weak self] in
-                self?.canvasState?.cardedNodeID = nodeID
-            }
-
-        } else {
-            // Tap on empty canvas
-            if isDoubleTap && canvasState?.drilledInto != nil {
-                // Double-tap on empty space while drilled in: exit drill-down (preserved)
-                DispatchQueue.main.async { [weak self] in
-                    self?.canvasState?.drilledInto = nil
-                }
-            } else if zoomedNodeID != nil {
-                // Single tap: reset zoom (preserved for legacy zoom states)
-                resetZoom()
-            } else {
-                // DISMISS: tap empty → clear the card (and any open detail selection).
-                DispatchQueue.main.async { [weak self] in
-                    self?.canvasState?.cardedNodeID = nil
-                    self?.canvasState?.selectedNodeID = nil
-                }
-            }
-        }
+        controller?.touchesEnded(touches, in: view)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches { activeTouches.removeValue(forKey: touch) }
-        lastPinchDistance = nil
-        tapStartInfo = nil
-        heldInputs.remove(.touch)   // Brief AY
-        Perf.probe(.touchFlagCleared, 4)
-        gestureState = .idle   // nothing to disengage — the annulus is per-frame
-        springCameraInsideBounds()   // same spring as a normal release
+        controller?.touchesCancelled(touches)
     }
+
+    /// 2d · 2.1 — the input's renderer effects: the growing pass a pinch / zoom runs between frames, and whether the
+    /// legacy detail-preview zoom is up (an empty tap resets it).
+    func growNow() { applyOrbScales() }
+    var legacyZoomActive: Bool { zoomedNodeID != nil }
 }
 
 /// Sweep 2b · 2.1 — the inputs that can hold the Map awake, each with its own flag.
@@ -6786,10 +6495,10 @@ final class SKViewWindowWatcher: UIView {
 /// scroll / mouse wheel (pan; ⌥ + wheel zooms), and hover. Recognisers on the SKView that never take touches: an iPhone
 /// gets the same scene code path as before (touch pinch and pan stay in `touchesBegan/Moved/Ended`).
 final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate {
-    private weak var scene: CorpusPhysicsScene?
+    private weak var scene: (any MapInputTarget)?   // 2d · 2.1 — the controller (was the scene)
 
-    init(scene: CorpusPhysicsScene, view: SKView) {
-        self.scene = scene
+    init(target: any MapInputTarget, view: UIView) {
+        self.scene = target
         super.init()
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
         #if !targetEnvironment(macCatalyst)
@@ -6851,7 +6560,7 @@ final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMen
         guard let scene, let view = g.view else { return }
         #if DEBUG
         let rawScale = g.scale
-        defer { Self.debugPinchLog.append((g.state.rawValue, rawScale, scene.debugCamera.scale)) }
+        defer { Self.debugPinchLog.append((g.state.rawValue, rawScale, scene.cameraScale)) }
         #endif
         // Mac fix-up X1 — on the Mac the recogniser's `scale` is CUMULATIVE and setting it back to 1 is ignored, so
         // applying it per event compounded (barely moving, then running away). Apply each event's own change instead:
@@ -6863,12 +6572,12 @@ final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMen
             lastPinchScale = 1
             applyPinch(g, in: view)
         case .changed:
-            Perf.probe(scene.restPaused || (scene.view?.isPaused ?? false) ? .pinchChangedPaused : .pinchChanged, Double(g.scale - lastPinchScale))
+            Perf.probe(scene.inputArrivesPaused ? .pinchChangedPaused : .pinchChanged, Double(g.scale - lastPinchScale))
             scene.noteMapInput(.pinch)
             applyPinch(g, in: view)
         default:
             Perf.probe(.pinchEnded, Double(g.state.rawValue))
-            scene.pointerGestureEnded(.pinch)
+            scene.pointerGestureEnded(.pinch, velocity: nil)
         }
     }
 
@@ -6907,7 +6616,7 @@ final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMen
             Perf.probe(.runLoopMode, mode == .default ? 0 : mode?.rawValue == "UITrackingRunLoopMode" ? 1 : 2)
             switch g.state {
             case .began: Perf.probe(.scrollBegan)
-            case .changed: Perf.probe(scene.restPaused || (scene.view?.isPaused ?? false) ? .scrollChangedPaused : .scrollChanged)
+            case .changed: Perf.probe(scene.inputArrivesPaused ? .scrollChangedPaused : .scrollChanged)
             default: Perf.probe(.scrollEnded, Double(g.state.rawValue))
             }
         }
@@ -6952,143 +6661,14 @@ final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMen
 }
 
 extension CorpusPhysicsScene {
-    /// Mac batch C5 — the entry orb under a view point (nil off the orbs).
-    func orbID(atViewPoint viewPoint: CGPoint) -> String? {
-        model.hitTest(view: viewPoint)   // 2d · 1.8 — the model's hit-test (through its projection)
-    }
-    func nodeIsPrivate(_ id: String) -> Bool { model.library.index[id].map { model.library.isPrivate[$0] } == true }   // 2d · 1.2
-
-    fileprivate func pointerGestureBegan(_ source: MapInputSources) {
-        wakeMap(source)
-        coastVelocity = .zero
-        model.camera.removeTween(PanBounds.springKey)
-        model.camera.removeTween(Self.keyboardZoomKey)   // G3 — the trackpad takes over from a ⌘0 / ⌘± glide
-        if canvasState?.cardedNodeID != nil {   // as a touch pan does: moving the Map clears an open card
-            DispatchQueue.main.async { [weak self] in self?.canvasState?.cardedNodeID = nil }
-        }
-    }
-
-    /// Sweep 2b · 2.1 — the one input clock: every pointer / touch movement wakes a resting Map and counts as activity
-    /// on the next frame (before, only a gesture's START woke it: a scroll held still past the idle delay, then moved,
-    /// moved a paused Map until something else woke it).
-    func noteMapInput(_ source: MapInputSources) {
-        inputSinceLastFrame = true
-        if restPaused { wakeFromRest(source == .scroll ? "scroll" : source == .pinch ? "pinch" : "touch") }
-    }
-
-    fileprivate func pointerGestureEnded(_ source: MapInputSources, velocity: CGPoint? = nil) {
-        Perf.probe(.touchFlagCleared, source == .scroll ? 1 : 2)
-        heldInputs.remove(source)
-        #if targetEnvironment(macCatalyst)
-        // Sweep 2b · 2.1 — momentum: the pan recogniser ends when the fingers lift and the trackpad's momentum events
-        // never reach it (probe: 0 `.changed` after `.ended`), so a flick stopped dead. Coast from the lift velocity, as a
-        // touch pan does (pt / s → pt per 60 Hz frame). The spring (and the coast) wait for this frame's queued movement.
-        if let v = velocity, heldInputs.isEmpty {
-            let c = CGPoint(x: v.x / 60, y: v.y / 60)
-            if hypot(c.x, c.y) >= coastLaunchThreshold { coastVelocity = c; Perf.probe(.coastSeeded, Double(hypot(c.x, c.y))) }
-        }
-        springDueAfterPending = true
-        #else
-        springCameraInsideBounds()
-        #endif
-    }
-
-    /// Pan by a scroll delta, the same sense and speed as a finger drag.
-    fileprivate func pointerPan(by t: CGPoint) {
-        #if targetEnvironment(macCatalyst)
-        // Sweep 2b · 2.1 — the camera moves only inside `update`: queue the delta (60–170 scroll events a second become
-        // one camera write per frame, and no frame is drawn with a camera the ring and pills haven't seen).
-        pendingCamera.pan.x += t.x; pendingCamera.pan.y += t.y; pendingCamera.events += 1
-        return
-        #else
-        Perf.probe(.cameraWriteOutsideUpdate)
-        #endif
-        let desired = CGPoint(x: model.camera.position.x - t.x * panMultiplier * model.camera.scale,
-                              y: model.camera.position.y + t.y * panMultiplier * model.camera.scale)
-        model.camera.position = rubberBanded(desired)
-    }
-
-    /// Zoom by `factor` (> 1 zooms out) keeping the scene point under `viewPoint` still — around the cursor.
-    fileprivate func pointerZoom(by factor: CGFloat, at viewPoint: CGPoint) {
-        #if targetEnvironment(macCatalyst)
-        // Sweep 2b · 2.1 — queued like the pan (any pan queued before it is applied first, so the order holds).
-        if pendingCamera.pan != .zero { pendingCamera.zoomAfterPan = true }
-        pendingCamera.zoom *= factor; pendingCamera.anchor = viewPoint; pendingCamera.events += 1
-        return
-        #else
-        Perf.probe(.cameraWriteOutsideUpdate)
-        #endif
-        applyPointerZoom(by: factor, at: viewPoint)
-    }
-
-    fileprivate func applyPointerZoom(by factor: CGFloat, at viewPoint: CGPoint) {
-        let before = model.camera.viewToWorld(viewPoint)   // 2d · 1.3 — the model's projection (was convertPoint(fromView:))
-        model.camera.scale = (model.camera.scale * factor).clamped(to: 0.25...4.0)
-        let after = model.camera.viewToWorld(viewPoint)
-        model.camera.position = rubberBanded(CGPoint(x: model.camera.position.x + before.x - after.x,
-                                                   y: model.camera.position.y + before.y - after.y))
-        applyOrbScales()
-    }
-
-    /// Sweep 2b · 2.1 (Mac) — the scroll / pinch / drag movement since the last frame, applied first thing in `update`.
+    // 2d · 2.1 — the pointer input (gesture start / end, scroll pan, zoom around a point, the Mac's queued movement,
+    // ⌘+ ⌘− ⌘0, the hover decision) is the controller's (MapInput.swift).
     typealias PendingCamera = MapPendingCamera   // 2d · 1.3 — the model's (`model.camera.pending`)
 
-    func applyPendingCamera() {
-        let p = pendingCamera
-        guard p.events > 0 else { return }
-        pendingCamera = PendingCamera()
-        Perf.probe(.pendingCamApplied, Double(p.events))
-        func pan() {
-            guard p.pan != .zero else { return }
-            let desired = CGPoint(x: model.camera.position.x - p.pan.x * panMultiplier * model.camera.scale,
-                                  y: model.camera.position.y + p.pan.y * panMultiplier * model.camera.scale)
-            model.camera.position = rubberBanded(desired)
-        }
-        if p.zoomAfterPan || p.zoom == 1 { pan() }
-        if p.zoom != 1 { applyPointerZoom(by: p.zoom, at: p.anchor) }
-        if !p.zoomAfterPan && p.zoom != 1 { pan() }
-    }
-
-    /// View › Zoom In / Zoom Out (around the middle) and Zoom to Fit (the whole library), eased like the other camera
-    /// glides.
-    static let keyboardZoomKey = "keyboardZoom"
-
-    func keyboardZoom(_ command: AppCommand) {
-        #if DEBUG
-        Self.debugKeyboardZooms += 1
-        #endif
-        wakeFromRest("keyboardZoom")
-        coastVelocity = .zero
-        model.camera.removeTween(PanBounds.springKey)
-        let scale: CGFloat, centre: CGPoint
-        switch command {
-        case .zoomIn:  scale = model.camera.scale / 1.5; centre = model.camera.position
-        case .zoomOut: scale = model.camera.scale * 1.5; centre = model.camera.position
-        default:
-            let radius = panBoundsLimit / PanBounds.slack
-            scale = radius / max(0.5 * min(size.width, size.height) * 0.92, 1)
-            centre = panBoundsCentre
-        }
-        let target = scale.clamped(to: 0.25...4.0)
-        // 2d · 1.3 — a model glide (was SKAction.group([scale(to:), move(to:)]), easeInEaseOut, on the camera node)
-        model.camera.run(MapTween(key: Self.keyboardZoomKey, toCentre: SIMD2(centre.x, centre.y), toScale: Double(target),
-                                  duration: 0.3, curve: .easeInEaseOut))
-    }
-
     /// Hover: a light ring and the orb's title tag (what a glance at an orb tells you), cleared when the pointer
-    /// leaves. Draws only when the orb under the pointer changes; at rest the Map stays paused.
-    fileprivate func pointerHover(at viewPoint: CGPoint?) {
-        #if DEBUG
-        if MapProofClock.owns && !MapProofClock.hoverDriven { return }   // 2d stage 0 — only the harness's own hover while it runs
-        #endif
-        var id: String?
-        var dragging = false
-        if case .honeycomb = gestureState { dragging = true }
-        if let viewPoint, !dragging {
-            id = model.hitTest(view: viewPoint)   // 2d · 1.8 — the model's hit-test
-        }
-        guard id != hoveredOrbID else { return }
-        model.setHover(id, tagSize: nil)
+    /// leaves. 2d · 2.1 — the controller decides the orb (`MapController.pointerHover`, a change only, and has set the
+    /// model's hover); this draws it: the ring node and the tag, then one frame.
+    func hoverChanged(to id: String?) {
         hoverRing?.removeFromParent(); hoverRing = nil
         hoverTitle = nil
         if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
@@ -7172,22 +6752,23 @@ extension CorpusPhysicsScene {
     }
     var debugOrbIDs: [String] { nodeSprites.keys.sorted() }
     var debugTitledOrbIDs: [String] { currentNodes.filter { !$0.title.isEmpty }.map(\.id) }
-    func debugPointerGesture(_ body: (any MapDebugHooks) -> Void) {
-        pointerGestureBegan(.scroll); body(self); applyPendingCamera(); pointerGestureEnded(.scroll)
+    func debugPointerGesture(_ body: (any MapDebugHooks) -> Void) {   // 2d · 2.1 — through the controller's input
+        controller?.pointerGestureBegan(.scroll); body(self); controller?.applyPendingCamera()
+        controller?.pointerGestureEnded(.scroll)
     }
-    func debugPointerZoom(by f: CGFloat, at p: CGPoint) { pointerZoom(by: f, at: p) }
+    func debugPointerZoom(by f: CGFloat, at p: CGPoint) { controller?.pointerZoom(by: f, at: p) }
     func debugSetCameraScale(_ s: CGFloat) { wakeFromRest("debug"); model.camera.scale = s; applyOrbScales() }
     /// E fix-up G3 — the rest machinery's state in one line, and how often ⌘0 reached this scene.
     var debugRestLine: String {
         String(format: "rest=%d busy=%@ camActions=%d [spring=%d kz=%d] scale=%.3f pos=(%.0f,%.0f) frames/s=%d viewPaused=%d hidden=%d",
                restPaused ? 1 : 0, restBusyReason ?? "-", model.camera.isTweening ? 1 : 0,
-               model.camera.hasTween(PanBounds.springKey) ? 1 : 0, model.camera.hasTween(Self.keyboardZoomKey) ? 1 : 0,
+               model.camera.hasTween(PanBounds.springKey) ? 1 : 0, model.camera.hasTween(MapInputTuning.keyboardZoomKey) ? 1 : 0,
                model.camera.scale, model.camera.position.x, model.camera.position.y, recentRenderTimes.count,
                (view?.isPaused ?? false) ? 1 : 0, (view?.window == nil) ? 1 : 0)
     }
     var debugRestPaused: Bool { restPaused }
     var debugRenderedLastSecond: Int { recentRenderTimes.count }
-    static var debugKeyboardZooms = 0
+    // (2d · 2.1 — ⌘0's count is `MapHost.debugKeyboardZooms`: the controller's keyboard zoom.)
     /// G3 — how far (view pt) the published region pills sit from where this frame's FINAL camera puts their orbs
     /// (measured at the end of the frame, after actions). Max since the last reset.
     static var debugLabelLagOn = false
@@ -7243,12 +6824,12 @@ extension CorpusPhysicsScene {
         return (try? data.write(to: URL(fileURLWithPath: path))) != nil
     }
     var debugHoverInScreenSpace: Bool { hoverRing?.parent === cameraNode }
-    func debugPointerPan(by t: CGPoint) { pointerPan(by: t) }
-    func debugPointerHover(at p: CGPoint?) { pointerHover(at: p) }
+    func debugPointerPan(by t: CGPoint) { controller?.pointerPan(by: t) }
+    func debugPointerHover(at p: CGPoint?) { controller?.pointerHover(at: p) }
     /// C5 — the orb menu's item titles at a view point ([] = no menu).
     func debugContextMenuTitles(at p: CGPoint) -> [String] {
-        guard let input = pointerInput, let id = orbID(atViewPoint: p),
-              let menu = input.entryMenu(id: id, isPrivate: nodeIsPrivate(id)) else { return [] }
+        guard let input = pointerInput, let c = controller, let id = c.orbID(atViewPoint: p),
+              let menu = input.entryMenu(id: id, isPrivate: c.nodeIsPrivate(id)) else { return [] }
         func titles(_ m: UIMenu) -> [String] { m.children.flatMap { ($0 as? UIMenu).map(titles) ?? [$0.title] } }
         return titles(menu)
     }
@@ -7931,7 +7512,7 @@ extension CorpusPhysicsScene {
     /// and start the synthetic clock at a fixed offset from the shader clock's origin (so `u_time` = 100 + k·dt).
     func proofBegin() {
         MapProofClock.owns = false
-        pointerHover(at: nil)   // before taking the clock: a pointer over the window is ignored from here on
+        controller?.pointerHover(at: nil)   // before taking the clock: a pointer over the window is ignored from here on
         MapProofClock.owns = true
         view?.isPaused = true
         isPaused = false
@@ -8019,19 +7600,19 @@ extension CorpusPhysicsScene {
     }
     /// The scene's own input paths: a scroll / drag pan (view pt), a zoom around a view point (factor > 1 zooms out),
     /// and a coast launched at `v` (view pt per 60 Hz frame, as a touch / trackpad lift seeds it).
-    func proofPan(by t: CGPoint) { pointerPan(by: t) }
-    func proofZoom(by f: CGFloat, at p: CGPoint) { pointerZoom(by: f, at: p) }
+    func proofPan(by t: CGPoint) { controller?.pointerPan(by: t) }   // 2d · 2.1 — the controller's input paths
+    func proofZoom(by f: CGFloat, at p: CGPoint) { controller?.pointerZoom(by: f, at: p) }
     func proofCoast(_ v: CGPoint) { coastVelocity = v }
     /// 1.0 — a scroll gesture's start and end (the end springs the camera back inside the pan bounds; Mac: on the next
     /// frame, after its queued movement; and seeds the coast from `velocity`, pt/s).
-    func proofGestureBegan() { pointerGestureBegan(.scroll) }
-    func proofGestureEnded(velocity: CGPoint? = nil) { pointerGestureEnded(.scroll, velocity: velocity) }
+    func proofGestureBegan() { controller?.pointerGestureBegan(.scroll) }
+    func proofGestureEnded(velocity: CGPoint?) { controller?.pointerGestureEnded(.scroll, velocity: velocity) }
     /// 1.0 — View › Zoom In / Zoom Out / Zoom to Fit (⌘+ / ⌘− / ⌘0).
-    func proofKeyboard(_ c: AppCommand) { keyboardZoom(c) }
+    func proofKeyboard(_ c: AppCommand) { controller?.keyboardZoom(c) }
     /// 1.0 — the pointer over the Map at a view point (nil = it left): today's hover path.
     func proofHover(at p: CGPoint?) {
         MapProofClock.hoverDriven = true
-        pointerHover(at: p)
+        controller?.pointerHover(at: p)
         MapProofClock.hoverDriven = false
     }
     /// 1.0 — open a card on an orb, hop to another, close it (nil): what a committing tap / Esc writes.

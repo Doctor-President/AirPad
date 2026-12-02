@@ -1074,7 +1074,7 @@ final class CorpusPhysicsScene: SKScene {
         let off = smoothedGlassTilt * k
         if currentIsLight && Self.studyLightGlassDebug {
             // DEBUG A/B — the study's Light Glass: the glint + arcs lean with the same offset; syncStudy2 pushes u_s2b.
-            let dk = SIMD2<Float>(Float(model.camera.scale), Float(nodeOnScreenDiameter.count))
+            let dk = SIMD2<Float>(Float(model.camera.scale), Float(model.orbs.measuredCount))
             if dk != maxOrbDiameterKey { maxOrbDiameterKey = dk; maxOrbOnScreenPt = nodeOnScreenDiameter.values.max() ?? 0 }
             let px = Float(maxOrbOnScreenPt * glyphContentScale)
             // a visible step: Δoffset (radii) × the largest orb's radius in px
@@ -1085,7 +1085,7 @@ final class CorpusPhysicsScene: SKScene {
         let hl = simd_length(hc); if hl > 0.33 { hc *= 0.33 / hl }   // keep it on the bead
         let ad = simd_normalize(SIMD2<Float>(off.x * 4, 1 + off.y * 4))   // up, leaning with the (subtle) light
         // The largest on-screen orb, recomputed only when the zoom or the orb count changes.
-        let dk = SIMD2<Float>(Float(model.camera.scale), Float(nodeOnScreenDiameter.count))
+        let dk = SIMD2<Float>(Float(model.camera.scale), Float(model.orbs.measuredCount))
         if dk != maxOrbDiameterKey { maxOrbDiameterKey = dk; maxOrbOnScreenPt = nodeOnScreenDiameter.values.max() ?? 0 }
         let px = Float(maxOrbOnScreenPt * glyphContentScale)
         let step = max(simd_distance(hc, drawnGlassHC), 0.5 * simd_distance(ad, drawnGlassAD)) * px   // rim = radius × Δangle
@@ -3790,7 +3790,7 @@ final class CorpusPhysicsScene: SKScene {
         // live-40 — the field's sizes come from applyOrbScales, which runs AFTER this; on the first frames that cache is
         // empty, so the first build sees no orbs (warp off) and, with a still camera, was never redone. Rebuild once the
         // measured count changes.
-        let orbsChanged = nodeSprites.count != lastFieldOrbCount || nodeOnScreenDiameter.count != lastFieldMeasuredCount
+        let orbsChanged = nodeSprites.count != lastFieldOrbCount || model.orbs.measuredCount != lastFieldMeasuredCount
         var reachChanged = false
         let tunedReach = isLight ? GridWarpTuning.reachOrbRadii : (mapTuning?.shrinkReach ?? GridWarpTuning.reachOrbRadii)
         reachChanged = tunedReach != lastFieldReach; lastFieldReach = tunedReach
@@ -3814,7 +3814,7 @@ final class CorpusPhysicsScene: SKScene {
         PanBench.fieldBuilds += 1
         #endif
         lastFieldCamPos = camPos; lastFieldCamScale = cameraScale; lastFieldOrbCount = nodeSprites.count
-        lastFieldMeasuredCount = nodeOnScreenDiameter.count
+        lastFieldMeasuredCount = model.orbs.measuredCount
 
         // ── ORB-UNIT BASIS (2026-09-14) ───────────────────────────────────────────────────────────
         // Reach and depth are dialled in ORB UNITS, converted to px per frame from each orb's ACTUAL
@@ -3853,18 +3853,21 @@ final class CorpusPhysicsScene: SKScene {
         scored.reserveCapacity(nodeSprites.count)
         var titlesVisible = 0
         let wellLib = model.library, wellOrbs = model.orbs   // 2d · 1.9 — places and drawn scales from the model
+        // 2d · stage 1 review fix — the sizes and fades by slot, read once (the `nodeOnScreenDiameter` / `nodeTitleLodFade`
+        // views build a column view, a copy of the whole library, on every lookup: two per orb per moving frame).
+        let wellOnScreen = wellOrbs.onScreenDiameter, wellFade = wellOrbs.titleFade
         for (slot, id) in wellLib.ids.enumerated() {   // 2d · 1.1 — fixed order (the field sums the packed orbs in it)
             guard nodeSprites[id] != nil else { continue }
             // ONE derivation of on-screen size: read what applyOrbScales already measured (DIAMETER,
             // pt) from the cache — never recompute intrinsic × xScale / cs here (the two would drift).
             // A node not yet measured this launch is simply skipped for this frame.
-            guard let onScreen = nodeOnScreenDiameter[id] else { continue }
+            guard let onScreen = wellOnScreen[slot] else { continue }
             let orbScreen = Double(onScreen) / 2                 // on-screen RADIUS, px
             // EASE-IN is PER ORB, tied to TITLE VISIBILITY: fade = the exact lodFade applyOrbScales
             // assigned to this orb's title (LensTuning.labelLOD … labelLOD×1.5 band — referenced, not
             // copied). An orb's pinch and its title appear together by construction. Fully zoomed out
             // every fade is 0 → every packed weight is 0 → the grid is exactly undistorted.
-            let fade = Double(nodeTitleLodFade[id] ?? 0)
+            let fade = wellFade[slot] ?? 0
             if fade > 0 { titlesVisible += 1 }
             // 2d · 1.9 — last frame's pushed place and drawn scale (`stored`: the Float the sprite holds), from the model
             let p = wellOrbs.placePoint(slot)

@@ -37,6 +37,10 @@ for p in ios mac; do
     --perframe $O/$p-replay-deltas.csv --json $O/$p-compare.json >> $T 2>&1 || FAIL=1
 done
 if [[ ${SELFTESTS:-0} == 1 ]]; then
+  # 2d · 1.3 — MacLayout E1 reads the isolated copy's REMEMBERED sidebar width (another self-test leaves 288; E1 then wants
+  # ‹ at 297 while a 900 pt window draws it at 276). Back to the default (232) before the run: 29/29.
+  defaults delete ~/Library/Containers/com.doctorpresident.airpad.macA/Data/Library/Preferences/com.doctorpresident.airpad.macA \
+    mac.layout.sidebarWidth.v1 2>/dev/null
   ONLY="MapPointerSelfTest MacZoomFitSelfTest MacCardSizeSelfTest MacLayoutSelfTest EntryMenuSelfTest MapHoverStillsSelfTest" zsh scripts/mac/kit/selftests.sh $APP_MAC $O/selftests >/dev/null 2>&1
   grep -v DONE $O/selftests/summary.txt | sed 's/^/[selftest] /' >> $T
   grep -v DONE $O/selftests/summary.txt | grep -q ":: \[[A-Za-z]*\] PASS" || true

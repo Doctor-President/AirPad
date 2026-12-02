@@ -399,9 +399,9 @@ final class CorpusPhysicsScene: SKScene {
     func focusNode(_ nodeID: String) {
         wakeFromRest("focusNode")   // R1
         guard let shape = nodeSprites[nodeID] else { return }
-        let move = SKAction.move(to: shape.position, duration: 0.38)
-        move.timingMode = .easeInEaseOut
-        cameraNode.run(move, withKey: "focus")
+        // 2d · 1.3 — a model glide (was an SKAction on the camera node, key "focus")
+        model.camera.run(MapTween(key: "focus", toCentre: SIMD2(shape.position.x, shape.position.y), duration: 0.38,
+                                  curve: .easeInEaseOut))
     }
 
     /// Reset camera and node scale to original state
@@ -701,38 +701,18 @@ final class CorpusPhysicsScene: SKScene {
     /// curve, so resistance grows with distance and ASYMPTOTES rather than stopping dead. Applied
     /// along the centre→position direction, which is what makes the feel rotationally uniform.
     /// Inside the disc this returns `desired` untouched, so normal panning is bit-for-bit as before.
-    private func rubberBanded(_ desired: CGPoint) -> CGPoint {
-        let dx = desired.x - panBoundsCentre.x
-        let dy = desired.y - panBoundsCentre.y
-        let d = hypot(dx, dy)
-        guard d > panBoundsLimit, d > 0.0001, panBoundsLimit > 0 else { return desired }
-        let excess = d - panBoundsLimit
-        let compressed = (1 - 1 / (excess * PanBounds.rubberBandCoefficient / panBoundsLimit + 1)) * panBoundsLimit
-        let scale = (panBoundsLimit + compressed) / d
-        return CGPoint(x: panBoundsCentre.x + dx * scale, y: panBoundsCentre.y + dy * scale)
-    }
+    private func rubberBanded(_ desired: CGPoint) -> CGPoint { model.rubberBanded(desired) }   // 2d · 1.3
 
     /// THE spring — one implementation, three entry points (pan release, coast crossing, corpus
     /// shrink). Eases the camera to the nearest point ON the boundary and kills any coast so the two
     /// can't fight. No-op while the camera is inside.
     private func springCameraInsideBounds() {
-        let dx = cameraNode.position.x - panBoundsCentre.x
-        let dy = cameraNode.position.y - panBoundsCentre.y
-        let d = hypot(dx, dy)
-        guard d > panBoundsLimit, d > 0.0001 else { return }
-        coastVelocity = .zero
-        cameraNode.removeAction(forKey: PanBounds.springKey)   // the finger takes over from the spring
-        let target = CGPoint(x: panBoundsCentre.x + dx / d * panBoundsLimit,
-                             y: panBoundsCentre.y + dy / d * panBoundsLimit)
-        cameraNode.removeAction(forKey: PanBounds.springKey)
-        let move = SKAction.move(to: target, duration: 0.35)
-        move.timingMode = .easeOut   // matches the scene's other camera glides
-        cameraNode.run(move, withKey: PanBounds.springKey)
+        model.springCameraInsideBounds()   // 2d · 1.3 — a model glide (the 0.35 s easeOut spring), was an SKAction
     }
 
     // MARK: - Lens (a): global zoom-ramp on idle orb scale + label LOD
 
-    /// Last `cameraNode.xScale` the idle ramp was applied at. `-1` forces a
+    /// Last `model.camera.scale` the idle ramp was applied at. `-1` forces a
     /// re-apply on the next idle frame (used on entering idle + on a DEBUG dial).
     private var lastRampCameraScale: CGFloat = -1
     private var lastRampCameraPos: CGPoint = .init(x: -1e9, y: -1e9)   // Brief AT — camera-still skip
@@ -740,7 +720,7 @@ final class CorpusPhysicsScene: SKScene {
     private var lastBandCameraScale: CGFloat = -1
     private var lastBandCameraPos: CGPoint = .init(x: -1e9, y: -1e9)
 
-    /// Global zoom → idle-scale multiplier ∈ [minShrink, 1.0]. `cameraNode.xScale`
+    /// Global zoom → idle-scale multiplier ∈ [minShrink, 1.0]. `model.camera.scale`
     /// is 1.0 at rest and LARGER when zoomed OUT (SpriteKit camera). Zoomed in
     /// (≤ zoomIn) → 1.0 (orbs at the `OrbTuning.sizeScale` max); zoomed out
     /// (≥ zoomOut) → minShrink (airy); smoothstep between. Pure scalar of zoom.
@@ -799,12 +779,12 @@ final class CorpusPhysicsScene: SKScene {
         // 2d · 1.2 — the library's views, read once for the loops below
         let nodeRestingPositions = self.nodeRestingPositions, nodeRestingScales = self.nodeRestingScales
         let nodeIntrinsicRadii = self.nodeIntrinsicRadii, orderedIDs = self.orderedIDs
-        let cameraScale = cameraNode.xScale
+        let cameraScale = model.camera.scale
         let ramp = zoomRampScale(cameraScale)
         let envelope = AnnulusTuning.envelope(cameraScale)
         let annulusOn = envelope > 0.001
         let compOn = true
-        let camPos = cameraNode.position
+        let camPos = model.camera.position
         // Brief AT — SKIP the whole per-orb pass when the camera is STATIC, no card is animating, and the
         // orb set is unchanged. Everything this computes (scale, the screen-fixed focus matte a_defocus,
         // the reading driver, title LOD) is a pure function of the camera + HOME positions, so it's
@@ -1186,7 +1166,7 @@ final class CorpusPhysicsScene: SKScene {
         let off = smoothedGlassTilt * k
         if currentIsLight && Self.studyLightGlassDebug {
             // DEBUG A/B — the study's Light Glass: the glint + arcs lean with the same offset; syncStudy2 pushes u_s2b.
-            let dk = SIMD2<Float>(Float(cameraNode.xScale), Float(nodeOnScreenDiameter.count))
+            let dk = SIMD2<Float>(Float(model.camera.scale), Float(nodeOnScreenDiameter.count))
             if dk != maxOrbDiameterKey { maxOrbDiameterKey = dk; maxOrbOnScreenPt = nodeOnScreenDiameter.values.max() ?? 0 }
             let px = Float(maxOrbOnScreenPt * glyphContentScale)
             // a visible step: Δoffset (radii) × the largest orb's radius in px
@@ -1197,7 +1177,7 @@ final class CorpusPhysicsScene: SKScene {
         let hl = simd_length(hc); if hl > 0.33 { hc *= 0.33 / hl }   // keep it on the bead
         let ad = simd_normalize(SIMD2<Float>(off.x * 4, 1 + off.y * 4))   // up, leaning with the (subtle) light
         // The largest on-screen orb, recomputed only when the zoom or the orb count changes.
-        let dk = SIMD2<Float>(Float(cameraNode.xScale), Float(nodeOnScreenDiameter.count))
+        let dk = SIMD2<Float>(Float(model.camera.scale), Float(nodeOnScreenDiameter.count))
         if dk != maxOrbDiameterKey { maxOrbDiameterKey = dk; maxOrbOnScreenPt = nodeOnScreenDiameter.values.max() ?? 0 }
         let px = Float(maxOrbOnScreenPt * glyphContentScale)
         let step = max(simd_distance(hc, drawnGlassHC), 0.5 * simd_distance(ad, drawnGlassAD)) * px   // rim = radius × Δangle
@@ -1282,15 +1262,15 @@ final class CorpusPhysicsScene: SKScene {
         // 2d · 1.2 — the library's views, read once for the loops below
         let nodeRestingPositions = self.nodeRestingPositions, nodeRestingScales = self.nodeRestingScales
         let nodeIntrinsicRadii = self.nodeIntrinsicRadii, orderedIDs = self.orderedIDs
-        let cameraScale = cameraNode.xScale
+        let cameraScale = model.camera.scale
         // Brief AT — skip the all-orbs band scan when the camera is STATIC and the band already settled
         // last frame (sprites within 0.5pt of target; the sub-pixel residual is abandoned, invisible). This
         // stops the per-frame scan of all 5235 orbs at rest. Camera move or a card morph → resume.
         let camStill = abs(cameraScale - lastBandCameraScale) < 0.0005
-            && abs(cameraNode.position.x - lastBandCameraPos.x) < 0.01
-            && abs(cameraNode.position.y - lastBandCameraPos.y) < 0.01
+            && abs(model.camera.position.x - lastBandCameraPos.x) < 0.01
+            && abs(model.camera.position.y - lastBandCameraPos.y) < 0.01
         if camStill && !orbsMovedLastFrame && activeCardID == nil { return }
-        lastBandCameraScale = cameraScale; lastBandCameraPos = cameraNode.position
+        lastBandCameraScale = cameraScale; lastBandCameraPos = model.camera.position
         let envelope = AnnulusTuning.envelope(cameraScale)
         let lerp = AnnulusTuning.relaxLerp
         // Damped move of a sprite toward `target`; skips sub-pixel noise. Brief AY — only a PERCEPTIBLE
@@ -1314,7 +1294,7 @@ final class CorpusPhysicsScene: SKScene {
         }
 
         let ramp = zoomRampScale(cameraScale)
-        let camPos = cameraNode.position
+        let camPos = model.camera.position
         // Band = nodes meaningfully amplified (by their HOME distance to center),
         // CAPPED to the `maxBand` closest to center (the ones that actually overlap)
         // so the per-frame PBD stays O(maxBand²·passes) at any corpus size. Also track
@@ -1863,10 +1843,14 @@ final class CorpusPhysicsScene: SKScene {
 
     // SB83c: Momentum scrolling on pan release.
     // Samples are screen-space touch positions; velocity is screen px/frame.
-    // Coast applies the same `* panMultiplier * cameraNode.xScale` math as touchesMoved (SB83a).
+    // Coast applies the same `* panMultiplier * model.camera.scale` math as touchesMoved (SB83a).
     private var panSamples: [(time: TimeInterval, position: CGPoint)] = []
     private let panSampleWindow: TimeInterval = 0.1
-    private var coastVelocity: CGPoint = .zero
+    /// 2d · 1.3 — the model's (`model.camera.coast`).
+    private var coastVelocity: CGPoint {
+        get { model.camera.coastVelocity }
+        set { model.camera.coastVelocity = newValue }
+    }
     private let coastFriction: CGFloat = 0.95
     private let coastStopThreshold: CGFloat = 0.5
     private let coastLaunchThreshold: CGFloat = 2.0
@@ -1900,7 +1884,7 @@ final class CorpusPhysicsScene: SKScene {
     /// On a node CHANGE, cardProgress dips to this so the morph visibly re-lerps
     /// from the new orb — neighbor-hop / re-tap inflates like a first tap (no pop).
     private let cardHopDip: CGFloat = 0.15
-    /// Camera recenter-on-commit (pan only): glide `cameraNode.position` from the
+    /// Camera recenter-on-commit (pan only): glide `model.camera.position` from the
     /// snapshot at commit to the tapped node's home on the SAME cardProgress clock.
     private var cardCamStart: CGPoint? = nil
     private var cardCamTarget: CGPoint? = nil
@@ -2025,9 +2009,15 @@ final class CorpusPhysicsScene: SKScene {
     /// since the last frame. The next frame counts it as activity, so a held-then-moved finger never meets a paused Map.
     private var inputSinceLastFrame = false
     /// Sweep 2b · 2.1 (Mac) — pointer / drag camera movement queued for the next `update`.
-    var pendingCamera = PendingCamera()
+    var pendingCamera: PendingCamera {   // 2d · 1.3 — the model's (`model.camera.pending`)
+        get { model.camera.pending }
+        set { model.camera.pending = newValue }
+    }
     /// Sweep 2b · 2.1 (Mac) — a gesture ended: spring back inside the bounds once its queued movement is applied.
-    var springDueAfterPending = false
+    var springDueAfterPending: Bool {   // 2d · 1.3 — the model's
+        get { model.camera.springDueAfterPending }
+        set { model.camera.springDueAfterPending = newValue }
+    }
     /// Mac batch C2 — trackpad pinch / scroll / wheel / hover input (Mac, and iPad with a trackpad or mouse).
     private var pointerInput: MapPointerInput?
     /// The orb under the pointer (hover), with its ring + title tag shown.
@@ -2108,13 +2098,13 @@ final class CorpusPhysicsScene: SKScene {
                 var sum = CGPoint.zero, n: CGFloat = 0
                 for id in label.memberIDs { if let sp = nodeSprites[id] { sum.x += sp.position.x; sum.y += sp.position.y; n += 1 } }
                 guard n > 0 else { continue }
-                let p = view.convert(CGPoint(x: sum.x / n, y: sum.y / n), from: self)
+                let p = model.camera.worldToView(CGPoint(x: sum.x / n, y: sum.y / n))   // 2d · 1.3
                 worst = max(worst, hypot(p.x - info.screenPosition.x, p.y - info.screenPosition.y))
             }
             Perf.probe(.labelGap, Double(worst))
         }
         if let id = hoveredOrbID, let ring = hoverRing, let sprite = nodeSprites[id], let parent = sprite.parent {
-            let c = cameraNode.convert(convert(sprite.position, from: parent), from: self)
+            let c = model.camera.worldToCamera(convert(sprite.position, from: parent))   // 2d · 1.3
             Perf.probe(.ringGap, Double(hypot(c.x - ring.position.x, c.y - ring.position.y)))
         }
     }
@@ -2122,7 +2112,7 @@ final class CorpusPhysicsScene: SKScene {
 
     private func wakeMap(_ source: MapInputSources = .touch) {
         wakeFromRest(source == .scroll ? "scroll" : source == .pinch ? "pinch" : "touch")
-        cameraNode.removeAction(forKey: Self.keyboardZoomKey)   // G3 — a touch takes over from a keyboard glide
+        model.camera.removeTween(Self.keyboardZoomKey)   // G3 — a touch takes over from a keyboard glide
         heldInputs.insert(source)
         adaptiveTouchStart = true
         desiredMapFPS = activeFPSNow
@@ -2150,7 +2140,7 @@ final class CorpusPhysicsScene: SKScene {
         recentRenderTimes.append(currentTime)
         while let f = recentRenderTimes.first, currentTime - f > 1.0 { recentRenderTimes.removeFirst() }
 
-        let cam = cameraNode.position, scale = cameraNode.xScale
+        let cam = model.camera.position, scale = model.camera.scale
         let camMoved = !(abs(cam.x - lastCamPosForIdle.x) <= 0.01) || !(abs(cam.y - lastCamPosForIdle.y) <= 0.01)
                      || !(abs(scale - lastCamScaleForIdle) <= 0.0001)      // NaN-safe on first frame → moved
         let cardMoving = abs(cardProgress - lastCardProgressForIdle) > 0.0005
@@ -2313,7 +2303,7 @@ final class CorpusPhysicsScene: SKScene {
 
     /// Anything still in motion or queued that a pause would freeze mid-way (nil = nothing).
     private var restBusyReason: String? {
-        if cameraNode.hasActions() { return "cameraAction" }
+        if model.camera.isTweening { return "cameraAction" }   // 2d · 1.3 — the model's glides (were the camera's SKActions)
         if !groundInkQueue.isEmpty { return "groundInk" }
         if regionLabelsFading { return "labelFade" }
         if TitleTiles.shared.pending || TitleTiles.shared.needsPass { return "titleTiles" }   // fix-up F1b
@@ -2439,7 +2429,7 @@ final class CorpusPhysicsScene: SKScene {
                launchTitleBuilds, ProcessInfo.processInfo.isLowPowerModeEnabled ? "Y" : "n", Self.thermalString(),
                MapHeatGuard.shared.critical ? "flat" : MapHeatGuard.shared.stressed ? "60+lod" : "-",
                (mapTuning ?? .today).orbLook.rawValue, appearanceIsLight ? "Y" : "n", size.width, size.height,
-               nodeSprites.count, cameraNode.xScale)
+               nodeSprites.count, model.camera.scale)
     }
     #endif
 
@@ -2503,7 +2493,7 @@ final class CorpusPhysicsScene: SKScene {
         // (the pinch clamp is 0.25 … 4: 0.25 = zoomed in 4×, 4 = zoomed out to ¼), keeping the centre.
         if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-MapCameraScale"), i + 1 < ProcessInfo.processInfo.arguments.count,
            let sc = Double(ProcessInfo.processInfo.arguments[i + 1]) {
-            afterWaking(16) { [weak self] in self?.cameraNode.setScale(CGFloat(sc)); NSLog("[CAMSCALE] %.2f", sc) }
+            afterWaking(16) { [weak self] in self?.model.camera.scale = CGFloat(sc); NSLog("[CAMSCALE] %.2f", sc) }
         }
         // R2 crop gate — `-TitleTilesFlip <s>`: at s seconds switch the title path (tiles ↔ per-glyph) and rebuild every title,
         // at 2s switch back; the stills before / between / after share the camera and the layout.
@@ -2521,7 +2511,7 @@ final class CorpusPhysicsScene: SKScene {
         // 1.1-C (C8) — the bench build's `-MapZoom <mult>` (DEBUG has its own below): zoomed in / out for the 120 run.
         if let i = ProcessInfo.processInfo.arguments.firstIndex(of: "-MapZoom"), i + 1 < ProcessInfo.processInfo.arguments.count,
            let mult = Float(ProcessInfo.processInfo.arguments[i + 1]) {
-            afterWaking(14) { self.cameraNode.setScale(self.cameraNode.xScale * CGFloat(mult)) }
+            afterWaking(14) { self.model.camera.scale = self.model.camera.scale * CGFloat(mult) }
         }
         #endif
         #if DEBUG
@@ -2535,14 +2525,14 @@ final class CorpusPhysicsScene: SKScene {
            i + 1 < ProcessInfo.processInfo.arguments.count,
            let mult = Float(ProcessInfo.processInfo.arguments[i + 1]) {
             afterWaking(14) {
-                self.cameraNode.setScale(self.cameraNode.xScale * CGFloat(mult))
+                self.model.camera.scale = self.model.camera.scale * CGFloat(mult)
                 // live-43 stills — `-MapPan dx,dy` (screen points at the new zoom) frames a cluster.
                 if let j = ProcessInfo.processInfo.arguments.firstIndex(of: "-MapPan"), j + 1 < ProcessInfo.processInfo.arguments.count {
                     let v = ProcessInfo.processInfo.arguments[j + 1].split(separator: ",").compactMap { Double($0) }
                     if v.count == 2 {
-                        let k = self.cameraNode.xScale
-                        self.cameraNode.position.x += CGFloat(v[0]) * k
-                        self.cameraNode.position.y -= CGFloat(v[1]) * k
+                        let k = self.model.camera.scale
+                        self.model.camera.position.x += CGFloat(v[0]) * k
+                        self.model.camera.position.y -= CGFloat(v[1]) * k
                     }
                 }
             }
@@ -2563,10 +2553,10 @@ final class CorpusPhysicsScene: SKScene {
                     let d = pts.map { hypot($0.x - a.x, $0.y - a.y) }.sorted()[n - 1]
                     if d < best.0 { best = (d, a) }
                 }
-                self.cameraNode.position = best.1
-                self.cameraNode.setScale(best.0 / (0.5 * min(self.size.width, self.size.height) * 0.95))
+                self.model.camera.position = best.1
+                self.model.camera.scale = best.0 / (0.5 * min(self.size.width, self.size.height) * 0.95)
                 self.applyOrbScales()
-                NSLog("[MAPFRAME] n=%d scale=%.3f", n, self.cameraNode.xScale)
+                NSLog("[MAPFRAME] n=%d scale=%.3f", n, self.model.camera.scale)
             }
         }
         // pro-build swatches — `-MapSwatch`: after the auto-fit settles, ONE orb alone (the largest by layout, ties by id —
@@ -2591,10 +2581,10 @@ final class CorpusPhysicsScene: SKScene {
                 if !self.washStyleKey.isEmpty { self.washStyleKey = "stale" }
                 if !self.study2StyleKey.isEmpty { self.study2StyleKey = "stale" }
                 let r = self.nodeIntrinsicRadii[pick] ?? 30
-                self.cameraNode.position = self.convert(sp.position, from: par)
-                self.cameraNode.setScale(2 * r / (0.2 * self.size.width))
+                self.model.camera.position = self.convert(sp.position, from: par)
+                self.model.camera.scale = 2 * r / (0.2 * self.size.width)
                 self.applyOrbScales()
-                NSLog("[SWATCH] id-hash=%d r=%.1f scale=%.3f", pick.hashValue & 0xffff, r, self.cameraNode.xScale)
+                NSLog("[SWATCH] id-hash=%d r=%.1f scale=%.3f", pick.hashValue & 0xffff, r, self.model.camera.scale)
             }
         }
         startAuraSizeScriptIfAsked()
@@ -2638,6 +2628,8 @@ final class CorpusPhysicsScene: SKScene {
         // Camera
         addChild(cameraNode)
         camera = cameraNode
+        model.camera.viewSize = SIMD2(size.width, size.height)   // 2d · 1.3 — the model's projection
+        drawCamera()
 
         // Background grid (AT18.1.9): single procedural-shader SKShapeNode
         // parented to the camera so its screen position is fixed. Shader
@@ -2671,6 +2663,7 @@ final class CorpusPhysicsScene: SKScene {
     override func didChangeSize(_ oldSize: CGSize) {
         wakeFromRest("size")   // R1
         super.didChangeSize(oldSize)
+        model.camera.viewSize = SIMD2(size.width, size.height)   // 2d · 1.3 — the model's projection
         if let grid = gridNode {
             BackgroundGridNode.resize(grid, to: size)
         }
@@ -2779,7 +2772,7 @@ final class CorpusPhysicsScene: SKScene {
         syncLayoutRings()     // live-44 — `-AuraLayoutRings` audit overlay
         #endif
 
-        // SB83c: Coast camera with friction. Same pan math as SB83a (`* cameraNode.xScale`).
+        // SB83c: Coast camera with friction. Same pan math as SB83a (`* model.camera.scale`).
         if coastVelocity != .zero {
             #if targetEnvironment(macCatalyst)
             // Sweep 2b · 2.1 — the coast is in pt per 60 Hz frame: at 120 the same flick travels as far in the same time.
@@ -2789,12 +2782,12 @@ final class CorpusPhysicsScene: SKScene {
             #endif
             let panDx = coastVelocity.x * panMultiplier * k
             let panDy = coastVelocity.y * panMultiplier * k
-            let desired = CGPoint(x: cameraNode.position.x - panDx * cameraNode.xScale,
-                                  y: cameraNode.position.y + panDy * cameraNode.xScale)
+            let desired = CGPoint(x: model.camera.position.x - panDx * model.camera.scale,
+                                  y: model.camera.position.y + panDy * model.camera.scale)
             // ★ A hard SWIPE escapes during the COAST, not under the finger — clamping only the drag
             // would leave the reported bug unfixed. Compress the same way here, then hand the crossing
             // to the one spring (which zeroes the velocity, so the two never fight).
-            cameraNode.position = rubberBanded(desired)
+            model.camera.position = rubberBanded(desired)
             if hypot(desired.x - panBoundsCentre.x, desired.y - panBoundsCentre.y) > panBoundsLimit {
                 springCameraInsideBounds()
             } else {
@@ -2822,8 +2815,8 @@ final class CorpusPhysicsScene: SKScene {
         // zoom by reconstructing world coordinates from these uniforms.
         if let grid = gridNode {
             BackgroundGridNode.update(grid,
-                                      cameraPosition: cameraNode.position,
-                                      cameraScale: cameraNode.xScale)
+                                      cameraPosition: model.camera.position,
+                                      cameraScale: model.camera.scale)
             // ws-dark-light-mode — push the per-theme dot color + opacity. Dark:
             // white dots @0.18. Light: a cool graphite @0.47 so the dots read on
             // cream. Resolved from the view's trait so it tracks the same
@@ -2846,13 +2839,13 @@ final class CorpusPhysicsScene: SKScene {
             // (Sim: 1,260 picks per flick, update() 30 → 74 ms on those frames). Now only the titles whose look reads the
             // ground are queued (none on Aura / Eclipse / Gradient), on-screen first, `groundInkPerFrame` per frame.
             let ov = MapGround.override(light: currentIsLight)
-            let camMoved = hypot(cameraNode.position.x - lastGroundInkCam.x, cameraNode.position.y - lastGroundInkCam.y)
-                / max(cameraNode.xScale, 0.0001)
+            let camMoved = hypot(model.camera.position.x - lastGroundInkCam.x, model.camera.position.y - lastGroundInkCam.y)
+                / max(model.camera.scale, 0.0001)
             if ov != lastGroundOverride {
-                lastGroundOverride = ov; lastGroundInkCam = cameraNode.position; groundInkQueue = []
+                lastGroundOverride = ov; lastGroundInkCam = model.camera.position; groundInkQueue = []
                 restyleLabels()
             } else if ov?.gradient == true && camMoved > size.height / 4 {
-                lastGroundInkCam = cameraNode.position
+                lastGroundInkCam = model.camera.position
                 #if DEBUG || PANBENCH
                 if PanBench.oldInk { restyleLabels() } else { queueGroundInk() }
                 #else
@@ -2920,6 +2913,19 @@ final class CorpusPhysicsScene: SKScene {
         // Resting state: continuous physics disabled (forces governed by algorithmic layout)
         // applyNeighborhoodForces and checkConvergence removed
         lastUpdateTime = currentTime
+
+        // 2d · 1.3 — the camera's glides (spring, ⌘0 / ⌘±, focus) advance here, after every camera write of the frame:
+        // where SpriteKit ran them as actions (after `update`, before `didFinishUpdate`). Then the reader writes the
+        // camera node from the model, once a frame.
+        model.advanceCamera(now: currentTime)
+        drawCamera()
+    }
+
+    /// 2d · 1.3 — the reader: the camera node takes the model's camera (its values are already Float, as SKNode stores
+    /// them). Nothing reads the camera node back for logic: the maths use `model.camera` and its projection.
+    private func drawCamera() {
+        cameraNode.position = model.camera.position
+        cameraNode.setScale(model.camera.scale)
     }
 
     /// Tracks last focal-id pushed to CanvasState so we can detect transitions to
@@ -2961,13 +2967,13 @@ final class CorpusPhysicsScene: SKScene {
             // (carded == nil) leaves cardProgress + camera alone.
             if let id = carded {
                 cardProgress = min(cardProgress, cardHopDip)
-                cardCamStart = cameraNode.position
+                cardCamStart = model.camera.position
                 cardCamTarget = nodeRestingPositions[id] ?? nodeSprites[id]?.position
                 #if targetEnvironment(macCatalyst)
                 // G4 — centre the card in the visible area: the camera stops half a floating Librarian to the right,
                 // so the orb (and the card on it) lands mid-way across what's left of the Map.
                 if let t = cardCamTarget, macCardOcclusion > 0 {
-                    cardCamTarget = CGPoint(x: t.x + macCardOcclusion / 2 * cameraNode.xScale, y: t.y)
+                    cardCamTarget = CGPoint(x: t.x + macCardOcclusion / 2 * model.camera.scale, y: t.y)
                 }
                 #endif
                 coastVelocity = .zero   // cancel any pan-coast momentum in flight
@@ -2996,8 +3002,8 @@ final class CorpusPhysicsScene: SKScene {
             let key = SIMD3<Double>(Double(macCardOcclusion), Double(v.bounds.width), Double(v.bounds.height))
             if key != cardRecentreKey {
                 if cardRecentreKey != nil, let base = nodeRestingPositions[id] ?? nodeSprites[id]?.position {
-                    let dest = CGPoint(x: base.x + macCardOcclusion / 2 * cameraNode.xScale, y: base.y)
-                    cardRecentre = (from: cameraNode.position, to: dest, t0: now)
+                    let dest = CGPoint(x: base.x + macCardOcclusion / 2 * model.camera.scale, y: base.y)
+                    cardRecentre = (from: model.camera.position, to: dest, t0: now)
                     cardCamStart = dest; cardCamTarget = dest
                     restWakePending = true
                 }
@@ -3021,13 +3027,13 @@ final class CorpusPhysicsScene: SKScene {
         // amplifies as it reaches center, then the card takes over.
         if let start = cardCamStart, let dest = cardCamTarget, activeCardID != nil {
             let e = cardProgress * cardProgress * (3 - 2 * cardProgress)   // smoothstep
-            cameraNode.position = CGPoint(x: start.x + (dest.x - start.x) * e,
+            model.camera.position = CGPoint(x: start.x + (dest.x - start.x) * e,
                                           y: start.y + (dest.y - start.y) * e)
         }
         #if targetEnvironment(macCatalyst)
         if let r = cardRecentre, activeCardID != nil {
             let u = min(1, (now - r.t0) / 0.28), e = u * u * (3 - 2 * u)
-            cameraNode.position = CGPoint(x: r.from.x + (r.to.x - r.from.x) * e, y: r.from.y + (r.to.y - r.from.y) * e)
+            model.camera.position = CGPoint(x: r.from.x + (r.to.x - r.from.x) * e, y: r.from.y + (r.to.y - r.from.y) * e)
             if u >= 1 { cardRecentre = nil }
         }
         #endif
@@ -3044,12 +3050,9 @@ final class CorpusPhysicsScene: SKScene {
 
         if let trackedID, let sprite = nodeSprites[trackedID] {
             let centerScene = sprite.position
-            let centerView = view.convert(centerScene, from: self)
+            let centerView = model.camera.worldToView(centerScene)   // 2d · 1.3 — the model's projection
             let radiusScene = (nodeIntrinsicRadii[trackedID] ?? 30) * sprite.xScale
-            let edgeView = view.convert(
-                CGPoint(x: centerScene.x + radiusScene, y: centerScene.y),
-                from: self
-            )
+            let edgeView = model.camera.worldToView(CGPoint(x: centerScene.x + radiusScene, y: centerScene.y))
             let diameterView = abs(edgeView.x - centerView.x) * 2
             // Write synchronously so the SwiftUI overlay commits in the same
             // CATransaction as the SpriteKit render. Dispatching async here
@@ -3117,7 +3120,7 @@ final class CorpusPhysicsScene: SKScene {
         }
         let intrinsic = max(nodeIntrinsicRadii[nodeID] ?? 30, 0.001)
         let restingScale = nodeRestingScales[nodeID] ?? 1.0
-        let fullFocalWorldRadius = (focalScreenDiameter(view) / 2) * cameraNode.xScale
+        let fullFocalWorldRadius = (focalScreenDiameter(view) / 2) * model.camera.scale
         let fullFocalScale = fullFocalWorldRadius / intrinsic
         let denom = fullFocalScale - restingScale
         guard denom > 0.0001 else { return isActive ? 1 : 0 }
@@ -3195,7 +3198,7 @@ final class CorpusPhysicsScene: SKScene {
             for (pid, sum) in sums {
                 let count = CGFloat(counts[pid] ?? 1)
                 let worldCentroid = CGPoint(x: sum.x / count, y: sum.y / count)
-                let viewCentroid = view.convert(worldCentroid, from: self)
+                let viewCentroid = model.camera.worldToView(worldCentroid)   // 2d · 1.3
                 screenPositions[pid] = viewCentroid
                 activePids.insert(pid)
             }
@@ -3247,7 +3250,7 @@ final class CorpusPhysicsScene: SKScene {
             // One value per frame (cameraScale is global) → no per-label cost.
             // (The engagement-coupled driver from f525711 was removed at bake — inert at
             // the accepted literals; see the RegionLabelTuning note in CanvasView.)
-            let regionScale = cameraNode.xScale
+            let regionScale = model.camera.scale
             let regionRaw = smoothstepClamp(RegionLabelTuning.fadeBandEnd,
                                             RegionLabelTuning.fadeBandStart, regionScale)
             let regionFloor = RegionLabelTuning.alphaFloor
@@ -3278,7 +3281,7 @@ final class CorpusPhysicsScene: SKScene {
                 // step, so every pan left the label trailing its orbs for several frames — that was
                 // the "swim". Its on-orb-collision job is now done by the zoom fade: labels vanish
                 // before orbs are big enough to sit under them. See ws-ios-polish.)
-                let screen = view.convert(world, from: self)
+                let screen = model.camera.worldToView(world)   // 2d · 1.3 — the model's projection
                 candidates.append(RegionCandidate(
                     key: label.key, name: label.name, colorHex: label.colorHex,
                     screen: screen,
@@ -3414,7 +3417,7 @@ final class CorpusPhysicsScene: SKScene {
     /// focal scales up. Mirrors the sigmoid target math used by the engaged
     /// target loop so geometry stays consistent.
     private func strandRingRadius(focalID: String, screenWidth: CGFloat) -> CGFloat {
-        let cameraScale = cameraNode.xScale
+        let cameraScale = model.camera.scale
         let steadyStateFocalWorldRadius = focalScreenFraction * screenWidth * cameraScale / 2
         return steadyStateFocalWorldRadius * strandRingRadiusMultiplier
     }
@@ -4315,7 +4318,7 @@ final class CorpusPhysicsScene: SKScene {
         guard let grid = gridNode, let view = view else { return }
         let isLight = currentIsLight
         let mode: Float = 3                                   // Relocate C — the only mode that ships
-        let cameraScale = cameraNode.xScale, camPos = cameraNode.position
+        let cameraScale = model.camera.scale, camPos = model.camera.position
         let viewW = Double(view.bounds.width), viewH = Double(view.bounds.height)
         let cs = Double(cameraScale)
 
@@ -4589,7 +4592,7 @@ final class CorpusPhysicsScene: SKScene {
         let m = mapTuning ?? .today, light = currentIsLight
         let look = Self.drawnTitleLook(m.orbLook, light: light)
         let byID = Dictionary(currentNodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let cam = cameraNode.position
+        let cam = model.camera.position
         groundInkQueue = nodeSprites.compactMap { id, sp -> (String, CGFloat)? in
             guard Self.titleInkReadsGround(look, light: light, isMeta: byID[id]?.isMeta ?? false), let par = sp.parent else { return nil }
             let p = convert(sp.position, from: par)
@@ -6012,10 +6015,10 @@ final class CorpusPhysicsScene: SKScene {
                     afterWaking(Double(k * 2 + j) * 4) { [weak self] in
                         guard let self, let sp = self.nodeSprites[e.0], let par = sp.parent else { return }
                         let r = self.nodeIntrinsicRadii[e.0] ?? 30
-                        func centre() {
-                            self.cameraNode.removeAllActions()
-                            self.cameraNode.position = self.convert(sp.position, from: par)
-                            self.cameraNode.setScale(2 * r / (0.2 * self.size.width))
+                        @MainActor func centre() {   // 2d · 1.3 — writes the model's camera (main actor)
+                            self.model.camera.removeAllTweens()
+                            self.model.camera.position = self.convert(sp.position, from: par)
+                            self.model.camera.scale = 2 * r / (0.2 * self.size.width)
                             self.applyOrbScales()
                         }
                         centre()
@@ -6027,7 +6030,7 @@ final class CorpusPhysicsScene: SKScene {
                             guard let self else { return }
                             // where the orb sits (view pt) + the twin's samples, so a still can be checked against the twin
                             let c = self.convert(sp.position, from: par), rs = self.orbBaseWidth(sp) * sp.xScale / 2
-                            let vc = self.convertPoint(toView: c), ve = self.convertPoint(toView: CGPoint(x: c.x + rs, y: c.y))
+                            let vc = self.model.camera.worldToView(c), ve = self.model.camera.worldToView(CGPoint(x: c.x + rs, y: c.y))
                             if !old, let node = self.currentNodes.first(where: { $0.id == e.0 }) {
                                 let fill = self.bubbleColor(for: node)
                                 let sm = self.titleSamples(look, light: self.currentIsLight, fill: fill, alpha: node.isMeta ? 0.55 : 1,
@@ -6206,7 +6209,7 @@ final class CorpusPhysicsScene: SKScene {
 
     private func auditOrbSizes(_ step: String) {
         auraSizeStepIndex += 1
-        let cs = max(cameraNode.xScale, 0.0001), px = view?.contentScaleFactor ?? 3
+        let cs = max(model.camera.scale, 0.0001), px = view?.contentScaleFactor ?? 3
         let titles = Dictionary(currentNodes.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
         var rows = ["id,title,shader,layoutR,drawnR,unscaledSpriteW,xScale,errPx"]
         var bad = 0, aura = 0, maxErr: CGFloat = 0, worst = "-"
@@ -6234,7 +6237,7 @@ final class CorpusPhysicsScene: SKScene {
     /// Per frame (with `-AuraLayoutRings`): a 1 px ring at each orb's layout radius, under its title.
     private func syncLayoutRings() {
         guard Self.auraLayoutRingsOn else { return }
-        let cs = max(cameraNode.xScale, 0.0001), px = view?.contentScaleFactor ?? 3
+        let cs = max(model.camera.scale, 0.0001), px = view?.contentScaleFactor ?? 3
         for (id, node) in nodeSprites {
             guard let r = nodeIntrinsicRadii[id] else { continue }
             var ring = node.childNode(withName: "layoutRing") as? SKShapeNode
@@ -6255,19 +6258,19 @@ final class CorpusPhysicsScene: SKScene {
         func look(_ f: @escaping (inout MapDarkTuning) -> Void) -> () -> Void { { f(&AppearanceTuner.shared.state.mapDark) } }
         let steps: [(String, () -> Void)] = [
             ("launch", {}),
-            ("zoomOut", { [weak self] in self?.cameraNode.setScale(4.0); self?.applyOrbScales() }),
-            ("zoomIn", { [weak self] in self?.cameraNode.setScale(0.3); self?.applyOrbScales() }),
+            ("zoomOut", { [weak self] in self?.model.camera.scale = 4.0; self?.applyOrbScales() }),
+            ("zoomIn", { [weak self] in self?.model.camera.scale = 0.3; self?.applyOrbScales() }),
             ("pan", { [weak self] in
                 guard let self else { return }
-                self.cameraNode.position.x += 220 * self.cameraNode.xScale
-                self.cameraNode.position.y -= 160 * self.cameraNode.xScale
+                self.model.camera.position.x += 220 * self.model.camera.scale
+                self.model.camera.position.y -= 160 * self.model.camera.scale
             }),
             ("toFlat", look { $0.orbLook = .flat }),
             ("toAura", look { $0.orbLook = .aura }),
             ("toEclipse", look { $0.orbLook = .eclipse; $0.eclipse = .strong }),   // live-47: Eclipse Strong (halo 0.3, extent 2.03)
             ("backToAura", look { $0.orbLook = .aura; $0.aura = AuraLook() }),
             ("addEntry", { NotificationCenter.default.post(name: Notification.Name("AuraSizeAddEntry"), object: nil) }),
-            ("zoomMid", { [weak self] in self?.cameraNode.setScale(1.0); self?.applyOrbScales() }),
+            ("zoomMid", { [weak self] in self?.model.camera.scale = 1.0; self?.applyOrbScales() }),
             ("bgReady", {}),   // the shell backgrounds + foregrounds the app here; `foreground` audits on return
             ("toGlass", look { $0.orbLook = .glass }),
             ("toOutline", look { $0.orbLook = .outline }),
@@ -6411,7 +6414,7 @@ final class CorpusPhysicsScene: SKScene {
     private func titleGroundOffset(_ nodeID: String) -> (SIMD2<Float>, SIMD2<Float>)? {
         guard MapGround.override(light: currentIsLight)?.gradient == true, let v = view,
               let sp = nodeSprites[nodeID], let par = sp.parent else { return nil }
-        let p = convertPoint(toView: convert(sp.position, from: par))
+        let p = model.camera.worldToView(convert(sp.position, from: par))   // 2d · 1.3
         let w = Float(v.bounds.width), h = Float(v.bounds.height)
         return (SIMD2(Float(p.x) - w / 2, h / 2 - Float(p.y)), SIMD2(w, h))
     }
@@ -7155,9 +7158,9 @@ final class CorpusPhysicsScene: SKScene {
                 pendingCamera.pan.x += current.x - lastPanPosition.x; pendingCamera.pan.y += current.y - lastPanPosition.y
                 pendingCamera.events += 1
                 #else
-                let desired = CGPoint(x: cameraNode.position.x - panDx * cameraNode.xScale,
-                                      y: cameraNode.position.y + panDy * cameraNode.xScale)  // y-inverted in SpriteKit
-                cameraNode.position = rubberBanded(desired)
+                let desired = CGPoint(x: model.camera.position.x - panDx * model.camera.scale,
+                                      y: model.camera.position.y + panDy * model.camera.scale)  // y-inverted in SpriteKit
+                model.camera.position = rubberBanded(desired)
                 #endif
 
                 // SB83c: Sample touch position into the 100ms ring buffer for velocity calc on release.
@@ -7187,8 +7190,8 @@ final class CorpusPhysicsScene: SKScene {
             if let prev = prevPinchDist, prev > 0 {
                 // prevDist / currDist > 1 when pinching in → scale up camera (zoom out)
                 let factor = prev / dist
-                let newScale = (cameraNode.xScale * factor).clamped(to: 0.25...4.0)
-                cameraNode.setScale(newScale)
+                let newScale = (model.camera.scale * factor).clamped(to: 0.25...4.0)
+                model.camera.scale = newScale
                 applyOrbScales()   // annulus + zoom ramp live with the pinch
             }
             lastPinchDistance = dist
@@ -7249,7 +7252,7 @@ final class CorpusPhysicsScene: SKScene {
         guard duration < 0.3, dist < 14 else { return }
 
         // Convert screen point to scene coordinates (accounts for camera position + scale)
-        let scenePoint = convertPoint(fromView: endPoint)
+        let scenePoint = model.camera.viewToWorld(endPoint)   // 2d · 1.3 — the model's projection
 
         // Check for double-tap (within 0.3s of last tap, within 30pt radius)
         let currentTime = CACurrentMediaTime()
@@ -7536,7 +7539,7 @@ final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMen
 extension CorpusPhysicsScene {
     /// Mac batch C5 — the entry orb under a view point (nil off the orbs).
     func orbID(atViewPoint viewPoint: CGPoint) -> String? {
-        let p = convertPoint(fromView: viewPoint)
+        let p = model.camera.viewToWorld(viewPoint)   // 2d · 1.3 — the model's projection
         guard let shape = orbHit(p), let name = shape.name, name.hasPrefix("node:")
         else { return nil }
         return String(name.dropFirst(5))
@@ -7546,8 +7549,8 @@ extension CorpusPhysicsScene {
     fileprivate func pointerGestureBegan(_ source: MapInputSources) {
         wakeMap(source)
         coastVelocity = .zero
-        cameraNode.removeAction(forKey: PanBounds.springKey)
-        cameraNode.removeAction(forKey: Self.keyboardZoomKey)   // G3 — the trackpad takes over from a ⌘0 / ⌘± glide
+        model.camera.removeTween(PanBounds.springKey)
+        model.camera.removeTween(Self.keyboardZoomKey)   // G3 — the trackpad takes over from a ⌘0 / ⌘± glide
         if canvasState?.cardedNodeID != nil {   // as a touch pan does: moving the Map clears an open card
             DispatchQueue.main.async { [weak self] in self?.canvasState?.cardedNodeID = nil }
         }
@@ -7588,9 +7591,9 @@ extension CorpusPhysicsScene {
         #else
         Perf.probe(.cameraWriteOutsideUpdate)
         #endif
-        let desired = CGPoint(x: cameraNode.position.x - t.x * panMultiplier * cameraNode.xScale,
-                              y: cameraNode.position.y + t.y * panMultiplier * cameraNode.xScale)
-        cameraNode.position = rubberBanded(desired)
+        let desired = CGPoint(x: model.camera.position.x - t.x * panMultiplier * model.camera.scale,
+                              y: model.camera.position.y + t.y * panMultiplier * model.camera.scale)
+        model.camera.position = rubberBanded(desired)
     }
 
     /// Zoom by `factor` (> 1 zooms out) keeping the scene point under `viewPoint` still — around the cursor.
@@ -7607,16 +7610,16 @@ extension CorpusPhysicsScene {
     }
 
     fileprivate func applyPointerZoom(by factor: CGFloat, at viewPoint: CGPoint) {
-        let before = convertPoint(fromView: viewPoint)
-        cameraNode.setScale((cameraNode.xScale * factor).clamped(to: 0.25...4.0))
-        let after = convertPoint(fromView: viewPoint)
-        cameraNode.position = rubberBanded(CGPoint(x: cameraNode.position.x + before.x - after.x,
-                                                   y: cameraNode.position.y + before.y - after.y))
+        let before = model.camera.viewToWorld(viewPoint)   // 2d · 1.3 — the model's projection (was convertPoint(fromView:))
+        model.camera.scale = (model.camera.scale * factor).clamped(to: 0.25...4.0)
+        let after = model.camera.viewToWorld(viewPoint)
+        model.camera.position = rubberBanded(CGPoint(x: model.camera.position.x + before.x - after.x,
+                                                   y: model.camera.position.y + before.y - after.y))
         applyOrbScales()
     }
 
     /// Sweep 2b · 2.1 (Mac) — the scroll / pinch / drag movement since the last frame, applied first thing in `update`.
-    struct PendingCamera { var pan = CGPoint.zero; var zoom: CGFloat = 1; var anchor = CGPoint.zero; var zoomAfterPan = false; var events = 0 }
+    typealias PendingCamera = MapPendingCamera   // 2d · 1.3 — the model's (`model.camera.pending`)
 
     func applyPendingCamera() {
         let p = pendingCamera
@@ -7625,9 +7628,9 @@ extension CorpusPhysicsScene {
         Perf.probe(.pendingCamApplied, Double(p.events))
         func pan() {
             guard p.pan != .zero else { return }
-            let desired = CGPoint(x: cameraNode.position.x - p.pan.x * panMultiplier * cameraNode.xScale,
-                                  y: cameraNode.position.y + p.pan.y * panMultiplier * cameraNode.xScale)
-            cameraNode.position = rubberBanded(desired)
+            let desired = CGPoint(x: model.camera.position.x - p.pan.x * panMultiplier * model.camera.scale,
+                                  y: model.camera.position.y + p.pan.y * panMultiplier * model.camera.scale)
+            model.camera.position = rubberBanded(desired)
         }
         if p.zoomAfterPan || p.zoom == 1 { pan() }
         if p.zoom != 1 { applyPointerZoom(by: p.zoom, at: p.anchor) }
@@ -7644,21 +7647,20 @@ extension CorpusPhysicsScene {
         #endif
         wakeFromRest("keyboardZoom")
         coastVelocity = .zero
-        cameraNode.removeAction(forKey: PanBounds.springKey)
+        model.camera.removeTween(PanBounds.springKey)
         let scale: CGFloat, centre: CGPoint
         switch command {
-        case .zoomIn:  scale = cameraNode.xScale / 1.5; centre = cameraNode.position
-        case .zoomOut: scale = cameraNode.xScale * 1.5; centre = cameraNode.position
+        case .zoomIn:  scale = model.camera.scale / 1.5; centre = model.camera.position
+        case .zoomOut: scale = model.camera.scale * 1.5; centre = model.camera.position
         default:
             let radius = panBoundsLimit / PanBounds.slack
             scale = radius / max(0.5 * min(size.width, size.height) * 0.92, 1)
             centre = panBoundsCentre
         }
         let target = scale.clamped(to: 0.25...4.0)
-        let zoom = SKAction.scale(to: target, duration: 0.3)
-        let move = SKAction.move(to: centre, duration: 0.3)
-        zoom.timingMode = .easeInEaseOut; move.timingMode = .easeInEaseOut
-        cameraNode.run(.group([zoom, move]), withKey: Self.keyboardZoomKey)
+        // 2d · 1.3 — a model glide (was SKAction.group([scale(to:), move(to:)]), easeInEaseOut, on the camera node)
+        model.camera.run(MapTween(key: Self.keyboardZoomKey, toCentre: SIMD2(centre.x, centre.y), toScale: Double(target),
+                                  duration: 0.3, curve: .easeInEaseOut))
     }
 
     /// Hover: a light ring and the orb's title tag (what a glance at an orb tells you), cleared when the pointer
@@ -7671,7 +7673,7 @@ extension CorpusPhysicsScene {
         var dragging = false
         if case .honeycomb = gestureState { dragging = true }
         if let viewPoint, !dragging {
-            let p = convertPoint(fromView: viewPoint)
+            let p = model.camera.viewToWorld(viewPoint)   // 2d · 1.3 — the model's projection
             if let shape = orbHit(p), let name = shape.name, name.hasPrefix("node:") {
                 id = String(name.dropFirst(5))
             }
@@ -7708,8 +7710,8 @@ extension CorpusPhysicsScene {
     /// orb moves with pans, zooms and the annulus); nothing at rest, when nothing moves.
     func updateHoverOverlay() {
         guard let id = hoveredOrbID, let ring = hoverRing, let sprite = nodeSprites[id], let parent = sprite.parent else { return }
-        let cam = cameraNode.xScale
-        let centre = cameraNode.convert(convert(sprite.position, from: parent), from: self)   // screen pt from the middle
+        let cam = model.camera.scale
+        let centre = model.camera.worldToCamera(convert(sprite.position, from: parent))   // screen pt from the middle (2d · 1.3)
         let radius = (nodeOnScreenDiameter[id] ?? ((sprite.userData?["radius"] as? CGFloat ?? 30) * 2 * sprite.xScale / max(cam, 0.0001))) / 2
         let r = radius + 4
         if abs(r - hoverRingRadius) > 0.25 {
@@ -7725,7 +7727,7 @@ extension CorpusPhysicsScene {
             return
         }
         let p = hoverLabelPosition(id: id, centre: centre, ringRadius: r, labelSize: hoverTagSize)
-        let v = convertPoint(toView: convert(p, from: cameraNode))
+        let v = model.camera.cameraToView(p)   // 2d · 1.3
         if let t = canvasState?.hoverTag, t.id == id, hypot(t.centre.x - v.x, t.centre.y - v.y) < 0.25 { return }
         canvasState?.hoverTag = CanvasState.HoverTagInfo(id: id, title: title, tint: hoverTint, centre: v)
     }
@@ -7745,7 +7747,7 @@ extension CorpusPhysicsScene {
             var total: CGFloat = 0
             for other in orderedIDs where other != id {   // 2d · 1.1 — fixed order (a sum of overlaps)
                 guard let s = nodeSprites[other], let d = nodeOnScreenDiameter[other], let parent = s.parent else { continue }
-                let o = cameraNode.convert(convert(s.position, from: parent), from: self)
+                let o = model.camera.worldToCamera(convert(s.position, from: parent))   // 2d · 1.3
                 let rr = d / 2
                 guard o.x + rr > box.minX, o.x - rr < box.maxX, o.y + rr > box.minY, o.y - rr < box.maxY else { continue }
                 total += box.intersection(CGRect(x: o.x - rr, y: o.y - rr, width: 2 * rr, height: 2 * rr)).width
@@ -7759,13 +7761,13 @@ extension CorpusPhysicsScene {
 
     #if DEBUG
     /// C2 self-test hooks: drive the pointer paths exactly as the recognisers do.
-    var debugCamera: (position: CGPoint, scale: CGFloat) { (cameraNode.position, cameraNode.xScale) }
+    var debugCamera: (position: CGPoint, scale: CGFloat) { (model.camera.position, model.camera.scale) }
     var debugHoveredOrbID: String? { hoveredOrbID }
     var debugHoverTitle: String? { hoverTitle }
     /// X2 — the hover overlay in view points: ring centre + radius, label frame (nil when hidden).
     var debugHoverOverlay: (ringCentre: CGPoint, ringRadius: CGFloat, label: CGRect?, orbDiameter: CGFloat)? {
         guard let ring = hoverRing, let id = hoveredOrbID else { return nil }
-        func toView(_ p: CGPoint) -> CGPoint { convertPoint(toView: convert(p, from: cameraNode)) }
+        func toView(_ p: CGPoint) -> CGPoint { model.camera.cameraToView(p) }   // 2d · 1.3
         let c = toView(ring.position)
         var label: CGRect?
         if let t = canvasState?.hoverTag, t.id == id {   // D0.4 — the SwiftUI tag's frame (its metrics are shared)
@@ -7781,7 +7783,7 @@ extension CorpusPhysicsScene {
     }
     func debugOrbViewPoint(_ id: String) -> CGPoint? {
         guard let s = nodeSprites[id], let parent = s.parent else { return nil }
-        return convertPoint(toView: convert(s.position, from: parent))
+        return model.camera.worldToView(convert(s.position, from: parent))   // 2d · 1.3
     }
     var debugOrbIDs: [String] { nodeSprites.keys.sorted() }
     var debugTitledOrbIDs: [String] { currentNodes.filter { !$0.title.isEmpty }.map(\.id) }
@@ -7789,13 +7791,13 @@ extension CorpusPhysicsScene {
         pointerGestureBegan(.scroll); body(self); applyPendingCamera(); pointerGestureEnded(.scroll)
     }
     func debugPointerZoom(by f: CGFloat, at p: CGPoint) { pointerZoom(by: f, at: p) }
-    func debugSetCameraScale(_ s: CGFloat) { wakeFromRest("debug"); cameraNode.setScale(s); applyOrbScales() }
+    func debugSetCameraScale(_ s: CGFloat) { wakeFromRest("debug"); model.camera.scale = s; applyOrbScales() }
     /// E fix-up G3 — the rest machinery's state in one line, and how often ⌘0 reached this scene.
     var debugRestLine: String {
         String(format: "rest=%d busy=%@ camActions=%d [spring=%d kz=%d] scale=%.3f pos=(%.0f,%.0f) frames/s=%d viewPaused=%d hidden=%d",
-               restPaused ? 1 : 0, restBusyReason ?? "-", cameraNode.hasActions() ? 1 : 0,
-               cameraNode.action(forKey: PanBounds.springKey) != nil ? 1 : 0, cameraNode.action(forKey: Self.keyboardZoomKey) != nil ? 1 : 0,
-               cameraNode.xScale, cameraNode.position.x, cameraNode.position.y, recentRenderTimes.count,
+               restPaused ? 1 : 0, restBusyReason ?? "-", model.camera.isTweening ? 1 : 0,
+               model.camera.hasTween(PanBounds.springKey) ? 1 : 0, model.camera.hasTween(Self.keyboardZoomKey) ? 1 : 0,
+               model.camera.scale, model.camera.position.x, model.camera.position.y, recentRenderTimes.count,
                (view?.isPaused ?? false) ? 1 : 0, (view?.window == nil) ? 1 : 0)
     }
     var debugRestPaused: Bool { restPaused }
@@ -7814,7 +7816,7 @@ extension CorpusPhysicsScene {
             var sum = CGPoint.zero, n: CGFloat = 0
             for id in label.memberIDs { if let sp = nodeSprites[id] { sum.x += sp.position.x; sum.y += sp.position.y; n += 1 } }
             guard n > 0 else { continue }
-            let p = view.convert(CGPoint(x: sum.x / n, y: sum.y / n), from: self)
+            let p = model.camera.worldToView(CGPoint(x: sum.x / n, y: sum.y / n))   // 2d · 1.3
             worst = max(worst, hypot(p.x - info.screenPosition.x, p.y - info.screenPosition.y))
         }
         Self.debugLabelLagMax = max(Self.debugLabelLagMax, worst)
@@ -7824,9 +7826,9 @@ extension CorpusPhysicsScene {
     func debugCentre(on id: String, scale: CGFloat) {
         guard let s = nodeSprites[id], let parent = s.parent else { return }
         wakeFromRest("debug")
-        cameraNode.removeAllActions()
-        cameraNode.setScale(scale)
-        cameraNode.position = convert(s.position, from: parent)
+        model.camera.removeAllTweens()
+        model.camera.scale = scale
+        model.camera.position = convert(s.position, from: parent)
         applyOrbScales()
     }
     /// X2 — the scene through its camera rendered OFFSCREEN (SKRenderer, 2×) to a PNG: what the SKView would draw now,
@@ -7875,7 +7877,7 @@ extension CorpusPhysicsScene {
             }
         }.joined(separator: " ")
     }
-    func debugSceneUnder(_ p: CGPoint) -> CGPoint { convertPoint(fromView: p) }
+    func debugSceneUnder(_ p: CGPoint) -> CGPoint { model.camera.viewToWorld(p) }   // 2d · 1.3
     #endif
 }
 
@@ -7996,9 +7998,9 @@ extension CorpusPhysicsScene {
         let ph = t * 2 * Double.pi / 4
         defer { autoPanLastPhase = ph }
         guard let last = autoPanLastPhase else { return }
-        let r = 12 * Double(cameraNode.xScale)
-        cameraNode.position.x += CGFloat(r * (cos(ph) - cos(last)))
-        cameraNode.position.y += CGFloat(r * (sin(ph) - sin(last)))
+        let r = 12 * Double(model.camera.scale)
+        model.camera.position.x += CGFloat(r * (cos(ph) - cos(last)))
+        model.camera.position.y += CGFloat(r * (sin(ph) - sin(last)))
     }
 
     /// `-MapGPUBench`: ~20 s after the Map mounts (after `-MapFrameOrbs` / `-MapZoom` at 14 s), pause the SKView and render
@@ -8034,7 +8036,7 @@ extension CorpusPhysicsScene {
         var lines: [String] = []
         let titles = nodeTitleLodFade.values.filter { $0 > 0 }.count
         lines.append(String(format: "MAPBENCH %dx%d px  orbs %d  titles-visible %d  camScale %.3f  light %@  device %@",
-                            W, H, nodeSprites.count, titles, Double(cameraNode.xScale), currentIsLight ? "Y" : "n", dev.name))
+                            W, H, nodeSprites.count, titles, Double(model.camera.scale), currentIsLight ? "Y" : "n", dev.name))
         lines.append("case             GPU-ts med | encode ms med | commit→done ms med  p10   p90 | update CPU ms | warp CPU ms | warpMode")
         func pct(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? 0 : a.sorted()[min(a.count - 1, Int(Double(a.count) * q))] }
         let rounds = Int(UserDefaults.standard.string(forKey: "MapGPUBenchRounds") ?? "") ?? 2
@@ -8118,12 +8120,12 @@ extension CorpusPhysicsScene {
             // After each flip, nudge the camera 0.05 pt so the warp field rebuilds for the new Map (the field's dirty check
             // doesn't see an appearance flip with a still camera — any pan rebuilds it).
             (0, { UserDefaults.standard.set("dark", forKey: key) }),
-            (2, { [weak self] in self?.cameraNode.position.x += 0.05 }),
+            (2, { [weak self] in self?.model.camera.position.x += 0.05 }),
             (5, { [weak self] in self?.writeMapLayout(tag: tag); NSLog("[EXPORTMAP] ready dark-titles") }),
             (7, { [weak self] in self?.groundCase = .titlesOff }),
             (2, { NSLog("[EXPORTMAP] ready dark-notitles") }),
             (7, { [weak self] in self?.groundCase = .all; UserDefaults.standard.set("light", forKey: key) }),
-            (2, { [weak self] in self?.cameraNode.position.x -= 0.05 }),
+            (2, { [weak self] in self?.model.camera.position.x -= 0.05 }),
             (5, { [weak self] in self?.writeMapLayout(tag: tag); NSLog("[EXPORTMAP] ready light-titles") }),
             (7, { [weak self] in self?.groundCase = .titlesOff }),
             (2, { NSLog("[EXPORTMAP] ready light-notitles") }),
@@ -8191,7 +8193,7 @@ extension CorpusPhysicsScene {
             "tag": tag, "light": currentIsLight, "orbs": orbs,
             "view": ["w": view?.bounds.width ?? 0, "h": view?.bounds.height ?? 0, "contentScale": view?.contentScaleFactor ?? 3],
             "scene": ["w": size.width, "h": size.height],
-            "camera": ["x": cameraNode.position.x, "y": cameraNode.position.y, "scale": cameraNode.xScale],
+            "camera": ["x": model.camera.position.x, "y": model.camera.position.y, "scale": model.camera.scale],
             "gridUniforms": uniforms(gridNode?.fillShader?.uniforms ?? []),
             "gridHidden": gridNode?.isHidden ?? true,
             "orbUniforms": uniforms(orbSpriteShader.uniforms),
@@ -8263,9 +8265,9 @@ extension CorpusPhysicsScene {
         if local < PanBench.drag {
             heldInputs.insert(.touch)
             let d = PanBench.speed * dt * Double(panMultiplier)
-            let desired = CGPoint(x: cameraNode.position.x - f.dir.x * CGFloat(d) * cameraNode.xScale,
-                                  y: cameraNode.position.y + f.dir.y * CGFloat(d) * cameraNode.xScale)
-            cameraNode.position = rubberBanded(desired)
+            let desired = CGPoint(x: model.camera.position.x - f.dir.x * CGFloat(d) * model.camera.scale,
+                                  y: model.camera.position.y + f.dir.y * CGFloat(d) * model.camera.scale)
+            model.camera.position = rubberBanded(desired)
         } else if !st.released {
             st.released = true
             heldInputs.remove(.touch)
@@ -8318,7 +8320,7 @@ extension CorpusPhysicsScene {
                             PanBench.tag, (mapTuning ?? .today).orbLook.rawValue, currentIsLight ? "Y" : "n",
                             ov == nil ? "default" : (ov!.gradient ? "custom-gradient" : "custom"),
                             MapSheen.active ? "on" : "off",
-                            MapWells.active ? "on" : "off", nodeSprites.count, PanBench.speed, cameraNode.xScale,
+                            MapWells.active ? "on" : "off", nodeSprites.count, PanBench.speed, model.camera.scale,
                             MapAdaptiveRate.enabled ? "on" : "off(60)", Self.thermalString(),
                             ProcessInfo.processInfo.isLowPowerModeEnabled ? "Y" : "n"))
         var all: [Double] = [], allCPU: [Double] = []
@@ -8370,8 +8372,8 @@ extension CorpusPhysicsScene {
             if TitleSweep.t0 == 0 { TitleSweep.t0 = CACurrentMediaTime() }
             guard CACurrentMediaTime() - TitleSweep.t0 > (TitleSweep.arg("TitleSweepDelay") ?? 20), !nodeRestingPositions.isEmpty
             else { return }
-            if let sc = TitleSweep.arg("TitleSweepScale") { cameraNode.setScale(CGFloat(sc)) }
-            let cs = cameraNode.xScale
+            if let sc = TitleSweep.arg("TitleSweepScale") { model.camera.scale = CGFloat(sc) }
+            let cs = model.camera.scale
             let xs = nodeRestingPositions.all.map(\.x), ys = nodeRestingPositions.all.map(\.y)
             let minX = xs.min()!, maxX = xs.max()!, minY = ys.min()!, maxY = ys.max()!
             let rowH = size.height * cs
@@ -8382,7 +8384,7 @@ extension CorpusPhysicsScene {
                 y -= rowH; left.toggle()
             }
             TitleSweep.path = pts; TitleSweep.seg = 0; TitleSweep.segT = 0; TitleSweep.lastT = t
-            cameraNode.position = pts[0]
+            model.camera.position = pts[0]
             TitleSweep.started = true
             TitleTiles.shared.resetStats()   // count builds, late tiles and flush times over the sweep only
             wakeMap()
@@ -8390,16 +8392,16 @@ extension CorpusPhysicsScene {
             return
         }
         let dt = min(t - TitleSweep.lastT, 0.1); TitleSweep.lastT = t
-        let speed = (TitleSweep.arg("TitleSweepSpeed") ?? 2600) * Double(cameraNode.xScale)   // world pt/s
+        let speed = (TitleSweep.arg("TitleSweepSpeed") ?? 2600) * Double(model.camera.scale)   // world pt/s
         var remaining = speed * dt
-        var pos = cameraNode.position
+        var pos = model.camera.position
         while remaining > 0, TitleSweep.seg + 1 < TitleSweep.path.count {
             let b = TitleSweep.path[TitleSweep.seg + 1]
             let d = hypot(b.x - pos.x, b.y - pos.y)
             if d <= remaining { pos = b; remaining -= d; TitleSweep.seg += 1 }
             else { pos.x += (b.x - pos.x) / d * remaining; pos.y += (b.y - pos.y) / d * remaining; remaining = 0 }
         }
-        cameraNode.position = pos
+        model.camera.position = pos
         wakeMap()
         if TitleSweep.seg + 1 >= TitleSweep.path.count {
             TitleSweep.done = true
@@ -8410,7 +8412,7 @@ extension CorpusPhysicsScene {
 
     func titleSweepCheck() {
         guard TitleSweep.on, TitleSweep.started, !TitleSweep.done else { return }
-        let cs = max(cameraNode.xScale, 0.0001), cam = cameraNode.position
+        let cs = max(model.camera.scale, 0.0001), cam = model.camera.position
         var blank = 0, drawn = 0
         for (id, sprite) in nodeSprites {
             guard (nodeTitleLodFade[id] ?? 0) > 0,
@@ -8612,9 +8614,9 @@ extension CorpusPhysicsScene {
     func proofSetCamera(_ position: CGPoint, scale: CGFloat) {
         coastVelocity = .zero
         pendingCamera = PendingCamera()
-        cameraNode.removeAllActions()
-        cameraNode.setScale(scale)
-        cameraNode.position = position
+        model.camera.removeAllTweens()
+        model.camera.scale = scale
+        model.camera.position = position
     }
     /// The scene's own input paths: a scroll / drag pan (view pt), a zoom around a view point (factor > 1 zooms out),
     /// and a coast launched at `v` (view pt per 60 Hz frame, as a touch / trackpad lift seeds it).
@@ -8654,7 +8656,7 @@ extension CorpusPhysicsScene {
     var proofCoasting: Bool { coastVelocity != .zero }
     /// Any SKAction still running (the camera's glides, the orbs' tweens, a ripple).
     var proofActionsRunning: Bool {
-        cameraNode.hasActions() || nodeSprites.values.contains { $0.hasActions() }
+        model.camera.isTweening || nodeSprites.values.contains { $0.hasActions() }
             || children.contains { $0 !== cameraNode && $0.hasActions() }
     }
     /// Nothing left that the next frames would still change: titles built, no fade, ease or action running, no queued ink.
@@ -8677,7 +8679,7 @@ extension CorpusPhysicsScene {
     func proofFrame() -> ProofFrame {
         var orbs: [(id: String, x: CGFloat, y: CGFloat, scale: CGFloat, diameter: CGFloat, title: CGFloat, alpha: CGFloat)] = []
         orbs.reserveCapacity(nodeSprites.count)
-        var actions = cameraNode.hasActions() ? 1 : 0, halos = 0
+        var actions = model.camera.isTweening ? 1 : 0, halos = 0
         var haloAlphas: [String] = []
         for id in nodeSprites.keys.sorted() {
             guard let sp = nodeSprites[id] else { continue }
@@ -8708,7 +8710,7 @@ extension CorpusPhysicsScene {
         // The hover ring (view pt: centre, radius) and the hover tag (id, centre view pt).
         var hover = "[]"
         if let ring = hoverRing, let id = hoveredOrbID {
-            let c = convertPoint(toView: convert(ring.position, from: cameraNode))
+            let c = model.camera.cameraToView(ring.position)   // 2d · 1.3
             let t = canvasState?.hoverTag
             hover = "[\(Self.proofJS(id)),\(Self.proofF(c.x)),\(Self.proofF(c.y)),\(Self.proofF(hoverRingRadius)),"
                 + "\(Self.proofJS(t?.id)),\(Self.proofF(t?.centre.x ?? 0)),\(Self.proofF(t?.centre.y ?? 0))]"
@@ -8716,7 +8718,7 @@ extension CorpusPhysicsScene {
         let busy = restBusyReason ?? ""
         let extras = "\"k\":\(card),\"hv\":\(hover),\"hn\":\(Self.proofJS(annulusNearestID)),"
             + "\"b\":\(Self.proofJS(busy)),\"ha\":[\(haloAlphas.joined(separator: ","))]"
-        return ProofFrame(camera: (cameraNode.position.x, cameraNode.position.y, cameraNode.xScale), orbs: orbs,
+        return ProofFrame(camera: (model.camera.position.x, model.camera.position.y, model.camera.scale), orbs: orbs,
                           pills: pills, actions: actions, halos: halos, extras: extras)
     }
     static func proofF(_ v: CGFloat) -> String { String(format: "%.4f", Double(v)) }
@@ -8733,6 +8735,7 @@ extension CorpusPhysicsScene {
     /// SKView would draw now, even with the display asleep / the screen locked. Sibling order as the view draws it.
     func proofRender(scale: CGFloat, clear: (Double, Double, Double), renderer: SKRenderer, device: MTLDevice,
                      queue: MTLCommandQueue) -> CGImage? {
+        drawCamera()   // 2d · 1.3 — the camera as the model has it now
         let w = Int((size.width * scale).rounded()), h = Int((size.height * scale).rounded())
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
         desc.usage = [.renderTarget, .shaderRead]

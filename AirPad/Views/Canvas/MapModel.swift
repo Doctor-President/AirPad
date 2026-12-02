@@ -4,6 +4,7 @@
 //  Today's Map (`CorpusPhysicsScene`) keeps its truth on SpriteKit's own objects. Stage 1 moves it here, one owner per
 //  step (design: Ops `design-refs/sweep-2d/stage1-mapmodel-design.md`), so that a second renderer can draw from the same
 //  numbers. Step 1.2 = the library (what a sync gives the Map); the scene's per-library dictionaries are views of it.
+//  Step 1.3 = the camera (place, zoom, coast, glides, the Mac's queued input, the projection).
 //  Nothing here imports SpriteKit or UIKit.
 //
 
@@ -161,6 +162,8 @@ struct MapLibrary {
 @MainActor
 final class MapModel {
     private(set) var library = MapLibrary()
+    /// 2d · 1.3 — where the Map looks (the scene's camera node is written from it once a frame and never read back).
+    var camera = MapCamera()
 
     /// A sync's new library (the scene builds it in `syncNodes`).
     func sync(_ lib: MapLibrary) { library = lib }
@@ -178,4 +181,154 @@ final class MapModel {
     func cacheMeanRestingRadius(_ v: (count: Int, exponent: Double, linear: Double, mass: Double)?) {
         library.meanRestingRadius = v
     }
+}
+
+// MARK: - 2d · 1.3 — the camera
+
+/// A camera glide (was an `SKAction` on the camera node: the pan-bounds spring, ⌘0 / ⌘± and the search focus), on
+/// SpriteKit's own curves and timing, measured in 1.0 (`stage1-log.md`): `.easeOut` = u + u² − u³, `.easeInEaseOut` =
+/// u²(3 − 2u). A glide starts on the first frame that advances it (elapsed 0 that frame: its start place and zoom are
+/// read then, as `SKAction.move(to:)` reads them) and then moves with the frame time. Glides advance once a frame after
+/// the frame's own camera writes (`MapModel.advanceCamera`, at the end of `update`: where SpriteKit ran the actions).
+struct MapTween {
+    enum Curve { case linear, easeOut, easeInEaseOut }
+    let key: String
+    var toCentre: SIMD2<Double>?
+    var toScale: Double?
+    let duration: Double
+    let curve: Curve
+    fileprivate var t0: Double?
+    fileprivate var fromCentre = SIMD2<Double>(0, 0)
+    fileprivate var fromScale: Double = 1
+
+    init(key: String, toCentre: SIMD2<Double>? = nil, toScale: Double? = nil, duration: Double, curve: Curve) {
+        self.key = key; self.toCentre = toCentre; self.toScale = toScale; self.duration = duration; self.curve = curve
+    }
+
+    static func ease(_ curve: Curve, _ u: Double) -> Double {
+        switch curve {
+        case .linear: return u
+        case .easeOut: return u + u * u - u * u * u
+        case .easeInEaseOut: return u * u * (3 - 2 * u)
+        }
+    }
+}
+
+/// The Mac's queued pointer movement since the last frame (Sweep 2b · 2.1), applied first thing in a frame.
+struct MapPendingCamera {
+    var pan = CGPoint.zero
+    var zoom: CGFloat = 1
+    var anchor = CGPoint.zero
+    var zoomAfterPan = false
+    var events = 0
+}
+
+/// Where the Map looks: the world point at the view's centre and the world points per view point (1 = 1:1; larger =
+/// zoomed out), the view size, the coast, the running glides and the Mac's queued input.
+/// ★ Stage 1 keeps SpriteKit's precision: an `SKNode` stores its place and scale in Float, and today's maths read them
+/// back rounded. Every write rounds to Float the same way (`quantized`), so the numbers downstream are bit for bit the
+/// ones the scene read from its camera node.
+struct MapCamera {
+    private(set) var centre = SIMD2<Double>(0, 0)
+    private(set) var zoom: Double = 1
+    var viewSize = SIMD2<Double>(393, 852)
+    /// The coast, in view pt per 60 Hz frame (was `coastVelocity`).
+    var coast = SIMD2<Double>(0, 0)
+    /// The Mac's queued pointer movement (was `pendingCamera`), and the spring it owes after it.
+    var pending = MapPendingCamera()
+    var springDueAfterPending = false
+    private(set) var tweens: [MapTween] = []
+
+    @inline(__always) static func quantized(_ v: Double) -> Double { Double(Float(v)) }
+
+    var position: CGPoint {
+        get { CGPoint(x: centre.x, y: centre.y) }
+        set { centre = SIMD2(Self.quantized(newValue.x), Self.quantized(newValue.y)) }
+    }
+    var scale: CGFloat {
+        get { CGFloat(zoom) }
+        set { zoom = Self.quantized(newValue) }
+    }
+
+    // MARK: glides
+    var isTweening: Bool { !tweens.isEmpty }
+    func hasTween(_ key: String) -> Bool { tweens.contains { $0.key == key } }
+    /// Start a glide; one with the same key stops first (`SKNode.run(_:withKey:)`).
+    mutating func run(_ t: MapTween) { removeTween(t.key); tweens.append(t) }
+    mutating func removeTween(_ key: String) { tweens.removeAll { $0.key == key } }
+    mutating func removeAllTweens() { tweens.removeAll() }
+
+    /// One frame of every glide, in the order they started.
+    mutating func advanceTweens(now: Double) {
+        guard !tweens.isEmpty else { return }
+        var done: [Int] = []
+        for i in tweens.indices {
+            if tweens[i].t0 == nil { tweens[i].t0 = now; tweens[i].fromCentre = centre; tweens[i].fromScale = zoom }
+            let t = tweens[i]
+            let u = t.duration > 0 ? min(max((now - t.t0!) / t.duration, 0), 1) : 1
+            let e = MapTween.ease(t.curve, u)
+            if let s = t.toScale { zoom = Self.quantized(u >= 1 ? s : t.fromScale + (s - t.fromScale) * e) }
+            if let c = t.toCentre {
+                let p = u >= 1 ? c : t.fromCentre + (c - t.fromCentre) * e
+                centre = SIMD2(Self.quantized(p.x), Self.quantized(p.y))
+            }
+            if u >= 1 { done.append(i) }
+        }
+        for i in done.reversed() { tweens.remove(at: i) }
+    }
+
+    // MARK: projection (the scene is `.resizeFill` with a camera: view = (world − centre) / scale, y flipped, + size / 2)
+    func worldToView(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: (p.x - centre.x) / zoom + viewSize.x / 2, y: viewSize.y / 2 - (p.y - centre.y) / zoom)
+    }
+    func viewToWorld(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: centre.x + (p.x - viewSize.x / 2) * zoom, y: centre.y + (viewSize.y / 2 - p.y) * zoom)
+    }
+    /// World → the camera's own frame (pt from the view's centre, y up; where the hover ring lives).
+    func worldToCamera(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - centre.x) / zoom, y: (p.y - centre.y) / zoom) }
+    /// The camera's own frame → view pt.
+    func cameraToView(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + viewSize.x / 2, y: viewSize.y / 2 - p.y) }
+}
+
+extension MapCamera {
+    /// The coast as the scene's maths use it (view pt per 60 Hz frame).
+    var coastVelocity: CGPoint {
+        get { CGPoint(x: coast.x, y: coast.y) }
+        set { coast = SIMD2(newValue.x, newValue.y) }
+    }
+}
+
+extension MapModel {
+    /// Compress a desired camera place radially once it passes the pan disc — the standard iOS curve, so resistance grows
+    /// with distance and asymptotes rather than stopping dead. Inside the disc it returns `desired` untouched.
+    func rubberBanded(_ desired: CGPoint) -> CGPoint {
+        let cx = CGFloat(library.panBoundsCentre.x), cy = CGFloat(library.panBoundsCentre.y)
+        let limit = CGFloat(library.panBoundsLimit)
+        let dx = desired.x - cx
+        let dy = desired.y - cy
+        let d = hypot(dx, dy)
+        guard d > limit, d > 0.0001, limit > 0 else { return desired }
+        let excess = d - limit
+        let compressed = (1 - 1 / (excess * CGFloat(MapPanBounds.rubberBandCoefficient) / limit + 1)) * limit
+        let scale = (limit + compressed) / d
+        return CGPoint(x: cx + dx * scale, y: cy + dy * scale)
+    }
+
+    /// THE spring — one implementation, three entry points (pan release, coast crossing, corpus shrink): glide the camera
+    /// to the nearest point ON the pan disc's edge (0.35 s, easeOut), and stop any coast so the two can't fight. No-op
+    /// inside the disc.
+    func springCameraInsideBounds() {
+        let cx = CGFloat(library.panBoundsCentre.x), cy = CGFloat(library.panBoundsCentre.y)
+        let limit = CGFloat(library.panBoundsLimit)
+        let dx = camera.position.x - cx
+        let dy = camera.position.y - cy
+        let d = hypot(dx, dy)
+        guard d > limit, d > 0.0001 else { return }
+        camera.coast = .zero
+        let target = CGPoint(x: cx + dx / d * limit, y: cy + dy / d * limit)
+        camera.run(MapTween(key: MapPanBounds.springKey, toCentre: SIMD2(target.x, target.y), duration: 0.35, curve: .easeOut))
+    }
+
+    /// One frame of the camera's glides (end of the frame's own camera writes: where SpriteKit ran the camera's actions).
+    func advanceCamera(now: Double) { camera.advanceTweens(now: now) }
 }

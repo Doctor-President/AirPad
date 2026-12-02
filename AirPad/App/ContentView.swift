@@ -134,6 +134,7 @@ struct ContentView: View {
                 // Mac batch A — `-MacReport`: the Mac-sensitive answers, logged once the window is up (and again after a
                 // resize settles, so the window-sized DisplaySize shows).
                 RunningOnMac.snapshotIfAsked()
+                MapProofHarness.runIfAsked()   // 2d stage 0 — `-MapLookStills` / `-MapReplay` (DEBUG)
                 // Mac batch C2 — `-MapPointerSelfTest`: the Map's trackpad / wheel / hover / keyboard-zoom paths.
                 if ProcessInfo.processInfo.arguments.contains("-MapPointerSelfTest") {
                     Task { @MainActor in

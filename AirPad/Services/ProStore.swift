@@ -37,7 +37,8 @@ enum MapLookChoice {
     }
     #if DEBUG
     /// The still / audit harnesses that set a look at launch (they also unlock Pro: see ProEntitlement).
-    static let debugLookHookActive: Bool = ["-MapLookSet", "-MapLookCycle", "-MapOrbRender", "-MapOrbCycle", "-AuraSizeScript"]
+    static let debugLookHookActive: Bool = ["-MapLookSet", "-MapLookCycle", "-MapOrbRender", "-MapOrbCycle", "-AuraSizeScript",
+                                                   "-MapLookStills", "-MapReplay"]   // 2d stage 0 — the proof harness
         .contains { ProcessInfo.processInfo.arguments.contains($0) }
     #endif
     /// What the Map draws: the pick when it is free or Pro is unlocked, Flat otherwise.

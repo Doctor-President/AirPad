@@ -2659,6 +2659,9 @@ final class CorpusPhysicsScene: SKScene {
 
     /// Mac fix-up X2 — the hover overlay follows its orb after this frame's camera / orb-scale passes.
     override func didFinishUpdate() {
+        #if DEBUG
+        if MapProofClock.owns && !MapProofClock.stepping { return }   // 2d stage 0 — the proof harness owns the clock
+        #endif
         Perf.probe(.didFinishUpdate)
         if hoveredOrbID != nil { updateHoverOverlay() }
         if overlaySyncDue {   // G3 — after this frame's actions (see update)
@@ -2672,6 +2675,11 @@ final class CorpusPhysicsScene: SKScene {
     }
 
     override func update(_ currentTime: TimeInterval) {
+        #if DEBUG
+        // 2d stage 0 — while the proof harness owns the clock, a display tick does nothing (the harness steps the scene
+        // itself on a fixed timestep; SpriteView can un-pause the view whenever SwiftUI updates it).
+        if MapProofClock.owns && !MapProofClock.stepping { view?.isPaused = true; return }
+        #endif
         if isPaused { Perf.probe(.updateEarlyReturn); return }
         Perf.probe(.update, Double(askedMapFPS))
         #if DEBUG || DEVSWITCHES
@@ -7606,6 +7614,9 @@ extension CorpusPhysicsScene {
     /// Hover: a light ring and the orb's title tag (what a glance at an orb tells you), cleared when the pointer
     /// leaves. Draws only when the orb under the pointer changes; at rest the Map stays paused.
     fileprivate func pointerHover(at viewPoint: CGPoint?) {
+        #if DEBUG
+        if MapProofClock.owns { return }   // 2d stage 0 — no hover while the proof harness runs
+        #endif
         var id: String?
         var dragging = false
         if case .honeycomb = gestureState { dragging = true }
@@ -7867,6 +7878,7 @@ final class MapHeatGuard {
         case "lowpower": lowPower = true
         case "serious": t = .serious
         case "critical": t = .critical
+        case "normal": t = .nominal; lowPower = false   // 2d stage 0 — the proof harness: never stressed, whatever the Mac's state
         default: break
         }
         #endif
@@ -8423,6 +8435,146 @@ enum MacCardMorph {
     /// This frame's step, or nil for the iPhone's per-frame 0.10.
     static func step(dt: Double) -> CGFloat? {
         usesMacTiming ? CGFloat(1 - exp(-dt / tau)) : nil
+    }
+}
+#endif
+
+#if DEBUG
+// MARK: - 2d stage 0 — the proof harness's hooks (DEBUG only — Release-inert; MapProofHarness.swift drives them)
+
+/// The proof harness's clock. While `owns`, the SKView's own ticks do nothing in `update` / `didFinishUpdate`; the
+/// harness calls them itself with `t` on a fixed timestep (`proofStep`), so two runs see the same frames. SKActions are
+/// NOT evaluated on harness steps (nothing in the harness's paths starts one; `proofFrame` reports any that exist).
+enum MapProofClock {
+    static var owns = false
+    static var stepping = false
+    static var t: TimeInterval = 0
+}
+
+extension CorpusPhysicsScene {
+    /// Take the clock: pause the view, reset every piece of transient state that carries history from the wall-clock
+    /// frames before (the push-apart's eased sprite places, the label fades, coast, queued input, hover, the Glass tilt
+    /// smoothing, the passes' still-camera skips), and start the synthetic clock at a fixed offset from the shader
+    /// clock's origin (so `u_time` = 100 + k·dt in every run).
+    func proofBegin() {
+        MapProofClock.owns = false
+        pointerHover(at: nil)   // before taking the clock: a pointer over the window is ignored from here on
+        MapProofClock.owns = true
+        view?.isPaused = true
+        isPaused = false
+        coastVelocity = .zero
+        pendingCamera = PendingCamera()
+        springDueAfterPending = false
+        heldInputs = []
+        for (id, sp) in nodeSprites { if let h = nodeRestingPositions[id] { sp.position = h } }
+        regionLabelDeclutterAlpha.removeAll()
+        regionLabelPlacedLastFrame.removeAll()
+        smoothedGlassTilt = .zero
+        lastRampCameraScale = -1; lastRampCameraPos = CGPoint(x: -1e9, y: -1e9); lastOrbScaleCount = -1
+        lastBandCameraScale = -1; lastBandCameraPos = CGPoint(x: -1e9, y: -1e9)
+        fieldBuiltOnce = false
+        orbsMovedLastFrame = false; animatingThisFrame = false
+        MapProofClock.t = shaderStartTime + 100
+        lastUpdateTime = MapProofClock.t
+        // A newcomer halo fades on the wall clock (age = frame time − CACurrentMediaTime at its spawn): give every halo
+        // the same age, 60 s, at the start of each framing.
+        for (_, sp) in nodeSprites where sp.userData?["haloCreatedAt"] != nil { sp.userData?["haloCreatedAt"] = MapProofClock.t - 60 }
+        frameDT = 1.0 / 120.0
+    }
+    /// Give the clock back to the SKView.
+    func proofEnd() {
+        MapProofClock.owns = false
+        MapProofClock.stepping = false
+        lastUpdateTime = 0
+        wakeFromRest("proof")
+        view?.isPaused = false
+    }
+    /// One frame on the synthetic clock: `update` + `didFinishUpdate`, as SpriteKit calls them (minus actions).
+    func proofStep(dt: TimeInterval) {
+        MapProofClock.t += dt
+        MapProofClock.stepping = true
+        isPaused = false
+        update(MapProofClock.t)
+        didFinishUpdate()
+        MapProofClock.stepping = false
+    }
+    /// Put the camera somewhere directly (no glide), stopping any coast.
+    func proofSetCamera(_ position: CGPoint, scale: CGFloat) {
+        coastVelocity = .zero
+        pendingCamera = PendingCamera()
+        cameraNode.setScale(scale)
+        cameraNode.position = position
+    }
+    /// The scene's own input paths: a scroll / drag pan (view pt), a zoom around a view point (factor > 1 zooms out),
+    /// and a coast launched at `v` (view pt per 60 Hz frame, as a touch / trackpad lift seeds it).
+    func proofPan(by t: CGPoint) { pointerPan(by: t) }
+    func proofZoom(by f: CGFloat, at p: CGPoint) { pointerZoom(by: f, at: p) }
+    func proofCoast(_ v: CGPoint) { coastVelocity = v }
+    var proofCoasting: Bool { coastVelocity != .zero }
+    /// Nothing left that the next frames would still change: titles built, no fade or ease running, no queued ink.
+    var proofSettled: Bool {
+        !TitleTiles.shared.pending && !TitleTiles.shared.needsPass && !regionLabelsFading && groundInkQueue.isEmpty
+            && !orbsMovedLastFrame && coastVelocity == .zero
+    }
+    /// What the frame drew: the camera, every orb (id, place in scene coords, drawn scale, on-screen diameter pt, title
+    /// fade), the region pills as published, and how many nodes carry actions / halos (both must stay 0 for a valid run).
+    struct ProofFrame {
+        var camera: (x: CGFloat, y: CGFloat, scale: CGFloat)
+        var orbs: [(id: String, x: CGFloat, y: CGFloat, scale: CGFloat, diameter: CGFloat, title: CGFloat)]
+        var pills: [(key: String, x: CGFloat, y: CGFloat, alpha: CGFloat)]
+        var actions: Int
+        var halos: Int
+    }
+    func proofFrame() -> ProofFrame {
+        var orbs: [(id: String, x: CGFloat, y: CGFloat, scale: CGFloat, diameter: CGFloat, title: CGFloat)] = []
+        orbs.reserveCapacity(nodeSprites.count)
+        var actions = cameraNode.hasActions() ? 1 : 0, halos = 0
+        for id in nodeSprites.keys.sorted() {
+            guard let sp = nodeSprites[id] else { continue }
+            let p = sp.parent === self || sp.parent == nil ? sp.position : convert(sp.position, from: sp.parent!)
+            orbs.append((id, p.x, p.y, sp.xScale, nodeOnScreenDiameter[id] ?? -1, nodeTitleLodFade[id] ?? -1))
+            if sp.hasActions() { actions += 1 }
+            if sp.userData?["haloCreatedAt"] != nil { halos += 1 }
+        }
+        for n in children where n !== cameraNode && n.hasActions() { actions += 1 }
+        let pills = (canvasState?.territoryLabels ?? []).map {
+            ($0.key, $0.screenPosition.x, $0.screenPosition.y, $0.lodAlpha * $0.declutterAlpha)
+        }.sorted { $0.0 < $1.0 }
+        return ProofFrame(camera: (cameraNode.position.x, cameraNode.position.y, cameraNode.xScale), orbs: orbs,
+                          pills: pills, actions: actions, halos: halos)
+    }
+    /// The orbs wearing a newcomer halo (the Sample seed's reactive sync admits one).
+    var proofHaloIDs: [String] { nodeSprites.filter { $0.value.userData?["haloCreatedAt"] != nil }.map(\.key).sorted() }
+    /// The resting (home) places of every orb, for framing.
+    var proofHomes: [String: CGPoint] { nodeRestingPositions }
+    var proofTitledIDs: Set<String> { Set(currentNodes.filter { !$0.title.isEmpty }.map(\.id)) }
+    /// The scene through its camera, rendered OFFSCREEN with an SKRenderer at `scale` px per pt over `clear` — what the
+    /// SKView would draw now, even with the display asleep / the screen locked. Sibling order as the view draws it.
+    func proofRender(scale: CGFloat, clear: (Double, Double, Double), renderer: SKRenderer, device: MTLDevice,
+                     queue: MTLCommandQueue) -> CGImage? {
+        let w = Int((size.width * scale).rounded()), h = Int((size.height * scale).rounded())
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: desc), let cb = queue.makeCommandBuffer() else { return nil }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = tex
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: clear.0, green: clear.1, blue: clear.2, alpha: 1)
+        renderer.scene = self
+        renderer.ignoresSiblingOrder = view?.ignoresSiblingOrder ?? true
+        renderer.render(withViewport: CGRect(x: 0, y: 0, width: w, height: h), commandBuffer: cb, renderPassDescriptor: pass)
+        cb.commit(); cb.waitUntilCompleted()
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        tex.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        return bytes.withUnsafeMutableBytes { buf -> CGImage? in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { return nil }
+            return ctx.makeImage()
+        }
     }
 }
 #endif

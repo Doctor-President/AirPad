@@ -195,6 +195,7 @@
 		577D10FF968327A1AFD2AD1E /* EditorRoundTripSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5018ABE1A25E75AB74BD40DD /* EditorRoundTripSelfTest.swift */; };
 		57B285C03D7431D640ACB054 /* LibrarianRenderHooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = B82EFAA92BF3BAFAAA22F11B /* LibrarianRenderHooks.swift */; };
 		588C140B790E7DD63A55BCC1 /* MediaPickerWrapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 894DD6E70D91D9E9B00246B9 /* MediaPickerWrapper.swift */; };
+		589FA1D591A4C407210A31F2 /* MapProofHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17799E8F40CDD8B213E5B1B2 /* MapProofHarness.swift */; };
 		5960C06BC32AD46C0B6B9D46 /* EntryMenusUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 542577C6A5DCC39F527ED0DF /* EntryMenusUI.swift */; };
 		598AB294337257CEED19A5BC /* LinkEntryBody.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E72F7C5BEAD8D357C8976F7 /* LinkEntryBody.swift */; };
 		59D565CBEADBCAFF7FF2D755 /* CorpusPhysicsScene.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1652D343DDB50759748BDE8F /* CorpusPhysicsScene.swift */; };
@@ -629,6 +630,7 @@
 		14A496221AE6C3413C97B757 /* WebEvidenceSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebEvidenceSelfTest.swift; sourceTree = "<group>"; };
 		14E0A70C721C874921860A43 /* HDBSCANSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HDBSCANSelfTest.swift; sourceTree = "<group>"; };
 		1652D343DDB50759748BDE8F /* CorpusPhysicsScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorpusPhysicsScene.swift; sourceTree = "<group>"; };
+		17799E8F40CDD8B213E5B1B2 /* MapProofHarness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapProofHarness.swift; sourceTree = "<group>"; };
 		17C2D17C42C85D35B9E02685 /* VerifierFixSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerifierFixSelfTest.swift; sourceTree = "<group>"; };
 		1866B7173FCC4A9B1AE81AF1 /* Node.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Node.swift; sourceTree = "<group>"; };
 		187960A25A4BDEA3F5BABA31 /* EntryReorderController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryReorderController.swift; sourceTree = "<group>"; };
@@ -1184,6 +1186,7 @@
 				A86A204A4B913E467EDBA6B6 /* MapAdaptiveRate.swift */,
 				ED15C691B3F98B0D96B05496 /* MapLaunchFrameLog.swift */,
 				9A1192C01F48D65E220E33D0 /* MapPointerSelfTest.swift */,
+				17799E8F40CDD8B213E5B1B2 /* MapProofHarness.swift */,
 				03E923FC9841272766621A1B /* ModelProcessingIndicator.swift */,
 				7F66121EACBDE4B0316AC715 /* MSDFLabel.swift */,
 				A64E46FB41D72CA1748DFFE9 /* TitleInkRule.swift */,
@@ -2547,6 +2550,7 @@
 				3B6801F816A54E8556578089 /* MapAdaptiveRate.swift in Sources */,
 				824B29BC3D593E9E1D016DB9 /* MapLaunchFrameLog.swift in Sources */,
 				387AC23E16A52397AB46891A /* MapPointerSelfTest.swift in Sources */,
+				589FA1D591A4C407210A31F2 /* MapProofHarness.swift in Sources */,
 				D231EBAD8B8B3B58C951FEDE /* MarkdownBlock.swift in Sources */,
 				0D0F9BF7BDE19BC6BF4E9A29 /* MarkdownBlockParserSelfTest.swift in Sources */,
 				4B2E282A8A74937A179298DA /* MarkdownPlain.swift in Sources */,

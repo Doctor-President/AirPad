@@ -9,7 +9,8 @@ APP=${1:?app}; LOG=${2:?log}; shift 2
 APP=${APP:A}
 [[ $APP == *AirPadMacA.app ]] || { echo "openapp: not the isolated copy: $APP" >&2; exit 2 }
 mkdir -p ${LOG:h}; : >> $LOG
-/usr/bin/open -n --stdout $LOG --stderr $LOG $APP --args "$@" || exit 1
+ENVARGS=(); for e in ${=OPEN_ENV:-}; do ENVARGS+=(--env $e); done   # OPEN_ENV="K=V …": environment for the app (2d stage 0)
+/usr/bin/open -n $ENVARGS --stdout $LOG --stderr $LOG $APP --args "$@" || exit 1
 for i in $(seq 1 40); do
   P=$(pgrep -n -f "$APP/Contents/MacOS/AirPad")
   [[ -n $P ]] && { echo $P; exit 0 }

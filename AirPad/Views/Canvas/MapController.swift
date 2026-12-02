@@ -10,8 +10,13 @@ import UIKit
 final class MapController {
     /// The Map's state (camera, library, orbs, card, pills, hover).
     let model = MapModel()
-    /// Today's renderer: the SpriteKit scene the `SpriteView` presents.
-    let scene: CorpusPhysicsScene
+    /// Today's renderer: the SpriteKit scene the `SpriteView` presents (2d · 2.3: only while the switch says Today; the
+    /// new Map creates no SpriteKit scene).
+    private(set) var scene: CorpusPhysicsScene?
+    /// 2d · 2.3 — the new Map's view (only while the switch says New).
+    private(set) var metalView: MapMetalView?
+    /// Which Map is mounted (Today when New was asked for but there is no Metal device).
+    private(set) var choice: MapRendererChoice = .today
     /// The renderer drawing the model now (attached; nil between a detach and the next attach).
     private(set) var renderer: (any MapRendering)?
 
@@ -48,13 +53,55 @@ final class MapController {
     var selection: SelectionService? { didSet { renderer?.selection = selection } }
 
     init() {
-        // As `CanvasView`'s `@State scene` made it (2d · 2.0 moved here unchanged).
+        mount(MapRendererChoice.current)
+    }
+
+    /// Make and attach the renderer for `c`: today's scene (as `CanvasView`'s `@State scene` made it; 2d · 2.0 moved
+    /// here unchanged), or the Metal Map (2d · 2.3). No Metal device → Today, logged. The model's Config follows the Map.
+    private func mount(_ c: MapRendererChoice) {
+        if c == .new, let v = MapMetalView.make() {
+            choice = .new
+            model.config = Self.config(for: .new)
+            metalView = v
+            attach(v)
+            return
+        }
+        if c == .new { NSLog("[MapRenderer] New asked for but no Metal device / pipelines: showing Today") }
+        choice = .today
+        model.config = Self.config(for: .today)
         let s = CorpusPhysicsScene(size: CGSize(width: 393, height: 852))
         s.scaleMode = .resizeFill
         s.backgroundColor = .clear
         scene = s
         attach(s)
     }
+
+    /// The model's Config for a Map: Today → `Config.today`, New → `Config.newMap`. DEBUG `-MapNewMapConfig today` runs
+    /// the new Map under `Config.today` (the stage-2 proof: the new host's outputs against today's, same Config).
+    static func config(for c: MapRendererChoice) -> MapModel.Config {
+        guard c == .new else { return .today }
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "MapNewMapConfig") == "today" { return .today }
+        #endif
+        return .newMap
+    }
+
+    /// 2d · 2.3 — the live flip: the mounted renderer lets go (the scene is released, the Metal view torn down), the
+    /// Config switches, the other attaches and builds from the library. The model is untouched (camera, card, hover,
+    /// glides and pushed places carry on). `CanvasView` then mounts the other view.
+    func switchRenderer(to c: MapRendererChoice) {
+        guard c != choice else { return }
+        detach()
+        scene = nil
+        metalView?.tearDown()
+        metalView = nil
+        mount(c)
+        if let a = appearanceSet { renderer?.appearanceIsLight = a }
+        if let f = firstRenderHandler { renderer?.onFirstRender = f }
+    }
+    /// What `CanvasView` set on the renderer, for the next one after a flip.
+    private var appearanceSet: Bool?
+    private var firstRenderHandler: (() -> Void)?
 
     /// Draw the model with `r`: it builds everything from the current library (an empty library before the first
     /// sync), and takes the SwiftUI bridge.
@@ -76,11 +123,11 @@ final class MapController {
 
     var onFirstRender: (() -> Void)? {
         get { renderer?.onFirstRender }
-        set { renderer?.onFirstRender = newValue }
+        set { firstRenderHandler = newValue; renderer?.onFirstRender = newValue }
     }
     var appearanceIsLight: Bool {
         get { renderer?.appearanceIsLight ?? true }
-        set { renderer?.appearanceIsLight = newValue }
+        set { appearanceSet = newValue; renderer?.appearanceIsLight = newValue }
     }
     var spriteCount: Int { renderer?.drawnOrbCount ?? 0 }
 
@@ -116,7 +163,7 @@ final class MapController {
 
 /// 2d · stage 2 · 2.2 — a renderer of the Map: it draws the controller's model. The controller owns the model, the
 /// input and the sync's model half; a renderer owns its drawing resources and applies what the controller decided.
-/// Exactly one is attached at a time. Today: `CorpusPhysicsScene`. Batch B: the Metal Map.
+/// Exactly one is attached at a time. Today: `CorpusPhysicsScene`. New (2d · 2.3): `MapMetalView`.
 @MainActor
 protocol MapRendering: AnyObject {
     // Life

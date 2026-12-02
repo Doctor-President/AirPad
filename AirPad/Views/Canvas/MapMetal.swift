@@ -1,0 +1,789 @@
+import UIKit
+import SwiftUI
+import Metal
+import QuartzCore
+import simd
+
+// 2d · stage 2 · 2.3 — the new Map (design `sweep-2d/stage2-design.md` §2): a thin Metal renderer of the controller's
+// model. `MapMetalRenderer` encodes one frame into ANY texture (the on-screen drawable, the offscreen stills and bench);
+// `MapMetalView` is the UIView in the Map's slot: a `CAMetalLayer`, a `CADisplayLink` (120, common modes), the touches
+// forwarded to the shared input and `MapPointerInput` attached. Its frame runs the controller's frame phases back to
+// back in today's order (the scene's `update`, without its SpriteKit passes), uploads the orbs the model changed, then
+// takes the drawable LAST (after all CPU work), encodes and presents. It draws what the model says: every orb at its
+// `orbs.place`, `scale`, `alpha` (push-apart, growing and the card's fade come with it); no SpriteKit scene exists.
+// Compiles on iOS and the Mac, Debug and Release; only the switch (`MapRendererChoice`) is gated.
+
+/// GPU layouts (MapMetal.metal; all float4).
+struct MMFrame {
+    var view = SIMD4<Float>()     // view w, h (pt), camera x, y
+    var cam = SIMD4<Float>()      // camera scale, px per pt, orb opacity, 0
+    var ground = SIMD4<Float>()   // ground rgb, dot opacity
+    var dot = SIMD4<Float>()      // dot rgb, dot radius (pt)
+    var grid = SIMD4<Float>()     // dot period, ratio, LOD levels, 0
+}
+struct MMOrb {
+    var p0: SIMD4<Float>          // place x, y (world), base radius, drawn scale
+    var fill: SIMD4<Float>        // straight rgba
+    var p2: SIMD4<Float>          // alpha, defocus, title fade, slot
+}
+
+/// Encodes one frame of the Map into a texture. Pipelines are built here, once (no first-frame hitch); `init` fails
+/// (→ today's Map) when the device, library or a pipeline is missing — never a `try!`.
+@MainActor
+final class MapMetalRenderer {
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    private let groundPipe: MTLRenderPipelineState
+    private let orbPipe: MTLRenderPipelineState
+    static let pixelFormat: MTLPixelFormat = .bgra8Unorm
+
+    /// The orbs, one instance each in draw order (the CPU's copy; `upload` copies it into the ring buffer the GPU reads).
+    private(set) var instances: [MMOrb] = []
+    /// Library slot → instance index.
+    private(set) var instanceOfSlot: [Int] = []
+    /// Four buffers for three frames in flight (one spare: an offscreen still between two on-screen frames).
+    private var ring: [MTLBuffer?] = [nil, nil, nil, nil]
+    private var ringIndex = 0
+    /// What the last upload gave the GPU (the proof's "drawn" values are read back from it).
+    private(set) var uploaded: MTLBuffer?
+    /// Frames in flight (signalled from the command buffer's completion, off the main thread).
+    nonisolated let inFlight = DispatchSemaphore(value: 3)
+
+    init?(device: MTLDevice) {
+        guard let q = device.makeCommandQueue(), let lib = device.makeDefaultLibrary() else { return nil }
+        func make(_ v: String, _ f: String, blend: Bool) -> MTLRenderPipelineState? {
+            guard let vf = lib.makeFunction(name: v), let ff = lib.makeFunction(name: f) else { return nil }
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = vf; d.fragmentFunction = ff
+            d.colorAttachments[0].pixelFormat = Self.pixelFormat
+            if blend, let c = d.colorAttachments[0] {   // premultiplied over
+                c.isBlendingEnabled = true
+                c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one
+                c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
+            return try? device.makeRenderPipelineState(descriptor: d)
+        }
+        guard let g = make("mm_ground_v", "mm_ground_f", blend: false), let o = make("mm_orb_v", "mm_orb_f", blend: true)
+        else { return nil }
+        self.device = device; queue = q; groundPipe = g; orbPipe = o
+    }
+
+    // MARK: the orbs' instances
+
+    /// Every instance from the library, in `drawOrder` (the order the orbs arrived on the Map).
+    func rebuild(_ model: MapModel, drawOrder: [String], isLight: Bool) {
+        let lib = model.library
+        var order: [Int] = []
+        order.reserveCapacity(lib.count)
+        var seen = [Bool](repeating: false, count: lib.count)
+        for id in drawOrder { if let i = lib.index[id], !seen[i] { seen[i] = true; order.append(i) } }
+        for i in 0..<lib.count where !seen[i] { order.append(i) }   // defensive: every slot is drawn
+        instanceOfSlot = [Int](repeating: 0, count: lib.count)
+        instances = order.enumerated().map { k, i in instanceOfSlot[i] = k; return instance(model, i, isLight: isLight) }
+    }
+    private func instance(_ model: MapModel, _ i: Int, isLight: Bool) -> MMOrb {
+        let lib = model.library, o = model.orbs
+        let f = lib.baseFill[i]
+        return MMOrb(p0: SIMD4(Float(o.place[i].x), Float(o.place[i].y), Float(lib.radius[i]), Float(o.scale[i])),
+                     fill: SIMD4(f.x, f.y, f.z, lib.isMeta[i] ? 0.55 : 1),
+                     p2: SIMD4(Float(o.alpha[i]), o.defocus[i], Float(o.titleFade[i] ?? 0), Float(i)))
+    }
+    /// The per-frame values of these slots (place, scale, alpha, defocus, title fade).
+    func update(_ model: MapModel, slots: some Sequence<Int>) {
+        let o = model.orbs
+        for i in slots where i < instanceOfSlot.count {
+            let k = instanceOfSlot[i]
+            instances[k].p0 = SIMD4(Float(o.place[i].x), Float(o.place[i].y), instances[k].p0.z, Float(o.scale[i]))
+            instances[k].p2 = SIMD4(Float(o.alpha[i]), o.defocus[i], Float(o.titleFade[i] ?? 0), instances[k].p2.w)
+        }
+    }
+    /// Copy the instances into the next ring buffer (for the GPU when `gpu`: waits for a free one of the three).
+    @discardableResult
+    func upload(gpu: Bool) -> MTLBuffer? {
+        if gpu { inFlight.wait() }
+        ringIndex = (ringIndex + 1) % ring.count
+        let need = max(MemoryLayout<MMOrb>.stride * instances.count, MemoryLayout<MMOrb>.stride)
+        if (ring[ringIndex]?.length ?? 0) < need {
+            ring[ringIndex] = device.makeBuffer(length: need * 5 / 4 + 256, options: .storageModeShared)
+        }
+        guard let b = ring[ringIndex] else { if gpu { inFlight.signal() }; return nil }
+        instances.withUnsafeBytes { src in
+            if let base = src.baseAddress, src.count > 0 { b.contents().copyMemory(from: base, byteCount: src.count) }
+        }
+        uploaded = b
+        return b
+    }
+    /// The GPU's copy of slot `i` (what the last upload gave it).
+    func drawn(slot i: Int) -> MMOrb? {
+        guard let b = uploaded, i < instanceOfSlot.count else { return nil }
+        return b.contents().bindMemory(to: MMOrb.self, capacity: instances.count)[instanceOfSlot[i]]
+    }
+
+    // MARK: a frame
+
+    /// The frame's uniforms: the model's camera, the view's size and pixel scale, the ground and dots of the appearance.
+    static func frame(camera: MapCamera, viewSize: CGSize, pxPerPt: CGFloat, isLight: Bool) -> MMFrame {
+        var F = MMFrame()
+        F.view = SIMD4(Float(viewSize.width), Float(viewSize.height), Float(camera.position.x), Float(camera.position.y))
+        F.cam = SIMD4(Float(camera.scale), Float(pxPerPt), 1, 0)
+        let g = groundLook(isLight: isLight)
+        F.ground = SIMD4(g.ground, g.dotOpacity)
+        F.dot = SIMD4(g.dot, 0.5)                 // the Map's dot: 0.5 pt (CorpusPhysicsScene's grid)
+        F.grid = SIMD4(83, 5, 3, 0)               // period 83 pt, ratio 5, 3 levels
+        return F
+    }
+    /// The ground and dots as today's grid draws them (dark: the Map tuning's ground and dots; light: T's #FFEEED and the
+    /// light dots). No Pro ground, no wells yet (stage 3).
+    static func groundLook(isLight: Bool) -> (ground: SIMD3<Float>, dot: SIMD3<Float>, dotOpacity: Float) {
+        if isLight {
+            let d = AppearancePalette.mapGridDotRGB(dark: false)
+            return (rgb(MapCompTuning.lightGroundHex), SIMD3(d.r, d.g, d.b), AppearancePalette.mapGridDotOpacity(dark: false))
+        }
+        #if DEBUG || TESTFLIGHT
+        let m = AppearanceTuning.mapDark ?? MapDarkTuning.today
+        #else
+        let m = MapDarkTuning.today
+        #endif
+        return (m.ground.simd, m.dot.simd, Float(m.dotOpacity))
+    }
+    static func rgb(_ hex: String) -> SIMD3<Float> {
+        guard let c = UIColor(hex: hex) else { return SIMD3(0.5, 0.5, 0.5) }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return SIMD3(Float(r), Float(g), Float(b))
+    }
+
+    /// Encode the Map into `texture` (cleared to the ground; the ground pass covers it).
+    func encode(into texture: MTLTexture, commandBuffer cb: MTLCommandBuffer, frame: MMFrame, orbs: MTLBuffer?) {
+        var F = frame
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
+        enc.setVertexBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
+        enc.setFragmentBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
+        enc.setRenderPipelineState(groundPipe)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        if let orbs, !instances.isEmpty {
+            enc.setRenderPipelineState(orbPipe)
+            enc.setVertexBuffer(orbs, offset: 0, index: 1)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
+        }
+        enc.endEncoding()
+    }
+}
+
+/// The display link's target, holding the view weakly (the run loop keeps the link alive).
+private final class MapMetalLinkTarget: NSObject {
+    weak var view: MapMetalView?
+    @objc func step(_ l: CADisplayLink) { MainActor.assumeIsolated { view?.tick(l) } }
+}
+
+/// The new Map's view (2d · 2.3). One per controller while the switch says New.
+final class MapMetalView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    private var metalLayer: CAMetalLayer { layer as! CAMetalLayer }   // layerClass above: always a CAMetalLayer
+    let renderer: MapMetalRenderer
+
+    /// The new Map, or nil when there is no Metal device or a pipeline failed (the controller shows Today).
+    static func make() -> MapMetalView? {
+        guard let d = MTLCreateSystemDefaultDevice(), let r = MapMetalRenderer(device: d) else { return nil }
+        return MapMetalView(renderer: r)
+    }
+
+    private(set) weak var controller: MapController?
+    private(set) var model = MapModel()
+    var canvasState: CanvasState?
+    var selection: SelectionService?
+    var onFirstRender: (() -> Void)? { didSet { if drewFirst { onFirstRender?() } } }
+    var appearanceIsLight: Bool = true { didSet { if oldValue != appearanceIsLight { stylesStale = true }; wakeFromRest("appearanceIsLight") } }
+
+    private var link: CADisplayLink?
+    private let linkTarget = MapMetalLinkTarget()
+    private var pointerInput: MapPointerInput?
+    private var drewFirst = false
+    /// The instances' fills / order must be rebuilt (a sync, an attach, a re-tint, the appearance).
+    private var stylesStale = true
+    /// The growing pass ran (every orb's scale, focus and title fade may have changed): upload all of them.
+    private var allChanged = true
+
+    // The frame's state (as the scene's: its `update` bookkeeping)
+    private(set) var lastUpdateTime: TimeInterval = 0
+    private var frameDT: TimeInterval = 1.0 / 120.0
+    private var animatingThisFrame = false
+    private var orbsMovedLastFrame = false
+    private var restWakePending = false
+    private var lastActivityTime: TimeInterval = 0
+    private var lastCamForIdle = (x: CGFloat.nan, y: CGFloat.nan, s: CGFloat.nan)
+    private var lastCardProgressForIdle: CGFloat = 0
+    private(set) var restPaused = false
+    /// The newcomer halos' fade (alpha per id; drawn in stage 4).
+    private var haloAlpha: [String: CGFloat] = [:]
+    private static let haloFadeDuration: TimeInterval = 300
+    /// The scene's idle delay: 0.4 s without activity → rest.
+    private static let idleDelay: TimeInterval = 0.4
+
+    // Hover (the scene's ring node and tag, without the node: the ring is drawn in stage 2.5)
+    private var hoverRingOn = false
+    private var hoverRingCentre = CGPoint.zero
+    private var hoverRingRadius: CGFloat = 0
+    private var hoverTitle: String?
+    private var hoverTint: UIColor = .gray
+    private var hoverTagSize: CGSize = .zero
+    static let hoverLabelMaxOrbDiameter: CGFloat = 96
+
+    let showsNewcomerHalos: Bool = {
+        #if DEBUG
+        return !ProcessInfo.processInfo.arguments.contains("-MapNoHalo")
+        #else
+        return true
+        #endif
+    }()
+
+    private init(renderer: MapMetalRenderer) {
+        self.renderer = renderer
+        super.init(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        isOpaque = true
+        isMultipleTouchEnabled = true
+        metalLayer.device = renderer.device
+        metalLayer.pixelFormat = MapMetalRenderer.pixelFormat
+        metalLayer.framebufferOnly = true
+        metalLayer.isOpaque = true
+        metalLayer.maximumDrawableCount = 3
+        // The colour space stays untagged (as SKView's: the trial's d66b024f fix).
+        linkTarget.view = self
+        accessibilityIdentifier = "mapMetal"
+    }
+    required init?(coder: NSCoder) { nil }
+
+    /// Stop the link (the flip tears the view down; the run loop would otherwise keep it).
+    func tearDown() {
+        link?.invalidate(); link = nil
+        #if DEBUG
+        if MapHost.debugCurrent === self { MapHost.debugCurrent = nil }
+        #endif
+    }
+
+    // MARK: life
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard let w = window else { link?.isPaused = true; return }
+        metalLayer.contentsScale = w.traitCollection.displayScale
+        if link == nil {
+            let l = CADisplayLink(target: linkTarget, selector: #selector(MapMetalLinkTarget.step(_:)))
+            var rate: Float = 120
+            #if DEBUG
+            if UserDefaults.standard.integer(forKey: "MapRendererRate") == 60 { rate = 60 }   // the clean-60 control
+            #endif
+            l.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
+            l.add(to: .main, forMode: .common)
+            link = l
+        }
+        if pointerInput == nil, let controller { pointerInput = MapPointerInput(target: controller, view: self) }
+        #if DEBUG
+        MapHost.debugCurrent = self
+        #endif
+        wakeFromRest("window")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let s = metalLayer.contentsScale
+        let px = CGSize(width: max(1, bounds.width * s), height: max(1, bounds.height * s))
+        if metalLayer.drawableSize != px { metalLayer.drawableSize = px }
+        if model.camera.viewSize != SIMD2(bounds.width, bounds.height) {
+            model.camera.viewSize = SIMD2(bounds.width, bounds.height)   // the model's projection (the scene's didChangeSize)
+            wakeFromRest("size")
+        }
+    }
+
+    // MARK: touches → the shared input (a finger on the iPhone, a click-drag on the Mac)
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { controller?.touchesBegan(touches, in: self) }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { controller?.touchesMoved(touches, in: self) }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { controller?.touchesEnded(touches, in: self) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { controller?.touchesCancelled(touches) }
+
+    // MARK: the frame
+
+    fileprivate func tick(_ l: CADisplayLink) {
+        #if DEBUG
+        if MapProofClock.owns { return }   // the proof harness steps the Map itself
+        #endif
+        let now = CACurrentMediaTime()
+        frame(now: now)
+        draw()
+        if !drewFirst { drewFirst = true; onFirstRender?() }
+        decideRest(now: now)
+    }
+
+    /// The controller's frame phases, back to back, in today's order (the scene's `update` + `didFinishUpdate` without
+    /// its SpriteKit passes), then the orbs' upload.
+    func frame(now currentTime: TimeInterval) {
+        guard let controller else { return }
+        controller.beginFrame(now: currentTime, last: lastUpdateTime)
+        frameDT = lastUpdateTime > 0 ? min(max(currentTime - lastUpdateTime, 0), 0.1) : 1.0 / 120.0
+        controller.stepCoast(frameDT: frameDT)
+        stepHalos(now: currentTime)
+        grow()
+        let r = model.relaxOrbs(cardOpen: model.card.activeID != nil, movedLastFrame: orbsMovedLastFrame, now: { mapClockNow() })
+        if r.moved { animatingThisFrame = true }
+        if let h = r.haptic { controller.fireHaptic(h) }
+        stepCard()
+        if !model.config.publishLabelsAtEnd { stepLabels(now: currentTime, previous: lastUpdateTime) }
+        noteActivity(currentTime)
+        let previousUpdateTime = lastUpdateTime
+        lastUpdateTime = currentTime
+        model.advanceCamera(now: currentTime)
+        model.advanceOrbTweens(now: currentTime)
+        model.advanceRipples(now: currentTime)
+        #if DEBUG
+        if !MapProofClock.directStep { model.settleBodies() }
+        #else
+        model.settleBodies()
+        #endif
+        if model.config.publishLabelsAtEnd { stepLabels(now: currentTime, previous: previousUpdateTime) }
+        if model.hover.id != nil { updateHoverOverlay() }
+        syncInstances()
+    }
+
+    /// The growing pass (scale, on-screen size, title fade, focus): also run mid-pinch, between frames.
+    private func grow() {
+        if model.growOrbs(viewSize: bounds.size, cardID: model.card.activeID, cardProgress: model.card.progress,
+                          force: false) != nil { allChanged = true }
+    }
+
+    private func stepCard() {
+        #if targetEnvironment(macCatalyst)
+        let now = mapClockNow()
+        let l = MacLayout.shared
+        let occlusion: CGFloat = l.rightPanelOpen && l.librarianFloats ? l.floatingLibrarianWidth + 20 : 0
+        #else
+        let now: Double = 0, occlusion: CGFloat = 0
+        #endif
+        if model.stepCard(MapCardInput(carded: canvasState?.cardedNodeID, now: now, occlusion: occlusion,
+                                       viewSize: bounds.size)) { restWakePending = true }
+        model.publish(to: canvasState)
+    }
+
+    private func stepLabels(now: TimeInterval, previous: TimeInterval) {
+        model.stepLabels(viewBounds: bounds, now: now, previous: previous)
+        model.publish(to: canvasState)
+    }
+
+    /// A newcomer halo fades 0.5 → 0 over 5 minutes, then goes (the model forgets it).
+    private func stepHalos(now: TimeInterval) {
+        guard showsNewcomerHalos, model.hasHalos else { if !haloAlpha.isEmpty { haloAlpha = [:] }; return }
+        for id in model.haloIDs {
+            guard let born = model.haloBorn(id) else { continue }
+            let progress = min((now - born) / Self.haloFadeDuration, 1)
+            if progress >= 1 { model.clearHalo(id); haloAlpha[id] = nil } else { haloAlpha[id] = 0.5 * (1 - progress) }
+        }
+    }
+
+    /// The scene's activity bookkeeping (what keeps the Map awake), without its frame-rate machinery.
+    private func noteActivity(_ now: TimeInterval) {
+        let cam = model.camera.position, s = model.camera.scale
+        let camMoved = !(abs(cam.x - lastCamForIdle.x) <= 0.01) || !(abs(cam.y - lastCamForIdle.y) <= 0.01)
+            || !(abs(s - lastCamForIdle.s) <= 0.0001)
+        let cardMoving = abs(model.card.progress - lastCardProgressForIdle) > 0.0005
+        lastCamForIdle = (cam.x, cam.y, s); lastCardProgressForIdle = model.card.progress
+        let wasAnimating = animatingThisFrame
+        if restWakePending { restWakePending = false; lastActivityTime = now }
+        if controller?.takeInputSinceLastFrame() == true { lastActivityTime = now }
+        let held = !(controller?.heldInputs.isEmpty ?? true)
+        if held || model.camera.coastVelocity != .zero || camMoved || cardMoving || wasAnimating { lastActivityTime = now }
+        orbsMovedLastFrame = wasAnimating
+        animatingThisFrame = false
+    }
+
+    /// Rest: nothing moved, held or pending for the idle delay, and the model is not busy → the link pauses (0 frames).
+    private func decideRest(now: TimeInterval) {
+        let busy = model.busyReason != nil || model.labels.fading
+        if busy { lastActivityTime = now }
+        if now - lastActivityTime >= Self.idleDelay { link?.isPaused = true; restPaused = true }
+    }
+
+    /// Bring the instances (the CPU's copy) up to date with the model.
+    private func syncInstances() {
+        if stylesStale, let controller {
+            stylesStale = false; allChanged = false
+            _ = model.takeDirty()
+            renderer.rebuild(model, drawOrder: controller.drawOrder, isLight: appearanceIsLight)
+        } else {
+            let d = model.takeDirty()
+            if allChanged { allChanged = false; renderer.update(model, slots: 0..<model.library.count) }
+            else if !d.places.isEmpty || !d.scales.isEmpty || !d.alphas.isEmpty {
+                renderer.update(model, slots: Set(d.places + d.scales + d.alphas))
+            }
+        }
+    }
+    /// Up to date, and copied into a buffer the GPU (or the proof's read-back) can see.
+    private func upload() {
+        syncInstances()
+        renderer.upload(gpu: false)
+    }
+
+    /// The drawable is taken after every CPU step of the frame.
+    private func draw() {
+        guard bounds.width > 0, bounds.height > 0, let cb = renderer.queue.makeCommandBuffer() else { return }
+        guard let orbs = renderer.upload(gpu: true) else { return }
+        let sem = renderer.inFlight
+        cb.addCompletedHandler { _ in sem.signal() }
+        guard let drawable = metalLayer.nextDrawable() else { cb.commit(); return }
+        let F = MapMetalRenderer.frame(camera: model.camera, viewSize: bounds.size, pxPerPt: metalLayer.contentsScale,
+                                       isLight: appearanceIsLight)
+        renderer.encode(into: drawable.texture, commandBuffer: cb, frame: F, orbs: orbs)
+        cb.present(drawable)
+        cb.commit()
+    }
+
+    // MARK: hover (the scene's `hoverChanged` / `updateHoverOverlay`: the model decides, this draws the tag)
+
+    private func updateHoverOverlay() {
+        guard let id = model.hover.id, hoverRingOn,
+              model.stepHover(hasView: true, maxOrbDiameter: Self.hoverLabelMaxOrbDiameter) else { return }
+        let h = model.hover
+        if abs(h.ringRadius - hoverRingRadius) > 0.25 { hoverRingRadius = h.ringRadius }
+        hoverRingCentre = h.ringCentre
+        guard let title = hoverTitle else { return }
+        guard let v = h.tagCentre else {
+            if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
+            return
+        }
+        if let t = canvasState?.hoverTag, t.id == id, hypot(t.centre.x - v.x, t.centre.y - v.y) < 0.25 { return }
+        canvasState?.hoverTag = CanvasState.HoverTagInfo(id: id, title: title, tint: hoverTint, centre: v)
+    }
+}
+
+// MARK: - The new Map as a `MapRendering`
+
+extension MapMetalView: MapRendering {
+    /// Build every instance from the controller's library and model (none before the first sync); the next growing pass
+    /// runs in full.
+    func attach(to controller: MapController) {
+        self.controller = controller
+        model = controller.model
+        model.camera.viewSize = SIMD2(bounds.width, bounds.height)
+        stylesStale = true
+        model.invalidateGrowing(all: true)
+        if pointerInput == nil, window != nil { pointerInput = MapPointerInput(target: controller, view: self) }
+        syncInstances()
+        wakeFromRest("attach")
+    }
+    func detach() {
+        renderer.rebuild(MapModel(), drawOrder: [], isLight: appearanceIsLight)
+        hoverRingOn = false; hoverTitle = nil; hoverRingRadius = 0
+        if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
+        link?.isPaused = true
+        controller = nil
+    }
+
+    func syncNodes(_ nodes: [Node], layoutPositions: [String: CanvasPosition], tagColors: [String: UIColor],
+                   newNodeID: String?, uberNodeClusters: [UberNodeCluster], expandingFrom: CGPoint?,
+                   neighborhoodCache: NeighborhoodCache?, nodeRadii: [String: CGFloat],
+                   territoryColors: [String: UIColor], territorySlots: [String: Int]) {
+        wakeFromRest("syncNodes")
+        guard let controller else { return }
+        _ = controller.sync(nodes, layoutPositions: layoutPositions, tagColors: tagColors, newNodeID: newNodeID,
+                            uberNodeClusters: uberNodeClusters, expandingFrom: expandingFrom,
+                            neighborhoodCache: neighborhoodCache, nodeRadii: nodeRadii, territoryColors: territoryColors,
+                            territorySlots: territorySlots, halos: showsNewcomerHalos)
+        stylesStale = true
+        syncInstances()
+        #if DEBUG
+        if MapProofClock.owns { upload() }   // the proof reads the buffer back (no frame is drawn while it runs)
+        #endif
+    }
+    func baseFillsChanged() { stylesStale = true; wakeFromRest("restyle") }
+    func orbWillGlide(_ id: String) {}
+    var drawnOrbCount: Int { renderer.instances.count }
+
+    // Selection rings and the focus outline are stage 4's (a tap in Select mode still toggles the selection).
+    func refreshSelectionOutlines() {}
+    func applySelectionOutline(nodeID: String, isSelected: Bool) { wakeFromRest("applySelectionOutline") }
+    func applyFocusOutline(nodeID: String?) {}
+    func reloadOrbTitles() { stylesStale = true; wakeFromRest("titles") }
+
+    func wakeFromRest(_ reason: String, soft: Bool) {
+        if !soft { restWakePending = true }
+        guard let link, window != nil else { return }
+        if link.isPaused { link.isPaused = false }
+        if restPaused { restPaused = false; lastActivityTime = CACurrentMediaTime() }
+    }
+    var viewPaused: Bool { link?.isPaused ?? true }
+    func raiseRateForInput() {}
+
+    var viewSize: CGSize { bounds.size }
+    func growNow() { grow() }
+    func hoverChanged(to id: String?) {
+        hoverRingOn = false
+        hoverTitle = nil
+        if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
+        hoverRingRadius = 0
+        wakeFromRest("hover")
+        guard let id, model.library.index[id] != nil, let controller else { return }
+        hoverRingOn = true
+        if let node = controller.currentNodes.first(where: { $0.id == id }), !node.title.isEmpty {
+            hoverTitle = node.title
+            hoverTint = controller.bubbleColor(for: node)
+            hoverTagSize = MapHoverTagMetrics.size(of: node.title)
+            model.setHover(id, tagSize: hoverTagSize)
+        }
+        updateHoverOverlay()
+    }
+    var legacyZoomActive: Bool { false }
+    func resetZoom() {}
+    func beginDrill(into clusterID: String) -> CGPoint? { nil }
+}
+
+/// `CanvasView` mounts this instead of the `SpriteView` while the switch says New.
+struct MapMetalRepresentable: UIViewRepresentable {
+    let view: MapMetalView
+    func makeUIView(context: Context) -> MapMetalView { view }
+    func updateUIView(_ v: MapMetalView, context: Context) {}
+}
+
+#if DEBUG
+// MARK: - 2d · 2.3 — the hooks (MapDebugHooks): the proof harness and the self-tests on the new Map
+
+extension MapMetalView: MapDebugHooks {
+    var hookView: UIView? { self }
+    var hookSize: CGSize { bounds.size }
+
+    var debugCamera: (position: CGPoint, scale: CGFloat) { (model.camera.position, model.camera.scale) }
+    var debugHoveredOrbID: String? { model.hover.id }
+    var debugHoverTitle: String? { hoverTitle }
+    var debugHoverOverlay: (ringCentre: CGPoint, ringRadius: CGFloat, label: CGRect?, orbDiameter: CGFloat)? {
+        guard hoverRingOn, let id = model.hover.id, let i = model.library.index[id] else { return nil }
+        let c = model.camera.cameraToView(model.hover.ringCentre)
+        var label: CGRect?
+        if let t = canvasState?.hoverTag, t.id == id {
+            label = CGRect(x: t.centre.x - hoverTagSize.width / 2, y: t.centre.y - hoverTagSize.height / 2,
+                           width: hoverTagSize.width, height: hoverTagSize.height)
+        }
+        return (c, hoverRingRadius, label, CGFloat(model.orbs.onScreenDiameter[i] ?? 0))
+    }
+    func debugOrbCircle(_ id: String) -> (CGPoint, CGFloat)? {
+        guard let p = debugOrbViewPoint(id), let i = model.library.index[id], let d = model.orbs.onScreenDiameter[i]
+        else { return nil }
+        return (p, CGFloat(d) / 2)
+    }
+    func debugOrbViewPoint(_ id: String) -> CGPoint? { model.orbPlace(id).map { model.camera.worldToView($0) } }
+    var debugOrbIDs: [String] { model.library.ids }
+    var debugTitledOrbIDs: [String] { (controller?.currentNodes ?? []).filter { !$0.title.isEmpty }.map(\.id) }
+    func debugPointerGesture(_ body: (any MapDebugHooks) -> Void) {
+        controller?.pointerGestureBegan(.scroll); body(self); controller?.applyPendingCamera()
+        controller?.pointerGestureEnded(.scroll)
+    }
+    func debugPointerZoom(by f: CGFloat, at p: CGPoint) { controller?.pointerZoom(by: f, at: p) }
+    func debugSetCameraScale(_ s: CGFloat) { wakeFromRest("debug"); model.camera.scale = s; grow() }
+    var debugRestLine: String {
+        String(format: "rest=%d busy=%@ camActions=%d scale=%.3f pos=(%.0f,%.0f) viewPaused=%d hidden=%d",
+               restPaused ? 1 : 0, model.busyReason ?? "-", model.camera.isTweening ? 1 : 0, model.camera.scale,
+               model.camera.position.x, model.camera.position.y, viewPaused ? 1 : 0, window == nil ? 1 : 0)
+    }
+    var debugRestPaused: Bool { restPaused }
+    func debugCentre(on id: String, scale: CGFloat) {
+        guard let p = model.orbPlace(id) else { return }
+        wakeFromRest("debug")
+        model.camera.removeAllTweens()
+        model.camera.scale = scale
+        model.camera.position = p
+        grow()
+    }
+    func debugRenderStill(to path: String) -> Bool {
+        guard let img = proofRender(scale: 2, clear: (0, 0, 0)), let data = UIImage(cgImage: img).pngData() else { return false }
+        return (try? data.write(to: URL(fileURLWithPath: path))) != nil
+    }
+    var debugHoverInScreenSpace: Bool { true }
+    func debugPointerPan(by t: CGPoint) { controller?.pointerPan(by: t) }
+    func debugPointerHover(at p: CGPoint?) { controller?.pointerHover(at: p) }
+    func debugContextMenuTitles(at p: CGPoint) -> [String] {
+        guard let input = pointerInput, let c = controller, let id = c.orbID(atViewPoint: p),
+              let menu = input.entryMenu(id: id, isPrivate: c.nodeIsPrivate(id)) else { return [] }
+        func titles(_ m: UIMenu) -> [String] { m.children.flatMap { ($0 as? UIMenu).map(titles) ?? [$0.title] } }
+        return titles(menu)
+    }
+    var debugRecognizers: String {
+        (gestureRecognizers ?? []).compactMap { g -> String? in
+            switch g {
+            case let p as UIPinchGestureRecognizer: return "pinch(touchTypes=\(p.allowedTouchTypes.map(\.intValue)))"
+            case let p as UIPanGestureRecognizer where p.allowedTouchTypes.isEmpty: return "scroll(mask=\(p.allowedScrollTypesMask.rawValue))"
+            case is UIHoverGestureRecognizer: return "hover"
+            default: return nil
+            }
+        }.joined(separator: " ")
+    }
+    func debugSceneUnder(_ p: CGPoint) -> CGPoint { model.camera.viewToWorld(p) }
+
+    // The proof harness (as the scene's: the same resets, the same fixed clock, the controller's input paths).
+    func proofBegin() {
+        MapProofClock.owns = false
+        controller?.pointerHover(at: nil)
+        MapProofClock.owns = true
+        link?.isPaused = true
+        model.camera.coastVelocity = .zero
+        model.camera.pending = MapPendingCamera()
+        model.camera.springDueAfterPending = false
+        controller?.heldInputs = []
+        model.resetOrbsHome()
+        model.resetLabelFades()
+        model.invalidateGrowing(all: true)
+        orbsMovedLastFrame = false; animatingThisFrame = false
+        model.resetRelax()
+        model.resetCardClock()
+        MapProofClock.events = []
+        MapProofClock.t = MapProofClock.origin + 100
+        lastUpdateTime = MapProofClock.t
+        model.setHalosBorn(at: MapProofClock.t - 60)
+        frameDT = 1.0 / 120.0
+        allChanged = true
+        upload()
+    }
+    func proofEnd() {
+        MapProofClock.owns = false
+        model.shiftHalos(by: CACurrentMediaTime() - MapProofClock.t)   // the halos' age carries on the wall clock
+        lastUpdateTime = 0
+        wakeFromRest("proof")
+    }
+    func proofStep(dt: TimeInterval) {
+        MapProofClock.t += dt
+        MapProofClock.stepping = true
+        frame(now: MapProofClock.t)
+        upload()
+        MapProofClock.stepping = false
+        MapProofClock.updates += 1; MapProofClock.finishes += 1
+    }
+    func proofSetCamera(_ position: CGPoint, scale: CGFloat) {
+        model.camera.coastVelocity = .zero
+        model.camera.pending = MapPendingCamera()
+        model.camera.removeAllTweens()
+        model.camera.scale = scale
+        model.camera.position = position
+    }
+    func proofPan(by t: CGPoint) { controller?.pointerPan(by: t) }
+    func proofZoom(by f: CGFloat, at p: CGPoint) { controller?.pointerZoom(by: f, at: p) }
+    func proofCoast(_ v: CGPoint) { model.camera.coastVelocity = v }
+    func proofGestureBegan() { controller?.pointerGestureBegan(.scroll) }
+    func proofGestureEnded(velocity: CGPoint?) { controller?.pointerGestureEnded(.scroll, velocity: velocity) }
+    func proofKeyboard(_ c: AppCommand) { controller?.keyboardZoom(c) }
+    func proofHover(at p: CGPoint?) {
+        MapProofClock.hoverDriven = true
+        controller?.pointerHover(at: p)
+        MapProofClock.hoverDriven = false
+    }
+    func proofCard(_ id: String?) { canvasState?.cardedNodeID = id }
+    var proofLibrary: (nodes: [Node], positions: [String: CanvasPosition], radii: [String: CGFloat]) {
+        let lib = model.library
+        var radii: [String: CGFloat] = [:]
+        for (i, id) in lib.ids.enumerated() { if let r = lib.targetRadius[i] { radii[id] = CGFloat(r) } }   // the layout's (as today's)
+        return (controller?.currentNodes ?? [], controller?.positionMap ?? [:], radii)
+    }
+    var proofHasUberNodes: Bool { false }
+    var proofClockLine: String {
+        "updates=\(MapProofClock.updates) finishes=\(MapProofClock.finishes) refused=\(MapProofClock.refused) size=\(bounds.size) renderer=metal"
+    }
+    func proofSync(nodes: [Node], positions: [String: CanvasPosition], radii: [String: CGFloat], newNodeID: String?) {
+        guard let c = controller else { return }
+        syncNodes(nodes, layoutPositions: positions, tagColors: c.tagColors, newNodeID: newNodeID, uberNodeClusters: [],
+                  expandingFrom: nil, neighborhoodCache: c.neighborhoodCache, nodeRadii: radii,
+                  territoryColors: c.territoryColors, territorySlots: c.territorySlots)
+    }
+    var proofPanBounds: (centre: CGPoint, limit: CGFloat) {
+        (CGPoint(x: model.library.panBoundsCentre.x, y: model.library.panBoundsCentre.y), CGFloat(model.library.panBoundsLimit))
+    }
+    var proofSettled: Bool {
+        !model.labels.fading && !orbsMovedLastFrame && model.camera.coastVelocity == .zero && !model.camera.isTweening
+            && !model.orbsTweening && !model.ripplePlaying
+    }
+    /// What the GPU was given: every orb's place, scale and alpha READ BACK from the uploaded instance buffer (Float32);
+    /// its on-screen size and title fade from the model (the instance's title fade is the model's too).
+    func proofFrame() -> MapProofFrame {
+        let lib = model.library
+        var orbs: [(id: String, x: CGFloat, y: CGFloat, scale: CGFloat, diameter: CGFloat, title: CGFloat, alpha: CGFloat)] = []
+        orbs.reserveCapacity(lib.count)
+        var actions = model.camera.isTweening ? 1 : 0
+        var haloAlphas: [String] = []
+        for (i, id) in lib.ids.enumerated() {
+            guard let g = renderer.drawn(slot: i) else { continue }
+            orbs.append((id, CGFloat(g.p0.x), CGFloat(g.p0.y), CGFloat(g.p0.w),
+                         CGFloat(model.orbs.onScreenDiameter[i] ?? -1), CGFloat(model.orbs.titleFade[i] ?? -1), CGFloat(g.p2.x)))
+            if model.orbIsTweening(id) { actions += 1 }
+            if let a = haloAlpha[id], model.haloBorn(id) != nil { haloAlphas.append("[\(Self.js(id)),\(Self.f(a))]") }
+        }
+        actions += model.ripplePlaying ? 1 : 0
+        let pills = (canvasState?.territoryLabels ?? []).map {
+            ($0.key, $0.screenPosition.x, $0.screenPosition.y, $0.lodAlpha * $0.declutterAlpha)
+        }.sorted { $0.0 < $1.0 }
+        var card = "[]"
+        if let s = canvasState {
+            card = "[\(Self.js(s.currentFocalNodeID)),\(Self.js(s.disengagingFocalNodeID)),"
+                + "\(Self.f(s.focalNodeScreenPosition.x)),\(Self.f(s.focalNodeScreenPosition.y)),"
+                + "\(Self.f(s.focalNodeDiameter)),\(Self.f(s.focalNodeFinalDiameter)),"
+                + "\(Self.f(s.focalScaleProgress)),\(Self.f(s.focalMorph)),\(Self.js(s.focalNodeShadeHex)),"
+                + "\(Self.js(s.cardedNodeID))]"
+        }
+        var hover = "[]"
+        if hoverRingOn, let id = model.hover.id {
+            let c = model.camera.cameraToView(CGPoint(x: CGFloat(Float(hoverRingCentre.x)), y: CGFloat(Float(hoverRingCentre.y))))
+            let t = canvasState?.hoverTag
+            hover = "[\(Self.js(id)),\(Self.f(c.x)),\(Self.f(c.y)),\(Self.f(hoverRingRadius)),"
+                + "\(Self.js(t?.id)),\(Self.f(t?.centre.x ?? 0)),\(Self.f(t?.centre.y ?? 0))]"
+        }
+        let extras = "\"k\":\(card),\"hv\":\(hover),\"hn\":\(Self.js(model.hapticNearestID)),"
+            + "\"b\":\(Self.js(model.busyReason ?? "")),\"ha\":[\(haloAlphas.joined(separator: ","))]"
+        return MapProofFrame(camera: (model.camera.position.x, model.camera.position.y, model.camera.scale), orbs: orbs,
+                             pills: pills, actions: actions, halos: model.haloIDs.count, extras: extras)
+    }
+    /// 2d · 2.3 — for a still: every orb's drawn radius (world pt: base × scale, read back from the GPU's buffer) and its
+    /// base radius (the library's), so a comparison can take today's radius as base × today's drawn scale.
+    var proofDrawnJSON: String {
+        let lib = model.library
+        let rows = lib.ids.indices.compactMap { i -> String? in
+            guard let g = renderer.drawn(slot: i) else { return nil }
+            return "[\(Self.js(lib.ids[i])),\(Self.f(CGFloat(g.p0.z * g.p0.w))),\(Self.f(CGFloat(lib.radius[i])))]"
+        }
+        return ",\"renderer\":\"metal\",\"dr\":[" + rows.joined(separator: ",") + "]"
+    }
+    var proofHaloIDs: [String] { model.haloIDs }
+    var proofHomes: [String: CGPoint] {
+        var out: [String: CGPoint] = [:]
+        for (i, id) in model.library.ids.enumerated() { out[id] = CGPoint(x: model.library.home[i].x, y: model.library.home[i].y) }
+        return out
+    }
+    var proofTitledIDs: Set<String> {
+        Set(model.library.ids.indices.filter { !model.library.title[$0].isEmpty }.map { model.library.ids[$0] })
+    }
+    private static func f(_ v: CGFloat) -> String { String(format: "%.4f", Double(v)) }
+    private static func js(_ s: String?) -> String {
+        guard let s else { return "null" }
+        return "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    /// The Map rendered OFFSCREEN by the same renderer (a texture, not the drawable): works with the screen locked.
+    func proofRender(scale: CGFloat, clear: (Double, Double, Double)) -> CGImage? {
+        upload()
+        let w = Int((bounds.width * scale).rounded()), h = Int((bounds.height * scale).rounded())
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapMetalRenderer.pixelFormat, width: w, height: h, mipmapped: false)
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .shared
+        guard w > 0, h > 0, let tex = renderer.device.makeTexture(descriptor: desc), let cb = renderer.queue.makeCommandBuffer()
+        else { return nil }
+        let F = MapMetalRenderer.frame(camera: model.camera, viewSize: bounds.size, pxPerPt: scale, isLight: appearanceIsLight)
+        renderer.encode(into: tex, commandBuffer: cb, frame: F, orbs: renderer.uploaded)
+        cb.commit(); cb.waitUntilCompleted()
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        tex.getBytes(&bytes, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        return bytes.withUnsafeMutableBytes { buf -> CGImage? in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            else { return nil }
+            return ctx.makeImage()
+        }
+    }
+}
+#endif

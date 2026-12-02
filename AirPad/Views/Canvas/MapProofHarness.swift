@@ -213,7 +213,9 @@ enum MapProofHarness {
         header += ",\"hashSeed\":\"\(ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] ?? "")\"}"
         manifest.append(header)
         var currentDark: Bool?
-        for cell in cells {
+        // 2d · 2.3 — the new Map draws the Flat look only (stage 2): its 4 Flat cells.
+        let cellList = scene is CorpusPhysicsScene ? cells : cells.filter { $0.look == .flat }
+        for cell in cellList {
             if currentDark != cell.dark {
                 // Leave the clock to the view while the appearance flips (SwiftUI pushes the new tints through it).
                 if MapProofClock.owns { scene.proofEnd() }
@@ -229,16 +231,18 @@ enum MapProofHarness {
                 let k = stepToRest(scene)
                 let file = "\(cell.name)-\(fr.name).png"
                 // 2d · 2.0 — the render is SpriteKit's own (today's Map); the rest goes through the Map's hooks.
-                guard let img = (scene as? CorpusPhysicsScene)?.proofRender(scale: scale, clear: clear, renderer: renderer,
-                                                                            device: device, queue: queue),
-                      let png = UIImage(cgImage: img).pngData() else { log("FAIL — render \(file)"); continue }
+                // 2d · 2.3 — or the new Map's own offscreen render (the same renderer as on screen, into a texture).
+                let img = (scene as? CorpusPhysicsScene)?.proofRender(scale: scale, clear: clear, renderer: renderer,
+                                                                      device: device, queue: queue)
+                    ?? (scene as? MapMetalView)?.proofRender(scale: scale, clear: clear)
+                guard let img, let png = UIImage(cgImage: img).pngData() else { log("FAIL — render \(file)"); continue }
                 try? png.write(to: out.appendingPathComponent(file))
                 let frame = scene.proofFrame()
                 let titles = frame.orbs.filter { $0.title > 0.5 }.count
                 manifest.append("{\"cell\":\"\(cell.name)\",\"framing\":\"\(fr.name)\",\"file\":\"\(file)\",\"look\":\"\(cell.look.rawValue)\""
                     + ",\"strength\":\"\(cell.strength?.label ?? "-")\",\"dark\":\(cell.dark),\"drawn\":\"\(MapLookChoice.effective.rawValue)\""
                     + ",\"frames\":\(k),\"settled\":\(scene.proofSettled),\"titles\":\(titles),\"px\":\"\(pixelHash(img))\","
-                    + frameJSON(frame, ids: true) + "}")
+                    + frameJSON(frame, ids: true) + ((scene as? MapMetalView)?.proofDrawnJSON ?? "") + "}")
                 log("still \(file) frames=\(k) settled=\(scene.proofSettled) titles=\(titles) actions=\(frame.actions)")
             }
         }

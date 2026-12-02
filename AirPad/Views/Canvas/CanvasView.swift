@@ -528,6 +528,8 @@ struct CanvasView: View {
     /// 2d · stage 2 · 2.0 — the Map's owner: its model, and the renderer (today's SpriteKit scene, made by the controller
     /// as this view made it). Every call into the Map goes through it.
     @State private var map = MapController()
+    /// 2d · 2.3 — the Map view mounted (set after a flip, so the body mounts the other view).
+    @State private var mapRendererMounted: MapRendererChoice = MapRendererChoice.current
 
     // MARK: - Body
 
@@ -910,13 +912,7 @@ struct CanvasView: View {
                 // and List (pure SwiftUI) keep fading correctly. See ws-ios-polish (2026-09-16).
                 .animation(nil, value: mapColorScheme)
 
-            SpriteView(
-                scene: map.scene,
-                preferredFramesPerSecond: 120,
-                options: [.allowsTransparency, .ignoresSiblingOrder],
-                debugOptions: mapDebugOptions,
-                shouldRender: { [scene = map.scene] t in scene.shouldRenderTick(at: t) }   // sweep 2b · 2.1: Mac paces the Map by display ticks
-            )
+            mapRendererView
             .ignoresSafeArea()
             .blur(radius: (canvasState.isZoomed || isDismissing) ? 8 : 0)
             .animation(.easeInOut(duration: 0.25), value: canvasState.isZoomed)
@@ -943,6 +939,35 @@ struct CanvasView: View {
                 .ignoresSafeArea()
             drillDownBackButton
 
+        }
+    }
+
+    /// 2d · stage 2 · 2.3 — exactly one Map view: today's `SpriteView`, or the new Metal Map (the switch "Map (testing)"
+    /// › "Map"). Reading `MapRendererSwitch.shared.choice` here flips it live (`map.switchRenderer` first, below).
+    @ViewBuilder
+    private var mapRendererView: some View {
+        let asked = MapRendererSwitch.shared.choice
+        let _ = mapRendererMounted   // set after a flip: this view re-evaluates and mounts the controller's new view
+        Group {
+            if let scene = map.scene {
+                SpriteView(
+                    scene: scene,
+                    preferredFramesPerSecond: 120,
+                    options: [.allowsTransparency, .ignoresSiblingOrder],
+                    debugOptions: mapDebugOptions,
+                    shouldRender: { [scene] t in scene.shouldRenderTick(at: t) }   // sweep 2b · 2.1: Mac paces the Map by display ticks
+                )
+                .id(ObjectIdentifier(scene))
+            } else if let v = map.metalView {
+                MapMetalRepresentable(view: v)
+                    .id(ObjectIdentifier(v))
+            }
+        }
+        .onChange(of: asked) { _, c in
+            map.switchRenderer(to: c)
+            mapRendererMounted = map.choice
+            map.applyFocusOutline(nodeID: router.focusedHighlightNodeID)
+            map.refreshSelectionOutlines()
         }
     }
 

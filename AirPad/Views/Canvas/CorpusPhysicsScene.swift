@@ -1269,9 +1269,7 @@ final class CorpusPhysicsScene: SKScene {
     func setTerritoryLabels(_ labels: [TerritoryLabel]) {
         wakeFromRest("setTerritoryLabels")   // R1
         model.setLabels(labels)   // 2d · 1.2
-        // C4: a rebuild / mode switch must not resurrect stale fade or incumbency.
-        regionLabelDeclutterAlpha.removeAll()
-        regionLabelPlacedLastFrame.removeAll()
+        model.resetLabelFades()   // C4: a rebuild / mode switch must not resurrect stale fade or incumbency (2d · 1.7)
     }
 
     /// Condensed system label font (SF Compact / condensed width) for the tiny
@@ -1383,44 +1381,8 @@ final class CorpusPhysicsScene: SKScene {
     }
 
     private var territoryLabelData: [TerritoryLabel] { model.library.labels }   // 2d · 1.2 — a view of the model
-    /// True after we last wrote an empty territory-label set, so we clear the
-    /// overlay once instead of every idle frame.
-    private var lastTerritoryLabelsEmpty = true
-
-    // ── REGION-LABEL DECLUTTER / EDGE FADE (SHIPPING — runs in Release) ──────────────────────────
-    // Moved out of the SwiftUI layer so ONE place decides visibility, on LIVE positions (the layer
-    // had a frame-stale copy), and so the decision has per-frame state to EASE against — fixing the
-    // two pop causes: the hard screen-edge cull and the greedy overlap drop with no fade.
-    //
-    /// Per-key eased declutter/edge alpha [0,1], toward (placed ? edgeAlpha : 0). A new key starts at
-    /// 0 so it fades IN rather than popping. Pruned to live keys each frame; cleared in
-    /// `setTerritoryLabels` so a map rebuild / mode switch can't resurrect stale alphas.
-    private var regionLabelDeclutterAlpha: [String: CGFloat] = [:]
-    /// Keys that WON a slot last frame — incumbents. They get first refusal this frame with the
-    /// smaller `haloKeep`, so a pair straddling the overlap threshold stops oscillating.
-    private var regionLabelPlacedLastFrame: Set<String> = []
-
-    // ── REGION-LABEL declutter — **T device-final 2026-09-14**, see
-    // Ops/reference/tuner-state-accepted.md (`region-labels: fadeDur / edgeMargin / hysteresisGap`).
-    // These replace the provisional 0.45 / 120 / 6 the arc shipped while the dials were live.
-
-    /// Fade duration (s) for the region-label declutter ease.
-    private var regionLabelFadeDuration: TimeInterval { 0.720 }
-    /// Edge-fade margin M (points past the real bounds over which a leaving label fades out).
-    private var regionLabelEdgeMargin: CGFloat { 200.000 }
-    /// Hysteresis gap (points) = the EXTRA inset a newcomer must clear beyond an incumbent:
-    /// `haloKeep` is fixed at the shared metric halo and `haloPlace = haloKeep + gap`.
-    /// (Originally the gap shrank `haloKeep` toward 0 with `haloPlace` fixed at 6, so the 0–40 dial
-    /// SATURATED at 6 — every value above it behaved identically and recorded nothing. Widening
-    /// outward instead keeps gap=0 exactly equal to no-hysteresis and makes the full range live.)
-    private var regionLabelHysteresisGap: CGFloat { 26.462 }
-
-    /// Distance from `box` to `rect`: 0 while they intersect, growing as `box` moves outside.
-    private func rectGap(from box: CGRect, to rect: CGRect) -> CGFloat {
-        let dx = max(0, max(rect.minX - box.maxX, box.minX - rect.maxX))
-        let dy = max(0, max(rect.minY - box.maxY, box.minY - rect.maxY))
-        return hypot(dx, dy)
-    }
+    // REGION-LABEL declutter / edge fade (SHIPPING): 2d · 1.7 — its state, T's device-final constants and maths are
+    // the model's (`MapModel.stepLabels`, `MapLabels`, `MapLabelTuning`).
 
     private var neighborhoodCache: NeighborhoodCache? = nil
     private var nodeRadii: MapLibrary.OptionalScalars { model.library.targetRadii }   // 2d · 1.2 — a view of the model
@@ -1987,7 +1949,7 @@ final class CorpusPhysicsScene: SKScene {
     /// A change woke the Map: count it as activity on the next frame (the idle delay starts fresh).
     private var restWakePending = false
     /// A territory pill's declutter fade is still easing toward its target.
-    private var regionLabelsFading = false
+    private var regionLabelsFading: Bool { model.labels.fading }   // 2d · 1.7 — the model's
     private var restObservers: [NSObjectProtocol] = []
     /// A newcomer halo fades 0.5 → 0 alpha over 5 minutes: one 1/255 step every ~2.35 s. While one is fading the Map
     /// still pauses, and this timer draws one frame every `haloStepSeconds` (instead of 8–10 fps for 5 minutes).
@@ -2445,9 +2407,6 @@ final class CorpusPhysicsScene: SKScene {
     }
 
 
-    private var overlaySyncDue = false
-    private var overlaySyncTime: TimeInterval = 0
-    private var overlaySyncPreviousTime: TimeInterval = 0
 
     /// Mac fix-up X2 — the hover overlay follows its orb after this frame's camera / orb-scale passes.
     override func didFinishUpdate() {
@@ -2457,11 +2416,6 @@ final class CorpusPhysicsScene: SKScene {
         #endif
         Perf.probe(.didFinishUpdate)
         if hoveredOrbID != nil { updateHoverOverlay() }
-        if overlaySyncDue {   // G3 — after this frame's actions (see update)
-            overlaySyncDue = false
-            syncClusterCentroidsToCanvasState()
-            syncTerritoryLabelsToCanvasState(currentTime: overlaySyncTime, previousTime: overlaySyncPreviousTime)
-        }
         #if DEBUG
         if Self.debugLabelLagOn { debugMeasureLabelLag() }
         #endif
@@ -2668,18 +2622,14 @@ final class CorpusPhysicsScene: SKScene {
         #endif
 
         updateCardPresentation()   // tap-driven card morph → SwiftUI overlay
-        // E fix-up G3 — the region pills and cluster centroids are published at the END of the frame
-        // (`didFinishUpdate`), after SpriteKit has run this frame's actions: published here, a camera moved by an action
-        // (⌘0's glide, the pan-bounds spring) put them a frame behind their orbs (up to 282 pt in the ⌘0 glide).
-        // Mac only in this fix-up (iPhone unchanged; its glides are the spring-back, ≤ 0.3 pt measured).
-        #if targetEnvironment(macCatalyst)
-        overlaySyncDue = true
-        overlaySyncTime = currentTime
-        overlaySyncPreviousTime = lastUpdateTime   // the fades' frame delta (lastUpdateTime moves on at the end of update)
-        #else
-        syncClusterCentroidsToCanvasState()
-        syncTerritoryLabelsToCanvasState(currentTime: currentTime, previousTime: lastUpdateTime)
-        #endif
+        // 2d · 1.7 — the iPhone's pills and cluster centroids are published HERE, mid-update, as before (with
+        // `MapModel.Config.publishLabelsAtEnd` off): at the end of the frame they would follow this frame's camera and
+        // orb glides instead of the last frame's, which moves them (measured: up to 32 pt in a ⌘0 / ⌘± glide) — a
+        // behaviour change left to the lead. The Mac publishes at the end of the frame (below).
+        if !model.config.publishLabelsAtEnd {
+            syncClusterCentroidsToCanvasState()
+            syncTerritoryLabelsToCanvasState(currentTime: currentTime, previousTime: lastUpdateTime)
+        }
 
         // Brief AY — idle the SKView frame rate when nothing moves + publish the heat instruments. Runs
         // LAST so it sees this frame's camera/card/band/pool state.
@@ -2687,6 +2637,7 @@ final class CorpusPhysicsScene: SKScene {
 
         // Resting state: continuous physics disabled (forces governed by algorithmic layout)
         // applyNeighborhoodForces and checkConvergence removed
+        let previousUpdateTime = lastUpdateTime   // 2d · 1.7 — the pills' fade dt (published at the end of the frame)
         lastUpdateTime = currentTime
 
         // 2d · 1.3 — the camera's glides (spring, ⌘0 / ⌘±, focus) advance here, after every camera write of the frame:
@@ -2700,6 +2651,14 @@ final class CorpusPhysicsScene: SKScene {
         drawOrbs()
         settleBodies()
         drawCamera()
+        // 2d · 1.7 — the region pills and the cluster centroids at the END of the frame (`publishLabelsAtEnd`: the Mac):
+        // after this frame's camera and orb glides and the bodies' rounding. This is E fix-up G3's publish (it ran in
+        // `didFinishUpdate`, which saw exactly these numbers: published before the glides, a ⌘0 glide put the pills up to
+        // 282 pt behind their orbs).
+        if model.config.publishLabelsAtEnd {
+            syncClusterCentroidsToCanvasState()
+            syncTerritoryLabelsToCanvasState(currentTime: currentTime, previousTime: previousUpdateTime)
+        }
     }
 
     /// 2d · 1.5 — the end-of-frame body rounding in the model (SpriteKit rounds the sprites itself in its physics pass).
@@ -2823,8 +2782,7 @@ final class CorpusPhysicsScene: SKScene {
             var sums: [UUID: CGPoint] = [:]
             var counts: [UUID: Int] = [:]
             for (nodeID, pid) in nodeIDToPersistentClusterID {
-                guard let sprite = nodeSprites[nodeID] else { continue }
-                let p = sprite.position
+                guard let p = model.orbPlace(nodeID) else { continue }   // 2d · 1.7 — the model's place
                 let prior = sums[pid] ?? .zero
                 sums[pid] = CGPoint(x: prior.x + p.x, y: prior.y + p.y)
                 counts[pid, default: 0] += 1
@@ -2854,151 +2812,12 @@ final class CorpusPhysicsScene: SKScene {
     /// rides with its nodes through pan/zoom/engagement), projected via
     /// `view.convert(_:from:)`. Empty data clears the overlay once.
     private func syncTerritoryLabelsToCanvasState(currentTime: TimeInterval, previousTime: TimeInterval) {
-        regionLabelsFading = false   // R1 — set again below while any pill is still easing
-        guard let view = self.view else { return }
         #if DEBUG
-        if swatchFramed || inkTourActive { model.setLabels([]) }   // pro-build `-MapSwatch` / 1.1-A `-InkStillTour`: no pills
+        if view != nil, swatchFramed || inkTourActive { model.setLabels([]) }   // pro-build `-MapSwatch` / 1.1-A `-InkStillTour`: no pills
         #endif
-        // Local type (function body, not the closure) so it's capturable below.
-        struct RegionCandidate {
-            let key: String
-            let name: String
-            let colorHex: String
-            let screen: CGPoint
-            let box: CGRect
-        }
-        MainActor.assumeIsolated {
-            guard !territoryLabelData.isEmpty else {
-                if !lastTerritoryLabelsEmpty {
-                    canvasState?.territoryLabels = []
-                    lastTerritoryLabelsEmpty = true
-                }
-                // C4: an empty set clears the fade + incumbency state too.
-                regionLabelDeclutterAlpha.removeAll()
-                regionLabelPlacedLastFrame.removeAll()
-                return
-            }
-            lastTerritoryLabelsEmpty = false
-
-            // Region-label zoom fade — macro complement of the per-orb title LOD, at
-            // T's device-dialed + accepted literals (ws-map-labels 2026-07-29; baked in
-            // RegionLabelTuning, tuner deleted). xScale small = zoomed IN → floored;
-            // large = zoomed OUT → full; smoothstep across the (end, start) band. Text
-            // lands on a LOW FLOOR (region name stays faintly present); as the pill
-            // nears the floor its MATERIAL drops out (below) leaving only faint text.
-            // One value per frame (cameraScale is global) → no per-label cost.
-            // (The engagement-coupled driver from f525711 was removed at bake — inert at
-            // the accepted literals; see the RegionLabelTuning note in CanvasView.)
-            let regionScale = model.camera.scale
-            let regionRaw = smoothstepClamp(RegionLabelTuning.fadeBandEnd,
-                                            RegionLabelTuning.fadeBandStart, regionScale)
-            let regionFloor = RegionLabelTuning.alphaFloor
-            let regionLodAlpha = regionFloor + (1 - regionFloor) * regionRaw
-            let regionMatDrop = RegionLabelTuning.materialDropThreshold
-            let regionMaterialAlpha = smoothstepClamp(regionMatDrop,
-                                                      min(regionMatDrop + 0.2, 1.0), regionRaw)
-            // ── PASS 0 — project each label's LIVE centroid to screen and compute its RAW pill box.
-            // Stable order = territoryLabelData order (set once via setTerritoryLabels, never rebuilt
-            // per frame) → incumbency is meaningful downstream.
-            // Labels with no live members are skipped, exactly as before.
-            var candidates: [RegionCandidate] = []
-            candidates.reserveCapacity(territoryLabelData.count)
-            for label in territoryLabelData {
-                var sum = CGPoint.zero
-                var n: CGFloat = 0
-                for id in label.memberIDs {
-                    guard let sprite = nodeSprites[id] else { continue }
-                    sum.x += sprite.position.x
-                    sum.y += sprite.position.y
-                    n += 1
-                }
-                guard n > 0 else { continue }
-                let world = CGPoint(x: sum.x / n, y: sum.y / n)
-                // The label sits ON its members' live centroid, projected once. (The DEBUG
-                // repel-from-orbs + tether solver that used to displace this was REMOVED 2026-09-13:
-                // it kept a PERSISTENT screen-space position and eased toward the target by a damped
-                // step, so every pan left the label trailing its orbs for several frames — that was
-                // the "swim". Its on-orb-collision job is now done by the zoom fade: labels vanish
-                // before orbs are big enough to sit under them. See ws-ios-polish.)
-                let screen = model.camera.worldToView(world)   // 2d · 1.3 — the model's projection
-                candidates.append(RegionCandidate(
-                    key: label.key, name: label.name, colorHex: label.colorHex,
-                    screen: screen,
-                    box: RegionLabelPillMetrics.box(charCount: label.name.count, center: screen)))
-            }
-
-            // ── DECLUTTER (moved from SwiftUI; runs AFTER the sep solver, on LIVE boxes) ──
-            // C1 edge fade replaces the old hard `intersects(bounds)` cull; C2 is a two-pass
-            // hysteresis overlap so a threshold-straddling pair stops fluttering.
-            let viewBounds = view.bounds
-            let M = regionLabelEdgeMargin
-            let expanded = viewBounds.insetBy(dx: -M, dy: -M)
-            // The gap widens haloPlace OUTWARD from the fixed keep inset (it used to shrink haloKeep
-            // toward 0, which saturated the whole dial at halo=6 — see the note on the property).
-            let haloKeep = RegionLabelPillMetrics.halo
-            let haloPlace = haloKeep + max(0, regionLabelHysteresisGap)
-
-            var placedBoxes: [CGRect] = []
-            placedBoxes.reserveCapacity(candidates.count)
-            var placedKeys = Set<String>()
-            placedKeys.reserveCapacity(candidates.count)
-            // Claim a slot if, padded by the applicable halo, the box clears everything already
-            // claimed. Beyond the edge-fade margin it's never a candidate (target alpha 0). The
-            // claimed box is stored padded by its OWN halo, so incumbent↔incumbent clearance is
-            // 2·haloKeep while a newcomer must clear haloKeep+gap → keeping is cheaper than winning.
-            func tryPlace(_ c: RegionCandidate, halo: CGFloat) {
-                guard c.box.intersects(expanded) else { return }
-                let padded = c.box.insetBy(dx: -halo, dy: -halo)
-                if placedBoxes.contains(where: { $0.intersects(padded) }) { return }
-                placedBoxes.append(padded)
-                placedKeys.insert(c.key)
-            }
-            // Pass 1: incumbents (placed last frame) first, in stable order, with the smaller haloKeep.
-            for c in candidates where regionLabelPlacedLastFrame.contains(c.key) {
-                tryPlace(c, halo: haloKeep)
-            }
-            // Pass 2: everyone else, in stable order, with the larger haloPlace, against pass-1's claims.
-            for c in candidates where !regionLabelPlacedLastFrame.contains(c.key) {
-                tryPlace(c, halo: haloPlace)
-            }
-
-            // ── C3 EASE + C1 edge alpha + C5 emit. dt = the scene's frame delta: `previousTime` is the previous
-            // frame's update time, captured before update() moved lastUpdateTime on (G3: this runs at the frame's end).
-            // Clamped so a stale first frame can't produce a giant step.
-            let dt = min(max(currentTime - previousTime, 0), 0.1)
-            let fadeStep = CGFloat(dt / max(regionLabelFadeDuration, 0.001))   // full 0→1 fade in `duration` s
-            var out: [CanvasState.TerritoryLabelInfo] = []
-            out.reserveCapacity(candidates.count)
-            for c in candidates {
-                let placed = placedKeys.contains(c.key)
-                let d = rectGap(from: c.box, to: viewBounds)      // 0 on screen, → M as the box leaves
-                let edgeAlpha = 1 - smoothstepClamp(0, M, d)
-                let target: CGFloat = placed ? edgeAlpha : 0
-                var a = regionLabelDeclutterAlpha[c.key] ?? 0     // new key → fade IN from 0, never pop
-                if target > a { a = min(target, a + fadeStep) }
-                else if target < a { a = max(target, a - fadeStep) }
-                if a != target { regionLabelsFading = true }   // R1 — a pause would freeze it half-faded
-                regionLabelDeclutterAlpha[c.key] = a
-                // C5: omit from the bridged array only ONCE the ease actually reached ~0 — never as a
-                // shortcut for target==0, or a fading-out label would vanish instead of being seen out.
-                guard a > 0.001 else { continue }
-                out.append(CanvasState.TerritoryLabelInfo(
-                    key: c.key,
-                    name: c.name,
-                    colorHex: c.colorHex,
-                    screenPosition: c.screen,
-                    lodAlpha: regionLodAlpha,
-                    materialAlpha: regionMaterialAlpha,
-                    declutterAlpha: a
-                ))
-            }
-            // C4: prune keys no longer in territoryLabelData (setTerritoryLabels also clears on
-            // rebuild; this keeps the dict size == live label count — the verify step checks it).
-            let liveKeys = Set(territoryLabelData.map { $0.key })
-            regionLabelDeclutterAlpha = regionLabelDeclutterAlpha.filter { liveKeys.contains($0.key) }
-            regionLabelPlacedLastFrame = placedKeys
-            canvasState?.territoryLabels = out
-        }
+        // 2d · 1.7 — the centroids, projection, declutter and fades are the model's (`MapModel.stepLabels`).
+        model.stepLabels(viewBounds: view?.bounds, now: currentTime, previous: previousTime)
+        MainActor.assumeIsolated { model.publish(to: canvasState) }
     }
 
     /// Rebuilds the nodeID → persistent-cluster-UUID lookup from the
@@ -8151,8 +7970,7 @@ extension CorpusPhysicsScene {
         springDueAfterPending = false
         heldInputs = []
         model.resetOrbsHome(); drawOrbs()   // 2d · 1.5 — the model's places (the sprites draw them)
-        regionLabelDeclutterAlpha.removeAll()
-        regionLabelPlacedLastFrame.removeAll()
+        model.resetLabelFades()   // 2d · 1.7 — the model's
         smoothedGlassTilt = .zero
         model.invalidateGrowing(all: true)   // 2d · 1.4 — the growing pass's camera-still skip
         fieldBuiltOnce = false

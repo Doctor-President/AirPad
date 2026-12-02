@@ -7,6 +7,7 @@
 //  Step 1.3 = the camera (place, zoom, coast, glides, the Mac's queued input, the projection).
 //  Step 1.4 = growing (scale, on-screen size, title fade, focus matte). Step 1.5 = the push-apart and the orbs' glides.
 //  Step 1.6 = the card (morph, commit glide, Mac recentre, fade, the 8 published values; `publish(to:)`).
+//  Step 1.7 = the region pills (live centroids, declutter, fades); published at the end of the frame (`Config`).
 //  Nothing here imports SpriteKit or UIKit.
 //
 
@@ -166,6 +167,21 @@ struct MapLibrary {
 /// would re-run SwiftUI bodies at 120 Hz); the SwiftUI bridge stays `CanvasState`.
 @MainActor
 final class MapModel {
+    /// What differs between today's Map and the new one (design §2a).
+    struct Config {
+        /// 2d · 1.7 — the region pills follow the frame's FINAL camera and places (published at the end of the frame,
+        /// after the glides). On for the Mac (E fix-up G3) and the new Map; off for today's iPhone Map, which publishes
+        /// them mid-frame (a glide frame behind: up to 32 pt in a ⌘0 / ⌘± glide, 0.15 pt in a relayout, measured 1.7).
+        var publishLabelsAtEnd: Bool
+        static var today: Config {
+            #if targetEnvironment(macCatalyst)
+            return Config(publishLabelsAtEnd: true)
+            #else
+            return Config(publishLabelsAtEnd: false)
+            #endif
+        }
+    }
+    var config = Config.today
     private(set) var library = MapLibrary()
     /// 2d · 1.3 — where the Map looks (the scene's camera node is written from it once a frame and never read back).
     var camera = MapCamera()
@@ -187,6 +203,8 @@ final class MapModel {
     static let hapticThrottle: Double = 0.05
     /// 2d · 1.6 — the card (its morph, glide, fade and published values).
     private(set) var card = MapCard()
+    /// 2d · 1.7 — the region pills' declutter, fades and published set.
+    private(set) var labels = MapLabels()
 
     /// A sync's new library (the scene builds it in `syncNodes`). The orbs' per-frame state follows the ids: an orb still
     /// on the Map keeps its values, a new one starts empty.
@@ -1095,11 +1113,138 @@ extension MapModel {
             if let shadeHex { s?.focalNodeShadeHex = shadeHex }
         }
         card.out = .none
+        if let out = labels.out { s?.territoryLabels = out; labels.out = nil }   // 2d · 1.7 — the pills
     }
 
     /// The card's fade on an orb (the reader writes `sprite.alpha`).
     private func setAlpha(_ id: String, _ a: CGFloat) {
         guard let i = library.index[id] else { return }
         orbs.setAlpha(i, Double(a))
+    }
+}
+
+// MARK: - 2d · 1.7 — the region pills (territory labels)
+
+/// The pills' declutter + fades (T device-final 2026-09-14, Ops/reference/tuner-state-accepted.md
+/// `region-labels: fadeDur / edgeMargin / hysteresisGap`; were the scene's computed constants).
+enum MapLabelTuning {
+    /// Fade duration (s) of the declutter / edge ease.
+    static let fadeDuration: Double = 0.720
+    /// Edge-fade margin M (pt past the view's bounds over which a leaving pill fades out).
+    static let edgeMargin: CGFloat = 200.000
+    /// Hysteresis gap (pt): the EXTRA inset a newcomer must clear beyond an incumbent (`haloPlace = haloKeep + gap`).
+    static let hysteresisGap: CGFloat = 26.462
+
+    /// Distance from `box` to `rect`: 0 while they intersect, growing as `box` moves outside.
+    static func rectGap(from box: CGRect, to rect: CGRect) -> CGFloat {
+        let dx = max(0, max(rect.minX - box.maxX, box.minX - rect.maxX))
+        let dy = max(0, max(rect.minY - box.maxY, box.minY - rect.maxY))
+        return hypot(dx, dy)
+    }
+}
+
+/// The pills' per-frame state (were the scene's `regionLabelDeclutterAlpha`, `regionLabelPlacedLastFrame`,
+/// `lastTerritoryLabelsEmpty`, `regionLabelsFading`).
+struct MapLabels {
+    /// Per-key eased declutter / edge alpha [0, 1], toward (placed ? edge alpha : 0). A new key starts at 0 (fades in).
+    var declutterAlpha: [String: CGFloat] = [:]
+    /// Keys that won a slot last frame (incumbents: first refusal, smaller halo).
+    var placedLastFrame: Set<String> = []
+    /// The last published set was empty (clear the bridge once, not every idle frame).
+    var lastEmpty = true
+    /// A pill is still easing this frame (a pause would freeze it half-faded).
+    var fading = false
+    /// This frame's pills for `CanvasState.territoryLabels` (nil: nothing to write).
+    var out: [CanvasState.TerritoryLabelInfo]?
+}
+
+extension MapModel {
+    /// A rebuild / mode switch / the proof harness: no stale fade or incumbency.
+    func resetLabelFades() {
+        labels.declutterAlpha.removeAll()
+        labels.placedLastFrame.removeAll()
+    }
+
+    /// One frame of the pills, at the end of the frame (after the camera's and the orbs' glides, the places settled):
+    /// each label on its members' live centroid (`orbs.place`) through the model's projection, the zoom fade, the
+    /// declutter (incumbents first) and the eased edge / declutter alpha. `viewBounds` nil = no view (nothing
+    /// published, as before). `now` / `previous` = this and the previous frame's time (the fades' dt).
+    func stepLabels(viewBounds: CGRect?, now: Double, previous: Double) {
+        labels.fading = false
+        guard let viewBounds else { return }
+        let regions = library.labels
+        guard !regions.isEmpty else {
+            if !labels.lastEmpty { labels.out = []; labels.lastEmpty = true }
+            resetLabelFades()   // C4: an empty set clears the fade + incumbency state too
+            return
+        }
+        labels.lastEmpty = false
+        // The zoom fade (one value per frame): xScale small = zoomed in → floored; large = zoomed out → full.
+        let regionRaw = MapLens.smoothstepClamp(RegionLabelTuning.fadeBandEnd, RegionLabelTuning.fadeBandStart, camera.scale)
+        let regionFloor = RegionLabelTuning.alphaFloor
+        let lodAlpha = regionFloor + (1 - regionFloor) * regionRaw
+        let matDrop = RegionLabelTuning.materialDropThreshold
+        let materialAlpha = MapLens.smoothstepClamp(matDrop, min(matDrop + 0.2, 1.0), regionRaw)
+        // PASS 0 — each label's live centroid on screen and its raw pill box, in the labels' stable order. A label with
+        // no live member is skipped.
+        struct Candidate { let key: String; let name: String; let colorHex: String; let screen: CGPoint; let box: CGRect }
+        var candidates: [Candidate] = []
+        candidates.reserveCapacity(regions.count)
+        for label in regions {
+            var sum = CGPoint.zero
+            var n: CGFloat = 0
+            for id in label.memberIDs {
+                guard let i = library.index[id] else { continue }
+                let p = orbs.placePoint(i)
+                sum.x += p.x; sum.y += p.y
+                n += 1
+            }
+            guard n > 0 else { continue }
+            let screen = camera.worldToView(CGPoint(x: sum.x / n, y: sum.y / n))
+            candidates.append(Candidate(key: label.key, name: label.name, colorHex: label.colorHex, screen: screen,
+                                        box: RegionLabelPillMetrics.box(charCount: label.name.count, center: screen)))
+        }
+        // DECLUTTER — C1 edge fade, C2 two-pass hysteresis overlap (incumbents first with the smaller halo).
+        let M = MapLabelTuning.edgeMargin
+        let expanded = viewBounds.insetBy(dx: -M, dy: -M)
+        let haloKeep = RegionLabelPillMetrics.halo
+        let haloPlace = haloKeep + max(0, MapLabelTuning.hysteresisGap)
+        var placedBoxes: [CGRect] = []
+        placedBoxes.reserveCapacity(candidates.count)
+        var placedKeys = Set<String>()
+        placedKeys.reserveCapacity(candidates.count)
+        func tryPlace(_ c: Candidate, halo: CGFloat) {
+            guard c.box.intersects(expanded) else { return }
+            let padded = c.box.insetBy(dx: -halo, dy: -halo)
+            if placedBoxes.contains(where: { $0.intersects(padded) }) { return }
+            placedBoxes.append(padded)
+            placedKeys.insert(c.key)
+        }
+        for c in candidates where labels.placedLastFrame.contains(c.key) { tryPlace(c, halo: haloKeep) }
+        for c in candidates where !labels.placedLastFrame.contains(c.key) { tryPlace(c, halo: haloPlace) }
+        // C3 EASE + C1 edge alpha + C5 emit. dt clamped so a stale first frame can't make a giant step.
+        let dt = min(max(now - previous, 0), 0.1)
+        let fadeStep = CGFloat(dt / max(MapLabelTuning.fadeDuration, 0.001))
+        var out: [CanvasState.TerritoryLabelInfo] = []
+        out.reserveCapacity(candidates.count)
+        for c in candidates {
+            let placed = placedKeys.contains(c.key)
+            let d = MapLabelTuning.rectGap(from: c.box, to: viewBounds)
+            let edgeAlpha = 1 - MapLens.smoothstepClamp(0, M, d)
+            let target: CGFloat = placed ? edgeAlpha : 0
+            var a = labels.declutterAlpha[c.key] ?? 0
+            if target > a { a = min(target, a + fadeStep) } else if target < a { a = max(target, a - fadeStep) }
+            if a != target { labels.fading = true }
+            labels.declutterAlpha[c.key] = a
+            // C5: omit only once the ease actually reached ~0 (a fading-out pill is seen out).
+            guard a > 0.001 else { continue }
+            out.append(CanvasState.TerritoryLabelInfo(key: c.key, name: c.name, colorHex: c.colorHex, screenPosition: c.screen,
+                                                      lodAlpha: lodAlpha, materialAlpha: materialAlpha, declutterAlpha: a))
+        }
+        // C4: prune keys no longer in the labels.
+        let liveKeys = Set(regions.map { $0.key })
+        labels.declutterAlpha = labels.declutterAlpha.filter { liveKeys.contains($0.key) }
+        labels.placedLastFrame = placedKeys
+        labels.out = out
     }
 }

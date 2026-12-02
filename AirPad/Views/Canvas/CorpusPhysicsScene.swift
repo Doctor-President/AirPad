@@ -585,7 +585,9 @@ final class CorpusPhysicsScene: SKScene {
                 let p = storedPosition(for: node.id)
                 lib.home[i] = SIMD2(p.x, p.y)
             }
-            lib.baseFill[i] = Self.rgbaVec(bubbleColor(for: node))
+            let fill = bubbleColor(for: node)
+            lib.baseFill[i] = Self.rgbaVec(fill)
+            lib.shadeHex[i] = hexString(fill)   // 2d · 1.6 — the card's wash (was read per frame from `bubbleColor`)
             lib.title[i] = node.title
             lib.isMeta[i] = node.isMeta
             lib.isPrivate[i] = node.isPrivate
@@ -600,12 +602,15 @@ final class CorpusPhysicsScene: SKScene {
     /// 2d · 1.2 — the orbs' base colours as `bubbleColor` gives them now (after a live territory re-tint).
     private func refreshLibraryBaseFill() {
         let lib = model.library
-        var fill = lib.baseFill
+        var fill = lib.baseFill, hex = lib.shadeHex
         var done = Set<String>()
         for node in currentNodes where done.insert(node.id).inserted {
-            if let i = lib.index[node.id] { fill[i] = Self.rgbaVec(bubbleColor(for: node)) }
+            if let i = lib.index[node.id] {
+                let c = bubbleColor(for: node)
+                fill[i] = Self.rgbaVec(c); hex[i] = hexString(c)
+            }
         }
-        model.setBaseFill(fill)
+        model.setBaseFill(fill, shadeHex: hex)
     }
 
     #if DEBUG
@@ -1187,10 +1192,11 @@ final class CorpusPhysicsScene: SKScene {
     /// last draw takes the model's value. Nothing reads a sprite's place back for the push-apart or the glides.
     private func drawOrbs() {
         let dirty = model.takeDirty()
-        guard !dirty.places.isEmpty || !dirty.scales.isEmpty else { return }
+        guard !dirty.places.isEmpty || !dirty.scales.isEmpty || !dirty.alphas.isEmpty else { return }
         let ids = model.library.ids, orbs = model.orbs
         for i in dirty.places { nodeSprites[ids[i]]?.position = orbs.placePoint(i) }
         for i in dirty.scales { nodeSprites[ids[i]]?.setScale(CGFloat(orbs.scale[i])) }
+        for i in dirty.alphas { nodeSprites[ids[i]]?.alpha = CGFloat(orbs.alpha[i]) }   // 2d · 1.6 — the card's fade
     }
 
     // MARK: - Private state
@@ -1668,36 +1674,11 @@ final class CorpusPhysicsScene: SKScene {
     private var momentumEligible: Bool = false
 
     // MARK: - Tap-driven card presentation (browse ≠ commit)
-    /// The card currently being PRESENTED. Tracks `canvasState.cardedNodeID` and
-    /// lingers through the dismiss/hop morph so the overlay follows the orb.
-    private var activeCardID: String? = nil
-    /// Card morph clock (0 = no card, 1 = full card), eased toward the target each
-    /// frame in `updateCardPresentation`. Drives `focalScaleProgress`/`focalMorph`.
-    private var cardProgress: CGFloat = 0
-    /// Per-frame lerp for the card morph (tap → grow / dismiss) — BAKED 0.10
-    /// (T's device-final graceful inflate).
-    private let cardMorphLerp: CGFloat = 0.10
-    #if targetEnvironment(macCatalyst)
-    private var cardLastStepTime: CFTimeInterval = 0   // L2 — the morph's wall-clock step on the Mac
-    #if targetEnvironment(macCatalyst)
-    /// Sweep 1 · N14 — what the open card was last centred for (the covered strip, the Map's size), and a short glide
-    /// to the new centre when a panel switches / opens / closes / resizes or the window resizes.
-    private var cardRecentreKey: SIMD3<Double>?
-    private var cardRecentre: (from: CGPoint, to: CGPoint, t0: CFTimeInterval)?
-    #endif
-    #endif
-    /// Orb→card cross-fade band: the tapped orb holds full alpha until `Start`,
-    /// then fades to 0 by `End` as the SwiftUI card face fades IN — so the orb
-    /// INFLATES into the card (no instant pop).
-    private let cardFadeStart: CGFloat = 0.15
-    private let cardFadeEnd: CGFloat = 0.70
-    /// On a node CHANGE, cardProgress dips to this so the morph visibly re-lerps
-    /// from the new orb — neighbor-hop / re-tap inflates like a first tap (no pop).
-    private let cardHopDip: CGFloat = 0.15
-    /// Camera recenter-on-commit (pan only): glide `model.camera.position` from the
-    /// snapshot at commit to the tapped node's home on the SAME cardProgress clock.
-    private var cardCamStart: CGPoint? = nil
-    private var cardCamTarget: CGPoint? = nil
+    /// 2d · 1.6 — the card is the model's (`MapModel.stepCard`: its morph, commit glide, Mac recentre, fade and the 8
+    /// published values). The card currently being PRESENTED (tracks `canvasState.cardedNodeID`, lingers through the
+    /// dismiss / hop morph) and its morph clock (0 = no card, 1 = full card), as the growing pass and the idle check read them.
+    private var activeCardID: String? { model.card.activeID }
+    private var cardProgress: CGFloat { model.card.progress }
 
     // Annulus browse tick: its history is the model's (2d · 1.5, `MapModel.hapticNearestID`).
     private var titleWantLastT: CFTimeInterval = 0          // fix-up F1b — the camera's motion for the tile look-ahead
@@ -1759,25 +1740,11 @@ final class CorpusPhysicsScene: SKScene {
     /// Intrinsic (unscaled) sprite radius, captured once at creation. Pure value, never frame-derived.
     private var nodeIntrinsicRadii: MapLibrary.Scalars { model.library.radii }   // 2d · 1.2 — a view of the model
 
-    /// Focal diameter as a fraction of screen width — LIVE, but for the tap→card morph
-    /// (`focalNodeFinalDiameter` / the card-commit glide), not the retired browse lens.
+    /// Focal diameter as a fraction of screen width (the dormant strand ring's radius; the card's own is
+    /// `MapCardTuning.screenFraction`, 2d · 1.6).
     private let focalScreenFraction: CGFloat = 0.60
 
-    /// The card's (and the inflating orb's) final on-screen width. iPhone: 60 % of the Map's width. E fix-up G4 (Mac):
-    /// 60 % of what the reader can SEE — the Map's width minus a floating Librarian — at most 420 pt, and short
-    /// enough that its 5:7 height fits the Map with a margin (the Map spans the whole content column under a floating
-    /// panel, so 60 % of it made the card enormous and partly hidden).
-    private func focalScreenDiameter(_ view: SKView) -> CGFloat {
-        #if targetEnvironment(macCatalyst)
-        let room = view.bounds.width - macCardOcclusion
-        let byHeight = max(160, (view.bounds.height - 48) / 1.4)
-        return max(160, min(Self.macCardMaxWidth, room * focalScreenFraction, byHeight))
-        #else
-        return view.bounds.width * focalScreenFraction
-        #endif
-    }
     #if targetEnvironment(macCatalyst)
-    static let macCardMaxWidth: CGFloat = 420
     /// The Map's trailing strip a floating Librarian covers (its width and the 10 pt inset either side), view points.
     private var macCardOcclusion: CGFloat {
         let l = MacLayout.shared
@@ -2751,10 +2718,6 @@ final class CorpusPhysicsScene: SKScene {
         cameraNode.setScale(model.camera.scale)
     }
 
-    /// Tracks last focal-id pushed to CanvasState so we can detect transitions to
-    /// nil and dispatch a single clear instead of polling canvasState off-isolation.
-    private var lastSyncedFocalID: String? = nil
-
     /// SB139 Stage 4c2 commit D — cached nodeID → persistent cluster UUID
     /// lookup. Rebuilt only when the substrate service's `generation`
     /// counter advances (fit/load/clear/runClustering); per-frame the
@@ -2771,141 +2734,25 @@ final class CorpusPhysicsScene: SKScene {
     /// without churning the whole dictionary on every tick.
     private var lastWrittenCentroidPids: Set<UUID> = []
 
-    /// Bridges the engaged focal node's screen-space center and diameter to
-    /// CanvasState every frame so the SwiftUI gradient overlay can track it as the
-    /// user drags. Runs from `update(_:)`, which SpriteKit invokes on the main
-    /// thread; the dispatch is for @MainActor isolation only.
-    /// Update the tap-driven card morph, then bridge it to the SwiftUI overlay.
-    /// Browse never drives this — only `canvasState.cardedNodeID` does. Tap →
-    /// `cardedNodeID` set → the orb INFLATES into the card (its alpha cross-fades to
-    /// the SwiftUI card face mid-morph). Tap-empty / X clears it → shrink. Tapping
-    /// another orb reassigns it → the card hops (progress stays up → no teardown).
+    /// The tap-driven card morph, bridged to the SwiftUI overlay. Browse never drives this — only
+    /// `canvasState.cardedNodeID` does. Tap → `cardedNodeID` set → the orb INFLATES into the card (its alpha cross-fades
+    /// to the SwiftUI card face mid-morph). Tap-empty / X clears it → shrink. Tapping another orb reassigns it → the card
+    /// hops (progress stays up → no teardown). 2d · 1.6 — the maths are the model's (`MapModel.stepCard`); this is the
+    /// host: it hands the model this frame's inputs, draws the fade, and publishes the 8 values in the same main-actor
+    /// block at the same point in the frame as before (synchronously, so the SwiftUI overlay commits in the same
+    /// CATransaction as the SpriteKit render; SpriteKit calls `update` on the main thread).
     private func updateCardPresentation() {
-        let carded = canvasState?.cardedNodeID
-        if carded != activeCardID {
-            if let prev = activeCardID, let s = nodeSprites[prev] { s.alpha = 1 }
-            // COMMIT / NEIGHBOR-HOP: dip the morph so it visibly re-lerps from the new
-            // orb (every commit inflates the same way — no full-progress re-point pop),
-            // and snapshot the camera glide toward the new node (pan only). DISMISS
-            // (carded == nil) leaves cardProgress + camera alone.
-            if let id = carded {
-                cardProgress = min(cardProgress, cardHopDip)
-                cardCamStart = model.camera.position
-                cardCamTarget = nodeRestingPositions[id] ?? nodeSprites[id]?.position
-                #if targetEnvironment(macCatalyst)
-                // G4 — centre the card in the visible area: the camera stops half a floating Librarian to the right,
-                // so the orb (and the card on it) lands mid-way across what's left of the Map.
-                if let t = cardCamTarget, macCardOcclusion > 0 {
-                    cardCamTarget = CGPoint(x: t.x + macCardOcclusion / 2 * model.camera.scale, y: t.y)
-                }
-                #endif
-                coastVelocity = .zero   // cancel any pan-coast momentum in flight
-            } else {
-                cardCamStart = nil; cardCamTarget = nil
-            }
-            activeCardID = carded
-        }
-        let target: CGFloat = (carded != nil) ? 1 : 0
-        #if targetEnvironment(macCatalyst) && (DEBUG || PERFLOG)
-        MorphLog.frame(target: target, progress: cardProgress)
-        #endif
         #if targetEnvironment(macCatalyst)
-        // E fix-up 5 (L2) — the Mac's timing (MacCardMorph), on the wall clock; nil = the iPhone's per-frame step.
         let now = mapClockNow()   // 2d · 1.0 — the proof harness's synthetic time while it runs (else CACurrentMediaTime)
-        let frameDt = cardLastStepTime > 0 ? min(max(now - cardLastStepTime, 0), 0.1) : 1.0 / 60
-        cardLastStepTime = now
-        cardProgress += (target - cardProgress) * (MacCardMorph.step(dt: frameDt) ?? cardMorphLerp)
+        let occlusion = macCardOcclusion
         #else
-        cardProgress += (target - cardProgress) * cardMorphLerp
+        let now: Double = 0, occlusion: CGFloat = 0   // the iPhone's morph steps per frame; nothing covers its Map
         #endif
-        #if targetEnvironment(macCatalyst)
-        // Sweep 1 · N14 — G4's rule kept while the card is open: any change of the covered strip or the Map's size
-        // re-centres it in what's visible (a 0.28 s glide; the morph's own glide then holds the new centre).
-        if let id = activeCardID, carded == id, cardCamTarget != nil, let v = view {
-            let key = SIMD3<Double>(Double(macCardOcclusion), Double(v.bounds.width), Double(v.bounds.height))
-            if key != cardRecentreKey {
-                if cardRecentreKey != nil, let base = nodeRestingPositions[id] ?? nodeSprites[id]?.position {
-                    let dest = CGPoint(x: base.x + macCardOcclusion / 2 * model.camera.scale, y: base.y)
-                    cardRecentre = (from: model.camera.position, to: dest, t0: now)
-                    cardCamStart = dest; cardCamTarget = dest
-                    restWakePending = true
-                }
-                cardRecentreKey = key
-            }
-        } else {
-            cardRecentreKey = nil; cardRecentre = nil
-        }
-        #endif
-        if target == 0 && cardProgress < 0.01 {
-            cardProgress = 0
-            if let prev = activeCardID, let s = nodeSprites[prev] { s.alpha = 1 }
-            activeCardID = nil
-        }
-        // MORPH-INFLATE: fade the tapped orb out as the card face fades IN.
-        if let id = activeCardID, let sprite = nodeSprites[id] {
-            sprite.alpha = 1 - smoothstepClamp(cardFadeStart, cardFadeEnd, cardProgress)
-        }
-        // RECENTER on the SAME clock as the morph (pan only — never touch xScale).
-        // The annulus (centered on camera.position) follows the glide, so the node
-        // amplifies as it reaches center, then the card takes over.
-        if let start = cardCamStart, let dest = cardCamTarget, activeCardID != nil {
-            let e = cardProgress * cardProgress * (3 - 2 * cardProgress)   // smoothstep
-            model.camera.position = CGPoint(x: start.x + (dest.x - start.x) * e,
-                                          y: start.y + (dest.y - start.y) * e)
-        }
-        #if targetEnvironment(macCatalyst)
-        if let r = cardRecentre, activeCardID != nil {
-            let u = min(1, (now - r.t0) / 0.28), e = u * u * (3 - 2 * u)
-            model.camera.position = CGPoint(x: r.from.x + (r.to.x - r.from.x) * e, y: r.from.y + (r.to.y - r.from.y) * e)
-            if u >= 1 { cardRecentre = nil }
-        }
-        #endif
-        syncFocalToCanvasState()
-    }
-
-    /// Bridge the presented card (`activeCardID` + `cardProgress`) to the SwiftUI
-    /// overlay each frame. Card-driven now (was graze-driven): `currentFocalNodeID`
-    /// stays a scene-internal ANNULUS CENTER and no longer reaches CanvasState here.
-    private func syncFocalToCanvasState() {
-        guard let view = self.view else { return }
-        let isActive = canvasState?.cardedNodeID != nil
-        let trackedID = activeCardID
-
-        if let trackedID, let sprite = nodeSprites[trackedID] {
-            let centerScene = sprite.position
-            let centerView = model.camera.worldToView(centerScene)   // 2d · 1.3 — the model's projection
-            let radiusScene = (nodeIntrinsicRadii[trackedID] ?? 30) * sprite.xScale
-            let edgeView = model.camera.worldToView(CGPoint(x: centerScene.x + radiusScene, y: centerScene.y))
-            let diameterView = abs(edgeView.x - centerView.x) * 2
-            // Write synchronously so the SwiftUI overlay commits in the same
-            // CATransaction as the SpriteKit render. Dispatching async here
-            // adds a runloop hop, leaving the overlay one frame behind the
-            // surrounding sprites and producing visible jitter when the
-            // camera is moving (it follows focal during engagement).
-            // SpriteKit calls update(_:) on the main thread, so assumeIsolated
-            // is sound — the dispatch was only here for @MainActor isolation.
-            MainActor.assumeIsolated {
-                canvasState?.currentFocalNodeID = isActive ? trackedID : nil
-                canvasState?.disengagingFocalNodeID = isActive ? nil : trackedID
-                canvasState?.focalNodeScreenPosition = centerView
-                canvasState?.focalNodeDiameter = diameterView
-                canvasState?.focalNodeFinalDiameter = focalScreenDiameter(view)
-                canvasState?.focalScaleProgress = cardProgress
-                canvasState?.focalMorph = morphAmount(cardProgress)
-                if let focalNode = currentNodes.first(where: { $0.id == trackedID }) {
-                    canvasState?.focalNodeShadeHex = hexString(bubbleColor(for: focalNode))
-                }
-            }
-            lastSyncedFocalID = trackedID
-        } else if lastSyncedFocalID != nil {
-            MainActor.assumeIsolated {
-                canvasState?.currentFocalNodeID = nil
-                canvasState?.disengagingFocalNodeID = nil
-                canvasState?.focalScaleProgress = 0
-                canvasState?.focalMorph = 0
-            }
-            lastSyncedFocalID = nil
-        }
+        let woke = model.stepCard(MapCardInput(carded: canvasState?.cardedNodeID, now: now, occlusion: occlusion,
+                                               viewSize: view?.bounds.size))
+        if woke { restWakePending = true }
+        drawOrbs()   // the orb's fade
+        MainActor.assumeIsolated { model.publish(to: canvasState) }
     }
 
     /// `#RRGGBB` for a UIColor (sRGB). Used to bridge the focal node's rendered
@@ -2917,37 +2764,6 @@ final class CorpusPhysicsScene: SKScene {
                       Int((max(0, min(1, r)) * 255).rounded()),
                       Int((max(0, min(1, g)) * 255).rounded()),
                       Int((max(0, min(1, b)) * 255).rounded()))
-    }
-
-    /// Fraction of the focal's growth held before it starts morphing to a card.
-    private let morphStartProgress: CGFloat = 0.6
-
-    /// MORPH-TO-CARD easing: the focal holds as a bubble until it's mostly grown
-    /// (`morphStartProgress`), then eases into the card face over the top of the
-    /// grow. Shared clock = `focalScaleProgress`, so it also runs backward on
-    /// release (card → bubble → shrink).
-    private func morphAmount(_ p: CGFloat) -> CGFloat {
-        guard p > morphStartProgress else { return 0 }
-        let x = min(1, (p - morphStartProgress) / (1 - morphStartProgress))
-        return x * x * (3 - 2 * x)   // smoothstep
-    }
-
-    /// The ONE CLOCK for focal presentation: how far `nodeID` has grown between
-    /// its resting scale and full focal scale, clamped 0…1. Slaves the overlay
-    /// text opacity (and, later, the morph) to the actual sprite scale, so a
-    /// fast graze that never fully grows never lets text linger, and release
-    /// fades it in lockstep with the shrink.
-    private func focalScaleProgress(for nodeID: String, isActive: Bool) -> CGFloat {
-        guard let sprite = nodeSprites[nodeID], let view = self.view else {
-            return isActive ? 1 : 0
-        }
-        let intrinsic = max(nodeIntrinsicRadii[nodeID] ?? 30, 0.001)
-        let restingScale = nodeRestingScales[nodeID] ?? 1.0
-        let fullFocalWorldRadius = (focalScreenDiameter(view) / 2) * model.camera.scale
-        let fullFocalScale = fullFocalWorldRadius / intrinsic
-        let denom = fullFocalScale - restingScale
-        guard denom > 0.0001 else { return isActive ? 1 : 0 }
-        return min(1, max(0, (sprite.xScale - restingScale) / denom))
     }
 
     /// SB139 ws-canvas-visual-model — bridge bag centroids to
@@ -8343,9 +8159,7 @@ extension CorpusPhysicsScene {
         orbsMovedLastFrame = false; animatingThisFrame = false
         model.resetRelax()   // the push-apart's still-camera skip + (1.0) the graze haptic's history (2d · 1.5: the model's)
         titleWantLastT = 0                                   // 1.0 — the title look-ahead's last frame time
-        #if targetEnvironment(macCatalyst)
-        cardLastStepTime = 0                                 // 1.0 — the Mac card morph's last step (wall clock before)
-        #endif
+        model.resetCardClock()                               // 1.0 — the Mac card morph's last step (2d · 1.6: the model's)
         MapProofClock.events = []
         // A fresh stepper: an SKRenderer ignores `update(atTime:)` at or before its last frame's time, and every
         // framing restarts the synthetic clock at the same t.

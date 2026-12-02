@@ -6,6 +6,7 @@
 //  numbers. Step 1.2 = the library (what a sync gives the Map); the scene's per-library dictionaries are views of it.
 //  Step 1.3 = the camera (place, zoom, coast, glides, the Mac's queued input, the projection).
 //  Step 1.4 = growing (scale, on-screen size, title fade, focus matte). Step 1.5 = the push-apart and the orbs' glides.
+//  Step 1.6 = the card (morph, commit glide, Mac recentre, fade, the 8 published values; `publish(to:)`).
 //  Nothing here imports SpriteKit or UIKit.
 //
 
@@ -62,6 +63,8 @@ struct MapLibrary {
     var isPrivate: [Bool] = []
     /// The orb's territory's order in the layout (tag-anchored Map), nil elsewhere.
     var territorySlot: [Int?] = []
+    /// 2d · 1.6 — the orb's shade as `#RRGGBB` (`bubbleColor`, the card's wash), set with `baseFill`. nil: none.
+    var shadeHex: [String?] = []
     /// The region labels (set by `setTerritoryLabels`, apart from the sync).
     var labels: [MapRegion] = []
     /// The pannable disc (from the saved places and the labels; `computePanBounds`).
@@ -87,6 +90,7 @@ struct MapLibrary {
         isMeta = Array(repeating: false, count: n)
         isPrivate = Array(repeating: false, count: n)
         territorySlot = Array(repeating: nil, count: n)
+        shadeHex = Array(repeating: nil, count: n)
     }
 
     /// The pannable disc from the SAVED places — never live ones (orbs near the centre are magnified and pushed every
@@ -181,6 +185,8 @@ final class MapModel {
     private(set) var hapticNearestID: String?
     private var lastHapticTime: Double = 0
     static let hapticThrottle: Double = 0.05
+    /// 2d · 1.6 — the card (its morph, glide, fade and published values).
+    private(set) var card = MapCard()
 
     /// A sync's new library (the scene builds it in `syncNodes`). The orbs' per-frame state follows the ids: an orb still
     /// on the Map keeps its values, a new one starts empty.
@@ -197,9 +203,10 @@ final class MapModel {
     /// The region labels changed apart from a sync.
     func setLabels(_ labels: [MapRegion]) { library.labels = labels }
     /// The orbs' base colours changed apart from a sync (a live territory re-tint).
-    func setBaseFill(_ fill: [SIMD4<Float>]) {
-        precondition(fill.count == library.count)
+    func setBaseFill(_ fill: [SIMD4<Float>], shadeHex: [String?]) {
+        precondition(fill.count == library.count && shadeHex.count == library.count)
         library.baseFill = fill
+        library.shadeHex = shadeHex
     }
     /// The wells' mass reference, computed on first use after a sync.
     func cacheMeanRestingRadius(_ v: (count: Int, exponent: Double, linear: Double, mass: Double)?) {
@@ -455,9 +462,13 @@ struct MapOrbFrame {
     /// 2d · 1.5 — the radius the orb's sprite and body were last sized for (was `userData["radius"]`, read back to see
     /// whether a relayout changed it).
     var layoutRadius: [Double] = []
-    /// Places / scales changed since the reader last drew them.
+    /// 2d · 1.6 — the card's fade (was `sprite.alpha`, written by the card and never stored elsewhere): 1 except on the
+    /// orb inflating into its card.
+    var alpha: [Double] = []
+    /// Places / scales / alphas changed since the reader last drew them.
     fileprivate var placeDirty: [Int] = []
     fileprivate var scaleDirty: [Int] = []
+    fileprivate var alphaDirty: [Int] = []
 
     init(count n: Int = 0) {
         scale = Array(repeating: 1, count: n)
@@ -466,6 +477,7 @@ struct MapOrbFrame {
         defocus = Array(repeating: 0, count: n)
         place = Array(repeating: .zero, count: n)
         layoutRadius = Array(repeating: 0, count: n)
+        alpha = Array(repeating: 1, count: n)
     }
 
     /// SKNode's storage: Float.
@@ -487,6 +499,10 @@ struct MapOrbFrame {
         scale[i] = v
         scaleDirty.append(i)
     }
+    fileprivate mutating func setAlpha(_ i: Int, _ v: Double) {
+        alpha[i] = v
+        alphaDirty.append(i)
+    }
 
     /// The state for a new library: an orb on both keeps its values; a new orb starts as a new sprite does (scale 1,
     /// unmeasured).
@@ -500,6 +516,7 @@ struct MapOrbFrame {
             f.defocus[i] = defocus[j]
             f.place[i] = place[j]
             f.layoutRadius[i] = layoutRadius[j]
+            f.alpha[i] = alpha[j]
         }
         // A new orb: at its saved place until its sprite is placed (`MapModel.placeOrb`), sized for its intrinsic radius.
         for (i, id) in new.ids.enumerated() where old.index[id].map({ $0 >= scale.count }) ?? true {
@@ -679,10 +696,13 @@ extension MapModel {
         guard let i = library.index[id] else { return }
         orbs.layoutRadius[i] = r
     }
-    /// The places and scales changed since the last call (slots), for the reader.
-    func takeDirty() -> (places: [Int], scales: [Int]) {
-        defer { orbs.placeDirty.removeAll(keepingCapacity: true); orbs.scaleDirty.removeAll(keepingCapacity: true) }
-        return (orbs.placeDirty, orbs.scaleDirty)
+    /// The places, scales and alphas changed since the last call (slots), for the reader.
+    func takeDirty() -> (places: [Int], scales: [Int], alphas: [Int]) {
+        defer {
+            orbs.placeDirty.removeAll(keepingCapacity: true); orbs.scaleDirty.removeAll(keepingCapacity: true)
+            orbs.alphaDirty.removeAll(keepingCapacity: true)
+        }
+        return (orbs.placeDirty, orbs.scaleDirty, orbs.alphaDirty)
     }
     /// End of a frame: every orb's static body rounds its place (what SpriteKit's physics pass does to each sprite after
     /// the actions). Call after the frame's last place write and after the reader drew it.
@@ -859,5 +879,227 @@ extension MapModel {
         intensity = min(1, max(MapAnnulusTuning.hapticMinAudible, intensity))
         lastHapticTime = t
         return MapHapticEvent(kind: .graze, id: nearestID, intensity: intensity)
+    }
+}
+
+// MARK: - 2d · 1.6 — the card (tap → the orb inflates into its card; hop; dismiss)
+
+/// The card's constants (were the scene's `let`s; T's device-final values).
+enum MapCardTuning {
+    /// The iPhone's per-frame step toward the target (BAKED 0.10, T's "graceful inflate").
+    static let morphLerp: CGFloat = 0.10
+    /// Orb → card cross-fade band: the orb holds full alpha until `fadeStart`, then fades to 0 by `fadeEnd` as the
+    /// SwiftUI card face fades in.
+    static let fadeStart: CGFloat = 0.15
+    static let fadeEnd: CGFloat = 0.70
+    /// On a node change the progress dips to this, so a hop inflates like a first tap.
+    static let hopDip: CGFloat = 0.15
+    /// Fraction of the growth held as a bubble before it morphs into the card face.
+    static let morphStart: CGFloat = 0.6
+    /// The card's final width as a fraction of the Map's width (iPhone) / of what's visible (Mac).
+    static let screenFraction: CGFloat = 0.60
+    /// Mac: the card's widest (pt), and the N14 recentre's glide (s).
+    static let macMaxWidth: CGFloat = 420
+    static let recentreDuration: Double = 0.28
+
+    /// The card's (and the inflating orb's) final on-screen width. iPhone: 60 % of the Map's width. E fix-up G4 (Mac):
+    /// 60 % of what the reader can SEE (the Map's width minus a floating Librarian), at most 420 pt, and short enough
+    /// that its 5:7 height fits the Map with a margin.
+    static func finalDiameter(viewSize: CGSize, occlusion: CGFloat) -> CGFloat {
+        #if targetEnvironment(macCatalyst)
+        let room = viewSize.width - occlusion
+        let byHeight = max(160, (viewSize.height - 48) / 1.4)
+        return max(160, min(macMaxWidth, room * screenFraction, byHeight))
+        #else
+        return viewSize.width * screenFraction
+        #endif
+    }
+    /// MORPH-TO-CARD easing: a bubble until `morphStart`, then smoothstep into the card face over the top of the grow
+    /// (runs backward on dismiss).
+    static func morphAmount(_ p: CGFloat) -> CGFloat {
+        guard p > morphStart else { return 0 }
+        let x = min(1, (p - morphStart) / (1 - morphStart))
+        return x * x * (3 - 2 * x)
+    }
+}
+
+/// The card's state (were the scene's `activeCardID`, `cardProgress`, `cardCam*`, `cardRecentre*`, `cardLastStepTime`,
+/// `lastSyncedFocalID`).
+struct MapCard {
+    /// The card being PRESENTED: follows `CanvasState.cardedNodeID` and lingers through the dismiss / hop morph.
+    var activeID: String?
+    /// The morph clock (0 = no card, 1 = full card).
+    var progress: CGFloat = 0
+    /// The commit glide: the camera from `camStart` to `camTarget` (the orb's home, + G4's offset) on the progress clock.
+    var camStart: CGPoint?
+    var camTarget: CGPoint?
+    /// Mac: the morph's last step (frame clock), the N14 key (covered strip, Map width, height) and its glide.
+    var lastStepTime: Double = 0
+    var recentreKey: SIMD3<Double>?
+    var recentre: (from: CGPoint, to: CGPoint, t0: Double)?
+    /// The id last published to `CanvasState` (so a close clears it once).
+    var publishedID: String?
+    /// This frame's 8 values for `CanvasState` (set by `stepCard`, written by `publish(to:)`).
+    var out: MapCardOut = .none
+}
+
+/// The card's 8 published values for one frame.
+enum MapCardOut {
+    /// Nothing to write (no view, or nothing was published and nothing is open).
+    case none
+    /// The card closed (or its orb left): clear once.
+    case clear
+    case open(current: String?, disengaging: String?, centre: CGPoint, diameter: CGFloat, finalDiameter: CGFloat,
+              progress: CGFloat, morph: CGFloat, shadeHex: String?)
+}
+
+/// What the card step needs from the host this frame.
+struct MapCardInput {
+    /// `CanvasState.cardedNodeID` (the tap / Esc / hop truth).
+    var carded: String?
+    /// The frame clock (`mapClockNow()`; the proof harness's synthetic time). Read on the Mac only.
+    var now: Double
+    /// Mac G4: the Map's trailing strip a floating Librarian covers (pt; 0 on the iPhone).
+    var occlusion: CGFloat
+    /// The Map view's size (nil: no view — no recentre, nothing published, as before).
+    var viewSize: CGSize?
+}
+
+extension MapModel {
+    /// The proof harness taking the clock: the Mac morph's step restarts.
+    func resetCardClock() { card.lastStepTime = 0 }
+
+    /// One frame of the card, at the point in the frame where the scene ran it (after the push-apart): the morph's
+    /// progress, the orb's fade (`orbs.alpha`), the commit glide (a camera write after growing, as today), the Mac's N14
+    /// recentre, and this frame's 8 published values from the model's places and scales. Returns true when an N14
+    /// recentre started (the host wakes the Map).
+    @discardableResult
+    func stepCard(_ f: MapCardInput) -> Bool {
+        var wake = false
+        let carded = f.carded
+        if carded != card.activeID {
+            if let prev = card.activeID { setAlpha(prev, 1) }
+            // COMMIT / NEIGHBOUR-HOP: dip the morph so it visibly re-lerps from the new orb, and start the camera glide
+            // toward the new orb's home (pan only). DISMISS (carded == nil) leaves the progress and the camera alone.
+            if let id = carded {
+                card.progress = min(card.progress, MapCardTuning.hopDip)
+                card.camStart = camera.position
+                card.camTarget = library.index[id].map { CGPoint(x: library.home[$0].x, y: library.home[$0].y) }
+                #if targetEnvironment(macCatalyst)
+                // G4 — centre the card in the visible area: the camera stops half a floating Librarian to the right.
+                if let t = card.camTarget, f.occlusion > 0 {
+                    card.camTarget = CGPoint(x: t.x + f.occlusion / 2 * camera.scale, y: t.y)
+                }
+                #endif
+                camera.coast = .zero   // cancel any pan-coast momentum in flight
+            } else {
+                card.camStart = nil; card.camTarget = nil
+            }
+            card.activeID = carded
+        }
+        let target: CGFloat = carded != nil ? 1 : 0
+        #if targetEnvironment(macCatalyst) && (DEBUG || PERFLOG)
+        MorphLog.frame(target: target, progress: card.progress)
+        #endif
+        #if targetEnvironment(macCatalyst)
+        // E fix-up 5 (L2) — the Mac's timing (MacCardMorph) on the frame clock; nil = the iPhone's per-frame step.
+        let now = f.now
+        let frameDt = card.lastStepTime > 0 ? min(max(now - card.lastStepTime, 0), 0.1) : 1.0 / 60
+        card.lastStepTime = now
+        card.progress += (target - card.progress) * (MacCardMorph.step(dt: frameDt) ?? MapCardTuning.morphLerp)
+        // Sweep 1 · N14 — G4's rule kept while the card is open: any change of the covered strip or the Map's size
+        // re-centres it in what's visible (a 0.28 s glide; the morph's own glide then holds the new centre).
+        if let id = card.activeID, carded == id, card.camTarget != nil, let v = f.viewSize {
+            let key = SIMD3<Double>(Double(f.occlusion), Double(v.width), Double(v.height))
+            if key != card.recentreKey {
+                if card.recentreKey != nil, let i = library.index[id] {
+                    let dest = CGPoint(x: library.home[i].x + f.occlusion / 2 * camera.scale, y: library.home[i].y)
+                    card.recentre = (from: camera.position, to: dest, t0: now)
+                    card.camStart = dest; card.camTarget = dest
+                    wake = true
+                }
+                card.recentreKey = key
+            }
+        } else {
+            card.recentreKey = nil; card.recentre = nil
+        }
+        #else
+        card.progress += (target - card.progress) * MapCardTuning.morphLerp
+        #endif
+        if target == 0 && card.progress < 0.01 {
+            card.progress = 0
+            if let prev = card.activeID { setAlpha(prev, 1) }
+            card.activeID = nil
+        }
+        // MORPH-INFLATE: the tapped orb fades out as the card face fades in.
+        if let id = card.activeID {
+            setAlpha(id, 1 - MapLens.smoothstepClamp(MapCardTuning.fadeStart, MapCardTuning.fadeEnd, card.progress))
+        }
+        // RECENTRE on the same clock as the morph (pan only, never the zoom).
+        if let start = card.camStart, let dest = card.camTarget, card.activeID != nil {
+            let p = card.progress, e = p * p * (3 - 2 * p)   // smoothstep
+            camera.position = CGPoint(x: start.x + (dest.x - start.x) * e, y: start.y + (dest.y - start.y) * e)
+        }
+        #if targetEnvironment(macCatalyst)
+        if let r = card.recentre, card.activeID != nil {
+            let u = min(1, (now - r.t0) / MapCardTuning.recentreDuration), e = u * u * (3 - 2 * u)
+            camera.position = CGPoint(x: r.from.x + (r.to.x - r.from.x) * e, y: r.from.y + (r.to.y - r.from.y) * e)
+            if u >= 1 { card.recentre = nil }
+        }
+        #endif
+        card.out = cardOut(f)
+        return wake
+    }
+
+    /// The card's 8 values from the model: the orb's pushed place and drawn size (`stored(scale)`: what the sprite
+    /// holds) through the model's projection.
+    private func cardOut(_ f: MapCardInput) -> MapCardOut {
+        guard let viewSize = f.viewSize else { return .none }
+        let isActive = f.carded != nil
+        if let id = card.activeID, let i = library.index[id] {
+            let centre = orbs.placePoint(i)
+            let centreView = camera.worldToView(centre)
+            let radius = CGFloat(library.radius[i]) * CGFloat(MapOrbFrame.stored(orbs.scale[i]))
+            let edgeView = camera.worldToView(CGPoint(x: centre.x + radius, y: centre.y))
+            card.publishedID = id
+            return .open(current: isActive ? id : nil, disengaging: isActive ? nil : id, centre: centreView,
+                         diameter: abs(edgeView.x - centreView.x) * 2,
+                         finalDiameter: MapCardTuning.finalDiameter(viewSize: viewSize, occlusion: f.occlusion),
+                         progress: card.progress, morph: MapCardTuning.morphAmount(card.progress),
+                         shadeHex: library.shadeHex[i])
+        } else if card.publishedID != nil {
+            card.publishedID = nil
+            return .clear
+        }
+        return .none
+    }
+
+    /// The model's per-frame outputs → the SwiftUI bridge (synchronously, so the overlay commits in the same
+    /// CATransaction as the SpriteKit render). 1.6: the card's 8 values.
+    func publish(to s: CanvasState?) {
+        switch card.out {
+        case .none: break
+        case .clear:
+            s?.currentFocalNodeID = nil
+            s?.disengagingFocalNodeID = nil
+            s?.focalScaleProgress = 0
+            s?.focalMorph = 0
+        case let .open(current, disengaging, centre, diameter, finalDiameter, progress, morph, shadeHex):
+            s?.currentFocalNodeID = current
+            s?.disengagingFocalNodeID = disengaging
+            s?.focalNodeScreenPosition = centre
+            s?.focalNodeDiameter = diameter
+            s?.focalNodeFinalDiameter = finalDiameter
+            s?.focalScaleProgress = progress
+            s?.focalMorph = morph
+            if let shadeHex { s?.focalNodeShadeHex = shadeHex }
+        }
+        card.out = .none
+    }
+
+    /// The card's fade on an orb (the reader writes `sprite.alpha`).
+    private func setAlpha(_ id: String, _ a: CGFloat) {
+        guard let i = library.index[id] else { return }
+        orbs.setAlpha(i, Double(a))
     }
 }

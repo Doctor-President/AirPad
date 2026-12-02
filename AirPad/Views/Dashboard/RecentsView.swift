@@ -36,6 +36,11 @@ struct RecentsView: View {
     }
     /// Mac perf audit — one hover tracker and one right-click menu for the whole list (as the List view, E fix-up 4).
     @State private var macHover = MacListHover()
+    #if targetEnvironment(macCatalyst)
+    /// 2d · outcome 3 (T, 12-01: "Settle") — the ground drifts on arrival and while the list scrolls, and holds still
+    /// `LavaSettle.after` s after the last of either (0 frames at rest).
+    @State private var lavaSettle = LavaSettle()
+    #endif
     #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
     /// Sweep 2c · 1.3 — new (the shared Mac collection view, the default) | old (today's SwiftUI panes). App Store: new.
     @AppStorage(MacCollectionViews.key) private var collectionViews = "new"
@@ -50,7 +55,11 @@ struct RecentsView: View {
         let _ = Perf.body(Self.self)   // perf recorder (P6): counts this rebuild
         ZStack {
             Color.black.ignoresSafeArea()
+            #if targetEnvironment(macCatalyst)
+            DashboardLavaLamp().environment(\.lavaSettle, lavaSettle)
+            #else
             DashboardLavaLamp()
+            #endif
 
             VStack(spacing: 0) {
                 header
@@ -67,6 +76,9 @@ struct RecentsView: View {
         }
         .toolbar(.hidden, for: .navigationBar) // own glass-chrome header
         .onPlaceActivityChange { active in
+            #if targetEnvironment(macCatalyst)
+            if active { lavaSettle.poke() }   // arrival (also the first appearance when Recents is the place shown)
+            #endif
             heldNodes = active || store.userNodes.isEmpty ? nil : store.userNodes   // (empty: the library still loading)
             #if DEBUG
             KeptPlaceProbe.held["recents"] = heldNodes != nil
@@ -191,7 +203,8 @@ struct RecentsView: View {
             mode: .recents(byCreated: sortKey == .created),
             nodes: bs.flatMap(\.nodes),
             buckets: bs.map { MacEntryBucket(label: $0.label, ids: $0.nodes.map(\.id)) },
-            appFont: appFont
+            appFont: appFont,
+            onScroll: { [lavaSettle] in lavaSettle.poke() }
         ) { node in
             // live-16 — decode its hero + first gallery photos now; an uncached hero holds the push ≤ 300 ms.
             store.openAfterPrewarm(node) { onOpenNode(node) }

@@ -97,6 +97,8 @@ struct MacEntryCollection: View {
     var bottomInset: CGFloat = 24
     let appFont: EntryBodyFont
     var onGridWidth: (CGFloat) -> Void = { _ in }
+    /// 2d · outcome 3 — called on every scroll step (Recents: its ground drifts while the list scrolls, `LavaSettle`).
+    var onScroll: (() -> Void)? = nil
     var onOpen: (Node) -> Void
 
     @Environment(CorpusStore.self) private var store
@@ -112,7 +114,7 @@ struct MacEntryCollection: View {
         MacEntryCollectionView(
             mode: mode, nodes: nodes, buckets: buckets, listHeader: listHeader, spacing: spacing, topInset: topInset, bottomInset: bottomInset, appFont: appFont,
             store: store, router: router, selection: selection, handle: handle, placeActive: placeActive,
-            onGridWidth: onGridWidth, onOpen: onOpen
+            onGridWidth: onGridWidth, onScroll: onScroll, onOpen: onOpen
         )
         // Parity C23 / L15 — a focus request (Librarian row, Done after +) scrolls the card / row to the centre, animated.
         // Recents: none (R12).
@@ -148,6 +150,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
     let handle: MacEntryCollectionHandle
     var placeActive = true
     var onGridWidth: (CGFloat) -> Void
+    var onScroll: (() -> Void)?
     var onOpen: (Node) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -197,6 +200,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
         private(set) var router: AppRouter?
         private(set) var selection: SelectionService?
         private var onGridWidth: ((CGFloat) -> Void)?
+        private var onScroll: (() -> Void)?
         private var onOpen: ((Node) -> Void)?
         /// True while the width is changing: cells scale the card they have (scale, then settle).
         private(set) var scaling = false
@@ -259,7 +263,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
         func apply(_ v: MacEntryCollectionView) {
             mode = v.mode; spacing = v.spacing; topInset = v.topInset; bottomInset = v.bottomInset
             appFont = v.appFont; store = v.store; router = v.router; selection = v.selection
-            onGridWidth = v.onGridWidth; onOpen = v.onOpen
+            onGridWidth = v.onGridWidth; onScroll = v.onScroll; onOpen = v.onOpen
             listHeader = v.mode.isList ? v.listHeader : nil
             placeActive = v.placeActive
         }
@@ -1079,6 +1083,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
         func scrollViewDidScroll(_ sv: UIScrollView) {
             // Content moving under a still pointer: the wash goes until the pointer moves (C19).
             if hoveredID != nil { setHover(nil) }
+            onScroll?()
             // 1.3 speed — faces for the next screen in the direction of travel, ahead of it (one a turn).
             guard mode.isCards else { return }
             let now = CACurrentMediaTime(), y = sv.contentOffset.y

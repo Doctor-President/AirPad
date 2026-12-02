@@ -237,7 +237,7 @@ struct BlobFieldView: View {
             if perfAB("blobstill") {   // bench: every gradient a still frame (which share of the cost is the animation?)
                 canvas(size: geo.size, origin: origin, time: 0)
             } else if animated && slowWhenStill {
-                AmbientBlobTimeline(frameInterval: frameInterval, paused: paused) { clock in
+                AmbientBlobTimeline(frameInterval: frameInterval, paused: paused, clock: liveClockIfAny) { clock in
                     canvas(size: geo.size, origin: origin, time: Self.frozenTime ?? clock)
                 }
             } else if animated {
@@ -412,12 +412,21 @@ private struct AmbientBlobTimeline<Content: View>: View {
     let frameInterval: Double
     /// Sweep 2c · 1.3 speed — a kept-but-hidden place's ground (the Mac's Today / Recents lava) holds still: 0 frames.
     var paused = false
+    /// 2d · outcome 3 — the owner's clock (the Mac's Recents ground, `LavaSettle`): ticks only while it runs, and the
+    /// field's time is the clock's (held while still). nil: the wall clock, always running, as before.
+    var clock: BlobFieldLiveClock? = nil
     @ViewBuilder let content: (Float) -> Content
     private var activity: GlassTiltActivity { .shared }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: activity.moving ? frameInterval : 1.0 / LavaAmbient.fps, paused: paused)) { timeline in
-            content(Float(timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000.0)))
+        if let clock {
+            TimelineView(.animation(minimumInterval: 1.0 / LavaAmbient.fps, paused: paused || !clock.running)) { timeline in
+                content(Float(clock.source.time(at: timeline.date, running: clock.running)))
+            }
+        } else {
+            TimelineView(.animation(minimumInterval: activity.moving ? frameInterval : 1.0 / LavaAmbient.fps, paused: paused)) { timeline in
+                content(Float(timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000.0)))
+            }
         }
     }
 }

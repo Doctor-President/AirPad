@@ -18,6 +18,10 @@ struct DashboardLavaLamp: View {
     /// (0 frames at rest). Everywhere else always active.
     @Environment(\.macPlaceActivity) private var placeActivity
     @Environment(\.blobFieldPaused) private var pausedAbove
+    #if targetEnvironment(macCatalyst)
+    /// 2d · outcome 3 — Recents' settle clock (nil: Today, iPhone / iPad: the drift runs as before).
+    @Environment(\.lavaSettle) private var settle
+    #endif
 
     @AppStorage(DashLavaKey.light) private var lightJSON: String = DashLavaLight.defaultJSON
     @AppStorage(DashLavaKey.dark)  private var darkJSON: String = DashLavaDark.defaultJSON
@@ -37,6 +41,9 @@ struct DashboardLavaLamp: View {
         }
         .ignoresSafeArea()
         .environment(\.blobFieldPaused, pausedAbove || !placeActivity.active)
+        #if targetEnvironment(macCatalyst)
+        .environment(\.blobFieldLiveClock, settle.map { BlobFieldLiveClock(source: $0, running: $0.running) })
+        #endif
     }
 
     // MARK: - Dark (additive lava; T's baked values)
@@ -98,6 +105,74 @@ struct DashboardLavaLamp: View {
         }
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// 2d · outcome 3 (T, 12-01, on Recents' moving ground at rest: "Settle") — the Mac's Recents ground drifts on arrival and
+/// while its list scrolls, and holds still `after` s after the last of these (0 frames at rest; before: the ambient
+/// drift redrew the ground ~10 times a second for as long as Recents showed). The drift is today's, at today's rate
+/// (`LavaAmbient.fps`); only its clock changes: it advances while running and holds the last drawn frame's time while
+/// still, so nothing jumps when it stops or starts again.
+@MainActor @Observable final class LavaSettle: BlobFieldClockSource {
+    /// "A few seconds" after the last input. DEBUG `-LavaSettleAfter <s>` overrides it.
+    static let after: Double = {
+        #if DEBUG
+        let v = UserDefaults.standard.double(forKey: "LavaSettleAfter")
+        if v > 0 { return v }
+        #endif
+        return 3
+    }()
+    private(set) var running = false
+    /// The field's time while still (and where a run starts from): the wall clock's, as the always-running drift had.
+    @ObservationIgnored private var held = Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000)
+    @ObservationIgnored private var runStart: Date?
+    @ObservationIgnored private var lastDrawn: Double?
+    @ObservationIgnored private var lastInput = 0.0
+    @ObservationIgnored private var checkArmed = false
+
+    /// Arrival or a scroll step: drift (if still), and settle `after` s after the last call.
+    func poke() {
+        lastInput = CACurrentMediaTime()
+        if !running {
+            runStart = Date(); lastDrawn = nil; running = true
+            Perf.mark("lava drift")
+        }
+        arm(Self.after)
+    }
+
+    private func arm(_ s: Double) {
+        guard !checkArmed else { return }
+        checkArmed = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in
+            guard let self else { return }
+            checkArmed = false
+            let idle = CACurrentMediaTime() - lastInput
+            if idle >= Self.after - 0.005 { settle() } else { arm(Self.after - idle) }
+        }
+    }
+
+    private func settle() {
+        guard running else { return }
+        held = lastDrawn ?? held + Date().timeIntervalSince(runStart ?? Date())   // the frame on screen stays
+        runStart = nil; running = false
+        Perf.mark("lava settled")
+    }
+
+    func time(at date: Date, running r: Bool) -> Double {
+        guard r, running, let runStart else { return held.truncatingRemainder(dividingBy: 1000) }
+        let t = held + max(0, date.timeIntervalSince(runStart))
+        lastDrawn = t
+        return t.truncatingRemainder(dividingBy: 1000)
+    }
+}
+
+private struct LavaSettleKey: EnvironmentKey { static let defaultValue: LavaSettle? = nil }
+extension EnvironmentValues {
+    var lavaSettle: LavaSettle? {
+        get { self[LavaSettleKey.self] }
+        set { self[LavaSettleKey.self] = newValue }
+    }
+}
+#endif
 
 // MARK: - Light style (dialable → bake → delete)
 

@@ -13,6 +13,7 @@
 //
 
 import CoreGraphics
+import Foundation   // 2d · 1.10 — ProcessInfo (the DEBUG `-MapPinCardedOrb` flag)
 import simd
 
 /// A region (territory) label: its key, name, colour and member orbs (ids, in the layout's order).
@@ -174,13 +175,25 @@ final class MapModel {
         /// after the glides). On for the Mac (E fix-up G3) and the new Map; off for today's iPhone Map, which publishes
         /// them mid-frame (a glide frame behind: up to 32 pt in a ⌘0 / ⌘± glide, 0.15 pt in a relayout, measured 1.7).
         var publishLabelsAtEnd: Bool
+        /// 2d · 1.10 — pin the carded orb (design §2f): in the push-apart the orb whose card is up does not move (inverse
+        /// mass 0: its neighbour takes the whole push), eases to its home, and still pushes the others; on a hop the old
+        /// one unpins and eases back into the push at the usual 0.22 per frame. So the card sits where the camera glided
+        /// (the orb's home), not on a pushed place (P14: docked, the card sat up to 29 pt off). On for the new Map; OFF
+        /// for today's Map (no default flipped without T). `-MapPinCardedOrb` (DEBUG) turns it on for testing.
+        var pinCardedOrb: Bool
         static var today: Config {
             #if targetEnvironment(macCatalyst)
-            return Config(publishLabelsAtEnd: true)
+            var c = Config(publishLabelsAtEnd: true, pinCardedOrb: false)
             #else
-            return Config(publishLabelsAtEnd: false)
+            var c = Config(publishLabelsAtEnd: false, pinCardedOrb: false)
             #endif
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-MapPinCardedOrb") { c.pinCardedOrb = true }   // testing only
+            #endif
+            return c
         }
+        /// The new Map (stage 2 on): pills at the end of the frame, the carded orb pinned.
+        static var newMap: Config { Config(publishLabelsAtEnd: true, pinCardedOrb: true) }
     }
     var config = Config.today
     private(set) var library = MapLibrary()
@@ -835,6 +848,8 @@ extension MapModel {
         }
 
         let ramp = MapLens.zoomRampScale(cameraScale)
+        // 2d · 1.10 — the carded orb (the card being presented, as of last frame's card step), pinned when the config says.
+        let pinned: Int? = config.pinCardedOrb ? card.activeID.flatMap { lib.index[$0] } : nil
         // Band = orbs meaningfully amplified (by their HOME distance to the centre), CAPPED to the `maxBand` nearest the
         // centre so the per-frame PBD stays O(maxBand²·passes) at any library size. The nearest orb drives the haptic.
         var band: [(i: Int, dist: CGFloat, r: CGFloat, home: CGPoint)] = []
@@ -858,6 +873,7 @@ extension MapModel {
         }
         let rad = band.map(\.r)
         var pos = band.map(\.home)
+        let pinK: Int? = pinned.flatMap { p in band.firstIndex { $0.i == p } }   // its slot in the band (nil: not in it)
         // Pairwise PBD push-apart from the saved places (transient, recomputed each frame). minDist = radA + radB + gap
         // (the breathing gap, T's dialled floor).
         let gap = MapAnnulusTuning.breathingGap
@@ -870,11 +886,18 @@ extension MapModel {
                     let dist = hypot(dx, dy)
                     let minDist = rad[a] + rad[b] + gap
                     if dist > 0.001 && dist < minDist {
-                        let push = (minDist - dist) * 0.5
                         let nx = dx / dist, ny = dy / dist
-                        pa.x -= nx * push; pa.y -= ny * push
-                        pb.x += nx * push; pb.y += ny * push
-                        pos[a] = pa; pos[b] = pb
+                        if let pk = pinK, pk == a || pk == b {
+                            // 2d · 1.10 — the pinned orb has inverse mass 0: the other takes the whole push.
+                            let push = minDist - dist
+                            if pk == a { pb.x += nx * push; pb.y += ny * push; pos[b] = pb }
+                            else { pa.x -= nx * push; pa.y -= ny * push; pos[a] = pa }
+                        } else {
+                            let push = (minDist - dist) * 0.5
+                            pa.x -= nx * push; pa.y -= ny * push
+                            pb.x += nx * push; pb.y += ny * push
+                            pos[a] = pa; pos[b] = pb
+                        }
                     }
                 }
             }

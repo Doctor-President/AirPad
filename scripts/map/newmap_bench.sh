@@ -1,0 +1,33 @@
+#!/bin/zsh
+# 2d · stage 2 · 2.6 — the new Map's offscreen bench (design §6) and its control, on the Mac's isolated Debug copy built -O.
+#   newmap_bench.sh <isolated AirPadMacA.app> <out_dir>      (ONLY="new210 new5235 today210 today5235" picks)
+# new*   : -MapRenderer new -NewMapBench — offscreen 2878 × 2054 px (T's 1439 × 1027 pt), the 12 pt circle + a zoom sweep
+#          2.0 → 0.55 → 2.0, 600 frames × 2 rounds per case: blur on (target readable = framebufferOnly off), blur off with
+#          framebufferOnly on, blur off with framebufferOnly off. Rows: CPU (phases + upload + encode) and GPU p50 / p95.
+# today* : the control in the same launch family: -MapRenderer today -MapGPUBench (the `all` case, 600 frames × 2 rounds,
+#          SKRenderer offscreen at the view's pixel size, the same 12 pt circle).
+# Headless (offscreen: works with the screen locked). Sample Library fresh scratch only; 5235 = -MapSyntheticEntries 5235.
+# One launch at a time; nothing else may build or run beside it.
+set -uo pipefail
+APP=${1:?app}; OUT=${2:?out}; OUT=${OUT:A}; mkdir -p $OUT
+R=${0:A:h:h:h}
+CACHES=~/Library/Containers/com.doctorpresident.airpad.macA/Data/Library/Caches
+BASE=(-ApplePersistenceIgnoreState YES -UITestLibrary -UITestSampleLibrary -UITestLibraryFresh -EmbedCPUOnly -OpenMap -NoMapDebugHUD
+      -MacWindowSize 1200x800 -mac.layout.sidebarWidth.v1 232 -MacSidebar on -MacLibrarian closed -MacPanelFloat off)
+for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do BASE+=(-com.airpad.callouts.$k YES); done
+run() {   # run <name> <done-pattern> <file in Caches> <args…>
+  local N=$1 PAT=$2 F=$3; shift 3
+  [[ -n ${ONLY:-} && " $ONLY " != *" $N "* ]] && return
+  pkill -f "AirPadMacA.app/Contents/MacOS/AirPad"; sleep 2
+  rm -f $CACHES/$F
+  local LOG=$OUT/$N.log; : > $LOG
+  local PID=$(zsh $R/scripts/mac/kit/openapp.sh $APP $LOG $BASE "$@") || { echo "$N: launch failed"; return }
+  for i in {1..600}; do grep -q "$PAT" $LOG 2>/dev/null && break; kill -0 $PID 2>/dev/null || break; sleep 1; done
+  sleep 1; kill $PID 2>/dev/null; for i in {1..20}; do kill -0 $PID 2>/dev/null || break; sleep 0.5; done
+  cp $CACHES/$F $OUT/$N.txt 2>/dev/null || grep -h "\[NEWMAPBENCH\]\|\[MAPBENCH\]" $LOG | sed 's/.*\]\ //' > $OUT/$N.txt
+  echo "== $N"; cat $OUT/$N.txt
+}
+run new210    "\[NEWMAPBENCH\] done" newmapbench.txt -MapRenderer new -NewMapBench
+run new5235   "\[NEWMAPBENCH\] done" newmapbench.txt -MapRenderer new -NewMapBench -MapSyntheticEntries 5235
+run today210  "\[MAPBENCH\] r2 all"  mapgpubench.txt -MapRenderer today -MapGPUBench -MapGPUBenchCases all -MapGPUBenchFrames 600 -MapGPUBenchDelay 12
+run today5235 "\[MAPBENCH\] r2 all"  mapgpubench.txt -MapRenderer today -MapGPUBench -MapGPUBenchCases all -MapGPUBenchFrames 600 -MapGPUBenchDelay 20 -MapSyntheticEntries 5235

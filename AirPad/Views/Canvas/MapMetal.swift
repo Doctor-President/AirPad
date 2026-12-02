@@ -917,12 +917,12 @@ extension MapMetalView: MapRendering {
                    territoryColors: [String: UIColor], territorySlots: [String: Int]) {
         wakeFromRest("syncNodes")
         guard let controller else { return }
-        let t0 = CACurrentMediaTime()
         #if DEBUG
         // `-MapSyntheticEntries <n>` (as today's scene: the library tiled into copies up to n entries; the bench's 5,235)
         var nodes = nodes, layoutPositions = layoutPositions, nodeRadii = nodeRadii
         CorpusPhysicsScene.syntheticLibrary(&nodes, &layoutPositions, &nodeRadii)
         #endif
+        let t0 = CACurrentMediaTime()   // row 39: the sync and the buffers (not the DEBUG tiling above)
         _ = controller.sync(nodes, layoutPositions: layoutPositions, tagColors: tagColors, newNodeID: newNodeID,
                             uberNodeClusters: uberNodeClusters, expandingFrom: expandingFrom,
                             neighborhoodCache: neighborhoodCache, nodeRadii: nodeRadii, territoryColors: territoryColors,

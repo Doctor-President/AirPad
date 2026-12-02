@@ -298,10 +298,12 @@ enum MapNewMapSelfTest {
         m.camera.viewSize = SIMD2(pt.width, pt.height)
         m.invalidateGrowing(all: true)
         canvasHoverOff(c)
-        let homes = m.library.home
-        var cx = 0.0, cy = 0.0
-        for h in homes { cx += Double(h.x); cy += Double(h.y) }
-        let centre = CGPoint(x: cx / Double(max(homes.count, 1)), y: cy / Double(max(homes.count, 1)))
+        // The circle's centre: the region pills' orbs (the source library's; at 5,235 the tiles of copies surround it),
+        // so the pills show on both sizes.
+        var cx = 0.0, cy = 0.0, n = 0.0
+        for l in m.library.labels { for id in l.memberIDs { if let i = m.library.index[id] { cx += Double(m.library.home[i].x); cy += Double(m.library.home[i].y); n += 1 } } }
+        if n == 0 { for h in m.library.home { cx += Double(h.x); cy += Double(h.y); n += 1 } }
+        let centre = CGPoint(x: cx / max(n, 1), y: cy / max(n, 1))
         // A rebuild (fills, order, title glyphs) timed on its own (the sync's buffer half).
         let rb0 = CACurrentMediaTime()
         r.rebuild(m, drawOrder: c.drawOrder, isLight: v.appearanceIsLight)
@@ -318,7 +320,8 @@ enum MapNewMapSelfTest {
                      Case(name: "blur off, fbOnly off", blur: false, readable: true)]
         lines.append("case                      | CPU ms p50  p95  max | GPU ms p50  p95  max | pill frames | titles shown")
         var t = CACurrentMediaTime()
-        for round in 1...rounds {
+        // Round 0 warms the CPU and GPU clocks (the first ~2,000 frames ran up to 3× slower: discarded, not printed).
+        for round in 0...rounds {
             for cs in cases {
                 r.benchBlur = cs.blur
                 let tex = cs.readable ? readT : fbT
@@ -349,6 +352,7 @@ enum MapNewMapSelfTest {
                         titles = max(titles, m.library.ids.indices.filter { (m.orbs.titleFade[$0] ?? 0) > 0.5 }.count)
                     }
                 }
+                if round == 0 { continue }
                 lines.append(String(format: "r%d %-22@ | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %4d/%d | %d",
                                     round, cs.name as NSString, pct(cpu, 0.5), pct(cpu, 0.95), cpu.max() ?? 0,
                                     pct(gpu, 0.5), pct(gpu, 0.95), gpu.max() ?? 0, pillFrames, cpu.count, titles))

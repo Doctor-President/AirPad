@@ -494,8 +494,11 @@ final class CorpusPhysicsScene: SKScene {
         self.territorySlots = territorySlots
         positionMap = layoutPositions
         self.neighborhoodCache = neighborhoodCache
-        self.nodeRadii = nodeRadii
         self.currentNodes = nodes  // Cache for relatedness computation
+        // 2d · 1.2 — this sync's library, staged before the sprites (they read their intrinsic radius from it; an orb
+        // being re-synced keeps its intrinsic radius, its previous saved place — `animateSpriteIfNeeded` compares the
+        // new target with it — and its resting scale until `captureRestingState` below).
+        model.sync(stagedLibrary(nodes, nodeRadii: nodeRadii))
 
         // Sync regular nodes
         let incomingNodeIDs = Set(nodes.map { $0.id })
@@ -508,12 +511,9 @@ final class CorpusPhysicsScene: SKScene {
         }
 
         // Remove deleted nodes
-        for id in existingNodeIDs.subtracting(incomingNodeIDs) {
+        for id in existingNodeIDs.subtracting(incomingNodeIDs) {   // (the staged library has none of them)
             nodeSprites[id]?.removeFromParent()
             nodeSprites.removeValue(forKey: id)
-            nodeIntrinsicRadii.removeValue(forKey: id)
-            nodeRestingPositions.removeValue(forKey: id)
-            nodeRestingScales.removeValue(forKey: id)
             nodeOnScreenDiameter.removeValue(forKey: id)   // grid-warp caches
             nodeTitleLodFade.removeValue(forKey: id)
         }
@@ -533,9 +533,8 @@ final class CorpusPhysicsScene: SKScene {
             }
         }
 
-        if orderedIDs.count != nodeSprites.count || !newlyAddedIDs.isEmpty || incomingNodeIDs.count != existingNodeIDs.count {
-            orderedIDs = nodeSprites.keys.sorted()   // 2d · 1.1 — the one visiting order
-        }
+        // 2d · 1.1 / 1.2 — the one visiting order (`orderedIDs`) = the library's sorted ids, set by the staged library.
+        assert(orderedIDs == nodeSprites.keys.sorted(), "the library's ids are the sprites' ids, sorted")
 
         // Sync Über-nodes
         let incomingUberIDs = Set(uberNodeClusters.map { $0.id })
@@ -567,6 +566,48 @@ final class CorpusPhysicsScene: SKScene {
         // sprite state — so engagements during a layout transition still resolve to the
         // correct fingerprint when they disengage.
         captureRestingState()
+    }
+
+    /// 2d · 1.2 — the library for a sync, before its sprites exist: the sorted ids, each orb's base values from its
+    /// node, and for an orb already on the Map its previous intrinsic radius, saved place and resting scale (a new orb:
+    /// the layout's radius or `bubbleRadius`, as `addNodeSprite` records it; its saved place from the layout).
+    private func stagedLibrary(_ nodes: [Node], nodeRadii: [String: CGFloat]) -> MapLibrary {
+        let previous = model.library
+        var lib = MapLibrary(ids: nodes.map(\.id))
+        var done = Set<String>()
+        for node in nodes where done.insert(node.id).inserted {
+            guard let i = lib.index[node.id] else { continue }
+            lib.targetRadius[i] = nodeRadii[node.id].map { Double($0) }
+            if nodeSprites[node.id] != nil, let j = previous.index[node.id] {
+                lib.radius[i] = previous.radius[j]
+                lib.home[i] = previous.home[j]
+                lib.restingScale[i] = previous.restingScale[j]
+            } else {
+                lib.radius[i] = Double(nodeRadii[node.id] ?? bubbleRadius(for: node))
+                let p = storedPosition(for: node.id)
+                lib.home[i] = SIMD2(p.x, p.y)
+            }
+            lib.baseFill[i] = Self.rgbaVec(bubbleColor(for: node))
+            lib.title[i] = node.title
+            lib.isMeta[i] = node.isMeta
+            lib.isPrivate[i] = node.isPrivate
+            lib.territorySlot[i] = territorySlots[node.id]
+        }
+        lib.labels = previous.labels
+        lib.panBoundsCentre = previous.panBoundsCentre
+        lib.panBoundsLimit = previous.panBoundsLimit
+        return lib
+    }
+
+    /// 2d · 1.2 — the orbs' base colours as `bubbleColor` gives them now (after a live territory re-tint).
+    private func refreshLibraryBaseFill() {
+        let lib = model.library
+        var fill = lib.baseFill
+        var done = Set<String>()
+        for node in currentNodes where done.insert(node.id).inserted {
+            if let i = lib.index[node.id] { fill[i] = Self.rgbaVec(bubbleColor(for: node)) }
+        }
+        model.setBaseFill(fill)
     }
 
     #if DEBUG
@@ -608,14 +649,19 @@ final class CorpusPhysicsScene: SKScene {
     /// target outputs. Called at the end of every `syncNodes` (initial sync and recompute).
     /// Never call from gesture paths.
     private func captureRestingState() {
-        for nodeID in nodeSprites.keys {
-            nodeRestingPositions[nodeID] = storedPosition(for: nodeID)
-            if let intrinsic = nodeIntrinsicRadii[nodeID], intrinsic > 0 {
-                let target = nodeRadii[nodeID] ?? intrinsic
-                nodeRestingScales[nodeID] = target / intrinsic
+        // 2d · 1.2 — into the model's library (the scene's `nodeRestingPositions` / `nodeRestingScales` are views of it).
+        var lib = model.library
+        for (i, nodeID) in lib.ids.enumerated() where nodeSprites[nodeID] != nil {
+            let home = storedPosition(for: nodeID)
+            lib.home[i] = SIMD2(home.x, home.y)
+            let intrinsic = CGFloat(lib.radius[i])
+            if intrinsic > 0 {
+                let target = lib.targetRadius[i].map { CGFloat($0) } ?? intrinsic
+                lib.restingScale[i] = Double(target / intrinsic)
             }
         }
-        cachedMeanRestingRadius = nil   // grid-warp mass reference re-derives from the new layout
+        lib.meanRestingRadius = nil   // grid-warp mass reference re-derives from the new layout
+        model.sync(lib)
         computePanBounds()              // the pan disc grows/shrinks with the corpus
     }
 
@@ -623,26 +669,17 @@ final class CorpusPhysicsScene: SKScene {
 
     /// A CIRCLE, not a rect, deliberately: a disc has no corner, so resistance is identical in every
     /// direction and a diagonal flick feels exactly like a sideways one.
+    /// 2d · 1.2 — the constants live in the model (`MapPanBounds`, MapModel.swift); CGFloat here for the scene's maths.
     private enum PanBounds {
-        /// Slack past the outermost node. ★ This is what guarantees a rim node or territory label can
-        /// be brought to the CENTRE of the screen: the camera position IS what sits at screen centre,
-        /// so reaching the outermost node needs `limit ≥ radius`, and 1.18 leaves 18% beyond that.
-        /// Multiplicative, so the guarantee is scale-free — it holds at any corpus size.
-        static let slack: CGFloat = 1.18
-        /// Floor for an empty / one-node corpus, where the measured radius is 0 or tiny and the camera
-        /// would otherwise be pinned. ≈ the world-space half-diagonal of the viewport at max zoom-out
-        /// (hypot(440, 956)/2 × 4.0 ≈ 2105 on a 440×956 screen), i.e. a new user with two nodes can
-        /// always pan a full screen away from them.
-        static let emptyCorpusFloor: CGFloat = 2000
-        /// The standard iOS rubber-band coefficient.
-        static let rubberBandCoefficient: CGFloat = 0.55
-        /// Action key for the spring-back, so it can be cancelled without touching the programmatic
-        /// camera glides (which use their own keys).
-        static let springKey = "panSpring"
+        static let slack = CGFloat(MapPanBounds.slack)
+        static let emptyCorpusFloor = CGFloat(MapPanBounds.emptyCorpusFloor)
+        static let rubberBandCoefficient = CGFloat(MapPanBounds.rubberBandCoefficient)
+        static let springKey = MapPanBounds.springKey
     }
 
-    private var panBoundsCentre: CGPoint = .zero
-    private var panBoundsLimit: CGFloat = PanBounds.emptyCorpusFloor
+    // 2d · 1.2 — views of the model's library (`MapLibrary.computePanBounds`).
+    private var panBoundsCentre: CGPoint { CGPoint(x: model.library.panBoundsCentre.x, y: model.library.panBoundsCentre.y) }
+    private var panBoundsLimit: CGFloat { CGFloat(model.library.panBoundsLimit) }
 
     /// Recompute the pannable disc from RESTING positions — never live ones. Orbs near screen centre
     /// are amplified by the annulus every frame, and `applyBandRelaxation` displaces them, so bounds
@@ -652,39 +689,7 @@ final class CorpusPhysicsScene: SKScene {
     /// O(n), one pass — it replaces the O(n²) median-spacing pass that used to run here for a value
     /// nothing read.
     private func computePanBounds() {
-        let positions = Array(nodeRestingPositions.values)
-        guard !positions.isEmpty else {
-            panBoundsCentre = .zero
-            panBoundsLimit = PanBounds.emptyCorpusFloor
-            return
-        }
-        var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
-        var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
-        for p in positions {
-            minX = min(minX, p.x); maxX = max(maxX, p.x)
-            minY = min(minY, p.y); maxY = max(maxY, p.y)
-        }
-        let centre = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
-        var radius: CGFloat = 0
-        for p in positions { radius = max(radius, hypot(p.x - centre.x, p.y - centre.y)) }
-        // Territory label anchors. ★ Today this cannot raise the radius — a label sits on the MEAN of
-        // its members' positions, and a mean lies inside their convex hull, so its distance from the
-        // centre is bounded by the farthest member, which the loop above already counted. It is kept
-        // because it is free, states the intent, and stays correct if labels ever gain an offset from
-        // their centroid. What actually buys the room to centre a rim label is `slack`, above.
-        for label in territoryLabelData {
-            var sum = CGPoint.zero
-            var n: CGFloat = 0
-            for id in label.memberIDs {
-                guard let rest = nodeRestingPositions[id] else { continue }
-                sum.x += rest.x; sum.y += rest.y; n += 1
-            }
-            guard n > 0 else { continue }
-            let anchor = CGPoint(x: sum.x / n, y: sum.y / n)
-            radius = max(radius, hypot(anchor.x - centre.x, anchor.y - centre.y))
-        }
-        panBoundsCentre = centre
-        panBoundsLimit = max(radius * PanBounds.slack, PanBounds.emptyCorpusFloor)
+        model.computePanBounds()   // 2d · 1.2 — the model's library owns the disc (`MapLibrary.computePanBounds`)
         // The corpus may have SHRUNK (nodes deleted) leaving the camera outside the new disc. Ease it
         // in here, at the moment the bounds change, rather than letting the next pan snap it — the
         // rubber-band formula maps a far-outside position straight to just-past-the-limit, which would
@@ -791,6 +796,9 @@ final class CorpusPhysicsScene: SKScene {
     /// zoom BLOOM envelope (0→1 across onset…fullZoom) opens — no hard on/off
     /// lurch. Off (envelope 0) → early-out on unchanged zoom. NEVER moves a node.
     private func applyOrbScales() {
+        // 2d · 1.2 — the library's views, read once for the loops below
+        let nodeRestingPositions = self.nodeRestingPositions, nodeRestingScales = self.nodeRestingScales
+        let nodeIntrinsicRadii = self.nodeIntrinsicRadii, orderedIDs = self.orderedIDs
         let cameraScale = cameraNode.xScale
         let ramp = zoomRampScale(cameraScale)
         let envelope = AnnulusTuning.envelope(cameraScale)
@@ -1271,6 +1279,9 @@ final class CorpusPhysicsScene: SKScene {
     /// When a node's amplification fades (leaves the band) its target → restingPos,
     /// so it settles home. Envelope 0 (above onset) → everything lerps home.
     private func applyBandRelaxation() {
+        // 2d · 1.2 — the library's views, read once for the loops below
+        let nodeRestingPositions = self.nodeRestingPositions, nodeRestingScales = self.nodeRestingScales
+        let nodeIntrinsicRadii = self.nodeIntrinsicRadii, orderedIDs = self.orderedIDs
         let cameraScale = cameraNode.xScale
         // Brief AT — skip the all-orbs band scan when the camera is STATIC and the band already settled
         // last frame (sprites within 0.5pt of target; the sub-pixel residual is abandoned, invisible). This
@@ -1404,7 +1415,10 @@ final class CorpusPhysicsScene: SKScene {
     /// `nodeSprites`, whose Dictionary order changes with the per-launch hash seed (the same frame differed by up to
     /// 8 pt between launches). Sorted ids: a pure function of the set, so independent of the store's order and of the
     /// sync history.
-    private var orderedIDs: [String] = []
+    private var orderedIDs: [String] { model.library.ids }
+    /// 2d · 1.2 — the Map's state apart from SpriteKit (MapModel.swift). The per-library dictionaries below are views of
+    /// `model.library`, built in `syncNodes`.
+    let model = MapModel()
     var uberNodeSprites: [String: SKShapeNode] = [:]  // Accessed by CanvasView for drill-down
     private var positionMap: [String: CanvasPosition] = [:]
 
@@ -1423,6 +1437,7 @@ final class CorpusPhysicsScene: SKScene {
     func applyTerritoryColors(_ colors: [String: UIColor]) {
         wakeFromRest("applyTerritoryColors")   // R1
         territoryColors = colors
+        refreshLibraryBaseFill()   // 2d · 1.2
         // Re-tint through the unfocused-orb styler so the light-mode fill dilution
         // + hue wash stay in sync with the new fill. DARK is byte-identical — the
         // styler reproduces the shipped opaque fill + white@0.12 stroke + black wash.
@@ -1448,15 +1463,8 @@ final class CorpusPhysicsScene: SKScene {
     /// frame from members' live sprite positions and bridged to the SwiftUI
     /// overlay (`territoryLabelScreenInfo` → `canvasState.territoryLabels`), so
     /// the pill can render as real `.ultraThinMaterial` glass above the SK view.
-    struct TerritoryLabel {
-        /// Unique territory key ("col:<id>" / "tag:<name>"). Distinct from `name`
-        /// so two same-named territories (e.g. a collection and a tag both named
-        /// "AirPad") get distinct Identifiable ids downstream.
-        let key: String
-        let name: String
-        let colorHex: String
-        let memberIDs: [String]
-    }
+    /// 2d · 1.2 — the model's type (`MapRegion`, MapModel.swift).
+    typealias TerritoryLabel = MapRegion
 
     /// Store the Map's territory label metadata. The pills themselves are NOT
     /// drawn in-scene (SK can't reproduce `.ultraThinMaterial`); each frame
@@ -1464,7 +1472,7 @@ final class CorpusPhysicsScene: SKScene {
     /// space for the SwiftUI overlay. Passing `[]` clears the overlay.
     func setTerritoryLabels(_ labels: [TerritoryLabel]) {
         wakeFromRest("setTerritoryLabels")   // R1
-        territoryLabelData = labels
+        model.setLabels(labels)   // 2d · 1.2
         // C4: a rebuild / mode switch must not resurrect stale fade or incumbency.
         regionLabelDeclutterAlpha.removeAll()
         regionLabelPlacedLastFrame.removeAll()
@@ -1578,7 +1586,7 @@ final class CorpusPhysicsScene: SKScene {
         return String(chars)
     }
 
-    private var territoryLabelData: [TerritoryLabel] = []
+    private var territoryLabelData: [TerritoryLabel] { model.library.labels }   // 2d · 1.2 — a view of the model
     /// True after we last wrote an empty territory-label set, so we clear the
     /// overlay once instead of every idle frame.
     private var lastTerritoryLabelsEmpty = true
@@ -1619,7 +1627,7 @@ final class CorpusPhysicsScene: SKScene {
     }
 
     private var neighborhoodCache: NeighborhoodCache? = nil
-    private var nodeRadii: [String: CGFloat] = [:]
+    private var nodeRadii: MapLibrary.OptionalScalars { model.library.targetRadii }   // 2d · 1.2 — a view of the model
 
     /// Cached corpus snapshot. Source for strand neighbor lookup and other
     /// per-node consumers that need the live `Node` value (not just sprite).
@@ -1953,13 +1961,13 @@ final class CorpusPhysicsScene: SKScene {
     /// Canonical resting fingerprint — target positions from the algorithmic layout.
     /// Captured at sprite creation, on layout recompute, and persists across engagement cycles.
     /// Never captured per-drag, never cleared on disengage.
-    private var nodeRestingPositions: [String: CGPoint] = [:]
+    private var nodeRestingPositions: MapLibrary.Points { model.library.homes }   // 2d · 1.2 — a view of the model
 
     /// Canonical resting fingerprint — target xScale (layout radius / intrinsic radius).
-    private var nodeRestingScales: [String: CGFloat] = [:]
+    private var nodeRestingScales: MapLibrary.OptionalScalars { model.library.restingScales }   // 2d · 1.2
 
     /// Intrinsic (unscaled) sprite radius, captured once at creation. Pure value, never frame-derived.
-    private var nodeIntrinsicRadii: [String: CGFloat] = [:]
+    private var nodeIntrinsicRadii: MapLibrary.Scalars { model.library.radii }   // 2d · 1.2 — a view of the model
 
     /// Focal diameter as a fraction of screen width — LIVE, but for the tap→card morph
     /// (`focalNodeFinalDiameter` / the card-commit glide), not the retired browse lens.
@@ -3207,7 +3215,7 @@ final class CorpusPhysicsScene: SKScene {
         regionLabelsFading = false   // R1 — set again below while any pill is still easing
         guard let view = self.view else { return }
         #if DEBUG
-        if swatchFramed || inkTourActive { territoryLabelData.removeAll() }   // pro-build `-MapSwatch` / 1.1-A `-InkStillTour`: no pills
+        if swatchFramed || inkTourActive { model.setLabels([]) }   // pro-build `-MapSwatch` / 1.1-A `-InkStillTour`: no pills
         #endif
         // Local type (function body, not the closure) so it's capturable below.
         struct RegionCandidate {
@@ -3561,8 +3569,8 @@ final class CorpusPhysicsScene: SKScene {
 
     private func addNodeSprite(_ node: Node, isNew: Bool, spawnPoint: CGPoint? = nil, stagger: TimeInterval = 0) {
         // Use computed radius from LayoutService, fallback to old formula if not available
-        let radius = nodeRadii[node.id] ?? bubbleRadius(for: node)
-        nodeIntrinsicRadii[node.id] = radius
+        // 2d · 1.2 — the staged library holds it (`stagedLibrary`: the layout's radius, else `bubbleRadius`)
+        let radius = nodeIntrinsicRadii[node.id] ?? bubbleRadius(for: node)
         let shape = makeShape(
             radius: radius,
             fillColor: bubbleColor(for: node),
@@ -4287,7 +4295,10 @@ final class CorpusPhysicsScene: SKScene {
 
     /// Cached corpus-wide resting-radius references (the grid-warp mass normalisers). Invalidated by
     /// `captureRestingState`; the count/exponent checks are a second line of defence.
-    private var cachedMeanRestingRadius: (count: Int, exponent: Double, linear: Double, mass: Double)?
+    private var cachedMeanRestingRadius: (count: Int, exponent: Double, linear: Double, mass: Double)? {   // 2d · 1.2
+        get { model.library.meanRestingRadius }
+        set { model.cacheMeanRestingRadius(newValue) }
+    }
     /// Grid-warp reads on-screen size + title-LOD fade from these, populated by applyOrbScales (the
     /// ONE place on-screen size is derived). Never recomputed in updateGridWarp — two copies drift.
     private var nodeOnScreenDiameter: [String: CGFloat] = [:]   // pt, per node (applyOrbScales)
@@ -4300,6 +4311,7 @@ final class CorpusPhysicsScene: SKScene {
     /// ruling): the field moves each dot's CENTRE and draws a round dot around it, so dots can't
     /// smear, and they shrink near mass. The CPU builds a low-res displacement field once per frame.
     func updateGridWarp() {
+        let nodeIntrinsicRadii = self.nodeIntrinsicRadii   // 2d · 1.2 — the library view, read once
         guard let grid = gridNode, let view = view else { return }
         let isLight = currentIsLight
         let mode: Float = 3                                   // Relocate C — the only mode that ships
@@ -7529,7 +7541,7 @@ extension CorpusPhysicsScene {
         else { return nil }
         return String(name.dropFirst(5))
     }
-    func nodeIsPrivate(_ id: String) -> Bool { currentNodes.first { $0.id == id }?.isPrivate == true }
+    func nodeIsPrivate(_ id: String) -> Bool { model.library.index[id].map { model.library.isPrivate[$0] } == true }   // 2d · 1.2
 
     fileprivate func pointerGestureBegan(_ source: MapInputSources) {
         wakeMap(source)
@@ -8360,7 +8372,7 @@ extension CorpusPhysicsScene {
             else { return }
             if let sc = TitleSweep.arg("TitleSweepScale") { cameraNode.setScale(CGFloat(sc)) }
             let cs = cameraNode.xScale
-            let xs = nodeRestingPositions.values.map(\.x), ys = nodeRestingPositions.values.map(\.y)
+            let xs = nodeRestingPositions.all.map(\.x), ys = nodeRestingPositions.all.map(\.y)
             let minX = xs.min()!, maxX = xs.max()!, minY = ys.min()!, maxY = ys.max()!
             let rowH = size.height * cs
             var y = maxY, left = true
@@ -8626,7 +8638,7 @@ extension CorpusPhysicsScene {
     /// 1.0 — re-sync the Map with a changed library (an entry added: `newNodeID`; an Analyze relayout: new positions /
     /// radii) through today's `syncNodes`, with the colours and the rest of the last sync.
     var proofLibrary: (nodes: [Node], positions: [String: CanvasPosition], radii: [String: CGFloat]) {
-        (currentNodes, positionMap, nodeRadii)
+        (currentNodes, positionMap, nodeRadii.dictionary)
     }
     var proofHasUberNodes: Bool { !uberNodeSprites.isEmpty }
     /// The stepper's bookkeeping: frames the renderer ran (`update` / `didFinishUpdate`) and refused (must be 0).
@@ -8715,8 +8727,8 @@ extension CorpusPhysicsScene {
     /// The orbs wearing a newcomer halo (the Sample seed's reactive sync admits one).
     var proofHaloIDs: [String] { nodeSprites.filter { $0.value.userData?["haloCreatedAt"] != nil }.map(\.key).sorted() }
     /// The resting (home) places of every orb, for framing.
-    var proofHomes: [String: CGPoint] { nodeRestingPositions }
-    var proofTitledIDs: Set<String> { Set(currentNodes.filter { !$0.title.isEmpty }.map(\.id)) }
+    var proofHomes: [String: CGPoint] { nodeRestingPositions.dictionary }
+    var proofTitledIDs: Set<String> { Set(model.library.ids.indices.filter { !model.library.title[$0].isEmpty }.map { model.library.ids[$0] }) }
     /// The scene through its camera, rendered OFFSCREEN with an SKRenderer at `scale` px per pt over `clear` — what the
     /// SKView would draw now, even with the display asleep / the screen locked. Sibling order as the view draws it.
     func proofRender(scale: CGFloat, clear: (Double, Double, Double), renderer: SKRenderer, device: MTLDevice,

@@ -1,0 +1,31 @@
+# 2d stage 0 — the Map at T's size (1439 × 1028 pt: T's 11-25 window, 1728 × 1028 under the menu bar, above the Dock),
+# T's third recording's steps. Two parts, run by bench_1439_job.sh: everything above the line "#-- map" first (T's state:
+# Cards scrolled, List), then the Map part (the Metal System Trace, when asked, starts between the two). Points are
+# screen points with the window at 0,33: the Map spans x 289…1728, so 1008,600 is its middle. Input steps are labelled
+# map-* and run back to back (RPERF_CONTINUOUS=1): pinch in until titles show (Σ +1.1 ≈ ×0.33 of the whole-Library fit,
+# the 2b zoom 0.35 where every title shows), pans with flicks, pinch out and in, ~25 s, then 12 s of rest (the reader
+# takes 10 s from 0.5 s after the last input).
+pre-cards    click toolbar.view.Cards
+pre-rest     wait 2500
+pre-scroll   scroll 1000,600 -2400 80 8
+pre-scroll   scroll 1000,600 2400 80 8
+pre-rest     wait 1500
+pre-list     click toolbar.view.List
+pre-rest     wait 1500
+#-- map
+view-map     click toolbar.view.Map
+open-rest    wait 8000
+map-pinchin  pinch 1008,600 0.6 240 4
+map-pinchin  pinch 1008,600 0.5 200 4
+map-pan      trackpad 1008,600 3 hold wobble
+map-flick    flick 1008,600 -40
+map-flick    flick 1008,600 40
+map-pan      trackpad 1008,600 2 wobble
+map-pinchout pinch 1008,600 -0.45 240 4
+map-pinchin  pinch 1008,600 0.45 240 4
+map-pan      trackpad 1008,600 3 hold wobble
+map-flick    flick 1008,600 -40
+map-pinchout pinch 1008,600 -0.3 160 4
+map-pinchin  pinch 1008,600 0.3 160 4
+map-pan      trackpad 1008,600 2 wobble
+rest-after   wait 12000

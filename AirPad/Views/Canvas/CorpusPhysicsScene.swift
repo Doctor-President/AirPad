@@ -263,7 +263,7 @@ final class CorpusPhysicsScene: SKScene {
             syncOutlineEmphasis(sprite)
             return
         }
-        let radius = (sprite.userData?["radius"] as? CGFloat) ?? 30
+        let radius = model.layoutRadius(nodeID) ?? 30   // 2d · 1.8 — the model's (was userData["radius"])
         let outline = SKShapeNode(circleOfRadius: radius + 6)
         // BUG 10 — unified selection outline colour: Klein Blue #1B59C2, raised
         // contrast over the old white. Distinct from the focus ring's cyan #00BFFF
@@ -312,7 +312,7 @@ final class CorpusPhysicsScene: SKScene {
             syncOutlineEmphasis()
             return
         }
-        let radius = (sprite.userData?["radius"] as? CGFloat) ?? 30
+        let radius = model.layoutRadius(nodeID) ?? 30   // 2d · 1.8 — the model's (was userData["radius"])
         let outline = SKShapeNode(circleOfRadius: radius + 6)
         outline.strokeColor = UIColor(red: 0x00 / 255.0, green: 0xBF / 255.0, blue: 0xFF / 255.0, alpha: 1)
         if !currentIsLight, let m = mapTuning { outline.strokeColor = m.focusRing.uiColor }   // live-39
@@ -1755,8 +1755,8 @@ final class CorpusPhysicsScene: SKScene {
     }
     /// Mac batch C2 — trackpad pinch / scroll / wheel / hover input (Mac, and iPad with a trackpad or mouse).
     private var pointerInput: MapPointerInput?
-    /// The orb under the pointer (hover), with its ring + title tag shown.
-    private var hoveredOrbID: String?
+    /// The orb under the pointer (hover), with its ring + title tag shown. 2d · 1.8 — the model's (`MapModel.hover`).
+    private var hoveredOrbID: String? { model.hover.id }
     /// Mac fix-up X2 — the hover ring + tag, children of the camera (screen space).
     private var hoverRing: SKShapeNode?
     /// Mac D0.4 — the hover tag's title, tint and size (the tag itself is SwiftUI: `CanvasState.hoverTag`).
@@ -2076,7 +2076,7 @@ final class CorpusPhysicsScene: SKScene {
         MapLaunchFrameLog.shared.event("rest (0 fps)", context: launchLogContext)
         #endif
         if canvasState?.mapAtRest == false { canvasState?.mapAtRest = true }
-        if nodeSprites.values.contains(where: { $0.userData?["haloCreatedAt"] != nil }) {
+        if model.hasHalos {   // 2d · 1.8
             restHaloTimer = Timer.scheduledTimer(withTimeInterval: Self.haloStepSeconds, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.wakeFromRest("haloStep", soft: true) }
             }
@@ -3040,10 +3040,9 @@ final class CorpusPhysicsScene: SKScene {
         )
         shape.name = "node:\(node.id)"
 
-        // Cache neighborhoodID and radius
+        // Cache neighborhoodID (2d · 1.8 — the radius is the model's `orbs.layoutRadius`)
         shape.userData = NSMutableDictionary()
         shape.userData?["neighborhoodID"] = neighborhoodCache?.neighborhoodID(forNodeID: node.id)
-        shape.userData?["radius"] = radius
 
         let displayText = node.title.isEmpty ? (node.untitledDisplayText ?? "") : node.title
         let labelSprite = makeTitleSprite(text: displayText, radius: radius, fillColor: bubbleColor(for: node),
@@ -3196,11 +3195,7 @@ final class CorpusPhysicsScene: SKScene {
             sprite.physicsBody?.allowsRotation = false
             sprite.physicsBody?.isDynamic = false
 
-            // Cache new radius
-            if sprite.userData == nil {
-                sprite.userData = NSMutableDictionary()
-            }
-            sprite.userData?["radius"] = newRadius   // the selection / focus rings and the hover still read it (1.8)
+            // The new radius (2d · 1.8 — only the model's: the rings and the hover read it there)
             model.setLayoutRadius(nodeID, Double(newRadius))
         }
     }
@@ -3215,11 +3210,8 @@ final class CorpusPhysicsScene: SKScene {
         halo.zPosition = -0.5
         halo.name = "newcomerHalo"
 
-        // Store creation timestamp
-        if sprite.userData == nil {
-            sprite.userData = NSMutableDictionary()
-        }
-        sprite.userData?["haloCreatedAt"] = mapClockNow()   // 2d · 1.0 — the frame clock (synthetic under the proof harness)
+        // The birth time (2d · 1.8 — the model's; 1.0: the frame clock, synthetic under the proof harness)
+        if let n = sprite.name, n.hasPrefix("node:") { model.bearHalo(String(n.dropFirst(5)), now: mapClockNow()) }
 
         sprite.addChild(halo)
         print("[Halo] Newcomer halo spawned for node \(sprite.name ?? "unknown")")
@@ -3227,9 +3219,9 @@ final class CorpusPhysicsScene: SKScene {
 
     /// Update newcomer halo opacity based on elapsed time.
     private func updateNewcomerHalos(currentTime: TimeInterval) {
-        for (_, sprite) in nodeSprites {
+        for (id, sprite) in nodeSprites {
             guard let halo = sprite.children.first(where: { $0.name == "newcomerHalo" }) as? SKShapeNode,
-                  let createdAt = sprite.userData?["haloCreatedAt"] as? TimeInterval else {
+                  let createdAt = model.haloBorn(id) else {   // 2d · 1.8 — the model's
                 continue
             }
 
@@ -3239,7 +3231,7 @@ final class CorpusPhysicsScene: SKScene {
             if progress >= 1.0 {
                 // Halo expired — remove it
                 halo.removeFromParent()
-                sprite.userData?["haloCreatedAt"] = nil
+                model.clearHalo(id)
                 print("[Halo] Newcomer halo expired for node \(sprite.name ?? "unknown")")
             } else {
                 // Decay opacity from 0.5 to 0.0
@@ -5627,26 +5619,8 @@ final class CorpusPhysicsScene: SKScene {
         return node.frame.width / max(abs(node.xScale), 0.0001)
     }
 
-    /// Today's tap test (the orb's bounding box), measured on the orb's layout width rather than an Aura sprite's halo.
-    private func orbContains(_ node: SKNode, _ scenePoint: CGPoint) -> Bool {
-        let p = node.parent.map { convert(scenePoint, to: $0) } ?? scenePoint
-        let half = orbBaseWidth(node) / 2 * abs(node.xScale)
-        return abs(p.x - node.position.x) <= half && abs(p.y - node.position.y) <= half
-    }
-
-    /// 2d · 1.1 — the orb under a scene point (tap, right-click, hover): of the orbs whose box contains it, the one whose
-    /// centre is nearest; ties go to the first in `orderedIDs`. Was the first hit in Dictionary order, which changed
-    /// per launch where boxes overlap.
-    private func orbHit(_ scenePoint: CGPoint) -> SKNode? {
-        var best: SKNode?, bestD = CGFloat.infinity
-        for id in orderedIDs {
-            guard let node = nodeSprites[id], orbContains(node, scenePoint) else { continue }
-            let p = node.parent.map { convert(scenePoint, to: $0) } ?? scenePoint
-            let d = hypot(p.x - node.position.x, p.y - node.position.y)
-            if d < bestD { bestD = d; best = node }
-        }
-        return best
-    }
+    // 2d · 1.8 — the tap / right-click / hover hit-test is the model's (`MapModel.hitTest`: the orb's box on its layout
+    // width × its drawn scale, the nearest centre among hits, ties to the first in the library's order; 1.1's rule).
 
     #if DEBUG
     // live-44 — orb-size audit. `-AuraLayoutRings` draws each orb's LAYOUT radius (the one the layout, physics and
@@ -6679,10 +6653,7 @@ final class CorpusPhysicsScene: SKScene {
         lastTapTime = currentTime
         lastTapLocation = scenePoint
 
-        if let shape = orbHit(scenePoint),
-                  let name = shape.name,
-                  name.hasPrefix("node:") {
-            let nodeID = String(name.dropFirst(5))
+        if let nodeID = model.hitTest(world: scenePoint) {   // 2d · 1.8 — the model's hit-test
 
             // Selection mode: tap toggles, does not commit a card.
             if selection?.isActive == true {
@@ -6954,10 +6925,7 @@ final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMen
 extension CorpusPhysicsScene {
     /// Mac batch C5 — the entry orb under a view point (nil off the orbs).
     func orbID(atViewPoint viewPoint: CGPoint) -> String? {
-        let p = model.camera.viewToWorld(viewPoint)   // 2d · 1.3 — the model's projection
-        guard let shape = orbHit(p), let name = shape.name, name.hasPrefix("node:")
-        else { return nil }
-        return String(name.dropFirst(5))
+        model.hitTest(view: viewPoint)   // 2d · 1.8 — the model's hit-test (through its projection)
     }
     func nodeIsPrivate(_ id: String) -> Bool { model.library.index[id].map { model.library.isPrivate[$0] } == true }   // 2d · 1.2
 
@@ -7088,20 +7056,17 @@ extension CorpusPhysicsScene {
         var dragging = false
         if case .honeycomb = gestureState { dragging = true }
         if let viewPoint, !dragging {
-            let p = model.camera.viewToWorld(viewPoint)   // 2d · 1.3 — the model's projection
-            if let shape = orbHit(p), let name = shape.name, name.hasPrefix("node:") {
-                id = String(name.dropFirst(5))
-            }
+            id = model.hitTest(view: viewPoint)   // 2d · 1.8 — the model's hit-test
         }
         guard id != hoveredOrbID else { return }
-        hoveredOrbID = id
+        model.setHover(id, tagSize: nil)
         hoverRing?.removeFromParent(); hoverRing = nil
         hoverTitle = nil
         if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
         hoverRingRadius = 0
         Perf.probe(.hoverWake, restPaused ? 1 : 0)
         wakeFromRest("hover")
-        guard let id, nodeSprites[id] != nil else { return }
+        guard let id, model.library.index[id] != nil else { return }
         // Mac fix-up X2 — both live on the CAMERA (screen space), drawn at the current zoom every frame they're up: a
         // constant 2 pt stroke and 13 pt text, crisp at any zoom (on the orb they were rasterised once and magnified).
         let ring = SKShapeNode()
@@ -7117,32 +7082,31 @@ extension CorpusPhysicsScene {
             hoverTitle = node.title
             hoverTint = bubbleColor(for: node)
             hoverTagSize = MapHoverTagMetrics.size(of: node.title)
+            model.setHover(id, tagSize: hoverTagSize)
         }
         updateHoverOverlay()
     }
 
     /// Mac fix-up X2 — place the hover ring + label on the hovered orb (screen space). Every frame while one is up (the
-    /// orb moves with pans, zooms and the annulus); nothing at rest, when nothing moves.
+    /// orb moves with pans, zooms and the annulus); nothing at rest, when nothing moves. 2d · 1.8 — where they go is the
+    /// model's (`MapModel.stepHover`); this is the reader: the ring node, and the tag through `CanvasState.hoverTag`.
     func updateHoverOverlay() {
-        guard let id = hoveredOrbID, let ring = hoverRing, let sprite = nodeSprites[id], let parent = sprite.parent else { return }
-        let cam = model.camera.scale
-        let centre = model.camera.worldToCamera(convert(sprite.position, from: parent))   // screen pt from the middle (2d · 1.3)
-        let radius = (nodeOnScreenDiameter[id] ?? ((sprite.userData?["radius"] as? CGFloat ?? 30) * 2 * sprite.xScale / max(cam, 0.0001))) / 2
-        let r = radius + 4
+        guard let id = hoveredOrbID, let ring = hoverRing,
+              model.stepHover(hasView: view != nil, maxOrbDiameter: Self.hoverLabelMaxOrbDiameter) else { return }
+        let h = model.hover
+        let r = h.ringRadius
         if abs(r - hoverRingRadius) > 0.25 {
             ring.path = CGPath(ellipseIn: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r), transform: nil)
             hoverRingRadius = r
         }
-        ring.position = centre
+        ring.position = h.ringCentre
         guard let title = hoverTitle else { return }
         // Only while the orb's own title is too small to read: once the orb is big enough for its title, the tag would
         // just repeat it.
-        guard 2 * radius < Self.hoverLabelMaxOrbDiameter, view != nil else {
+        guard let v = h.tagCentre else {
             if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
             return
         }
-        let p = hoverLabelPosition(id: id, centre: centre, ringRadius: r, labelSize: hoverTagSize)
-        let v = model.camera.cameraToView(p)   // 2d · 1.3
         if let t = canvasState?.hoverTag, t.id == id, hypot(t.centre.x - v.x, t.centre.y - v.y) < 0.25 { return }
         canvasState?.hoverTag = CanvasState.HoverTagInfo(id: id, title: title, tint: hoverTint, centre: v)
     }
@@ -7150,29 +7114,6 @@ extension CorpusPhysicsScene {
     /// The hover tag shows while the orb is smaller than this on screen (pt): below it the title inside the orb is
     /// under ~8 pt or still fading in (it starts at LensTuning.labelLOD = 33 pt).
     static let hoverLabelMaxOrbDiameter: CGFloat = 96
-
-    /// Just below the ring, or just above it when that side runs into fewer neighbouring orbs (screen space).
-    private func hoverLabelPosition(id: String, centre: CGPoint, ringRadius r: CGFloat, labelSize: CGSize) -> CGPoint {
-        let gap: CGFloat = 7   // clears the tag's backing
-        let below = CGPoint(x: centre.x, y: centre.y - r - gap - labelSize.height / 2)
-        let above = CGPoint(x: centre.x, y: centre.y + r + gap + labelSize.height / 2)
-        func overlap(_ c: CGPoint) -> CGFloat {
-            let box = CGRect(x: c.x - labelSize.width / 2 - 3, y: c.y - labelSize.height / 2 - 2,
-                             width: labelSize.width + 6, height: labelSize.height + 4)
-            var total: CGFloat = 0
-            for other in orderedIDs where other != id {   // 2d · 1.1 — fixed order (a sum of overlaps)
-                guard let s = nodeSprites[other], let d = nodeOnScreenDiameter[other], let parent = s.parent else { continue }
-                let o = model.camera.worldToCamera(convert(s.position, from: parent))   // 2d · 1.3
-                let rr = d / 2
-                guard o.x + rr > box.minX, o.x - rr < box.maxX, o.y + rr > box.minY, o.y - rr < box.maxY else { continue }
-                total += box.intersection(CGRect(x: o.x - rr, y: o.y - rr, width: 2 * rr, height: 2 * rr)).width
-                    * box.intersection(CGRect(x: o.x - rr, y: o.y - rr, width: 2 * rr, height: 2 * rr)).height
-            }
-            return total
-        }
-        let ob = overlap(below)
-        return ob == 0 ? below : (overlap(above) < ob ? above : below)
-    }
 
     #if DEBUG
     /// C2 self-test hooks: drive the pointer paths exactly as the recognisers do.
@@ -7988,7 +7929,7 @@ extension CorpusPhysicsScene {
         lastUpdateTime = MapProofClock.t
         // A newcomer halo fades on the frame clock (age = frame time − its birth): give every halo the same age, 60 s,
         // at the start of each framing.
-        for (_, sp) in nodeSprites where sp.userData?["haloCreatedAt"] != nil { sp.userData?["haloCreatedAt"] = MapProofClock.t - 60 }
+        model.setHalosBorn(at: MapProofClock.t - 60)   // 2d · 1.8 — the model's
         frameDT = 1.0 / 120.0
     }
     /// Give the clock back to the SKView.
@@ -7998,9 +7939,7 @@ extension CorpusPhysicsScene {
             // Back to the wall clock: a newcomer halo's birth moves with it (its age carries on), or a halo born on the
             // synthetic clock would read hours old on the next real frame and expire.
             let shift = s - shaderStartTime
-            for (_, sp) in nodeSprites {
-                if let born = sp.userData?["haloCreatedAt"] as? TimeInterval { sp.userData?["haloCreatedAt"] = born + shift }
-            }
+            model.shiftHalos(by: shift)   // 2d · 1.8 — the model's
             shaderStartTime = s; MapProofClock.savedShaderStart = nil
         }
         MapProofClock.stepping = false
@@ -8117,7 +8056,7 @@ extension CorpusPhysicsScene {
             let p = sp.parent === self || sp.parent == nil ? sp.position : convert(sp.position, from: sp.parent!)
             orbs.append((id, p.x, p.y, sp.xScale, nodeOnScreenDiameter[id] ?? -1, nodeTitleLodFade[id] ?? -1, sp.alpha))
             if sp.hasActions() || model.orbIsTweening(id) { actions += 1 }   // 2d · 1.5 — the model's glides too
-            if sp.userData?["haloCreatedAt"] != nil {
+            if model.haloBorn(id) != nil {   // 2d · 1.8
                 halos += 1
                 if let h = sp.children.first(where: { $0.name == "newcomerHalo" }) as? SKShapeNode {
                     var a: CGFloat = 0; h.strokeColor.getWhite(nil, alpha: &a)
@@ -8158,7 +8097,7 @@ extension CorpusPhysicsScene {
         return "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
     /// The orbs wearing a newcomer halo (the Sample seed's reactive sync admits one).
-    var proofHaloIDs: [String] { nodeSprites.filter { $0.value.userData?["haloCreatedAt"] != nil }.map(\.key).sorted() }
+    var proofHaloIDs: [String] { model.haloIDs }   // 2d · 1.8 — sorted ids, as before
     /// The resting (home) places of every orb, for framing.
     var proofHomes: [String: CGPoint] { nodeRestingPositions.dictionary }
     var proofTitledIDs: Set<String> { Set(model.library.ids.indices.filter { !model.library.title[$0].isEmpty }.map { model.library.ids[$0] }) }

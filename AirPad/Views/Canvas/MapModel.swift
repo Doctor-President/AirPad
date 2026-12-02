@@ -8,6 +8,7 @@
 //  Step 1.4 = growing (scale, on-screen size, title fade, focus matte). Step 1.5 = the push-apart and the orbs' glides.
 //  Step 1.6 = the card (morph, commit glide, Mac recentre, fade, the 8 published values; `publish(to:)`).
 //  Step 1.7 = the region pills (live centroids, declutter, fades); published at the end of the frame (`Config`).
+//  Step 1.8 = the hit-test, the hover ring + tag, the newcomer halo's birth.
 //  Nothing here imports SpriteKit or UIKit.
 //
 
@@ -205,6 +206,8 @@ final class MapModel {
     private(set) var card = MapCard()
     /// 2d · 1.7 — the region pills' declutter, fades and published set.
     private(set) var labels = MapLabels()
+    /// 2d · 1.8 — the hovered orb, its ring and its tag.
+    private(set) var hover = MapHover()
 
     /// A sync's new library (the scene builds it in `syncNodes`). The orbs' per-frame state follows the ids: an orb still
     /// on the Map keeps its values, a new one starts empty.
@@ -483,6 +486,8 @@ struct MapOrbFrame {
     /// 2d · 1.6 — the card's fade (was `sprite.alpha`, written by the card and never stored elsewhere): 1 except on the
     /// orb inflating into its card.
     var alpha: [Double] = []
+    /// 2d · 1.8 — a newcomer halo's birth (frame clock; was `userData["haloCreatedAt"]`), nil = no halo.
+    var haloBorn: [Double?] = []
     /// Places / scales / alphas changed since the reader last drew them.
     fileprivate var placeDirty: [Int] = []
     fileprivate var scaleDirty: [Int] = []
@@ -496,6 +501,7 @@ struct MapOrbFrame {
         place = Array(repeating: .zero, count: n)
         layoutRadius = Array(repeating: 0, count: n)
         alpha = Array(repeating: 1, count: n)
+        haloBorn = Array(repeating: nil, count: n)
     }
 
     /// SKNode's storage: Float.
@@ -535,6 +541,7 @@ struct MapOrbFrame {
             f.place[i] = place[j]
             f.layoutRadius[i] = layoutRadius[j]
             f.alpha[i] = alpha[j]
+            f.haloBorn[i] = haloBorn[j]
         }
         // A new orb: at its saved place until its sprite is placed (`MapModel.placeOrb`), sized for its intrinsic radius.
         for (i, id) in new.ids.enumerated() where old.index[id].map({ $0 >= scale.count }) ?? true {
@@ -710,6 +717,8 @@ extension MapModel {
     func resetOrbsHome() {
         for i in 0..<library.count { orbs.setPlace(i, library.home[i].x, library.home[i].y) }
     }
+    /// The radius the orb's sprite was last sized for (the selection / focus rings; 2d · 1.8).
+    func layoutRadius(_ id: String) -> CGFloat? { library.index[id].map { CGFloat(orbs.layoutRadius[$0]) } }
     func setLayoutRadius(_ id: String, _ r: Double) {
         guard let i = library.index[id] else { return }
         orbs.layoutRadius[i] = r
@@ -1246,5 +1255,117 @@ extension MapModel {
         labels.declutterAlpha = labels.declutterAlpha.filter { liveKeys.contains($0.key) }
         labels.placedLastFrame = placedKeys
         labels.out = out
+    }
+}
+
+// MARK: - 2d · 1.8 — hit-test, hover, halo
+
+/// The hovered orb and where its ring and tag go (were the scene's `hoveredOrbID`, the ring node's place and the
+/// tag's size; the ring node, the title and the tint stay with the renderer).
+struct MapHover {
+    /// The orb under the pointer (nil = none).
+    var id: String?
+    /// The hover tag's size (pt), nil for an untitled orb (no tag).
+    var tagSize: CGSize?
+    /// The ring: centre in the camera's own frame (pt from the view's centre, y up) and radius (pt, orb + 4).
+    var ringCentre = CGPoint.zero
+    var ringRadius: CGFloat = 0
+    /// The tag's centre (view pt), nil while hidden (untitled, or the orb is big enough to show its own title).
+    var tagCentre: CGPoint?
+}
+
+extension MapModel {
+    /// The orb under a world point (tap, right-click, hover): of the orbs whose box (the layout radius × the drawn
+    /// scale, each side) contains it, the one whose centre is nearest; ties go to the first in the library's order
+    /// (2d · 1.1's rule). Reads the drawn place and scale (`stored`), as the sprite holds them.
+    func hitTest(world p: CGPoint) -> String? {
+        var best: Int?, bestD = CGFloat.infinity
+        for i in 0..<library.count {
+            let c = orbs.placePoint(i)
+            let half = CGFloat(library.radius[i]) * abs(CGFloat(MapOrbFrame.stored(orbs.scale[i])))
+            guard abs(p.x - c.x) <= half && abs(p.y - c.y) <= half else { continue }
+            let d = hypot(p.x - c.x, p.y - c.y)
+            if d < bestD { bestD = d; best = i }
+        }
+        return best.map { library.ids[$0] }
+    }
+    /// The orb under a view point (through the model's projection).
+    func hitTest(view p: CGPoint) -> String? { hitTest(world: camera.viewToWorld(p)) }
+
+    /// The pointer moved onto another orb (or off the orbs: nil). `tagSize` nil = untitled.
+    func setHover(_ id: String?, tagSize: CGSize?) {
+        hover = MapHover(id: id, tagSize: tagSize)
+    }
+
+    /// Place the hover ring + tag on the hovered orb (screen space): its pushed place through the camera, its on-screen
+    /// diameter (or, before its first growing pass, layout radius × drawn scale ÷ zoom), and the tag just below the
+    /// ring, or above it when that side runs into fewer neighbouring orbs. Every frame while one is up. `hasView` false:
+    /// the tag stays hidden. Returns false when no orb is hovered (nothing to draw).
+    @discardableResult
+    func stepHover(hasView: Bool, maxOrbDiameter: CGFloat) -> Bool {
+        guard let id = hover.id, let i = library.index[id] else { return false }
+        let cam = camera.scale
+        let centre = camera.worldToCamera(orbs.placePoint(i))
+        let diameter = orbs.onScreenDiameter[i].map { CGFloat($0) }
+            ?? CGFloat(orbs.layoutRadius[i]) * 2 * CGFloat(MapOrbFrame.stored(orbs.scale[i])) / max(cam, 0.0001)
+        let radius = diameter / 2
+        let r = radius + 4
+        hover.ringCentre = centre
+        hover.ringRadius = r
+        guard let size = hover.tagSize, 2 * radius < maxOrbDiameter, hasView else {
+            hover.tagCentre = nil
+            return true
+        }
+        hover.tagCentre = camera.cameraToView(hoverTagPosition(slot: i, centre: centre, ringRadius: r, labelSize: size))
+        return true
+    }
+
+    /// Just below the ring, or just above it when that side runs into fewer neighbouring orbs (screen space; a sum of
+    /// overlaps in the library's fixed order).
+    private func hoverTagPosition(slot: Int, centre: CGPoint, ringRadius r: CGFloat, labelSize: CGSize) -> CGPoint {
+        let gap: CGFloat = 7   // clears the tag's backing
+        let below = CGPoint(x: centre.x, y: centre.y - r - gap - labelSize.height / 2)
+        let above = CGPoint(x: centre.x, y: centre.y + r + gap + labelSize.height / 2)
+        func overlap(_ c: CGPoint) -> CGFloat {
+            let box = CGRect(x: c.x - labelSize.width / 2 - 3, y: c.y - labelSize.height / 2 - 2,
+                             width: labelSize.width + 6, height: labelSize.height + 4)
+            var total: CGFloat = 0
+            for j in 0..<library.count where j != slot {
+                guard let d = orbs.onScreenDiameter[j].map({ CGFloat($0) }) else { continue }
+                let o = camera.worldToCamera(orbs.placePoint(j))
+                let rr = d / 2
+                guard o.x + rr > box.minX, o.x - rr < box.maxX, o.y + rr > box.minY, o.y - rr < box.maxY else { continue }
+                let hit = box.intersection(CGRect(x: o.x - rr, y: o.y - rr, width: 2 * rr, height: 2 * rr))
+                total += hit.width * hit.height
+            }
+            return total
+        }
+        let ob = overlap(below)
+        return ob == 0 ? below : (overlap(above) < ob ? above : below)
+    }
+
+    // MARK: halo
+
+    /// A newcomer halo is born now (frame clock).
+    func bearHalo(_ id: String, now: Double) {
+        guard let i = library.index[id] else { return }
+        orbs.haloBorn[i] = now
+    }
+    func haloBorn(_ id: String) -> Double? { library.index[id].flatMap { orbs.haloBorn[$0] } }
+    func clearHalo(_ id: String) {
+        guard let i = library.index[id] else { return }
+        orbs.haloBorn[i] = nil
+    }
+    /// Any halo still fading (the rest timer steps it).
+    var hasHalos: Bool { orbs.haloBorn.contains { $0 != nil } }
+    /// The orbs wearing a halo (sorted ids).
+    var haloIDs: [String] { library.ids.indices.filter { orbs.haloBorn[$0] != nil }.map { library.ids[$0] } }
+    /// Move every halo's birth by `dt` (the proof harness handing the clock over: the age carries on).
+    func shiftHalos(by dt: Double) {
+        for i in orbs.haloBorn.indices { if let b = orbs.haloBorn[i] { orbs.haloBorn[i] = b + dt } }
+    }
+    /// Every halo born at `t` (the proof harness: the same age at the start of each framing).
+    func setHalosBorn(at t: Double) {
+        for i in orbs.haloBorn.indices where orbs.haloBorn[i] != nil { orbs.haloBorn[i] = t }
     }
 }

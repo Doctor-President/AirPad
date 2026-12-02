@@ -174,7 +174,7 @@ final class MapMetalRenderer {
     private var atlasTextures: [String: MTLTexture] = [:]
     private var atlas: MTLTexture?
     /// Title layouts by (face, radius, text): a rebuild re-inks, it does not re-wrap.
-    private var titleCache: [String: MapTitleLayout.Title] = [:]
+    private var titleCache: [TitleKey: (title: MapTitleLayout.Title, quads: [MSDFFont.MapQuad])] = [:]
 
     /// One MSDF atlas as a data texture (RGBX, no sRGB decode), cached by name.
     private func atlasTexture(_ font: MSDFFont) -> MTLTexture? {
@@ -203,28 +203,43 @@ final class MapMetalRenderer {
         var seen = [Bool](repeating: false, count: lib.count)
         for id in drawOrder { if let i = lib.index[id], !seen[i] { seen[i] = true; order.append(i) } }
         for i in 0..<lib.count where !seen[i] { order.append(i) }   // defensive: every slot is drawn
-        instanceOfSlot = [Int](repeating: 0, count: lib.count)
-        instances = order.enumerated().map { k, i in instanceOfSlot[i] = k; return instance(model, i, isLight: isLight) }
-        buildTitles(model, order: order, isLight: isLight, fills: fills)
+        // 2d · stage 2 fix-ups (review note 7) — the library and the orbs read once, not copied per slot.
+        let orbs = model.orbs
+        var slotOf = [Int](repeating: 0, count: lib.count)
+        var out: [MMOrb] = []
+        out.reserveCapacity(order.count)
+        for (k, i) in order.enumerated() { slotOf[i] = k; out.append(Self.instance(lib, orbs, i, isLight: isLight)) }
+        instanceOfSlot = slotOf
+        instances = out
+        buildTitles(lib, order: order, isLight: isLight, fills: fills)
     }
 
-    private func buildTitles(_ model: MapModel, order: [Int], isLight: Bool, fills: [UIColor]?) {
-        let lib = model.library
+    /// A title layout's cache key (2d · stage 2 fix-ups: no string built per orb).
+    private struct TitleKey: Hashable { let atlas: String; let radius: Double; let text: String }
+
+    private func buildTitles(_ lib: MapLibrary, order: [Int], isLight: Bool, fills: [UIColor]?) {
         var out: [MMGlyph] = []
+        out.reserveCapacity(glyphs.count)
         var face: MSDFFont?
+        let atlasName = MapOrbFont.current.atlasName   // review note 7: one defaults read per rebuild, not per orb
+        let tuning = Self.darkTuning(), inkGround = CorpusPhysicsScene.titleGround(tuning, light: isLight)   // and the ink's
         for (k, i) in order.enumerated() {
             let text = lib.displayTitle[i]
             guard !text.isEmpty else { continue }
             let r = CGFloat(lib.radius[i])
-            let key = "\(MapOrbFont.current.atlasName)|\(lib.radius[i])|\(text)"
-            let t = titleCache[key] ?? MapTitleLayout.title(text, radius: r)
-            titleCache[key] = t
+            let key = TitleKey(atlas: atlasName, radius: lib.radius[i], text: text)
+            let t: MapTitleLayout.Title, quads: [MSDFFont.MapQuad]
+            if let c = titleCache[key] { t = c.title; quads = c.quads } else {   // the layout and its glyph quads, once
+                t = MapTitleLayout.title(text, radius: r)
+                quads = t.font.mapQuads(lines: t.lines, pointSize: t.pointSize)
+                titleCache[key] = (t, quads)
+            }
             face = t.font
-            let quads = t.font.mapQuads(lines: t.lines, pointSize: t.pointSize)
             guard !quads.isEmpty else { continue }
             let f = lib.baseFill[i]
             let fill = fills.map { $0[i] } ?? UIColor(red: CGFloat(f.x), green: CGFloat(f.y), blue: CGFloat(f.z), alpha: 1)
-            let ink = MapTitleLayout.flatInk(fill: fill, isMeta: lib.isMeta[i], light: isLight, inkBox: t.inkBox)
+            let ink = MapTitleLayout.flatInk(fill: fill, isMeta: lib.isMeta[i], light: isLight, inkBox: t.inkBox,
+                                             tuning: tuning, ground: inkGround)
             let g3 = SIMD4<Float>(Float(k), Float(t.pointSize), Float(t.font.distanceRange), Float(t.font.atlasSize))
             for q in quads {
                 out.append(MMGlyph(plane: SIMD4(Float(q.plane.minX), Float(q.plane.minY), Float(q.plane.width), Float(q.plane.height)),
@@ -240,8 +255,7 @@ final class MapMetalRenderer {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
         }
     }
-    private func instance(_ model: MapModel, _ i: Int, isLight: Bool) -> MMOrb {
-        let lib = model.library, o = model.orbs
+    private static func instance(_ lib: MapLibrary, _ o: MapOrbFrame, _ i: Int, isLight: Bool) -> MMOrb {
         let f = lib.baseFill[i]
         // The scene's `styleUnfocusedOrb`: fill at the meta alpha; dark stroke white 0.12 (meta: purple 0.7), 1 pt (meta
         // 1.5) of the base diameter; light: no stroke.
@@ -476,25 +490,45 @@ final class MapMetalRenderer {
         }
     }
 
+    /// 2d · stage 2 fix-ups (review note 7) — the pills' and their glyphs' buffers past 4 KB: a ring of four reused
+    /// buffers (three frames in flight + one spare, as the orbs' ring), grown when a frame needs more; was a new
+    /// `MTLBuffer` every frame.
+    private var pillRing: [MTLBuffer?] = [nil, nil, nil, nil]
+    private var pillRingIndex = 0
+
     private func encodePills(_ enc: MTLRenderCommandEncoder, _ F: inout MMFrame, blur: MTLTexture?) {
         guard let font = pillFont else { return }
         F.pillMisc.x = Float(font.distanceRange); F.pillMisc.y = Float(font.atlasSize)
         enc.setVertexBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
         enc.setFragmentBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
-        func bind<T>(_ a: [T], _ index: Int) {
+        let nPills = MemoryLayout<MMPill>.stride * pills.count, nGlyphs = MemoryLayout<MMGlyph>.stride * pillGlyphs.count
+        let glyphOffset = (nPills + 255) / 256 * 256
+        var buf: MTLBuffer?
+        if nPills > 4096 || nGlyphs > 4096 {
+            pillRingIndex = (pillRingIndex + 1) % pillRing.count
+            let need = glyphOffset + nGlyphs
+            if (pillRing[pillRingIndex]?.length ?? 0) < need {
+                pillRing[pillRingIndex] = device.makeBuffer(length: need * 5 / 4 + 256, options: .storageModeShared)
+            }
+            buf = pillRing[pillRingIndex]
+        }
+        func bind<T>(_ a: [T], _ index: Int, offset: Int) {
             let n = MemoryLayout<T>.stride * a.count
             a.withUnsafeBytes { b in
                 guard let base = b.baseAddress else { return }
                 if n <= 4096 { enc.setVertexBytes(base, length: n, index: index) }
-                else if let buf = device.makeBuffer(bytes: base, length: n, options: .storageModeShared) { enc.setVertexBuffer(buf, offset: 0, index: index) }
+                else if let buf {
+                    (buf.contents() + offset).copyMemory(from: base, byteCount: n)
+                    enc.setVertexBuffer(buf, offset: offset, index: index)
+                }
             }
         }
-        bind(pills, 1)
+        bind(pills, 1, offset: 0)
         enc.setRenderPipelineState(pillPipe)
         enc.setFragmentTexture(blur, index: 0)
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: pills.count)
         if !pillGlyphs.isEmpty, let pillAtlas {
-            bind(pillGlyphs, 2)
+            bind(pillGlyphs, 2, offset: glyphOffset)
             enc.setRenderPipelineState(pillTextPipe)
             enc.setFragmentTexture(pillAtlas, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: pillGlyphs.count)
@@ -513,7 +547,7 @@ final class MapMetalRenderer {
     }
     /// Bytes held by the renderer's buffers and textures (the bench's memory row).
     var memoryBytes: Int {
-        var n = (ring.compactMap { $0?.length }.reduce(0, +)) + (glyphBuffer?.length ?? 0)
+        var n = (ring.compactMap { $0?.length }.reduce(0, +)) + (glyphBuffer?.length ?? 0) + pillRing.compactMap { $0?.length }.reduce(0, +)
         n += atlasTextures.values.reduce(0) { $0 + $1.allocatedSize }
         n += blurTex.reduce(0) { $0 + $1.allocatedSize }
         return n

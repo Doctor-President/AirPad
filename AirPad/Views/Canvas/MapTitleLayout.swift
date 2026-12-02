@@ -172,9 +172,15 @@ enum MapTitleLayout {
     /// ground edit. `fill` = the orb's Map colour (`bubbleColor`).
     @MainActor static func flatInk(fill: UIColor, isMeta: Bool, light: Bool, inkBox: [Float]) -> SIMD3<Float> {
         let m = MapMetalRenderer.darkTuning()
+        return flatInk(fill: fill, isMeta: isMeta, light: light, inkBox: inkBox, tuning: m,
+                       ground: CorpusPhysicsScene.titleGround(m, light: light))
+    }
+    /// The same, with the tuning and the title ground read once by the caller (a rebuild inks every orb: 2d · stage 2
+    /// fix-ups, review note 7).
+    @MainActor static func flatInk(fill: UIColor, isMeta: Bool, light: Bool, inkBox: [Float], tuning m: MapDarkTuning,
+                                   ground: SIMD3<Float>) -> SIMD3<Float> {
         let box = TitleInkRule.box(halfWidth: inkBox[0], halfHeight: inkBox[1])
         let alpha: Float = isMeta ? 0.55 : 1
-        let ground = CorpusPhysicsScene.titleGround(m, light: light)
         func c3(_ c: UIColor) -> SIMD3<Float> { let v = MapSyncRules.rgbaVec(c); return SIMD3(v.x, v.y, v.z) }
         let samples: [SIMD3<Float>]
         if light {

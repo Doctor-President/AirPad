@@ -51,6 +51,8 @@ struct AirPadApp: App {
         #if targetEnvironment(macCatalyst) && (DEBUG || DEVSWITCHES)
         // Sweep 2c · 6 fix (SF5) — a 2b spike arm (A / B) left stored in the testing panel no longer hides the rebuild.
         if let arm = MacCardsSpike.clearStaleArmOnce() { NSLog("[MacCardsSpike] cleared the stored 2b arm %@ (once)", arm) }
+        // 2c follow-ups · 5 — a stored B / C hero (T's check) no longer hides the new default, Blur.
+        if let old = MacHeroPlacement.clearStoredBOrCOnce() { NSLog("[MacHero] cleared the stored hero %@ (once): Blur is the default", old) }
         #endif
         #if DEBUG
         // 1.1-A (8) test — `-ResetHostAccess YES` forgets the switch, as on a phone upgrading from 1.0, so the migration runs.

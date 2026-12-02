@@ -540,7 +540,12 @@ enum Sweep2cStep3SelfTest {
             pano.width == 1350 && pano.height == 225, "\(pano.size)")
         let panoC = MacHeroPlacement.frame(for: .c, pixels: CGSize(width: 6000, height: 1000), scale: 2, width: 1350, band: 412)
         row("3.4 rule C: … from the text's edge it fits the room right of it", panoC.maxX <= 1350 && panoC.minX == col.textLeft, "\(panoC)")
-        row("3.4 default placement is B", d.string(forKey: MacHeroPlacement.key) == nil ? MacHeroPlacement.current == .b : true)
+        row("5 default placement is Blur (T's ruling, 12-01 evening)", d.string(forKey: MacHeroPlacement.key) == nil ? MacHeroPlacement.current == .blur : true,
+            d.string(forKey: MacHeroPlacement.key).map { "switch set to \($0) in this copy" } ?? "unset")
+        let bl = MacHeroPlacement.frame(for: .blur, pixels: CGSize(width: 4032, height: 3024), scale: 2, width: 1350, band: 412)
+        row("5 rule Blur: the sharp photo is placed as B (own aspect, band height, centred on the column)", bl == b, "\(bl)")
+        let blSmall = MacHeroPlacement.frame(for: .blur, pixels: CGSize(width: 300, height: 200), scale: 2, width: 1350, band: 412)
+        row("5 rule Blur: never above its pixel resolution (150 × 100 pt)", blSmall.size == CGSize(width: 150, height: 100), "\(blSmall.size)")
 
         // ── Live: an entry with a photo hero, one with a small one, one without (today's blob) ──
         let src = tempDir("hero")
@@ -554,10 +559,34 @@ enum Sweep2cStep3SelfTest {
             }
             try? img.jpegData(compressionQuality: 0.85)?.write(to: u)
         }
-        func heroEntry(_ title: String, _ w: CGFloat, _ h: CGFloat) async -> String {
+        // 2c follow-ups · 5 — a photo-like synthetic picture (sky, sun, hills, a fine grid to judge sharpness) for the Blur stills.
+        func scenery(_ w: CGFloat, _ h: CGFloat, to u: URL) {
+            let f = UIGraphicsImageRendererFormat(); f.scale = 1
+            let img = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: f).image { ctx in
+                let cg = ctx.cgContext, space = CGColorSpaceCreateDeviceRGB()
+                let sky = CGGradient(colorsSpace: space, colors: [UIColor(red: 0.13, green: 0.32, blue: 0.62, alpha: 1).cgColor,
+                                                                  UIColor(red: 0.96, green: 0.62, blue: 0.38, alpha: 1).cgColor] as CFArray, locations: [0, 1])!
+                cg.drawLinearGradient(sky, start: .zero, end: CGPoint(x: 0, y: h * 0.62), options: [.drawsAfterEndLocation])
+                UIColor(red: 1, green: 0.86, blue: 0.42, alpha: 1).setFill()
+                cg.fillEllipse(in: CGRect(x: w * 0.62, y: h * 0.22, width: min(w, h) * 0.22, height: min(w, h) * 0.22))
+                for (i, c) in [UIColor(red: 0.18, green: 0.42, blue: 0.27, alpha: 1), UIColor(red: 0.10, green: 0.28, blue: 0.20, alpha: 1)].enumerated() {
+                    let p = UIBezierPath(); let base = h * (0.58 + 0.1 * CGFloat(i))
+                    p.move(to: CGPoint(x: 0, y: h)); p.addLine(to: CGPoint(x: 0, y: base))
+                    for k in 0...8 { p.addLine(to: CGPoint(x: w * CGFloat(k) / 8, y: base - h * 0.08 * sin(CGFloat(k + i * 3) * 0.9))) }
+                    p.addLine(to: CGPoint(x: w, y: h)); p.close(); c.setFill(); p.fill()
+                }
+                UIColor(white: 1, alpha: 0.55).setStroke(); cg.setLineWidth(max(1, w / 800))
+                let step = max(w, h) / 24
+                for k in 0...24 { let x = CGFloat(k) * step; cg.move(to: CGPoint(x: x, y: h * 0.8)); cg.addLine(to: CGPoint(x: x, y: h)) }
+                cg.strokePath()
+            }
+            try? img.jpegData(compressionQuality: 0.88)?.write(to: u)
+        }
+        func heroEntry(_ title: String, _ w: CGFloat, _ h: CGFloat, photo: Bool = false) async -> String {
             let nid = "s3c-" + UUID().uuidString.prefix(8)
             await store.addNode(Node(id: nid, createdAt: Date(), updatedAt: Date(), title: title, summary: "A synthetic entry for the hero stills.", tags: []), position: .zero)
-            let u = src.appendingPathComponent("\(nid).jpg"); pattern(w, h, to: u)
+            let u = src.appendingPathComponent("\(nid).jpg")
+            if photo { scenery(w, h, to: u) } else { pattern(w, h, to: u) }
             let gid = "s3c-hero-" + UUID().uuidString.prefix(6)
             await store.addMediaItems(toNodeID: nid, mediaItems: [.init(itemID: gid, mediaType: .image, sourceURL: u, fileExtension: "jpg")], description: "", position: .zero)
             await store.setCoverImage(relativePath: "items/\(gid).jpg", nodeID: nid)
@@ -573,6 +602,72 @@ enum Sweep2cStep3SelfTest {
         await store.appendItemToNode(nodeID: blob, item: NodeItem.text(content: "A note under the blob hero."))
         let placeWas = d.object(forKey: MacHeroPlacement.key)
         let scale = window.screen.scale
+        // ── 2c follow-ups · 5 — Blur: the sharp photo centred over its blurred copy; the blur drawn once per open ──
+        let land = await heroEntry("Blur hero landscape", 1600, 1200, photo: true)
+        let port = await heroEntry("Blur hero portrait", 1200, 1600, photo: true)
+        let tiny = await heroEntry("Blur hero small", 300, 200, photo: true)
+        let ww = Int(window.bounds.width)
+        info("5 window \(ww)×\(Int(window.bounds.height)) pt at \(Int(scale))×")
+        d.set(MacHeroPlacement.blur.rawValue, forKey: MacHeroPlacement.key)
+        func openBlur(_ id: String) async {
+            router.pendingNodeNavigationID = id
+            for _ in 0..<24 where frameOf("macHeroPhoto") == nil || frameOf("macHeroBackdrop") == nil { await settle(0.25) }
+            await settle(1.0)
+        }
+        let r0 = MacHeroBlur.renders, h0 = MacHeroBlur.hits
+        await openBlur(land)
+        if let pane = frameOf("macHero-blur"), let ph = frameOf("macHeroPhoto"), let bd = frameOf("macHeroBackdrop") {
+            let colL = MacHeroPlacement.column(in: pane.width)
+            row("5 Blur landscape: the sharp photo at its own aspect, centred on the column",
+                abs(ph.width / ph.height - 4.0 / 3.0) < 0.02 && abs((ph.midX - pane.minX) - colL.centre) <= 2,
+                "pane \(Int(pane.width)) · photo \(Int(ph.minX - pane.minX))…\(Int(ph.maxX - pane.minX)) × \(Int(ph.height))")
+            row("5 Blur landscape: no larger than its pixels (1600 × 1200 px at \(Int(scale))×)", ph.width <= 1600 / scale + 1 && ph.height <= 1200 / scale + 1)
+            row("5 Blur landscape: the backdrop spans the pane's width at the photo's height, behind it",
+                abs(bd.minX - pane.minX) <= 1 && abs(bd.width - pane.width) <= 1 && abs(bd.height - ph.height) <= 1 && abs(bd.maxY - ph.maxY) <= 1,
+                "backdrop \(Int(bd.minX - pane.minX))…\(Int(bd.maxX - pane.minX)) × \(Int(bd.height)) · photo h \(Int(ph.height))")
+        } else { row("5 Blur landscape: photo and backdrop on screen", false) }
+        row("5 Blur: one blur drawn for the open (renders +1, hits +0)", MacHeroBlur.renders - r0 == 1 && MacHeroBlur.hits - h0 == 0,
+            "renders +\(MacHeroBlur.renders - r0) · hits +\(MacHeroBlur.hits - h0) · \(String(format: "%.1f", MacHeroBlur.lastMs)) ms")
+        info("5 blur cost (landscape, this open): \(String(format: "%.1f", MacHeroBlur.lastMs)) ms off the main thread")
+        // Scroll the entry down and back (its scroll view: the tallest vertical one in the window).
+        func scrollViews(_ v: UIView) -> [UIScrollView] { ((v as? UIScrollView).map { [$0] } ?? []) + v.subviews.flatMap(scrollViews) }
+        if let sv = scrollViews(window).filter({ $0.contentSize.height > $0.bounds.height + 40 && $0.bounds.width > 600 })
+            .max(by: { $0.contentSize.height < $1.contentSize.height }) {
+            for y in stride(from: 0, through: min(500, sv.contentSize.height - sv.bounds.height), by: 50) { sv.setContentOffset(CGPoint(x: 0, y: y), animated: false); await settle(0.05) }
+            await settle(0.4); sv.setContentOffset(.zero, animated: false); await settle(0.6)
+            info("5 scrolled the entry \(Int(min(500, sv.contentSize.height - sv.bounds.height))) pt down and back")
+        } else { info("5 no scrollable entry view found (the entry fits)") }
+        row("5 Blur: a scroll draws no blur", MacHeroBlur.renders - r0 == 1, "renders +\(MacHeroBlur.renders - r0)")
+        await stills("s3c-5-blur-landscape-\(ww)", window: window)
+        row("5 Blur: light / dark stills draw no blur", MacHeroBlur.renders - r0 == 1, "renders +\(MacHeroBlur.renders - r0)")
+        router.perform(.back); await settle(1.0)
+        await openBlur(land)
+        row("5 Blur: reopening the entry is a cache hit (renders still +1, hits +1)", MacHeroBlur.renders - r0 == 1 && MacHeroBlur.hits - h0 == 1,
+            "renders +\(MacHeroBlur.renders - r0) · hits +\(MacHeroBlur.hits - h0)")
+        router.perform(.back); await settle(1.0)
+        await openBlur(port)
+        if let pane = frameOf("macHero-blur"), let ph = frameOf("macHeroPhoto"), let bd = frameOf("macHeroBackdrop") {
+            let colL = MacHeroPlacement.column(in: pane.width)
+            row("5 Blur portrait: own aspect (3:4), centred, backdrop the pane's width at the photo's height",
+                abs(ph.width / ph.height - 3.0 / 4.0) < 0.02 && abs((ph.midX - pane.minX) - colL.centre) <= 2
+                && abs(bd.width - pane.width) <= 1 && abs(bd.height - ph.height) <= 1,
+                "photo \(Int(ph.width)) × \(Int(ph.height)) · backdrop \(Int(bd.width)) × \(Int(bd.height))")
+        } else { row("5 Blur portrait: photo and backdrop on screen", false) }
+        info("5 blur cost (portrait): \(String(format: "%.1f", MacHeroBlur.lastMs)) ms")
+        await stills("s3c-5-blur-portrait-\(ww)", window: window)
+        router.perform(.back); await settle(1.0)
+        await openBlur(tiny)
+        if let pane = frameOf("macHero-blur"), let ph = frameOf("macHeroPhoto"), let bd = frameOf("macHeroBackdrop") {
+            row("5 Blur small: 300 × 200 px shown no larger than its pixels, centred; the backdrop fills the band (pane's width)",
+                ph.width <= 300 / scale + 1 && ph.height <= 200 / scale + 1 && abs(bd.width - pane.width) <= 1 && bd.height >= ph.height
+                && abs(bd.maxY - ph.maxY) <= 1,
+                "photo \(Int(ph.width)) × \(Int(ph.height)) · backdrop \(Int(bd.width)) × \(Int(bd.height))")
+        } else { row("5 Blur small: photo and backdrop on screen", false) }
+        info("5 blur cost (small): \(String(format: "%.1f", MacHeroBlur.lastMs)) ms")
+        await stills("s3c-5-blur-small-\(ww)", window: window)
+        router.perform(.back); await settle(1.0)
+        row("5 Blur: three entries opened four times → three blurs drawn, one cache hit", MacHeroBlur.renders - r0 == 3 && MacHeroBlur.hits - h0 == 1,
+            "renders +\(MacHeroBlur.renders - r0) · hits +\(MacHeroBlur.hits - h0)")
         for place in [MacHeroPlacement.b, .c] {
             d.set(place.rawValue, forKey: MacHeroPlacement.key)
             router.pendingNodeNavigationID = big
@@ -585,6 +680,7 @@ enum Sweep2cStep3SelfTest {
                 row("3.4 \(place.rawValue.uppercased()): the photo hero is drawn at its own aspect, \(place == .b ? "centred on the column" : "from the text's edge")",
                     aspectOK && placed, "pane \(Int(pane.width)) · photo \(Int(ph.minX - pane.minX))…\(Int(ph.maxX - pane.minX)) × \(Int(ph.height))")
                 row("3.4 \(place.rawValue.uppercased()): not full width", ph.width < pane.width - 100)
+                row("5 \(place.rawValue.uppercased()): no blurred backdrop", frameOf("macHeroBackdrop") == nil)
             } else {
                 row("3.4 \(place.rawValue.uppercased()): the photo hero is on screen", false)
             }
@@ -615,7 +711,7 @@ enum Sweep2cStep3SelfTest {
         await stills("s3c-34-hero-blob", window: window)
         router.perform(.back); await settle(1.0)
         if let placeWas { d.set(placeWas, forKey: MacHeroPlacement.key) } else { d.removeObject(forKey: MacHeroPlacement.key) }
-        for id in [big, low, blob] { await store.deleteNode(id: id) }
+        for id in [big, low, blob, land, port, tiny] { await store.deleteNode(id: id) }
         try? fm.removeItem(at: src)
         await settle(0.5)
     }

@@ -265,7 +265,7 @@ enum MacFeelSwitches {
     static let shownKey = "mac.feelSwitches.shown"
     /// Sweep 2c · 3.4 — the hero's switches are `MacHeroPlacement` (NodeDetailView); sweep 1 · N8's left-anchored hero and
     /// its full-width / fade-start / fade-length / max-width / gradient-shift dials are gone (T, 11-20: full width out;
-    /// B or C; blob heroes centred).
+    /// B or C; blob heroes centred). 2c follow-ups · 5: Blur (the photo over a blurred copy of itself) is the default.
     static var entryInstant: Bool {
         #if DEBUG || DEVSWITCHES
         return UserDefaults.standard.object(forKey: macInstantNavigationKey) as? Bool ?? true

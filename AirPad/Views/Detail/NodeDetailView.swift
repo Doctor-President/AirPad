@@ -4,6 +4,7 @@ import AVFoundation
 import PhotosUI
 import UIKit
 import ImageIO
+import CoreImage
 import ObjectiveC.runtime
 
 /// Full node detail view. Entered via NavigationStack zoom transition from the canvas.
@@ -3488,9 +3489,13 @@ enum PerfABModes {
 }
 
 #if targetEnvironment(macCatalyst)
-/// Sweep 2c · 3.4 — where the photo hero sits on the Mac (Mac feel switch `macFeelHeroPlacement`; default B, Companion's
-/// and T's lean, 11-20). T rules B vs C at his check.
+/// Sweep 2c · 3.4 — where the photo hero sits on the Mac (Mac feel switch `macFeelHeroPlacement`). 2c follow-ups · 5 (T,
+/// 12-01 evening: "I DON'T LIKE B" · "C isn't good either." · "a blurred background of the image behind the actual image"):
+/// Blur is the default, B and C stay in the switch until T has seen it.
 enum MacHeroPlacement: String, CaseIterable {
+    /// The photo sharp, centred on the document column (B's maths, no side fade), over a heavily blurred copy of itself
+    /// filling the band across the pane and fading into the ground at its foot (`MacHeroBlur`).
+    case blur
     /// Centred on the document column, fading out on both sides.
     case b
     /// Starting at the document's left edge (the title's edge), fading out to the right.
@@ -3500,11 +3505,22 @@ enum MacHeroPlacement: String, CaseIterable {
     static let heightKey = "mac.hero.height"
     static let fadeDefault = 0.18
     static let heightDefault = 360.0
+    /// 2c follow-ups · 5 — a B or C stored by the testing switch (T's check, a Reset, a test) would hide the new default:
+    /// cleared ONCE (not when set by a launch argument), so the next look is Blur; picking B or C again afterwards sticks.
+    static let blurDefaultClearedKey = "mac.hero.blurDefaultCleared"
+    @discardableResult static func clearStoredBOrCOnce(_ d: UserDefaults = .standard) -> String? {
+        guard UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[key] == nil,
+              !d.bool(forKey: blurDefaultClearedKey) else { return nil }
+        d.set(true, forKey: blurDefaultClearedKey)
+        guard let v = d.string(forKey: key), v == b.rawValue || v == c.rawValue else { return nil }
+        d.removeObject(forKey: key)
+        return v
+    }
     static var current: MacHeroPlacement {
         #if DEBUG || DEVSWITCHES
-        return MacHeroPlacement(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .b
+        return MacHeroPlacement(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .blur
         #else
-        return .b
+        return .blur
         #endif
     }
 
@@ -3518,16 +3534,16 @@ enum MacHeroPlacement: String, CaseIterable {
     /// The photo's frame in a pane `width` wide, for an image `pixels` (its stored pixel size) at `scale` pixels per point:
     /// band height `band` (points, under the toolbar too), the width from the image's own aspect, never larger than its
     /// pixels (÷ scale), never wider than the pane (C: than the pane right of the text's edge) — the image shrinks, it is
-    /// never strip-cropped. x is the image's left edge.
+    /// never strip-cropped. x is the image's left edge. Blur places the photo as B does (centred on the column).
     static func frame(for placement: MacHeroPlacement, pixels: CGSize, scale: CGFloat, width: CGFloat, band: CGFloat) -> CGRect {
         guard pixels.width > 0, pixels.height > 0, width > 0 else { return .zero }
         let aspect = pixels.width / pixels.height
         var h = min(band, pixels.height / max(scale, 1))
         var w = h * aspect
         let col = column(in: width)
-        let room = placement == .b ? width : max(width - col.textLeft, 1)
+        let room = placement == .c ? max(width - col.textLeft, 1) : width
         if w > room { w = room; h = w / aspect }
-        let x = placement == .b ? col.centre - w / 2 : col.textLeft
+        let x = placement == .c ? col.textLeft : col.centre - w / 2
         return CGRect(x: x.rounded(), y: 0, width: w.rounded(), height: h.rounded())
     }
 }
@@ -3536,6 +3552,9 @@ enum MacHeroPlacement: String, CaseIterable {
 /// fading into the page (B: both; C: the right), never drawn above its pixel resolution (a small photo stays small).
 /// The image decodes through the shared display cache as `HeroImageBanner` does; its stored pixel size is read from the
 /// file's header (the cache holds a downsampled decode).
+/// 2c follow-ups · 5 — Blur (the default): no side fade on the photo; behind it the band (the pane's width, the photo's
+/// height; a small photo's band is the hero's minimum) is the same photo blurred (`MacHeroBlur`, drawn once per open and
+/// cached), aspect-filled, fading into the page at its foot.
 private struct MacPhotoHero: View {
     let node: Node
     let topInset: CGFloat
@@ -3546,13 +3565,14 @@ private struct MacPhotoHero: View {
     @State private var image: UIImage?
     @State private var pixels: CGSize = .zero
     @State private var failed = false
+    @State private var backdrop: UIImage?
     #if DEBUG || DEVSWITCHES
-    @AppStorage(MacHeroPlacement.key) private var placementRaw = MacHeroPlacement.b.rawValue
+    @AppStorage(MacHeroPlacement.key) private var placementRaw = MacHeroPlacement.blur.rawValue
     @AppStorage(MacHeroPlacement.fadeKey) private var fade = MacHeroPlacement.fadeDefault
     @AppStorage(MacHeroPlacement.heightKey) private var bandHeight = MacHeroPlacement.heightDefault
-    private var placement: MacHeroPlacement { MacHeroPlacement(rawValue: placementRaw) ?? .b }
+    private var placement: MacHeroPlacement { MacHeroPlacement(rawValue: placementRaw) ?? .blur }
     #else
-    private let placement = MacHeroPlacement.b
+    private let placement = MacHeroPlacement.blur
     private let fade = MacHeroPlacement.fadeDefault
     private let bandHeight = MacHeroPlacement.heightDefault
     #endif
@@ -3564,6 +3584,22 @@ private struct MacPhotoHero: View {
         let total = max(f.height, 200 + topInset)
         ZStack(alignment: .topLeading) {
             Color.clear.frame(width: width, height: total)
+            // Blur: the blurred copy (from this open's render, or the cache on a reopen's first frame) behind the photo.
+            if placement == .blur, image != nil, f.width > 0,
+               let blur = backdrop ?? DisplayImageCache.coverKey(node).flatMap(MacHeroBlur.peek) {
+                Image(uiImage: blur)
+                    .resizable()
+                    .interpolation(.medium)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: width, height: total)
+                    .clipped()
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: MacHeroBlur.fadeFrom),
+                                                 .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+                    // The band's frame for the proofs (the aspect-filled image itself reports its uncropped size).
+                    .overlay { Color.clear.accessibilityElement().accessibilityLabel("").accessibilityIdentifier("macHeroBackdrop") }
+            }
             if let image, f.width > 0 {
                 Image(uiImage: image)
                     .resizable()
@@ -3582,7 +3618,8 @@ private struct MacPhotoHero: View {
         .accessibilityIdentifier("macHero-\(placement.rawValue)")
         .onChange(of: total, initial: true) { _, t in onVisibleHeight(max(200, t - topInset)) }
         .task(id: node.coverImageRelativePath) {
-            image = nil; failed = false
+            image = nil; failed = false; backdrop = nil   // a new cover never shows the old cover's blur
+            if placement == .blur { MacHeroBlur.warm() }   // the blur's context builds beside the decode (first open only)
             guard let key = DisplayImageCache.coverKey(node), let url = await store.coverImageURL(for: node) else { failed = true; return }
             let px = await Task.detached(priority: .userInitiated) { MacPhotoHero.pixelSize(url) }.value
             pixels = px
@@ -3593,8 +3630,15 @@ private struct MacPhotoHero: View {
             else { decoded = await DisplayImageCache.shared.load(path: key, url: url, pixels: max(want, 1)) }
             guard let decoded, decoded.size.height > 0 else { failed = true; return }
             if px == .zero { pixels = CGSize(width: decoded.size.width * decoded.scale, height: decoded.size.height * decoded.scale) }
+            // Blur: the backdrop first (a few ms, off the main thread), so the photo and its blurred copy land in one frame.
+            if placement == .blur, backdrop == nil { backdrop = await MacHeroBlur.backdrop(key: key, from: decoded) }
             image = decoded
             MacProofLog.note("3.4", "photo hero \(placement.rawValue): \(Int(pixels.width))×\(Int(pixels.height)) px → \(Int(f.width))×\(Int(f.height)) pt")
+        }
+        // Blur: the blurred copy, once per open (a cache hit on a reopen); also when the switch turns Blur on in place.
+        .task(id: "\(node.coverImageRelativePath ?? "")|\(placement == .blur)|\(image != nil)") {
+            guard placement == .blur, let image, let key = DisplayImageCache.coverKey(node) else { return }
+            if backdrop == nil { backdrop = await MacHeroBlur.backdrop(key: key, from: image) }
         }
     }
 
@@ -3602,6 +3646,8 @@ private struct MacPhotoHero: View {
     private var fadeMask: LinearGradient {
         let fd = max(0.02, min(0.45, fade))
         switch placement {
+        case .blur:   // no fade on the sharp photo: square edges over its blurred copy
+            return LinearGradient(colors: [.black, .black], startPoint: .leading, endPoint: .trailing)
         case .b:
             return LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: fd),
                                           .init(color: .black, location: 1 - fd), .init(color: .clear, location: 1)],
@@ -3620,6 +3666,72 @@ private struct MacPhotoHero: View {
               let w = p[kCGImagePropertyPixelWidth] as? CGFloat, let h = p[kCGImagePropertyPixelHeight] as? CGFloat else { return .zero }
         let o = (p[kCGImagePropertyOrientation] as? Int) ?? 1
         return o >= 5 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+    }
+}
+
+/// 2c follow-ups · 5 — the Blur hero's backdrop: the cover photo (the hero's own display decode) scaled down to ≤ 256 px on
+/// its long side, then a Core Image Gaussian blur, clamped to its extent (opaque to the edges, no dark rim), rendered to a
+/// bitmap off the main thread. Drawn ONCE per open: cached by cover key (`<entry id>/<path>`), so a reopen, a scroll or a
+/// window resize draws nothing new; SwiftUI only scales the small bitmap (aspect-fill) to the band.
+enum MacHeroBlur {
+    static let maxSide: CGFloat = 256
+    /// Gaussian sigma in the downsample's pixels (×5–7 once filled across a pane: a heavy blur).
+    static let sigma: Double = 9
+    /// The backdrop is opaque down to this share of its height, then fades into the ground at its foot.
+    static let fadeFrom = 0.5
+    private static let cache: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.countLimit = 48; return c }()
+    /// The CPU renderer: at ≤ 256 px it is as fast as the GPU once warm (~1 ms) and has no shader to compile on the first
+    /// blur of a launch (GPU: ~105 ms cold vs ~9 ms here, measured on this Mac), and it keeps the Map's GPU out of it.
+    private static let context = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+    /// Builds the context off the main thread ahead of the first blur (a no-op after the first call).
+    @MainActor static func warm() {
+        guard !warmed else { return }
+        warmed = true
+        Task.detached(priority: .userInitiated) { _ = context }
+    }
+    @MainActor private static var warmed = false
+    /// Proof counters (main actor): blurs drawn, cache hits, the last draw's cost in ms.
+    @MainActor static var renders = 0
+    @MainActor static var hits = 0
+    @MainActor static var lastMs = 0.0
+
+    /// The cached backdrop for `key`, if any — safe in `body` (an NSCache read, not counted).
+    static func peek(_ key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+
+    /// The backdrop for `key`: the cache's, else drawn now (off the main thread) from `image` and cached.
+    @MainActor static func backdrop(key: String, from image: UIImage) async -> UIImage? {
+        if let hit = cache.object(forKey: key as NSString) {
+            hits += 1
+            MacProofLog.note("5", "blur hero: cache hit (renders \(renders) · hits \(hits))")
+            return hit
+        }
+        let (out, ms) = await Task.detached(priority: .userInitiated) { () -> (UIImage?, Double) in
+            let t0 = CFAbsoluteTimeGetCurrent()
+            let o = render(image)
+            return (o, (CFAbsoluteTimeGetCurrent() - t0) * 1000)
+        }.value
+        guard let out else { return nil }
+        cache.setObject(out, forKey: key as NSString)
+        renders += 1; lastMs = ms
+        MacProofLog.note("5", "blur hero: rendered \(Int(out.size.width))×\(Int(out.size.height)) px from \(Int(image.size.width * image.scale))×\(Int(image.size.height * image.scale)) in \(String(format: "%.1f", ms)) ms off the main thread (renders \(renders) · hits \(hits))")
+        return out
+    }
+
+    /// Downsample, blur, crop back to the downsample's extent. Nil when the image has no bitmap.
+    nonisolated static func render(_ image: UIImage) -> UIImage? {
+        guard let cg = image.cgImage, cg.width > 0, cg.height > 0 else { return nil }
+        let w = CGFloat(cg.width), h = CGFloat(cg.height), s = min(1, maxSide / max(w, h))
+        let tw = max(1, Int((w * s).rounded())), th = max(1, Int((h * s).rounded()))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: tw, height: th))
+        guard let small = ctx.makeImage() else { return nil }
+        let input = CIImage(cgImage: small)
+        let blurred = input.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: input.extent)
+        guard let out = context.createCGImage(blurred, from: input.extent) else { return nil }
+        return UIImage(cgImage: out)
     }
 }
 

@@ -1,0 +1,21 @@
+# 2c follow-ups · 5 — the Blur hero (T's ruling, 12-01 evening) with real input: an entry with a photo hero opened,
+# scrolled down and back (pointer still and moving), closed with ⌘[ and re-opened with ⌘] (the blur's cache hit),
+# scrolled again. Bar: no main-thread stall over 100 ms. Run with run.sh on the Perf build, Librarian closed:
+#   WIN='1703 924' LIBRARIAN=closed EXTRA='-Open4x hero -Open4xDelay 18 [-macFeelHeroPlacement b]' run.sh <app> <out> 2cf-5-blur.steps
+# The first open comes from -Open4x (in-process, inside open-wait); everything after it is posted events.
+open-wait          wait 26000
+rest               wait 1500
+entry-scroll       scroll 900,600 -2400 80 8
+entry-scroll       scroll 900,600 2400 80 8
+entry-scroll-move  scrollmove 900,600 -2400 80 8
+entry-scroll-move  scrollmove 900,600 2400 80 8
+rest               wait 1000
+back               cmdkey 33
+rest               wait 1500
+reopen             cmdkey 30
+rest               wait 1500
+reopen-scroll      scroll 900,600 -2400 80 8
+reopen-scroll      scroll 900,600 2400 80 8
+rest               wait 1000
+back2              cmdkey 33
+rest               wait 1500

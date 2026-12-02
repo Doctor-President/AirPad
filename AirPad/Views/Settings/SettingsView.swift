@@ -1839,8 +1839,9 @@ private struct MacFeelSwitchesPanel: View {
     @AppStorage(MacCardMorph.key) private var morph = "mac"
     @AppStorage(MacFeelSwitches.searchFadeStrengthKey) private var fadeStrength = MacFeelSwitches.searchFadeStrengthDefault
     @AppStorage(MacFeelSwitches.searchFadeHeightKey) private var fadeHeight = MacFeelSwitches.searchFadeHeightDefault
-    // Sweep 2c · 3.4 — the photo hero's place (B / C), its side fade (the blob hero's too) and band height.
-    @AppStorage(MacHeroPlacement.key) private var heroPlacement = MacHeroPlacement.b.rawValue
+    // Sweep 2c · 3.4 — the photo hero's place (Blur — 2c follow-ups · 5, T's ruling, the default — / B / C), its side
+    // fade (B / C and the blob hero) and band height.
+    @AppStorage(MacHeroPlacement.key) private var heroPlacement = MacHeroPlacement.blur.rawValue
     @AppStorage(MacHeroPlacement.fadeKey) private var heroFade = MacHeroPlacement.fadeDefault
     @AppStorage(MacHeroPlacement.heightKey) private var heroHeight = MacHeroPlacement.heightDefault
     // Sweep 2b · 2.2 — the Cards collection-view spike (MacCardsSpike.swift); the same keys are the bench's launch args.
@@ -1888,6 +1889,7 @@ private struct MacFeelSwitchesPanel: View {
             }
             Text("Entry hero (sweep 2c · 3.4)").font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
             Picker("Photo hero", selection: $heroPlacement) {
+                Text("Blur").tag(MacHeroPlacement.blur.rawValue)
                 Text("B: centred").tag(MacHeroPlacement.b.rawValue)
                 Text("C: text's edge").tag(MacHeroPlacement.c.rawValue)
             }
@@ -1954,7 +1956,7 @@ private struct MacFeelSwitchesPanel: View {
                     orb → card morph: \(morph == "mac" ? "Mac timing" : "iPhone timing")
                     search fade strength: \(String(format: "%.2f", fadeStrength))
                     search fade height: \(Int(fadeHeight)) pt
-                    photo hero: \(heroPlacement == MacHeroPlacement.c.rawValue ? "C, from the text's edge, fading right" : "B, centred, fading both sides")
+                    photo hero: \(heroPlacement == MacHeroPlacement.c.rawValue ? "C, from the text's edge, fading right" : heroPlacement == MacHeroPlacement.b.rawValue ? "B, centred, fading both sides" : "Blur, centred over a blurred copy of itself")
                     hero side fade: \(Int(heroFade * 100)) % of the photo
                     hero height: \(Int(heroHeight)) pt
                     cards engine: \(cardsEngine)
@@ -1972,7 +1974,7 @@ private struct MacFeelSwitchesPanel: View {
                 Button("Reset") {
                     instant = true; morph = "mac"
                     fadeStrength = MacFeelSwitches.searchFadeStrengthDefault; fadeHeight = MacFeelSwitches.searchFadeHeightDefault
-                    heroPlacement = MacHeroPlacement.b.rawValue; heroFade = MacHeroPlacement.fadeDefault
+                    heroPlacement = MacHeroPlacement.blur.rawValue; heroFade = MacHeroPlacement.fadeDefault
                     heroHeight = MacHeroPlacement.heightDefault
                     cardsEngine = "today"; cardsResize = "relayout"; cardsClick = "open"
                     collectionViews = "new"

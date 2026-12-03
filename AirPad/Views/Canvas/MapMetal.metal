@@ -40,6 +40,10 @@ struct MMFrame {
     float4 paper;    // stage 5: the looks' paper / grain (held at 0)
     // 2d · stage 3 · 3.2 — Good Flow's orb stills
     float4 stills;   // a slice's cover (orb diameters across), the look's grain dial, region ring (3.3: 1 = on), 0
+    // 2d · stage 4 · 4.3 — the box (view pt; on when band.z > band.x)
+    float4 band;     // x0, y0, x1, y1
+    float4 bandFill; // straight rgba
+    float4 bandEdge; // straight rgba, 1 pt inside the rectangle
 };
 
 struct MMOrb {
@@ -500,6 +504,23 @@ fragment float4 mm_rings_f(MMRingIOut in [[stage_in]], constant MMFrame &F [[buf
     float k = 1.0 - smoothstep(in.hw - aa * 0.5, in.hw + aa * 0.5, d);
     float a = k * in.color.a;
     return float4(in.color.rgb * a, a);
+}
+
+// MARK: 2d · stage 4 · 4.3 — the box: a translucent rectangle with a 1 pt edge, in view points.
+
+struct MMBandOut { float4 pos [[position]]; float2 vp; };
+vertex MMBandOut mm_band_v(uint vid [[vertex_id]], constant MMFrame &F [[buffer(0)]]) {
+    float2 c = (kCorner[vid] + 1.0) * 0.5;
+    float2 vp = mix(F.band.xy, F.band.zw, c);
+    MMBandOut o;
+    o.pos = toClip(vp, F);
+    o.vp = vp;
+    return o;
+}
+fragment float4 mm_band_f(MMBandOut in [[stage_in]], constant MMFrame &F [[buffer(0)]]) {
+    float d = min(min(in.vp.x - F.band.x, F.band.z - in.vp.x), min(in.vp.y - F.band.y, F.band.w - in.vp.y));
+    float4 c = d < 1.0 ? F.bandEdge : F.bandFill;
+    return float4(c.rgb * c.a, c.a);
 }
 
 // MARK: 2.5 — the region pills (today's TerritoryLabelPill: a capsule of glass = the blurred Map + the material's tint,

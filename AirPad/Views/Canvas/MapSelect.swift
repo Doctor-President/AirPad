@@ -158,6 +158,64 @@ extension MapController {
     func click(atView p: CGPoint, modifiers: UIKeyModifierFlags) {
         tapped(at: model.camera.viewToWorld(p), isDoubleTap: false, modifiers: modifiers)
     }
+
+    // MARK: 2d · stage 4 · 4.3 — the box (design §2d: ours, in the touch tracker; the start held in world points)
+
+    /// Does a drag from `p` draw the box rather than pan? In the Select mode a drag from empty space does (Cards' rule);
+    /// outside it only a ⌘- or ⇧-drag from empty space (a plain drag pans, as today); a drag from an orb always pans.
+    func bandBegins(at p: CGPoint, modifiers m: UIKeyModifierFlags) -> Bool {
+        guard model.config.cardsSelection, model.hitTest(view: p) == nil else { return false }
+        return selecting || m.contains(.command) || m.contains(.shift)
+    }
+    /// The box began: with ⌘ / ⇧ held it adds to the selection, else it replaces it (Cards').
+    func bandBegan(modifiers m: UIKeyModifierFlags) {
+        observeSelectMode()
+        MapKeys.take()
+        select.bandBase = (selecting && (m.contains(.command) || m.contains(.shift))) ? (selection?.selected ?? []) : []
+    }
+    /// The box as drawn now (view points): its start (world) through the camera to the pointer. nil when none.
+    var bandViewRect: CGRect? {
+        guard case let .band(startWorld, current) = touches.gestureState else { return nil }
+        let a = model.camera.worldToView(startWorld)
+        return CGRect(x: min(a.x, current.x), y: min(a.y, current.y), width: abs(current.x - a.x), height: abs(current.y - a.y))
+    }
+    /// The box moved (the pointer, or the camera under it): `bandBase` ∪ the orbs it touches; the mode starts once it
+    /// touches one. Written only on a change.
+    func bandMoved() {
+        guard let r = bandViewRect, let selection else { return }
+        let hits = Set(model.orbsTouching(viewRect: r).map { model.library.ids[$0] })
+        if !selection.isActive {
+            guard !hits.isEmpty, enterSelectMode(via: "band") else { return }
+        }
+        let want = select.bandBase.union(hits)
+        if want != selection.selected { commitSelection(want, via: "band") }
+    }
+    /// The box lifted: the anchor goes to the first selected orb in draw order.
+    func bandEnded() {
+        bandMoved()
+        guard let selection, selection.isActive else { return }
+        setSelectAnchor(drawOrder.first { selection.isSelected($0) })
+        select.bandBase = []
+    }
+
+    // MARK: 4.3 — the right-click's batch menu
+
+    /// The batch items for a right-click at `p`: the mode on, the orb under it selected and at least one other.
+    func batchMenuItems(at p: CGPoint) -> [MacMenuItem]? {
+        guard model.config.cardsSelection, let id = model.hitTest(view: p) else { return nil }
+        let slot = model.library.index[id] ?? -1
+        guard let selection, selection.isActive, selection.count > 1, selection.isSelected(id),
+              let router = AppRouter.shared, let store else {
+            MacSelLog.write("menu kind=entry n=1 idx=\(slot)")
+            return nil
+        }
+        MacSelLog.write("menu kind=batch n=\(selection.count) idx=\(slot)")
+        return MacBatch.menuItems(store: store, selection: selection, router: router)
+    }
+    func batchMenu(at viewPoint: CGPoint) -> UIMenu? {
+        guard let items = batchMenuItems(at: viewPoint) else { return nil }
+        return MacMenuItem.menu("\(selection?.count ?? 0) entries", items)
+    }
 }
 
 #endif
@@ -253,6 +311,12 @@ extension MapController {
             await click(nil); await sleep(0.2)
             row("Today · in the mode a click toggles; an empty click keeps the selection", before == [A] && selection.selected == [A] && selection.isActive,
                 "after the click {\(names(before))} · after the empty click {\(names(selection.selected))} · mode \(selection.isActive)")
+            // 4.3 — no box and no batch menu on today's Map (a drag pans; the right-click is the entry's menu).
+            await click(B); await click(C)
+            let e = empty() ?? .zero
+            row("Today · a drag from empty space pans (no box), even with ⌘; the right-click on one of 3 selected is the entry's menu",
+                !c.bandBegins(at: e, modifiers: []) && !c.bandBegins(at: e, modifiers: .command) && c.batchMenu(at: vp(A)) == nil && selection.count == 3,
+                "box \(c.bandBegins(at: e, modifiers: [])) / ⌘ \(c.bandBegins(at: e, modifiers: .command)) · batch menu \(c.batchMenu(at: vp(A)) != nil) · \(selection.count) selected")
             await reset()
             return MapNewMapSelfTest.head("MapSelectionSelfTest", lines)
         }
@@ -335,6 +399,89 @@ extension MapController {
             let n = store.filteredNodes(in: scope).count
             row("same bus: ⌘A on the Map = the scope's entries (Cards' ⌘A)", selection.count == n, "Map \(selection.count) · scope \(n)")
         }
+        await reset()
+        // MARK: 4.3 — the box and the batch menu
+        /// The orbs a view rectangle touches, by the brute force over the drawn instances.
+        func bruteRect(_ r: CGRect) -> Set<String> {
+            var out: Set<String> = []
+            for id in lib.ids {
+                guard let d = drawnDisc(id) else { continue }
+                let dx = d.centre.x - min(max(d.centre.x, r.minX), r.maxX), dy = d.centre.y - min(max(d.centre.y, r.minY), r.maxY)
+                if dx * dx + dy * dy <= d.radius * d.radius { out.insert(id) }
+            }
+            return out
+        }
+        func rect(_ a: CGPoint, _ b: CGPoint) -> CGRect { CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y)) }
+        /// A box drag as the touch path runs it: the decision, then began / moved (each point) / lifted.
+        func drag(from a: CGPoint, through pts: [CGPoint], _ m: UIKeyModifierFlags = []) -> (began: Bool, after: [Set<String>]) {
+            guard c.bandBegins(at: a, modifiers: m) else { return (false, []) }
+            c.touches.gestureState = .band(startWorld: c.model.camera.viewToWorld(a), current: pts.first ?? a)
+            c.bandBegan(modifiers: m)
+            var after: [Set<String>] = []
+            for p in pts { c.touches.gestureState = .band(startWorld: c.model.camera.viewToWorld(a), current: p); c.bandMoved(); after.append(selection.selected) }
+            c.touches.gestureState = .idle
+            c.bandEnded()
+            return (true, after)
+        }
+        let E = empty() ?? .zero
+        // An end point whose box from E catches 3…8 orbs, and the half-way point (fewer).
+        let endPick = near.map(vp).first { p in (3...8).contains(bruteRect(rect(E, p)).count) } ?? vp(A)
+        let halfway = CGPoint(x: E.x + (endPick.x - E.x) / 3, y: E.y + (endPick.y - E.y) / 3)   // dragged back to a third
+        await reset()
+        // 15 — in the mode, a box from empty space; dragging back shrinks it.
+        MacSelection.buttonPressed(router, store, selection); await sleep(0.3)
+        let want15 = bruteRect(rect(E, endPick)), want15b = bruteRect(rect(E, halfway))
+        let d15 = drag(from: E, through: [endPick, halfway])
+        let s15 = d15.after.first ?? [], s15back = d15.after.last ?? []
+        row("15 · box from empty space in the mode: what it touches; dragging back shrinks it", d15.began && s15 == want15 && s15back == want15b && want15b.isSubset(of: want15) && s15back.count <= s15.count,
+            "began \(d15.began) · \(s15.count) (brute \(want15.count)) → back \(s15back.count) (brute \(want15b.count)) · anchor \(short(c.select.anchorID)) · via \(lastVia())")
+        await reset()
+        // 15b — outside the mode a plain drag pans; a ⌘-drag draws the box and enters the mode.
+        let plainPans = !c.bandBegins(at: E, modifiers: [])
+        let d15b = drag(from: E, through: [endPick], .command)
+        row("15b · outside the mode: a plain drag pans (no box); a ⌘-drag boxes and enters the mode", plainPans && d15b.began && selection.isActive && selection.selected == want15,
+            "plain → box \(!plainPans) · ⌘ began \(d15b.began) · mode \(selection.isActive) · \(selection.count) (brute \(want15.count))")
+        // 15c — in the mode, a drag that starts on an orb pans.
+        row("15c · in the mode, a drag from an orb pans (no box)", !c.bandBegins(at: vp(A), modifiers: []) && !c.bandBegins(at: vp(A), modifiers: .command),
+            "box from A \(c.bandBegins(at: vp(A), modifiers: [])) / with ⌘ \(c.bandBegins(at: vp(A), modifiers: .command))")
+        // 16 — a ⌘-box over more adds to the selection.
+        let base16 = selection.selected
+        let other = near.map(vp).first { p in let n = bruteRect(rect(E, p)).subtracting(base16); return !n.isEmpty && n.count <= 4 }
+        if let other {
+            let add16 = bruteRect(rect(E, other))
+            _ = drag(from: E, through: [other], .command)
+            row("16 · a ⌘-box over more adds to the selection", selection.selected == base16.union(add16) && selection.count > base16.count,
+                "\(base16.count) → \(selection.count) (want \(base16.union(add16).count))")
+        } else { row("16 · a ⌘-box over more adds to the selection", false, "no second box found") }
+        await reset()
+        // 17 — right-click one of 3 selected: "3 entries"; Tag through MacBatch (intercepted): kind + the 3 ids.
+        await click(A, .command); await click(B, .command); await click(C, .command)
+        let menu17 = c.batchMenu(at: vp(A))
+        let items17 = c.batchMenuItems(at: vp(A)) ?? []
+        var got: (String, Set<String>)?
+        MacBatch.intercept = { got = ($0, $1) }
+        let tagItem = items17.first { $0.title == "Tag" }?.children.first { $0.title != "New Tag…" }
+        tagItem?.run?()
+        MacBatch.intercept = nil
+        let menuLine = MacSelLog.lines.last { $0.hasPrefix("menu ") } ?? "-"
+        row("17 · right-click a selected orb with 3 selected: \"3 entries\"; Tag acts on the 3", menu17?.title == "3 entries"
+            && items17.map(\.title) == ["Tag", "Organize", "Delete…"] && got?.0 == "tag:\(tagItem?.title ?? "")" && got?.1 == [A, B, C] && menuLine.hasPrefix("menu kind=batch n=3"),
+            "title \(menu17?.title ?? "none") · items \(items17.map(\.title)) · intercepted \(got.map { "\($0.0) on \($0.1.count)" } ?? "nothing") · log \(menuLine.prefix(40))")
+        // 18 — an unselected orb in the mode: its own entry menu.
+        let D = near.first { !selection.isSelected($0) && $0 != F } ?? near[7]
+        let batch18 = c.batchMenu(at: vp(D)), titles18 = h.debugContextMenuTitles(at: vp(D))
+        row("18 · right-click an unselected orb in the mode: its entry menu", batch18 == nil && titles18.contains("Open") && titles18.contains("Delete…") && titles18.count >= 3,
+            "batch \(batch18 != nil) · \(titles18)")
+        // 19 — Tag (for real, on the Sample scratch) ends the mode.
+        if let tag = tagItem?.title {
+            await click(C, .command)   // 2 selected: A, B
+            let two = selection.selected
+            tagItem?.run?()
+            for _ in 0..<20 where selection.isActive { await sleep(0.2) }
+            let tagged = two.allSatisfy { id in store.nodes.first { $0.id == id }?.tags.contains(tag) ?? false }
+            row("19 · Tag on 2 selected: applied to both, the mode ends", two.count == 2 && tagged && !selection.isActive,
+                "\(two.count) · tagged \(tagged) · mode \(selection.isActive) · via \(lastVia())")
+        } else { row("19 · Tag on 2 selected", false, "no tag in the library") }
         await reset()
         // 25 — View › Select Entries.
         let entered = MacSelection.enter(router, store, selection, via: "menu"); await sleep(0.3)

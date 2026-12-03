@@ -177,6 +177,40 @@ struct MacSelectionLifecycle: ViewModifier {
         run("delete", selection, via: via) { await store.deleteNodes(ids: $0) }
     }
 
+    /// The batch menu's items: the bar's actions (C30) — Tag (New Tag… and every tag), Organize (in a collection: Add to… /
+    /// Remove from Current / Move to…; elsewhere: the collections), Delete… (the bar's confirmation). 2d · stage 4 · 4.3 —
+    /// lifted textually from `MacEntryCollectionView.Coordinator.batchMenuItems` so the Map's right-click uses the same.
+    static func menuItems(store: CorpusStore, selection: SelectionService, router: AppRouter) -> [MacMenuItem] {
+        var tag = [MacMenuItem(title: "New Tag…", image: "plus") { MacBatchRequest.shared.askNewTag() }]
+        tag += store.tags.map(\.name).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.map { name in
+            MacMenuItem(title: name) { MacBatch.tag(name, store: store, selection: selection, via: "menu") }
+        }
+        let organize: [MacMenuItem]
+        if case let .collection(current)? = macViewScope(router, store) {
+            let others = MacBatch.collections(store, excluding: [current])
+            organize = [
+                MacMenuItem(title: "Add to…", image: "plus", children: others.map { c in
+                    MacMenuItem(title: c.name) { MacBatch.addToCollection(c.id, store: store, selection: selection, via: "menu") }
+                }),
+                MacMenuItem(title: "Remove from Current", image: "minus") {
+                    MacBatch.removeFromCollection(current, store: store, selection: selection, via: "menu")
+                },
+                MacMenuItem(title: "Move to…", image: "arrow.right", children: others.map { c in
+                    MacMenuItem(title: c.name) { MacBatch.moveToCollection(from: current, to: c.id, store: store, selection: selection, via: "menu") }
+                }),
+            ]
+        } else {
+            organize = MacBatch.collections(store, excluding: []).map { c in
+                MacMenuItem(title: c.name) { MacBatch.addToCollection(c.id, store: store, selection: selection, via: "menu") }
+            }
+        }
+        return [
+            MacMenuItem(title: "Tag", image: "tag", children: tag),
+            MacMenuItem(title: "Organize", image: "folder", children: organize),
+            MacMenuItem(title: "Delete…", image: "trash", destructive: true) { MacBatchRequest.shared.askDelete() },
+        ]
+    }
+
     /// The collections a batch can be filed into, as the bar's picker orders them (`CollectionPickerMenuContent`: the
     /// Journal and the user's collections, last used first, the sample's and `excluding` left out), each once.
     static func collections(_ store: CorpusStore, excluding: Set<String>) -> [NodeCollection] {

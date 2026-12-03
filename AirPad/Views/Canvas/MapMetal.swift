@@ -45,6 +45,10 @@ struct MMFrame {
     var sheenL = SIMD4<Float>()   // light direction xyz, falloff near the wells
     var paper = SIMD4<Float>()    // stage 5: paper / grain (held at 0)
     var stills = SIMD4<Float>()   // 3.2 — a still slice's cover (orb diameters), the look's grain dial, 0, 0
+    // 2d · stage 4 · 4.3 — the box (Cards' selection model on the Map): view pt; on when band.z > band.x
+    var band = SIMD4<Float>()     // x0, y0, x1, y1 (view pt)
+    var bandFill = SIMD4<Float>() // straight rgba
+    var bandEdge = SIMD4<Float>() // straight rgba (1 pt inside the rectangle)
 }
 
 /// 2d · stage 3 · 3.1 — what the new Map's ground draws this frame, read once per frame from the sources today's scene
@@ -186,6 +190,8 @@ final class MapMetalPipelines {
     let ground, orb, title, ring, pill, pillText, blurDown, blurUp: MTLRenderPipelineState
     /// 2d · stage 4 · 4.0 — the instanced rings (selection, focus; 4.1 halos, ripples).
     let rings: MTLRenderPipelineState
+    /// 2d · stage 4 · 4.3 — the box.
+    let band: MTLRenderPipelineState
     /// 2d · stage 3 · 3.1b — the wells' field pass (40 × 80 RGBA8).
     let field: MTLRenderPipelineState
     /// 2d · stage 3 · 3.7c — the ground's dots as dots: a depth-only pass (Depth32Float coverage, compare greater = max).
@@ -212,7 +218,8 @@ final class MapMetalPipelines {
               let pt = make("mm_pilltext_v", "mm_glyph_f", blend: true),
               let bd = make("mm_blur_v", "mm_kawase_down_f", blend: false), let bu = make("mm_blur_v", "mm_kawase_up_f", blend: false),
               let fl = make("mm_ground_v", "mm_field_f", blend: false, format: .rgba8Unorm),
-              let rs = make("mm_rings_v", "mm_rings_f", blend: true)
+              let rs = make("mm_rings_v", "mm_rings_f", blend: true),
+              let bx = make("mm_band_v", "mm_band_f", blend: true)
         else { return nil }
         let dd = MTLRenderPipelineDescriptor()
         dd.vertexFunction = lib.makeFunction(name: "mm_dot_v"); dd.fragmentFunction = lib.makeFunction(name: "mm_dot_f")
@@ -222,7 +229,7 @@ final class MapMetalPipelines {
         guard dd.vertexFunction != nil, dd.fragmentFunction != nil, let dp = try? device.makeRenderPipelineState(descriptor: dd),
               let dss = device.makeDepthStencilState(descriptor: ds) else { return nil }
         self.device = device; queue = q
-        ground = g; orb = o; title = t; ring = rg; rings = rs; pill = pl; pillText = pt; blurDown = bd; blurUp = bu; field = fl
+        ground = g; orb = o; title = t; ring = rg; rings = rs; band = bx; pill = pl; pillText = pt; blurDown = bd; blurUp = bu; field = fl
         dot = dp; dotDepth = dss
         Self.builds += 1
     }
@@ -247,6 +254,7 @@ final class MapMetalRenderer {
     // the landing ripple) under the orbs: today's z (outline 1, title 2, halo −0.5, ripple −1). Set only when they change
     // (a new buffer each time: frames in flight keep the old one); the GPU places each from its orb's instance.
     private let ringsPipe: MTLRenderPipelineState
+    private let bandPipe: MTLRenderPipelineState   // 4.3
     private(set) var ringsOver: [MMRing] = []
     private(set) var ringsUnder: [MMRing] = []
     private var ringsOverBuffer: MTLBuffer?
@@ -370,7 +378,7 @@ final class MapMetalRenderer {
     init?() {
         guard let p = MapMetalPipelines.shared else { return nil }
         device = p.device; queue = p.queue; groundPipe = p.ground; orbPipe = p.orb; titlePipe = p.title
-        ringPipe = p.ring; ringsPipe = p.rings; pillPipe = p.pill; pillTextPipe = p.pillText; blurDownPipe = p.blurDown; blurUpPipe = p.blurUp
+        ringPipe = p.ring; ringsPipe = p.rings; bandPipe = p.band; pillPipe = p.pill; pillTextPipe = p.pillText; blurDownPipe = p.blurDown; blurUpPipe = p.blurUp
         fieldPipe = p.field
         dotPipe = p.dot; dotDepth = p.dotDepth
     }
@@ -812,6 +820,10 @@ final class MapMetalRenderer {
             enc.setRenderPipelineState(ringPipe)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
+        if F.band.z > F.band.x {   // 4.3 — the box (screen space, over the Map, under the pills)
+            enc.setRenderPipelineState(bandPipe)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
         guard !pills.isEmpty else { enc.endEncoding(); return }
         // 2.5 — the pills: with the blur, end the pass, blur a half-size copy of it, draw them over it in a second pass
         // (the target must be readable: a drawable with framebufferOnly off, or a shader-readable texture).
@@ -1209,6 +1221,9 @@ final class MapMetalView: UIView {
         #endif
         if model.config.publishLabelsAtEnd { stepLabels(now: currentTime, previous: previousUpdateTime) }
         controller.followHoverWithCamera()   // 2d · stage 2 fix-ups — the hover follows a camera move under a still pointer
+        #if targetEnvironment(macCatalyst)
+        if case .band = controller.touches.gestureState { controller.bandMoved() }   // 4.3 — a scroll under the box extends it
+        #endif
         if model.hover.id != nil { updateHoverOverlay() }
         let groundEdit = noteGroundForInk()
         syncInstances()
@@ -1796,6 +1811,13 @@ final class MapMetalView: UIView {
                                        ground: groundInputs, wells: wellsUniforms)
         let ringOn = hoverRingOn && model.hover.id != nil
         MapMetalRenderer.setRing(&F, centre: ringOn ? model.camera.cameraToView(hoverRingCentre) : nil, radius: hoverRingRadius)
+        #if targetEnvironment(macCatalyst)
+        if let r = controller?.bandViewRect {   // 4.3 — the box: Klein #1B59C2 at 12 % with a 60 % edge (a stand-in for the system band's look)
+            F.band = SIMD4(Float(r.minX), Float(r.minY), Float(r.maxX), Float(r.maxY))
+            F.bandFill = SIMD4(0x1B / 255.0, 0x59 / 255.0, 0xC2 / 255.0, 0.12)
+            F.bandEdge = SIMD4(0x1B / 255.0, 0x59 / 255.0, 0xC2 / 255.0, 0.6)
+        }
+        #endif
         renderer.setPills(model.config.publishPills ? nil : model.labels.drawn, isLight: appearanceIsLight)
         measureOverlayGaps()
         return F

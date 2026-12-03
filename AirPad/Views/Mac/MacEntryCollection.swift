@@ -1227,34 +1227,7 @@ struct MacEntryCollectionView: UIViewRepresentable {
         /// Remove from Current / Move to…; elsewhere: the collections), Delete… (the bar's confirmation).
         func batchMenuItems() -> [MacMenuItem] {
             guard let store, let selection, let router else { return [] }
-            var tag = [MacMenuItem(title: "New Tag…", image: "plus") { MacBatchRequest.shared.askNewTag() }]
-            tag += store.tags.map(\.name).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.map { name in
-                MacMenuItem(title: name) { MacBatch.tag(name, store: store, selection: selection, via: "menu") }
-            }
-            let organize: [MacMenuItem]
-            if case let .collection(current)? = macViewScope(router, store) {
-                let others = MacBatch.collections(store, excluding: [current])
-                organize = [
-                    MacMenuItem(title: "Add to…", image: "plus", children: others.map { c in
-                        MacMenuItem(title: c.name) { MacBatch.addToCollection(c.id, store: store, selection: selection, via: "menu") }
-                    }),
-                    MacMenuItem(title: "Remove from Current", image: "minus") {
-                        MacBatch.removeFromCollection(current, store: store, selection: selection, via: "menu")
-                    },
-                    MacMenuItem(title: "Move to…", image: "arrow.right", children: others.map { c in
-                        MacMenuItem(title: c.name) { MacBatch.moveToCollection(from: current, to: c.id, store: store, selection: selection, via: "menu") }
-                    }),
-                ]
-            } else {
-                organize = MacBatch.collections(store, excluding: []).map { c in
-                    MacMenuItem(title: c.name) { MacBatch.addToCollection(c.id, store: store, selection: selection, via: "menu") }
-                }
-            }
-            return [
-                MacMenuItem(title: "Tag", image: "tag", children: tag),
-                MacMenuItem(title: "Organize", image: "folder", children: organize),
-                MacMenuItem(title: "Delete…", image: "trash", destructive: true) { MacBatchRequest.shared.askDelete() },
-            ]
+            return MacBatch.menuItems(store: store, selection: selection, router: router)   // 2d · 4.3 — lifted unchanged
         }
 
         /// `EntryContextMenu.items` as UIKit actions: Open · Make Private / Make Not Private (only when private entries

@@ -23,6 +23,12 @@ protocol MapInputTarget: AnyObject {
     var inputArrivesPaused: Bool { get }
     /// The camera's scale now (the pinch log).
     var cameraScale: CGFloat { get }
+    /// 2d · stage 4 · 4.3 — the right-click's batch menu ("N entries") at a view point, or nil for the entry's own menu
+    /// (Cards' selection model on the Map: the mode on, the orb selected and another too). Today: always nil.
+    func batchMenu(at viewPoint: CGPoint) -> UIMenu?
+}
+extension MapInputTarget {
+    func batchMenu(at viewPoint: CGPoint) -> UIMenu? { nil }
 }
 
 /// The touch / click-drag state (was the scene's): the touches down (view points), the tap candidate, the pinch's last
@@ -33,6 +39,9 @@ struct MapTouchTracker {
         case idle
         case tapCandidate(initialPosition: CGPoint, startTime: TimeInterval)
         case honeycomb(initialPosition: CGPoint, lastPanPosition: CGPoint)
+        /// 2d · stage 4 · 4.3 — a box drag (Cards' selection model on the Map, Mac): its start held in WORLD points (a
+        /// scroll during the box extends it), the pointer's view point now. Never on the iPhone; never on today's Map.
+        case band(startWorld: CGPoint, current: CGPoint)
     }
     var activeTouches: [ObjectIdentifier: CGPoint] = [:]    // screen-space positions
     var tapStartInfo: (screenPoint: CGPoint, time: TimeInterval)?
@@ -381,6 +390,17 @@ extension MapController: MapInputTarget {
                 let dy = current.y - initialPosition.y
                 let distance = sqrt(dx * dx + dy * dy)
 
+                #if targetEnvironment(macCatalyst)
+                // 2d · stage 4 · 4.3 — Cards' box: where a pan would begin, a drag from empty space in the Select mode (or
+                // a ⌘ / ⇧-drag from empty space outside it) draws the box instead (`Config.cardsSelection` only).
+                if distance > MapTouchTracker.dragThreshold,
+                   bandBegins(at: initialPosition, modifiers: self.touches.pressModifiers) {
+                    self.touches.gestureState = .band(startWorld: model.camera.viewToWorld(initialPosition), current: current)
+                    bandBegan(modifiers: self.touches.pressModifiers)
+                    bandMoved()
+                    break
+                }
+                #endif
                 if distance > MapTouchTracker.dragThreshold {
                     // Browse = PAN only now (the engagement machine is retired; the
                     // annulus magnifies off camera.position every frame). RE-GRAZE
@@ -429,6 +449,12 @@ extension MapController: MapInputTarget {
                     lastPanPosition: current
                 )
 
+            case .band(let startWorld, _):
+                self.touches.gestureState = .band(startWorld: startWorld, current: current)
+                #if targetEnvironment(macCatalyst)
+                bandMoved()
+                #endif
+
             default:
                 break
             }
@@ -463,6 +489,16 @@ extension MapController: MapInputTarget {
                 heldInputs.remove(.touch)   // Brief AY — coast (if any) keeps it awake; else it idles after the delay
                 Perf.probe(.touchFlagCleared, 3)
             }
+        }
+
+        // 2d · stage 4 · 4.3 — a box lifts: its last selection stands, the anchor goes to its first orb (no tap, no coast).
+        if case .band = self.touches.gestureState {
+            self.touches.gestureState = .idle
+            self.touches.pressModifiers = []
+            #if targetEnvironment(macCatalyst)
+            bandEnded()
+            #endif
+            return
         }
 
         // Pan lift: launch momentum/coast from the windowed velocity, then idle.
@@ -574,6 +610,9 @@ extension MapController: MapInputTarget {
     }
 
     func touchesCancelled(_ touches: Set<UITouch>) {
+        #if targetEnvironment(macCatalyst)
+        if case .band = self.touches.gestureState { bandEnded() }   // 2d · stage 4 · 4.3 — the box keeps what it caught
+        #endif
         for touch in touches { self.touches.activeTouches.removeValue(forKey: ObjectIdentifier(touch)) }
         self.touches.lastPinchDistance = nil
         self.touches.tapStartInfo = nil

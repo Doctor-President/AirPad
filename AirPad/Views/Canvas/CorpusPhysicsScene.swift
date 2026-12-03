@@ -5944,6 +5944,10 @@ final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMen
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        // 2d · stage 4 · 4.3 — on one of several selected orbs (Cards' selection model on the Map): the batch menu.
+        if let batch = scene?.batchMenu(at: location) {
+            return UIContextMenuConfiguration(identifier: "batch" as NSString, previewProvider: nil) { _ in batch }
+        }
         guard let scene, let id = scene.orbID(atViewPoint: location) else { return nil }
         let isPrivate = scene.nodeIsPrivate(id)
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in

@@ -416,19 +416,34 @@ enum MapNewMapSelfTest {
         lines.append(String(format: "INFO sync (launch: model sync + instances + title glyphs) %.1f ms · rebuild (instances + glyphs) %.1f ms",
                             v.lastSyncMs, rebuildMs))
         func pct(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? 0 : a.sorted()[min(a.count - 1, Int(Double(a.count) * q))] }
-        struct Case { let name: String; let blur: Bool; let readable: Bool }
-        let cases = [Case(name: "blur on (fbOnly off)", blur: true, readable: true),
-                     Case(name: "blur off, fbOnly on", blur: false, readable: false),
-                     Case(name: "blur off, fbOnly off", blur: false, readable: true)]
-        lines.append("case                      | CPU ms p50  p95  max | GPU ms p50  p95  max | pill frames | titles shown")
+        // 2d · stage 3 · 3.1 — the cases (design §4b): A = Flat + the wells + the full ground, dark; B = A in light with a
+        // Pro gradient ground (launch with `-ProUnlocked YES -MapGroundDebug <a light gradient>`). Both with the pills' blur
+        // (the drawable is readable since stage 2's fix-ups). `-NewMapBenchStage2` = stage 2's three blur cases instead.
+        struct Case { let name: String; let blur: Bool; let readable: Bool; var dark: Bool? = nil }
+        let cases = UserDefaults.standard.bool(forKey: "NewMapBenchStage2")
+            ? [Case(name: "blur on (fbOnly off)", blur: true, readable: true),
+               Case(name: "blur off, fbOnly on", blur: false, readable: false),
+               Case(name: "blur off, fbOnly off", blur: false, readable: true)]
+            : [Case(name: "A dark, wells + ground", blur: true, readable: true, dark: true),
+               Case(name: "B light, Pro gradient", blur: true, readable: true, dark: false)]
+        lines.append(String(format: "INFO ground: Gravity %@ · heat stressed %d · sheen %@ · Pro ground dark %@ · light %@",
+                            MapWells.userOn ? "on" : "off", MapHeatGuard.shared.stressed ? 1 : 0, MapSheen.active ? "on" : "off",
+                            MapGround.override(light: false).map { $0.gradient ? "gradient" : "one colour" } ?? "none",
+                            MapGround.override(light: true).map { $0.gradient ? "gradient" : "one colour" } ?? "none"))
+        lines.append("case                      | CPU ms p50  p95  max | GPU ms p50  p95  max | pill frames | titles shown"
+                     + " | field build ms p50  p95  max (builds) | of which pack p50 p95 | wells frames")
         var t = CACurrentMediaTime()
         // Round 0 warms the CPU and GPU clocks (the first ~2,000 frames ran up to 3× slower: discarded, not printed).
         for round in 0...rounds {
             for cs in cases {
+                if let dark = cs.dark, v.appearanceIsLight == dark {
+                    await MapProofHarness.setAppearance(v, dark: dark)
+                    v.benchSize = pt; m.camera.viewSize = SIMD2(pt.width, pt.height)
+                }
                 r.benchBlur = cs.blur
                 let tex = cs.readable ? readT : fbT
-                var cpu: [Double] = [], gpu: [Double] = []
-                var pillFrames = 0, titles = 0
+                var cpu: [Double] = [], gpu: [Double] = [], field: [Double] = [], pack: [Double] = []
+                var pillFrames = 0, titles = 0, wellsFrames = 0
                 for i in 0..<(frames + 30) {
                     let u = Double(i % frames) / Double(frames)
                     let tri = u < 0.5 ? u * 2 : (1 - u) * 2               // 0 → 1 → 0
@@ -439,6 +454,7 @@ enum MapNewMapSelfTest {
                     m.camera.position = CGPoint(x: centre.x + CGFloat(12 * s * cos(ph)), y: centre.y + CGFloat(12 * s * sin(ph)))
                     t += 1.0 / 120
                     let c0 = CACurrentMediaTime()
+                    let builds0 = v.fieldBuilds
                     v.frame(now: t)
                     guard let cb = r.queue.makeCommandBuffer(), let orbs = r.upload(gpu: true) else { continue }
                     let sem = r.inFlight
@@ -451,13 +467,16 @@ enum MapNewMapSelfTest {
                     if i >= 30 {   // 30 warm frames
                         cpu.append((c1 - c0) * 1000); gpu.append((cb.gpuEndTime - cb.gpuStartTime) * 1000)
                         if r.pillsShowing { pillFrames += 1 }
+                        if v.fieldBuilds != builds0 { field.append(v.lastFieldMs); pack.append(v.lastPackMs) }
+                        if v.wellsUniforms.mode > 2.5 { wellsFrames += 1 }
                         titles = max(titles, m.library.ids.indices.filter { (m.orbs.titleFade[$0] ?? 0) > 0.5 }.count)
                     }
                 }
                 if round == 0 { continue }
-                lines.append(String(format: "r%d %-22@ | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %4d/%d | %d",
+                lines.append(String(format: "r%d %-22@ | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %4d/%d | %d | %6.3f %6.3f %6.3f (%d) | %6.3f %6.3f | %d",
                                     round, cs.name as NSString, pct(cpu, 0.5), pct(cpu, 0.95), cpu.max() ?? 0,
-                                    pct(gpu, 0.5), pct(gpu, 0.95), gpu.max() ?? 0, pillFrames, cpu.count, titles))
+                                    pct(gpu, 0.5), pct(gpu, 0.95), gpu.max() ?? 0, pillFrames, cpu.count, titles,
+                                    pct(field, 0.5), pct(field, 0.95), field.max() ?? 0, field.count, pct(pack, 0.5), pct(pack, 0.95), wellsFrames))
             }
         }
         r.benchBlur = nil

@@ -1,5 +1,5 @@
 // 2d · stage 2 · 2.3–2.4 — the new Map (MapMetal.swift): one render pass, the ground (a full-screen triangle with today's
-// dot lattice, warp mode 0: no wells yet), the orbs (one instanced quad each, placed from the MODEL's per-orb outputs:
+// dot lattice; 3.1: today's full ground, wells included), the orbs (one instanced quad each, placed from the MODEL's per-orb outputs:
 // place, scale, alpha, defocus; the instance order is the order the orbs arrived on the Map = today's draw order) in the
 // Flat look (2.4: today's `orbSpriteShader` Flat branches ported line for line, same uniform sources), and the titles
 // (one instanced draw of MSDF glyph quads over every orb, as SpriteKit draws the title containers above the orbs).
@@ -29,6 +29,15 @@ struct MMFrame {
     float4 pillTune; // the tuner's tint rgb (dark, TestFlight / DEBUG), amount (0 = none, today)
     float4 pillInk;  // text rgb, text opacity
     float4 pillMisc; // atlas distance range (texels), atlas size (px per em), outline width (pt), blur (1) / flat (0)
+    // 2d · stage 3 · 3.1 — the full ground (BackgroundGridNode's shader: wells mode C, the dot shrink, sheen, the dark
+    // ripple, the Pro ground and its gradient)
+    float4 ground2;  // the gradient's second stop rgb, 0
+    float4 wells;    // mode (0 = dots on the lattice | 3 = relocation C), strength (pt), sign, dot shrink
+    float4 wells2;   // mass range, ripple amount (0 = none), gradient direction x, y (y up; 0, 0 = one colour)
+    float4 ripple;   // ripple colour rgb, 0
+    float4 sheen;    // u_sh: amount (0 = off), softness, relief, colour
+    float4 sheenL;   // u_sh_l: the light's direction xyz, falloff near the wells
+    float4 paper;    // stage 5: the looks' paper / grain (held at 0)
 };
 
 struct MMOrb {
@@ -56,7 +65,11 @@ static float4 toClip(float2 v, constant MMFrame &F) {
     return float4(v.x / F.view.x * 2.0 - 1.0, 1.0 - v.y / F.view.y * 2.0, 0.0, 1.0);
 }
 
-// MARK: ground — BackgroundGridNode's dot lattice, mode 0 (no warp): three nested levels at ratio 5.
+// MARK: ground — BackgroundGridNode's shader, ported line for line (2d · stage 3 · 3.1): three nested dot levels at ratio 5;
+// mode C moves each dot's centre by the wells' field and shrinks it (27 taps); the Pro ground (one colour or two stops along
+// a direction); the sheen from the field's slope; the dark ripple from its B channel. The field is the shared builder's
+// (MapWellsField, 40 × 80 RGBA8, row 0 = the bottom of the screen: sampled with SpriteKit's y-up v_tex_coord).
+// Stage 5's paper / grain are not drawn (F.paper held at 0). The ground is opaque on both Maps (the layer owns it).
 
 struct MMGroundOut { float4 pos [[position]]; };
 vertex MMGroundOut mm_ground_v(uint vid [[vertex_id]]) {
@@ -67,22 +80,92 @@ static float mmLevelOpacity(float screenPeriod, float targetPx) {
     float t = log2(screenPeriod / targetPx);
     return clamp(1.0 - abs(t) * 0.3, 0.0, 1.0);
 }
-fragment float4 mm_ground_f(MMGroundOut in [[stage_in]], constant MMFrame &F [[buffer(0)]]) {
+fragment float4 mm_ground_f(MMGroundOut in [[stage_in]], constant MMFrame &F [[buffer(0)]],
+                            texture2d<float> field [[texture(0)]]) {
+    constexpr sampler fs(filter::linear, address::clamp_to_edge);
     float2 pt = in.pos.xy / F.cam.y;                                    // view pt
-    float2 screenOffset = float2(pt.x - F.view.x * 0.5, F.view.y * 0.5 - pt.y);
+    float2 vp = F.view.xy;                                              // u_viewport_size
+    float2 screenOffset = float2(pt.x - vp.x * 0.5, vp.y * 0.5 - pt.y);  // pt from the centre, y up
+    float2 tc = screenOffset / vp + 0.5;                                // SpriteKit's v_tex_coord (y up)
     float cs = F.cam.x;
-    float2 worldPos = F.view.zw + screenOffset * cs;
+    float2 camPos = F.view.zw;
+    float2 worldPos = camPos + screenOffset * cs;
     float baseR = F.dot.w * cs, feather = 0.75 * cs;
     float p1 = F.grid.x, p0 = p1 / F.grid.y, p2 = p1 * F.grid.y;
     float a0 = mmLevelOpacity(p0 / cs, 60.0), a1 = mmLevelOpacity(p1 / cs, 60.0), a2 = mmLevelOpacity(p2 / cs, 60.0);
-    float d0 = length(worldPos - (floor(worldPos / p0) + 0.5) * p0) - baseR;
-    float d1 = length(worldPos - (floor(worldPos / p1) + 0.5) * p1) - baseR;
-    float d2 = length(worldPos - (floor(worldPos / p2) + 0.5) * p2) - baseR;
-    float c0 = (1.0 - smoothstep(0.0, feather, d0)) * a0 * step(2.5, F.grid.z);
-    float c1 = (1.0 - smoothstep(0.0, feather, d1)) * a1;
-    float c2 = (1.0 - smoothstep(0.0, feather, d2)) * a2 * step(1.5, F.grid.z);
-    float alpha = clamp(max(c1, max(c0, c2)) * F.ground.w, 0.0, 1.0);
-    return float4(F.ground.rgb * (1.0 - alpha) + F.dot.rgb * alpha, 1.0);
+    float massRange = F.wells2.x;
+    float c0, c1, c2;
+    if (F.wells.x > 2.5) {
+        // MODE C: DOT RELOCATION — move each dot's centre by the field-sampled pull, measure a round dot around the moved
+        // centre (the containing cell + its 8 neighbours per level), shrink it near mass.
+        float kBase = F.wells.y * cs;   // world units per unit of pull
+        float ps[3] = { p0, p1, p2 };
+        float as[3] = { a0, a1, a2 };
+        float covs[3] = { 0.0, 0.0, 0.0 };
+        for (int L = 0; L < 3; L++) {
+            float p = ps[L];
+            float maxOff = 0.9 * p;
+            float2 cell = floor(worldPos / p);
+            float cov = 0.0;
+            for (int ny = -1; ny <= 1; ny++) {
+                for (int nx = -1; nx <= 1; nx++) {
+                    float2 cc = (cell + float2(float(nx), float(ny)) + 0.5) * p;    // cell centre, world
+                    float2 ccUV = ((cc - camPos) / cs) / vp + float2(0.5);
+                    float2 pull = (field.sample(fs, ccUV).rg - float2(0.5)) * (2.0 * massRange);
+                    float pullLen = length(pull);
+                    float off = pullLen * kBase;
+                    float k = off > maxOff ? kBase * (maxOff / off) : kBase;
+                    float2 moved = cc - pull * (k * F.wells.z);
+                    float shrink = clamp(1.0 - F.wells.w * pullLen, 0.15, 1.0);
+                    float d = length(worldPos - moved) - baseR * shrink;
+                    cov = max(cov, 1.0 - smoothstep(0.0, feather, d));
+                }
+            }
+            covs[L] = cov * as[L];
+        }
+        c0 = covs[0]; c1 = covs[1]; c2 = covs[2];
+    } else {
+        float d0 = length(worldPos - (floor(worldPos / p0) + 0.5) * p0) - baseR;
+        float d1 = length(worldPos - (floor(worldPos / p1) + 0.5) * p1) - baseR;
+        float d2 = length(worldPos - (floor(worldPos / p2) + 0.5) * p2) - baseR;
+        c0 = (1.0 - smoothstep(0.0, feather, d0)) * a0;
+        c1 = (1.0 - smoothstep(0.0, feather, d1)) * a1;
+        c2 = (1.0 - smoothstep(0.0, feather, d2)) * a2;
+    }
+    float c0g = c0 * step(2.5, F.grid.z);
+    float c2g = c2 * step(1.5, F.grid.z);
+    float coverage = max(c1, max(c0g, c2g));
+    float alpha = clamp(coverage * F.ground.w, 0.0, 1.0);
+    // The (Pro-editable) ground: one colour, or two stops across the screen along the direction.
+    float3 G = F.ground.rgb;
+    float2 gd = F.wells2.zw;
+    if (dot(gd, gd) > 0.0) {
+        float ext = abs(vp.x * gd.x) + abs(vp.y * gd.y);
+        G = mix(F.ground.rgb, F.ground2.rgb, clamp(0.5 + dot(screenOffset, gd) / ext, 0.0, 1.0));
+    }
+    // SHEEN — the wells' pull is the slope of the sheet: a soft specular hit where it faces the light, measured against
+    // the flat sheet's own value, fading going down into the wells, screen-blended in the ground's own hue (mode 3 only).
+    float4 Fd = field.sample(fs, tc);
+    if (F.sheen.x > 0.0 && F.wells.x > 2.5) {
+        float2 shPull = (Fd.rg - float2(0.5)) * (2.0 * massRange);
+        float2 grad = -shPull * 0.35 * F.sheen.z;
+        float depth = clamp(length(shPull), 0.0, 1.0);
+        float3 N = normalize(float3(grad, 1.0));
+        float3 H = normalize(F.sheenL.xyz + float3(0.0, 0.0, 1.0));
+        float shp = exp2(mix(8.0, 2.5, F.sheen.y));
+        float flatSpec = pow(H.z, shp);
+        float spec = max(pow(max(dot(N, H), 0.0), shp) - flatSpec, 0.0) / max(1.0 - flatSpec, 0.001);
+        float mask = 1.0 - smoothstep(1.0 - F.sheenL.w, 1.0, depth);
+        float3 tint = G / max(max(G.r, G.g), max(G.b, 0.001));
+        float3 shCol = mix(float3(1.0), tint, F.sheen.w);
+        float shK = clamp(spec * mask * F.sheen.x, 0.0, 1.0);
+        G = float3(1.0) - (float3(1.0) - G) * (float3(1.0) - shCol * shK);
+    }
+    float3 groundDots = G * (1.0 - alpha) + F.dot.rgb * alpha;
+    if (F.wells2.y > 0.0) {   // the dark mass-field ripple (B = the baked ripple value), Normal over ground ▸ dots
+        return float4(mix(groundDots, float3(Fd.b) * F.ripple.rgb, F.wells2.y), 1.0);
+    }
+    return float4(groundDots, 1.0);
 }
 
 // MARK: orbs — a disc of radius base × scale (world) at the model's place, in the Flat look

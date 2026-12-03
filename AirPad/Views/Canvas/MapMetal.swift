@@ -36,6 +36,77 @@ struct MMFrame {
     var pillTune = SIMD4<Float>() // the tuner's tint rgb, amount
     var pillInk = SIMD4<Float>()  // text rgb, opacity
     var pillMisc = SIMD4<Float>() // atlas distance range, atlas size, outline width (pt), blur (1) / flat (0)
+    // 2d · stage 3 · 3.1 — the full ground (MapMetal.metal `mm_ground_f`)
+    var ground2 = SIMD4<Float>()  // the gradient's second stop rgb, 0
+    var wells = SIMD4<Float>()    // mode (0 | 3), strength (pt), sign, dot shrink
+    var wells2 = SIMD4<Float>()   // mass range, ripple amount, gradient direction x, y (0, 0 = one colour)
+    var ripple = SIMD4<Float>()   // ripple rgb, 0
+    var sheen = SIMD4<Float>()    // amount (0 = off), softness, relief, colour
+    var sheenL = SIMD4<Float>()   // light direction xyz, falloff near the wells
+    var paper = SIMD4<Float>()    // stage 5: paper / grain (held at 0)
+}
+
+/// 2d · stage 3 · 3.1 — what the new Map's ground draws this frame, read once per frame from the sources today's scene
+/// pushes into its grid shader (`applyMapComp`, `applyMapDarkTuning`, the dots in `update`, `setSheen`): the Pro ground
+/// (`MapGround.override`), the Gravity switch and the heat guard (`MapWells.active`), the sheen (`MapSheen.active`), the
+/// dark Map tuning (`MapMetalRenderer.darkTuning`: the baked values; TestFlight / DEBUG the tuner's) and the palette.
+/// Today's scene keeps its own pushes (they carry SpriteKit's ordering); this reads the same sources.
+struct MapGroundInputs: Equatable {
+    var ground: SIMD3<Float>
+    /// The gradient's second stop and direction (y up, unit); nil = one colour.
+    var gradient: (color2: SIMD3<Float>, dir: SIMD2<Float>)?
+    var dot: SIMD3<Float>
+    var dotOpacity: Float
+    var rippleAmount: Float
+    var rippleColor: SIMD3<Float>
+    /// Gravity on and not stressed: the wells draw (mode 3); off → the dots stay on the lattice, the ripple still reads the field.
+    var wellsActive: Bool
+    var sheen: Bool
+    var shrink: Float
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.ground == b.ground && a.gradient?.color2 == b.gradient?.color2 && a.gradient?.dir == b.gradient?.dir && a.dot == b.dot
+            && a.dotOpacity == b.dotOpacity && a.rippleAmount == b.rippleAmount && a.rippleColor == b.rippleColor
+            && a.wellsActive == b.wellsActive && a.sheen == b.sheen && a.shrink == b.shrink
+    }
+
+    @MainActor static func current(isLight: Bool) -> MapGroundInputs {
+        let ov = MapGround.override(light: isLight)
+        let wellsActive = MapWells.active
+        let sheen = MapSheen.active
+        if isLight {
+            // applyMapComp (light): the owned #FFEEED ground, no ripple; the dots: the Pro-edited ones, else the palette's.
+            var dot = AppearancePalette.mapGridDotRGB(dark: false)
+            var dotOpacity = AppearancePalette.mapGridDotOpacity(dark: false)
+            if let o = ov { let c = o.dotShownRGB; dot = (c.x, c.y, c.z); dotOpacity = Float(o.dotOpacity) }
+            return MapGroundInputs(ground: ov?.colorRGB ?? MapMetalRenderer.rgb(MapCompTuning.lightGroundHex),
+                                   gradient: ov.flatMap { $0.gradient ? ($0.color2RGB, $0.direction) : nil },
+                                   dot: SIMD3(dot.r, dot.g, dot.b), dotOpacity: dotOpacity, rippleAmount: 0, rippleColor: SIMD3(1, 1, 1),
+                                   wellsActive: wellsActive, sheen: sheen,
+                                   shrink: Float(CorpusPhysicsScene.GridWarpTuning.dotShrink(isLight: true)))
+        }
+        // Dark: the scene's `mapTuning` (the Pro-edited ground and dots ride in it), `applyMapDarkTuning`'s ground, ripple
+        // and shrink, then the Pro ground's own colour and gradient (`setGround`).
+        var m = MapMetalRenderer.darkTuning()
+        if let o = ov {
+            m.ground = TunerHSL(hex: CorpusPhysicsScene.hex6(o.meanRGB)); m.dot = TunerHSL(hex: o.dotShown); m.dotOpacity = o.dotOpacity
+        }
+        return MapGroundInputs(ground: ov?.colorRGB ?? m.ground.simd,
+                               gradient: ov.flatMap { $0.gradient ? ($0.color2RGB, $0.direction) : nil },
+                               dot: m.dot.simd, dotOpacity: Float(m.dotOpacity), rippleAmount: Float(m.ambientAmount),
+                               rippleColor: m.ambient.simd, wellsActive: wellsActive, sheen: sheen, shrink: Float(m.effectiveShrink))
+    }
+
+    /// One colour for the layer's own ground (the mount colour): a gradient's middle.
+    var meanGround: SIMD3<Float> { gradient.map { (ground + $0.color2) * 0.5 } ?? ground }
+}
+
+/// 2d · stage 3 · 3.1 — the wells' uniforms of the frame (today's `BackgroundGridNode.setWarp`): mode 0 = the dots on the
+/// lattice (zoomed out, Gravity off, Low Power / heat), 3 = relocation C; strength in pt; the mass range the field encodes
+/// against. The dot shrink rides the ground inputs (dark: the tuning's; light: 0.54).
+struct MapWellsUniforms: Equatable {
+    var mode: Float, strength: Float, sign: Float, massRange: Float
+    static let off = MapWellsUniforms(mode: 0, strength: 0, sign: 1, massRange: 1)
 }
 /// 2.5 — one region pill (MapMetal.metal `MMPill`).
 struct MMPill {
@@ -159,6 +230,37 @@ final class MapMetalRenderer {
     /// Frames in flight (signalled from the command buffer's completion, off the main thread).
     nonisolated let inFlight = DispatchSemaphore(value: 3)
 
+    // 2d · stage 3 · 3.1 — the wells' field (MapWellsField, 40 × 80 RGBA8): a ring of four textures, as the instances'
+    // (three frames in flight + one spare), so a new field never overwrites one a frame still reads.
+    private var fieldRing: [MTLTexture?] = [nil, nil, nil, nil]
+    private var fieldIndex = 0
+    /// The field the next encode binds (nil until the first build: the ground then draws the lattice, mode 0).
+    private(set) var field: MTLTexture?
+    /// Upload a field (its bytes: `MapWellsField.width × height × 4`) into the next texture of the ring.
+    func setField(_ bytes: [UInt8]) {
+        let w = MapWellsField.width, h = MapWellsField.height
+        guard bytes.count == w * h * 4 else { return }
+        fieldIndex = (fieldIndex + 1) % fieldRing.count
+        if fieldRing[fieldIndex] == nil {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
+            d.usage = [.shaderRead]; d.storageMode = .shared
+            fieldRing[fieldIndex] = device.makeTexture(descriptor: d)
+        }
+        guard let t = fieldRing[fieldIndex] else { return }
+        bytes.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: w * 4) }
+        field = t
+    }
+    /// A neutral field (no pull; the ripple's far value) until the first build: what the shared builder gives for no orbs.
+    private lazy var neutralField: MTLTexture? = {
+        let w = MapWellsField.width, h = MapWellsField.height
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
+        d.usage = [.shaderRead]; d.storageMode = .shared
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        let bytes = MapWellsField.build(orbs: [], falloff: 1, massRange: 1, viewW: 1, viewH: 1, isLight: false)
+        bytes.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: w * 4) }
+        return t
+    }()
+
     init?() {
         guard let p = MapMetalPipelines.shared else { return nil }
         device = p.device; queue = p.queue; groundPipe = p.ground; orbPipe = p.orb; titlePipe = p.title
@@ -196,7 +298,8 @@ final class MapMetalRenderer {
     /// Every instance from the library, in `drawOrder` (the order the orbs arrived on the Map), with the Flat look's
     /// per-orb fill and stroke (the scene's `styleUnfocusedOrb`) and the titles. `fills` = each slot's Map colour
     /// (`bubbleColor`; nil → the library's base fill).
-    func rebuild(_ model: MapModel, drawOrder: [String], isLight: Bool, fills: [UIColor]? = nil) {
+    func rebuild(_ model: MapModel, drawOrder: [String], isLight: Bool, fills: [UIColor]? = nil,
+                 inkGround: ((Int) -> SIMD3<Float>)? = nil) {
         let lib = model.library
         var order: [Int] = []
         order.reserveCapacity(lib.count)
@@ -211,18 +314,21 @@ final class MapMetalRenderer {
         for (k, i) in order.enumerated() { slotOf[i] = k; out.append(Self.instance(lib, orbs, i, isLight: isLight)) }
         instanceOfSlot = slotOf
         instances = out
-        buildTitles(lib, order: order, isLight: isLight, fills: fills)
+        buildTitles(lib, order: order, isLight: isLight, fills: fills, inkGround: inkGround)
     }
 
     /// A title layout's cache key (2d · stage 2 fix-ups: no string built per orb).
     private struct TitleKey: Hashable { let atlas: String; let radius: Double; let text: String }
 
-    private func buildTitles(_ lib: MapLibrary, order: [Int], isLight: Bool, fills: [UIColor]?) {
+    private func buildTitles(_ lib: MapLibrary, order: [Int], isLight: Bool, fills: [UIColor]?,
+                             inkGround: ((Int) -> SIMD3<Float>)?) {
         var out: [MMGlyph] = []
+        var ranges = [Range<Int>](repeating: 0..<0, count: order.count), boxes = [[Float]](repeating: [], count: order.count)
         out.reserveCapacity(glyphs.count)
         var face: MSDFFont?
         let atlasName = MapOrbFont.current.atlasName   // review note 7: one defaults read per rebuild, not per orb
-        let tuning = Self.darkTuning(), inkGround = CorpusPhysicsScene.titleGround(tuning, light: isLight)   // and the ink's
+        // 3.1 — `inkGround`: a Pro gradient's ground at each orb's place on screen (nil: one ground for every title)
+        let tuning = Self.darkTuning(), plainGround = CorpusPhysicsScene.titleGround(tuning, light: isLight)   // and the ink's
         for (k, i) in order.enumerated() {
             let text = lib.displayTitle[i]
             guard !text.isEmpty else { continue }
@@ -239,7 +345,8 @@ final class MapMetalRenderer {
             let f = lib.baseFill[i]
             let fill = fills.map { $0[i] } ?? UIColor(red: CGFloat(f.x), green: CGFloat(f.y), blue: CGFloat(f.z), alpha: 1)
             let ink = MapTitleLayout.flatInk(fill: fill, isMeta: lib.isMeta[i], light: isLight, inkBox: t.inkBox,
-                                             tuning: tuning, ground: inkGround)
+                                             tuning: tuning, ground: inkGround?(i) ?? plainGround)
+            ranges[k] = out.count..<(out.count + quads.count); boxes[k] = t.inkBox
             let g3 = SIMD4<Float>(Float(k), Float(t.pointSize), Float(t.font.distanceRange), Float(t.font.atlasSize))
             for q in quads {
                 out.append(MMGlyph(plane: SIMD4(Float(q.plane.minX), Float(q.plane.minY), Float(q.plane.width), Float(q.plane.height)),
@@ -251,7 +358,37 @@ final class MapMetalRenderer {
         if titleCache.count > 4 * max(lib.count, 64) { titleCache = [:] }   // a font change or many re-titles: start over
         atlas = face.flatMap { atlasTexture($0) }
         glyphs = out
+        glyphRange = ranges; titleInkBox = boxes; titleFills = fills; titlesLight = isLight; glyphsDirty = false
         glyphBuffer = out.isEmpty ? nil : out.withUnsafeBytes {
+            device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+        }
+    }
+    // 3.1 — each instance's glyphs and ink box (a gradient's re-pick re-inks one orb's title in place).
+    private var glyphRange: [Range<Int>] = []
+    private var titleInkBox: [[Float]] = []
+    private var titleFills: [UIColor]?
+    private var titlesLight = false
+    private var glyphsDirty = false
+    /// Whether slot `i` has a title drawn.
+    func hasTitle(slot i: Int) -> Bool {
+        i < instanceOfSlot.count && instanceOfSlot[i] < glyphRange.count && !glyphRange[instanceOfSlot[i]].isEmpty
+    }
+    /// 1.1-B's gradient re-pick, on the new Map: slot `i`'s title re-inked for the ground under it (`ground`).
+    func reinkTitle(_ lib: MapLibrary, slot i: Int, ground: SIMD3<Float>) {
+        guard i < instanceOfSlot.count else { return }
+        let k = instanceOfSlot[i]
+        guard k < glyphRange.count, !glyphRange[k].isEmpty else { return }
+        let f = lib.baseFill[i]
+        let fill = titleFills.map { $0[i] } ?? UIColor(red: CGFloat(f.x), green: CGFloat(f.y), blue: CGFloat(f.z), alpha: 1)
+        let ink = SIMD4(MapTitleLayout.flatInk(fill: fill, isMeta: lib.isMeta[i], light: titlesLight, inkBox: titleInkBox[k],
+                                               tuning: Self.darkTuning(), ground: ground), 1)
+        for g in glyphRange[k] where glyphs[g].ink != ink { glyphs[g].ink = ink; glyphsDirty = true }
+    }
+    /// After re-inks: the glyphs into a new buffer (frames in flight keep the old one).
+    func flushGlyphs() {
+        guard glyphsDirty else { return }
+        glyphsDirty = false
+        glyphBuffer = glyphs.isEmpty ? nil : glyphs.withUnsafeBytes {
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
         }
     }
@@ -364,14 +501,24 @@ final class MapMetalRenderer {
     // MARK: a frame
 
     /// The frame's uniforms: the model's camera, the view's size and pixel scale, the ground and dots of the appearance.
-    static func frame(camera: MapCamera, viewSize: CGSize, pxPerPt: CGFloat, isLight: Bool) -> MMFrame {
+    static func frame(camera: MapCamera, viewSize: CGSize, pxPerPt: CGFloat, isLight: Bool,
+                      ground gi: MapGroundInputs? = nil, wells: MapWellsUniforms = .off) -> MMFrame {
         var F = MMFrame()
         F.view = SIMD4(Float(viewSize.width), Float(viewSize.height), Float(camera.position.x), Float(camera.position.y))
         F.cam = SIMD4(Float(camera.scale), Float(pxPerPt), isLight ? MapCompTuning.orbOpacity : 1, isLight ? 1 : 0)
-        let g = groundLook(isLight: isLight)
+        // 3.1 — the full ground (the Pro ground and gradient, the dots, the dark ripple, the sheen) and the wells
+        let g = gi ?? MapGroundInputs.current(isLight: isLight)
         F.ground = SIMD4(g.ground, g.dotOpacity)
         F.dot = SIMD4(g.dot, 0.5)                 // the Map's dot: 0.5 pt (CorpusPhysicsScene's grid)
         F.grid = SIMD4(83, 5, 3, 0)               // period 83 pt, ratio 5, 3 levels
+        F.ground2 = SIMD4(g.gradient?.color2 ?? g.ground, 0)
+        F.wells = SIMD4(wells.mode, wells.strength, wells.sign, g.shrink)
+        F.wells2 = SIMD4(wells.massRange, g.rippleAmount, g.gradient?.dir.x ?? 0, g.gradient?.dir.y ?? 0)
+        F.ripple = SIMD4(g.rippleColor, 0)
+        // The sheen reads the field's slope; it draws only with the wells (mode 3), as today's `setSheen` + shader.
+        F.sheen = g.sheen ? SIMD4(MapSheen.amount, MapSheen.softness, MapSheen.relief, MapSheen.colour) : .zero
+        let l = MapSheen.light
+        F.sheenL = SIMD4(l.x, l.y, l.z, MapSheen.falloffNearWells)
         // 2.4 — the Flat look (the scene's orbSpriteShader uniforms: its init values, `applyMapComp`, `applyMapDarkTuning`)
         typealias D = CorpusPhysicsScene.DarkOrbTuning
         F.lt0 = SIMD4(MapCompTuning.lightHueShift, MapCompTuning.lightSatMul, MapCompTuning.lightValAdd,
@@ -409,15 +556,11 @@ final class MapMetalRenderer {
         return MapDarkTuning.today
         #endif
     }
-    /// The ground and dots as today's grid draws them (dark: the Map tuning's ground and dots; light: T's #FFEEED and the
-    /// light dots). No Pro ground, no wells yet (stage 3).
+    /// The ground and dots as today's grid draws them (3.1: through `MapGroundInputs`, the Pro ground included; a
+    /// gradient's middle as the one colour).
     static func groundLook(isLight: Bool) -> (ground: SIMD3<Float>, dot: SIMD3<Float>, dotOpacity: Float) {
-        if isLight {
-            let d = AppearancePalette.mapGridDotRGB(dark: false)
-            return (rgb(MapCompTuning.lightGroundHex), SIMD3(d.r, d.g, d.b), AppearancePalette.mapGridDotOpacity(dark: false))
-        }
-        let m = darkTuning()
-        return (m.ground.simd, m.dot.simd, Float(m.dotOpacity))
+        let g = MapGroundInputs.current(isLight: isLight)
+        return (g.meanGround, g.dot, g.dotOpacity)
     }
     static func rgb(_ hex: String) -> SIMD3<Float> {
         guard let c = UIColor(hex: hex) else { return SIMD3(0.5, 0.5, 0.5) }
@@ -437,6 +580,7 @@ final class MapMetalRenderer {
         enc.setVertexBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
         enc.setFragmentBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
         enc.setRenderPipelineState(groundPipe)
+        enc.setFragmentTexture(field ?? neutralField, index: 0)   // 3.1 — the wells' field
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         if let orbs, !instances.isEmpty {
             enc.setRenderPipelineState(orbPipe)
@@ -808,7 +952,132 @@ final class MapMetalView: UIView {
         if model.config.publishLabelsAtEnd { stepLabels(now: currentTime, previous: previousUpdateTime) }
         controller.followHoverWithCamera()   // 2d · stage 2 fix-ups — the hover follows a camera move under a still pointer
         if model.hover.id != nil { updateHoverOverlay() }
+        let groundEdit = noteGroundForInk()
         syncInstances()
+        drainGroundInk(queueAll: groundEdit)
+        stepWells()   // 2d · stage 3 · 3.1 — after the frame's grow, push-apart and settle: no one-frame lag
+    }
+
+    // MARK: 2d · stage 3 · 3.1 — the wells and the ground
+
+    /// The frame's ground (read once per frame, `MapGroundInputs`) and the wells' uniforms.
+    private var groundInputs: MapGroundInputs?
+    private(set) var wellsUniforms = MapWellsUniforms.off
+    private var wellsBuiltOnce = false
+    private var lastWellsCamPos = CGPoint.zero
+    private var lastWellsCamScale: CGFloat = -1
+    private var lastWellsCount = -1, lastWellsMeasured = -1
+    private var lastWellsReach = -1.0
+    private var lastWellsActive = false
+    private var lastWellsLight: Bool?
+    private var lastWellsSize = CGSize.zero
+    /// The instances changed this frame (places, scales, alphas, a rebuild): the field reads them.
+    private var instancesChanged = true
+    /// The last field build (pack + bytes + upload), ms, and how many builds (the bench's rows).
+    private(set) var lastFieldMs: Double = 0
+    /// Of which the packing (the 48-set from every orb), ms.
+    private(set) var lastPackMs: Double = 0
+    private(set) var fieldBuilds = 0
+    #if DEBUG
+    private(set) var debugLastField: [UInt8] = []
+    private(set) var debugLastPacked = MapWellsField.Packed()
+    #endif
+
+    /// The wells' field, built by the shared builder when something that feeds it changed: the camera, the orbs (their
+    /// places, drawn sizes and title fades, which this frame's step already wrote), the count, the reach dial, Gravity /
+    /// the heat guard, the appearance, the size. At rest it is reused. Zoomed out the field is still built (the dark
+    /// ripple reads its B channel) and the dots stay on the lattice (mode 0), as with Gravity off.
+    private func stepWells() {
+        let isLight = appearanceIsLight
+        let gi = MapGroundInputs.current(isLight: isLight)
+        groundInputs = gi
+        let cam = model.camera, size = mapSize
+        let reach = MapWellsField.reachUnits(isLight: isLight, tuning: isLight ? nil : MapMetalRenderer.darkTuning())
+        let changed = instancesChanged; instancesChanged = false
+        let camMoved = !wellsBuiltOnce || abs(cam.position.x - lastWellsCamPos.x) > 0.01 || abs(cam.position.y - lastWellsCamPos.y) > 0.01
+            || abs(cam.scale - lastWellsCamScale) > 0.0001
+        guard camMoved || changed || model.library.count != lastWellsCount || model.orbs.measuredCount != lastWellsMeasured
+                || reach != lastWellsReach || gi.wellsActive != lastWellsActive || isLight != lastWellsLight || size != lastWellsSize
+        else { return }
+        wellsBuiltOnce = true
+        lastWellsCamPos = cam.position; lastWellsCamScale = cam.scale
+        lastWellsCount = model.library.count; lastWellsMeasured = model.orbs.measuredCount
+        lastWellsReach = reach; lastWellsActive = gi.wellsActive; lastWellsLight = isLight; lastWellsSize = size
+        let t0 = CACurrentMediaTime()
+        let w = Double(size.width), h = Double(size.height)
+        let wp = MapWellsField.pack(model: model, viewW: w, viewH: h, isLight: isLight, reachUnits: reach,
+                                    present: nil, count: model.library.count)
+        lastPackMs = (CACurrentMediaTime() - t0) * 1000
+        let bytes = MapWellsField.build(orbs: wp.orbs, falloff: 1.0, massRange: wp.massRange, viewW: w, viewH: h, isLight: isLight)
+        renderer.setField(bytes)
+        wellsUniforms = wp.drawn && gi.wellsActive
+            ? MapWellsUniforms(mode: 3, strength: Float(wp.strengthEff), sign: Float(CorpusPhysicsScene.GridWarpTuning.sign),
+                               massRange: Float(wp.massRange))
+            : MapWellsUniforms(mode: 0, strength: Float(wp.strengthEff), sign: Float(CorpusPhysicsScene.GridWarpTuning.sign),
+                               massRange: wp.drawn ? Float(wp.massRange) : 1)
+        lastFieldMs = (CACurrentMediaTime() - t0) * 1000
+        fieldBuilds &+= 1
+        #if DEBUG
+        debugLastField = bytes; debugLastPacked = wp
+        #endif
+    }
+
+    // 1.1-B's title ink on a Pro gradient (today's `queueGroundInk` / `drainGroundInk`): a change of the Pro ground re-inks
+    // every title (a rebuild, each title over the ground at its place); with a gradient, after the camera has moved a
+    // quarter screen the titles whose ink reads the ground are re-picked, nearest the centre first, 12 a frame.
+    private var lastGroundOverride: MapGroundSide?
+    private var groundOverrideSeen = false
+    private var lastGroundInkCam = CGPoint.zero
+    private var groundInkQueue: [Int] = []
+    private static let groundInkPerFrame = 12
+    /// Before the instances sync: true when the Pro ground changed (the sync's rebuild re-inks every title).
+    private func noteGroundForInk() -> Bool {
+        let ov = MapGround.override(light: appearanceIsLight)
+        let cam = model.camera.position
+        if !groundOverrideSeen || ov != lastGroundOverride {
+            groundOverrideSeen = true
+            lastGroundOverride = ov; lastGroundInkCam = cam; groundInkQueue = []
+            stylesStale = true
+            return false
+        }
+        if ov?.gradient == true,
+           hypot(cam.x - lastGroundInkCam.x, cam.y - lastGroundInkCam.y) / max(model.camera.scale, 0.0001) > mapSize.height / 4 {
+            lastGroundInkCam = cam
+            return true
+        }
+        return false
+    }
+    /// The ground under slot `i`'s title (a gradient: where the orb sits on screen; nil: no gradient, one ground).
+    private func titleGroundFn() -> ((Int) -> SIMD3<Float>)? {
+        guard let ov = MapGround.override(light: appearanceIsLight), ov.gradient else { return nil }
+        let m = MapMetalRenderer.darkTuning(), light = appearanceIsLight, size = mapSize
+        let vp = SIMD2(Float(size.width), Float(size.height))
+        return { [model] i in
+            let p = model.camera.worldToView(model.orbs.placePoint(i))
+            return CorpusPhysicsScene.titleGround(m, light: light, offset: SIMD2(Float(p.x) - vp.x / 2, vp.y / 2 - Float(p.y)),
+                                                  viewport: vp)
+        }
+    }
+    private func drainGroundInk(queueAll: Bool) {
+        if queueAll {
+            // The titles on screen whose Flat ink reads the ground (light: every one; dark: the meta orbs'), nearest last.
+            let lib = model.library, light = appearanceIsLight, cam = model.camera.position
+            let half = CGSize(width: mapSize.width / 2 * model.camera.scale, height: mapSize.height / 2 * model.camera.scale)
+            groundInkQueue = lib.ids.indices.compactMap { i -> (Int, CGFloat)? in
+                guard renderer.hasTitle(slot: i),
+                      CorpusPhysicsScene.titleInkReadsGround(.flat, light: light, isMeta: lib.isMeta[i]) else { return nil }
+                let p = model.orbs.placePoint(i)
+                let dx = abs(p.x - cam.x), dy = abs(p.y - cam.y)
+                guard dx < half.width * 1.15, dy < half.height * 1.15 else { return nil }
+                return (i, hypot(dx, dy))
+            }.sorted { $0.1 > $1.1 }.map(\.0)   // popped from the end → nearest first
+        }
+        guard !groundInkQueue.isEmpty, let groundAt = titleGroundFn() else { groundInkQueue = []; return }
+        for _ in 0..<min(Self.groundInkPerFrame, groundInkQueue.count) {
+            let i = groundInkQueue.removeLast()
+            renderer.reinkTitle(model.library, slot: i, ground: groundAt(i))
+        }
+        renderer.flushGlyphs()
     }
 
     /// The growing pass (scale, on-screen size, title fade, focus): also run mid-pinch, between frames.
@@ -891,12 +1160,15 @@ final class MapMetalView: UIView {
         if stylesStale, let controller {
             stylesStale = false; allChanged = false
             _ = model.takeDirty()
-            renderer.rebuild(model, drawOrder: controller.drawOrder, isLight: appearanceIsLight, fills: slotFills(controller))
+            renderer.rebuild(model, drawOrder: controller.drawOrder, isLight: appearanceIsLight, fills: slotFills(controller),
+                             inkGround: titleGroundFn())
+            instancesChanged = true
         } else {
             let d = model.takeDirty()
-            if allChanged { allChanged = false; renderer.update(model, slots: 0..<model.library.count) }
+            if allChanged { allChanged = false; renderer.update(model, slots: 0..<model.library.count); instancesChanged = true }
             else if !d.places.isEmpty || !d.scales.isEmpty || !d.alphas.isEmpty {
                 renderer.update(model, slots: Set(d.places + d.scales + d.alphas))
+                instancesChanged = true
             }
         }
     }
@@ -948,7 +1220,9 @@ final class MapMetalView: UIView {
     /// 2.5 — this frame's uniforms with the hover ring, and the renderer given this frame's pills (the model's labels,
     /// placed at the end of the frame: drawn in the same pass as the orbs they sit on, so their gap is 0 by construction).
     private func frameUniforms(pxPerPt: CGFloat) -> MMFrame {
-        var F = MapMetalRenderer.frame(camera: model.camera, viewSize: bounds.size, pxPerPt: pxPerPt, isLight: appearanceIsLight)
+        // 3.1 — the Map's size (the view's; the bench's while it drives the Map offscreen), as the field was built for it
+        var F = MapMetalRenderer.frame(camera: model.camera, viewSize: mapSize, pxPerPt: pxPerPt, isLight: appearanceIsLight,
+                                       ground: groundInputs, wells: wellsUniforms)
         let ringOn = hoverRingOn && model.hover.id != nil
         MapMetalRenderer.setRing(&F, centre: ringOn ? model.camera.cameraToView(hoverRingCentre) : nil, radius: hoverRingRadius)
         renderer.setPills(model.config.publishPills ? nil : model.labels.drawn, isLight: appearanceIsLight)
@@ -1195,6 +1469,25 @@ extension MapMetalView: MapDebugHooks {
     }
     /// 2.6 — the bench's uniforms (the frame's, with the pills and the ring).
     func benchUniforms(pxPerPt: CGFloat) -> MMFrame { frameUniforms(pxPerPt: pxPerPt) }
+
+    /// 2d · stage 3 · 3.1 — `-MapWellsSelfTest` on the new Map: the wells' uniforms and the last field built, and the
+    /// shared builder called afresh on the model as it is now (nil bytes = the warp draws nothing).
+    var debugWells: MapWellsDebugState {
+        var s = MapWellsDebugState()
+        s.mode = wellsUniforms.mode
+        s.rippleAmt = groundInputs?.rippleAmount ?? -1
+        s.last = debugLastField
+        s.lastMaxW = debugLastPacked.maxW
+        let isLight = appearanceIsLight, w = Double(mapSize.width), h = Double(mapSize.height)
+        let reach = MapWellsField.reachUnits(isLight: isLight, tuning: isLight ? nil : MapMetalRenderer.darkTuning())
+        let wp = MapWellsField.pack(model: model, viewW: w, viewH: h, isLight: isLight, reachUnits: reach,
+                                    present: nil, count: model.library.count)
+        s.maxW = wp.maxW; s.titles = wp.titlesVisible; s.packed = wp.orbs.count
+        if wp.drawn {
+            s.fresh = MapWellsField.build(orbs: wp.orbs, falloff: 1.0, massRange: wp.massRange, viewW: w, viewH: h, isLight: isLight)
+        }
+        return s
+    }
 
     // The proof harness (as the scene's: the same resets, the same fixed clock, the controller's input paths).
     func proofBegin() {

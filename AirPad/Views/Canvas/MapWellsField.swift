@@ -11,7 +11,7 @@ import simd
 @MainActor
 enum MapWellsField {
     typealias Tuning = CorpusPhysicsScene.GridWarpTuning
-    static let width = 40, height = 80
+    nonisolated static let width = 40, height = 80
 
     /// One frame's packed set and the values the field and the grid shader are built from.
     struct Packed {

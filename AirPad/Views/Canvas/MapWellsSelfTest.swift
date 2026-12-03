@@ -10,6 +10,10 @@ import UIKit
 ///       sizes changed", so after the harness's camera jump it can hold a field one step behind the model).
 ///   (3) Zoomed out (overview): every packed weight 0 → the builder says off (mode 0). New: the grid's mode is 0. Positive
 ///       control: the zoom framing packs a weight > 0 and draws mode 3.
+///   (4) 3.1 — "Gravity" off: the dots stay on the lattice (mode 0), the dark ripple still drawn (B ≠ 128 somewhere).
+///   (5) 3.1 — the heat guard forced (DEBUG `MapHeatGuard.debugSimulate`): the wells off; cleared: back (control).
+///   (2) New = Today is read across two launches: New's held field hash at the zoom framing = Today's afresh hash
+///       (`scripts/map/wells_compare.py`).
 /// Each framing logs the held and afresh fields' FNV-1a hashes, so two launches (Today, New) compare byte for byte.
 struct MapWellsDebugState {
     var mode: Float = -1
@@ -48,7 +52,15 @@ enum MapWellsSelfTest {
 
     static func state(_ hooks: any MapDebugHooks) -> MapWellsDebugState? {
         if let s = hooks as? CorpusPhysicsScene { return s.debugWells }
+        if let v = hooks as? MapMetalView { return v.debugWells }   // 3.1
         return nil
+    }
+    /// 3.1 — the zoom framing, stepped to rest from a fresh start (the state after the switch under test).
+    static func zoomAtRest(_ hooks: any MapDebugHooks, _ fr: MapProofHarness.Framing) -> MapWellsDebugState? {
+        hooks.proofBegin()
+        hooks.proofSetCamera(fr.position, scale: fr.scale)
+        _ = MapProofHarness.stepToRest(hooks)
+        return state(hooks)
     }
 
     static func run() async -> String {
@@ -103,6 +115,33 @@ enum MapWellsSelfTest {
                     row("(3) \(g) zoom: control, a weight > 0 → mode 3", s.maxW > 0.002 && s.mode == 3,
                         String(format: "maxW %.4f, mode %.0f", s.maxW, s.mode))
                 }
+            }
+        }
+        // 3.1 — (4) "Gravity" off: the dots stay on the lattice (mode 0) and the dark ripple still draws (its B channel is
+        // still built: ≠ 128 somewhere, the ripple amount > 0). (5) the heat guard forced (Low Power): the wells go off;
+        // cleared: they come back (the control). Dark, the zoom framing.
+        if MapProofClock.owns { hooks.proofEnd() }
+        await MapProofHarness.setAppearance(hooks, dark: true)
+        if let zoom = frs.first(where: { $0.name == "zoom" }) {
+            let userWas = MapWells.userOn
+            MapWells.userOn = false
+            if let s = zoomAtRest(hooks, zoom) {
+                let bOff = stride(from: 2, to: s.last.count, by: 4).filter { s.last[$0] != 128 }.count
+                row("(4) dark zoom, Gravity off: dots on the lattice (mode 0)", s.mode == 0, String(format: "mode %.0f", s.mode))
+                row("(4) dark zoom, Gravity off: the ripple still drawn (amount > 0, B ≠ 128 somewhere)", s.rippleAmt > 0 && bOff > 0,
+                    String(format: "ripple amount %.3f · B ≠ 128 at %d of %d texels", s.rippleAmt, bOff, s.last.count / 4))
+            }
+            MapWells.userOn = userWas
+            MapHeatGuard.shared.debugSimulate("lowpower")
+            if let s = zoomAtRest(hooks, zoom) {
+                row("(5) dark zoom, heat guard forced (Low Power): wells off (mode 0)",
+                    MapHeatGuard.shared.stressed && !MapWells.active && s.mode == 0,
+                    String(format: "stressed %d · active %d · mode %.0f", MapHeatGuard.shared.stressed ? 1 : 0, MapWells.active ? 1 : 0, s.mode))
+            }
+            MapHeatGuard.shared.debugSimulate("normal")
+            if let s = zoomAtRest(hooks, zoom) {
+                row("(5) dark zoom, heat guard cleared: wells back (mode 3, the control)", !MapHeatGuard.shared.stressed && s.mode == 3,
+                    String(format: "stressed %d · mode %.0f", MapHeatGuard.shared.stressed ? 1 : 0, s.mode))
             }
         }
         hooks.proofEnd()

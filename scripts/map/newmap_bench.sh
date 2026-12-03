@@ -27,7 +27,12 @@ run() {   # run <name> <done-pattern> <file in Caches> <args…>
   cp $CACHES/$F $OUT/$N.txt 2>/dev/null || grep -h "\[NEWMAPBENCH\]\|\[MAPBENCH\]" $LOG | sed 's/.*\]\ //' > $OUT/$N.txt
   echo "== $N"; cat $OUT/$N.txt
 }
-run new210    "\[NEWMAPBENCH\] done" newmapbench.txt -MapRenderer new -NewMapBench
-run new5235   "\[NEWMAPBENCH\] done" newmapbench.txt -MapRenderer new -NewMapBench -MapSyntheticEntries 5235
+# 2d · stage 3 · 3.1 — the bench's cases A (dark, wells + ground) and B (light, a Pro gradient ground): Gravity on, the heat
+# guard held normal, Pro unlocked and the light side's ground a gradient (`-MapGroundDebug`, base64 JSON; the dark side
+# stays today's ground). NEWBENCH_ARGS adds more.
+GROUND_LIGHT=$(python3 -c 'import json,base64;d=dict(custom=False,color="111115",gradient=False,color2="1D1D26",angle=90,dot="FFFFFF",dotOpacity=0.809,dotEdited=False);l=dict(custom=True,color="FFEEED",gradient=True,color2="E4EEF8",angle=60,dot="3B362F",dotOpacity=0.805,dotEdited=False);print(base64.b64encode(json.dumps(dict(dark=d,light=l)).encode()).decode())')
+NEWB=(-MapRenderer new -NewMapBench -MapHeatSim normal -map.gravityWells.v1 YES -ProUnlocked YES -MapGroundDebug $GROUND_LIGHT ${=NEWBENCH_ARGS:-})
+run new210    "\[NEWMAPBENCH\] done" newmapbench.txt $NEWB
+run new5235   "\[NEWMAPBENCH\] done" newmapbench.txt $NEWB -MapSyntheticEntries 5235
 run today210  "\[MAPBENCH\] r2 all"  mapgpubench.txt -MapRenderer today -MapGPUBench -MapGPUBenchCases all -MapGPUBenchFrames 600 -MapGPUBenchDelay 12
 run today5235 "\[MAPBENCH\] r2 all"  mapgpubench.txt -MapRenderer today -MapGPUBench -MapGPUBenchCases all -MapGPUBenchFrames 600 -MapGPUBenchDelay 20 -MapSyntheticEntries 5235

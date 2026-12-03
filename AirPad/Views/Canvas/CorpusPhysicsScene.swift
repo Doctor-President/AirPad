@@ -6311,6 +6311,10 @@ final class MapHeatGuard {
         }
         #endif
     }
+    #if DEBUG
+    /// 2d · stage 3 · 3.1 — `-MapWellsSelfTest` row (5): force a state (as `-MapHeatSim`) or clear it (nil), and post.
+    func debugSimulate(_ state: String?) { debugSim = state; refresh() }
+    #endif
     private func refresh(notify: Bool = true) {
         var t = ProcessInfo.processInfo.thermalState
         var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled

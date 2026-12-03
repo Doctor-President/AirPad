@@ -431,7 +431,7 @@ enum MapNewMapSelfTest {
                             MapGround.override(light: false).map { $0.gradient ? "gradient" : "one colour" } ?? "none",
                             MapGround.override(light: true).map { $0.gradient ? "gradient" : "one colour" } ?? "none"))
         lines.append("case                      | CPU ms p50  p95  max | GPU ms p50  p95  max | pill frames | titles shown"
-                     + " | field build ms p50  p95  max (builds) | of which pack p50 p95 | wells frames")
+                     + " | field build ms p50  p95  max (builds) | of which pack p50 p95 | wells frames | GPU > 2× p50")
         var t = CACurrentMediaTime()
         // Round 0 warms the CPU and GPU clocks (the first ~2,000 frames ran up to 3× slower: discarded, not printed).
         for round in 0...rounds {
@@ -473,10 +473,12 @@ enum MapNewMapSelfTest {
                     }
                 }
                 if round == 0 { continue }
-                lines.append(String(format: "r%d %-22@ | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %4d/%d | %d | %6.3f %6.3f %6.3f (%d) | %6.3f %6.3f | %d",
+                let gp50 = pct(gpu, 0.5)
+                lines.append(String(format: "r%d %-22@ | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %4d/%d | %d | %6.3f %6.3f %6.3f (%d) | %6.3f %6.3f | %d | %d",
                                     round, cs.name as NSString, pct(cpu, 0.5), pct(cpu, 0.95), cpu.max() ?? 0,
                                     pct(gpu, 0.5), pct(gpu, 0.95), gpu.max() ?? 0, pillFrames, cpu.count, titles,
-                                    pct(field, 0.5), pct(field, 0.95), field.max() ?? 0, field.count, pct(pack, 0.5), pct(pack, 0.95), wellsFrames))
+                                    pct(field, 0.5), pct(field, 0.95), field.max() ?? 0, field.count, pct(pack, 0.5), pct(pack, 0.95), wellsFrames,
+                                    gpu.filter { $0 > 2 * gp50 }.count))
             }
         }
         r.benchBlur = nil

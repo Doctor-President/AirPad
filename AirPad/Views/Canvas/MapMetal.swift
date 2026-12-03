@@ -174,14 +174,16 @@ final class MapMetalPipelines {
     let device: MTLDevice
     let queue: MTLCommandQueue
     let ground, orb, title, ring, pill, pillText, blurDown, blurUp: MTLRenderPipelineState
+    /// 2d · stage 3 · 3.1b — the wells' field pass (40 × 80 RGBA8).
+    let field: MTLRenderPipelineState
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let q = device.makeCommandQueue(),
               let lib = device.makeDefaultLibrary() else { return nil }
-        func make(_ v: String, _ f: String, blend: Bool) -> MTLRenderPipelineState? {
+        func make(_ v: String, _ f: String, blend: Bool, format: MTLPixelFormat = MapMetalRenderer.pixelFormat) -> MTLRenderPipelineState? {
             guard let vf = lib.makeFunction(name: v), let ff = lib.makeFunction(name: f) else { return nil }
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = vf; d.fragmentFunction = ff
-            d.colorAttachments[0].pixelFormat = MapMetalRenderer.pixelFormat
+            d.colorAttachments[0].pixelFormat = format
             if blend, let c = d.colorAttachments[0] {   // premultiplied over
                 c.isBlendingEnabled = true
                 c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one
@@ -193,10 +195,11 @@ final class MapMetalPipelines {
               let t = make("mm_title_v", "mm_glyph_f", blend: true),
               let rg = make("mm_ring_v", "mm_ring_f", blend: true), let pl = make("mm_pill_v", "mm_pill_f", blend: true),
               let pt = make("mm_pilltext_v", "mm_glyph_f", blend: true),
-              let bd = make("mm_blur_v", "mm_kawase_down_f", blend: false), let bu = make("mm_blur_v", "mm_kawase_up_f", blend: false)
+              let bd = make("mm_blur_v", "mm_kawase_down_f", blend: false), let bu = make("mm_blur_v", "mm_kawase_up_f", blend: false),
+              let fl = make("mm_ground_v", "mm_field_f", blend: false, format: .rgba8Unorm)
         else { return nil }
         self.device = device; queue = q
-        ground = g; orb = o; title = t; ring = rg; pill = pl; pillText = pt; blurDown = bd; blurUp = bu
+        ground = g; orb = o; title = t; ring = rg; pill = pl; pillText = pt; blurDown = bd; blurUp = bu; field = fl
         Self.builds += 1
     }
 }
@@ -232,24 +235,76 @@ final class MapMetalRenderer {
 
     // 2d · stage 3 · 3.1 — the wells' field (MapWellsField, 40 × 80 RGBA8): a ring of four textures, as the instances'
     // (three frames in flight + one spare), so a new field never overwrites one a frame still reads.
+    // 3.1b — built on the GPU (the switch rule of design §2a fired: the CPU build read p95 0.81–1.80 ms at 210 orbs): the
+    // frame's packed set (CPU, `MapWellsField.pack`) is queued, and the next encode draws it into the next texture of the
+    // ring before the Map's pass (`mm_field_f`, the CPU builder's loop). Today keeps the CPU builder.
     private var fieldRing: [MTLTexture?] = [nil, nil, nil, nil]
     private var fieldIndex = 0
-    /// The field the next encode binds (nil until the first build: the ground then draws the lattice, mode 0).
+    /// The field the next encode binds (nil until the first build: the ground then draws the neutral field, mode 0).
     private(set) var field: MTLTexture?
-    /// Upload a field (its bytes: `MapWellsField.width × height × 4`) into the next texture of the ring.
-    func setField(_ bytes: [UInt8]) {
+    private let fieldPipe: MTLRenderPipelineState
+    /// The field pass's uniforms (MapMetal.metal `MMFieldU`).
+    struct FieldU { var a = SIMD4<Float>(); var b = SIMD4<Float>(); var n = SIMD4<Int32>() }
+    /// A packed set waiting for the next encode (a newer one replaces it: only the latest is drawn).
+    private var pendingField: (u: FieldU, orbs: [SIMD4<Float>])?
+    /// Fields drawn on the GPU (DEBUG rows).
+    private(set) var fieldPasses = 0
+    /// Queue the frame's field: `wp` from `MapWellsField.pack`, built with falloff 1 (the scene's), for this appearance.
+    func queueField(_ wp: MapWellsField.Packed, isLight: Bool) {
+        var u = FieldU()
+        let falloff = 1.0
+        u.a = SIMD4(Float(wp.viewW), Float(wp.viewH), Float(1 / max(wp.massRange, 0.001)), Float(1 + falloff * 4))
+        u.b = SIMD4(Float(wp.massRange), MapCompTuning.rippleK, Float(1 / max(Double(MapCompTuning.rippleGamma), 0.001)), isLight ? 0 : 1)
+        var orbs: [SIMD4<Float>] = []
+        orbs.reserveCapacity(wp.orbs.count)
+        for o in wp.orbs {   // the place in px from the centre, as the CPU's (o.sx − 0.5) × viewW, worked out in double
+            orbs.append(SIMD4(Float((o.sx - 0.5) * wp.viewW), Float((o.sy - 0.5) * wp.viewH), Float(o.w), Float(o.reach)))
+        }
+        u.n = SIMD4(Int32(orbs.count), 0, 0, 0)
+        pendingField = (u, orbs)
+    }
+    /// Draw a queued field into the next texture of the ring (in `cb`, before the pass that samples it).
+    private func encodeField(_ cb: MTLCommandBuffer) {
+        guard var p = pendingField else { return }
+        pendingField = nil
         let w = MapWellsField.width, h = MapWellsField.height
-        guard bytes.count == w * h * 4 else { return }
         fieldIndex = (fieldIndex + 1) % fieldRing.count
         if fieldRing[fieldIndex] == nil {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
-            d.usage = [.shaderRead]; d.storageMode = .shared
+            d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
             fieldRing[fieldIndex] = device.makeTexture(descriptor: d)
         }
         guard let t = fieldRing[fieldIndex] else { return }
-        bytes.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: w * 4) }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = t
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
+        enc.label = "MapWellsField"
+        enc.setRenderPipelineState(fieldPipe)
+        enc.setFragmentBytes(&p.u, length: MemoryLayout<FieldU>.stride, index: 0)
+        if p.orbs.isEmpty { p.orbs = [SIMD4<Float>()] }
+        p.orbs.withUnsafeBytes { enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 1) }
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        enc.endEncoding()
         field = t
+        fieldPasses &+= 1
     }
+    #if DEBUG
+    /// The field the Map holds, read back (a queued one is drawn first): `-MapWellsSelfTest`.
+    func debugFieldBytes() -> [UInt8] {
+        let w = MapWellsField.width, h = MapWellsField.height
+        guard let cb = queue.makeCommandBuffer() else { return [] }
+        encodeField(cb)
+        guard let t = field, let buf = device.makeBuffer(length: w * h * 4, options: .storageModeShared),
+              let bl = cb.makeBlitCommandEncoder() else { cb.commit(); return [] }
+        bl.copy(from: t, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(), sourceSize: MTLSize(width: w, height: h, depth: 1),
+                to: buf, destinationOffset: 0, destinationBytesPerRow: w * 4, destinationBytesPerImage: w * h * 4)
+        bl.endEncoding()
+        cb.commit(); cb.waitUntilCompleted()
+        return Array(UnsafeBufferPointer(start: buf.contents().bindMemory(to: UInt8.self, capacity: w * h * 4), count: w * h * 4))
+    }
+    #endif
     /// A neutral field (no pull; the ripple's far value) until the first build: what the shared builder gives for no orbs.
     private lazy var neutralField: MTLTexture? = {
         let w = MapWellsField.width, h = MapWellsField.height
@@ -265,6 +320,7 @@ final class MapMetalRenderer {
         guard let p = MapMetalPipelines.shared else { return nil }
         device = p.device; queue = p.queue; groundPipe = p.ground; orbPipe = p.orb; titlePipe = p.title
         ringPipe = p.ring; pillPipe = p.pill; pillTextPipe = p.pillText; blurDownPipe = p.blurDown; blurUpPipe = p.blurUp
+        fieldPipe = p.field
     }
 
     // MARK: the orbs' instances
@@ -572,6 +628,7 @@ final class MapMetalRenderer {
     /// Encode the Map into `texture` (cleared to the ground; the ground pass covers it).
     func encode(into texture: MTLTexture, commandBuffer cb: MTLCommandBuffer, frame: MMFrame, orbs: MTLBuffer?) {
         var F = frame
+        encodeField(cb)   // 3.1b — the frame's field first (same command buffer: the ground's sample is ordered after it)
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .dontCare
@@ -979,11 +1036,12 @@ final class MapMetalView: UIView {
     private(set) var lastPackMs: Double = 0
     private(set) var fieldBuilds = 0
     #if DEBUG
-    private(set) var debugLastField: [UInt8] = []
     private(set) var debugLastPacked = MapWellsField.Packed()
+    private(set) var debugLastLight = false
     #endif
 
-    /// The wells' field, built by the shared builder when something that feeds it changed: the camera, the orbs (their
+    /// The wells' field (3.1b: packed here by the shared `MapWellsField.pack`, its bytes drawn on the GPU at the next encode),
+    /// built when something that feeds it changed: the camera, the orbs (their
     /// places, drawn sizes and title fades, which this frame's step already wrote), the count, the reach dial, Gravity /
     /// the heat guard, the appearance, the size. At rest it is reused. Zoomed out the field is still built (the dark
     /// ripple reads its B channel) and the dots stay on the lattice (mode 0), as with Gravity off.
@@ -1008,8 +1066,7 @@ final class MapMetalView: UIView {
         let wp = MapWellsField.pack(model: model, viewW: w, viewH: h, isLight: isLight, reachUnits: reach,
                                     present: nil, count: model.library.count)
         lastPackMs = (CACurrentMediaTime() - t0) * 1000
-        let bytes = MapWellsField.build(orbs: wp.orbs, falloff: 1.0, massRange: wp.massRange, viewW: w, viewH: h, isLight: isLight)
-        renderer.setField(bytes)
+        renderer.queueField(wp, isLight: isLight)   // 3.1b — the bytes on the GPU (MapMetal.metal `mm_field_f`), at the next encode
         wellsUniforms = wp.drawn && gi.wellsActive
             ? MapWellsUniforms(mode: 3, strength: Float(wp.strengthEff), sign: Float(CorpusPhysicsScene.GridWarpTuning.sign),
                                massRange: Float(wp.massRange))
@@ -1018,7 +1075,7 @@ final class MapMetalView: UIView {
         lastFieldMs = (CACurrentMediaTime() - t0) * 1000
         fieldBuilds &+= 1
         #if DEBUG
-        debugLastField = bytes; debugLastPacked = wp
+        debugLastPacked = wp; debugLastLight = isLight
         #endif
     }
 
@@ -1476,8 +1533,13 @@ extension MapMetalView: MapDebugHooks {
         var s = MapWellsDebugState()
         s.mode = wellsUniforms.mode
         s.rippleAmt = groundInputs?.rippleAmount ?? -1
-        s.last = debugLastField
+        s.last = renderer.debugFieldBytes()   // 3.1b — the GPU's field, read back
         s.lastMaxW = debugLastPacked.maxW
+        // 3.1b — the shared CPU builder on the same packed inputs the GPU field was drawn from (the parity row)
+        let lp = debugLastPacked
+        s.cpuSameInputs = MapWellsField.build(orbs: lp.orbs, falloff: 1.0, massRange: lp.massRange, viewW: lp.viewW, viewH: lp.viewH,
+                                              isLight: debugLastLight)
+        s.gpu = true
         let isLight = appearanceIsLight, w = Double(mapSize.width), h = Double(mapSize.height)
         let reach = MapWellsField.reachUnits(isLight: isLight, tuning: isLight ? nil : MapMetalRenderer.darkTuning())
         let wp = MapWellsField.pack(model: model, viewW: w, viewH: h, isLight: isLight, reachUnits: reach,

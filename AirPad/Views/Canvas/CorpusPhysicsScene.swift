@@ -6465,6 +6465,10 @@ extension CorpusPhysicsScene {
                                     round, cname as NSString, pct(gpu, 0.5), pct(enc, 0.5), pct(wall, 0.5), pct(wall, 0.1),
                                     pct(wall, 0.9), pct(upd, 0.5), pct(warp, 0.5),
                                     modes.sorted().map(String.init).joined(separator: ",") as NSString))
+                // 2d · stage 3 · 3.1b — the GPU's tail (the control for the new Map bench's p95 plateau)
+                let gp50 = pct(gpu, 0.5)
+                lines.append(String(format: "INFO r%d %@ GPU p95 %.3f max %.3f · frames > 2× p50 %d of %d",
+                                    round, cname as NSString, pct(gpu, 0.95), gpu.max() ?? 0, gpu.filter { $0 > 2 * gp50 }.count, gpu.count))
                 if round == 1, c == .all || c == .dotsOff || c == .sheen, let src = gridNode?.fillShader?.source,
                    let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
                     try? src.write(to: dir.appendingPathComponent("grid-\(c.rawValue).glsl"), atomically: true, encoding: .utf8)

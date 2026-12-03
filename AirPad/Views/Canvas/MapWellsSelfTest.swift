@@ -12,8 +12,11 @@ import UIKit
 ///       control: the zoom framing packs a weight > 0 and draws mode 3.
 ///   (4) 3.1 — "Gravity" off: the dots stay on the lattice (mode 0), the dark ripple still drawn (B ≠ 128 somewhere).
 ///   (5) 3.1 — the heat guard forced (DEBUG `MapHeatGuard.debugSimulate`): the wells off; cleared: back (control).
-///   (2) New = Today is read across two launches: New's held field hash at the zoom framing = Today's afresh hash
-///       (`scripts/map/wells_compare.py`).
+///   (1b) 3.1b — New draws its field on the GPU: at each framing and appearance, the field it holds (read back) = the shared
+///       CPU builder's bytes on the same packed inputs, every byte within 1 LSB (the texels that differ are counted).
+///       Positive control: the zoom framing has a non-zero pull (R or G ≠ 127 somewhere).
+///   (2) New = Today is read across two launches: New's afresh field hash at the zoom framing (the CPU builder on New's
+///       model at rest) = Today's afresh hash (`scripts/map/wells_compare.py`); (1b) carries it to New's GPU field.
 /// Each framing logs the held and afresh fields' FNV-1a hashes, so two launches (Today, New) compare byte for byte.
 struct MapWellsDebugState {
     var mode: Float = -1
@@ -28,6 +31,9 @@ struct MapWellsDebugState {
     var maxW = 0.0
     var titles = 0
     var packed = 0
+    /// 3.1b — New: the CPU builder on the packed inputs the held (GPU) field was drawn from; `gpu` = the held field is the GPU's.
+    var cpuSameInputs: [UInt8]?
+    var gpu = false
 }
 
 @MainActor
@@ -94,11 +100,30 @@ enum MapWellsSelfTest {
                         row("(1) \(g) zoom: the field the scene holds = the shared builder on its own last inputs", false, "no inputs")
                     }
                 } else if !today, fr.name == "zoom" {
+                    // 3.1b — the held field is the GPU's: within 1 LSB of the CPU's (row (1b) counts the texels)
                     if let f = s.fresh {
-                        row("(1) \(g) zoom: the field New holds = the shared builder afresh on the model at rest",
-                            delta(f, s.last).count == 0, describe(delta(f, s.last), of: f.count))
+                        let d = delta(f, s.last)
+                        row("(1) \(g) zoom: the field New holds (GPU) = the shared builder afresh on the model at rest, ≤ 1 LSB",
+                            d.max <= 1 && f.count == s.last.count, describe(d, of: f.count))
                     } else {
                         row("(1) \(g) zoom: the field New holds = the shared builder afresh on the model at rest", false, "no field")
+                    }
+                }
+                if !today, s.gpu, let c = s.cpuSameInputs {
+                    let d = delta(c, s.last)
+                    var texels = 0
+                    if c.count == s.last.count {
+                        for t in stride(from: 0, to: c.count, by: 4) where c[t] != s.last[t] || c[t + 1] != s.last[t + 1]
+                            || c[t + 2] != s.last[t + 2] || c[t + 3] != s.last[t + 3] { texels += 1 }
+                    }
+                    row("(1b) \(fr.name) \(g): New's GPU field = the CPU builder on the same inputs, max |Δ| ≤ 1 LSB",
+                        c.count == s.last.count && !c.isEmpty && d.max <= 1,
+                        "\(texels) of \(c.count / 4) texels differ · " + describe(d, of: c.count) + " · gpu \(hash(s.last)) cpu \(hash(c))")
+                    if fr.name == "zoom" {
+                        let pulled = stride(from: 0, to: c.count, by: 4).filter { c[$0] != 127 || c[$0 + 1] != 127 }.count
+                        let pulledGPU = stride(from: 0, to: s.last.count, by: 4).filter { s.last[$0] != 127 || s.last[$0 + 1] != 127 }.count
+                        row("(1b) zoom \(g): control, the pull is non-zero (R or G ≠ 127)", pulled > 0 && pulledGPU > 0,
+                            "pulled texels: CPU \(pulled) · GPU \(pulledGPU) of \(c.count / 4)")
                     }
                 }
                 if fr.name == "overview" {

@@ -168,6 +168,43 @@ fragment float4 mm_ground_f(MMGroundOut in [[stage_in]], constant MMFrame &F [[b
     return float4(groundDots, 1.0);
 }
 
+// MARK: 2d · stage 3 · 3.1b — the wells' field on the GPU (New only): `MapWellsField.build`'s per-texel loop, line for line,
+// as a 40 × 80 pass (one fragment per texel) from the CPU's packed set (≤ 48 orbs: place px from the centre, y up, weight,
+// reach). Same arithmetic in float (the CPU's is double) with precise sqrt / pow, the same 8-bit encode (truncation: floor,
+// written as k / 255 so the unorm store keeps k). Parity with the CPU's bytes is ±1 LSB (`-MapWellsSelfTest` row (1b)).
+// Texel (i, j) is row j of the texture from its first row, as the CPU's byte row j: fx = (i + ½) / 40, fy = (j + ½) / 80.
+
+struct MMFieldU {
+    float4 a;   // view w, h (pt), 1 / mass range, the falloff exponent (1 + falloff × 4)
+    float4 b;   // mass range, ripple K, 1 / ripple gamma, dark (1 = bake the ripple into B; 0 = B stays 128)
+    int4 n;     // packed orbs, 0, 0, 0
+};
+fragment float4 mm_field_f(MMGroundOut in [[stage_in]], constant MMFieldU &U [[buffer(0)]],
+                           constant float4 *orbs [[buffer(1)]]) {
+    float2 vp = U.a.xy;
+    float fragPx = (in.pos.x / 40.0 - 0.5) * vp.x;
+    float fragPy = (in.pos.y / 80.0 - 0.5) * vp.y;
+    float px = 0.0, py = 0.0;
+    for (int k = 0; k < U.n.x; k++) {
+        float4 o = orbs[k];                                  // x, y (px from the centre), weight, reach
+        if (!(o.z > 0.001)) continue;
+        float dx = fragPx - o.x, dy = fragPy - o.y;          // FRAGMENT − orb, px = AWAY
+        float dist = precise::sqrt(dx * dx + dy * dy);
+        if (dist > o.w || dist < 1e-3) continue;
+        float f = precise::pow(max(0.0, 1.0 - dist / o.w), U.a.w);
+        px += (dx / dist) * f * o.z; py += (dy / dist) * f * o.z;
+    }
+    float ex = min(1.0, max(-1.0, px * U.a.z)), ey = min(1.0, max(-1.0, py * U.a.z));
+    float r = floor((0.5 + ex * 0.5) * 255.0), g = floor((0.5 + ey * 0.5) * 255.0), b = 128.0;
+    if (U.b.w > 0.5) {
+        float magN = precise::sqrt(ex * ex + ey * ey);
+        float u = min(1.0, max(0.0, magN * U.b.x / U.b.y));
+        float R = precise::pow(1.0 - u, U.b.z);
+        b = floor(min(255.0, max(0.0, R * 255.0)));
+    }
+    return float4(r, g, b, 128.0) / 255.0;
+}
+
 // MARK: orbs — a disc of radius base × scale (world) at the model's place, in the Flat look
 
 struct MMOrbOut {

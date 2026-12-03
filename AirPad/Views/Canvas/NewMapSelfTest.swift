@@ -234,6 +234,11 @@ enum MapNewMapSelfTest {
         var lines: [String] = []
         func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
         func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        // 2d · stage 4 · 4.1 — the 0-at-rest bar is read with no halo alive (as today's): a fading halo steps the Map once
+        // every 2 s at rest (today's rule, now New's too; -MapRingsSelfTest proves that step).
+        let halos = v.model.haloIDs
+        for id in halos { v.model.clearHalo(id) }
+        lines.append("INFO halos cleared before the rest rows: \(halos.count)")
         // 2d · stage 3 · 3.3 — with "Orbs" ≠ Flat, start at the harness's zoom framing, so orbs reveal and their stills
         // fill and land (the fills and the land fade must end in rest too).
         if GoodFlowMapOrbs.current != .flat, let zoom = MapProofHarness.framings(v).first(where: { $0.name == "zoom" }) {
@@ -939,6 +944,46 @@ enum MapRingsSelfTest {
             [CGPoint(x: r.centre.x + r.radius, y: r.centre.y), CGPoint(x: r.centre.x - r.radius, y: r.centre.y),
              CGPoint(x: r.centre.x, y: r.centre.y + r.radius), CGPoint(x: r.centre.x, y: r.centre.y - r.radius)]
         }
+        // 4.1 — an entry added (today's drop-in: the landing ripple and the newcomer halo), as the harness's "added" scenario.
+        let lib0 = scene0.proofLibrary
+        let newID = "RINGS-ADDED-0001"
+        var added: (node: Node, pos: [String: CanvasPosition], radii: [String: CGFloat])?
+        if let src = lib0.nodes.first(where: { $0.id == focus }), let data = try? JSONEncoder().encode(src),
+           var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            obj["id"] = newID; obj["title"] = "Rings entry"
+            if let d2 = try? JSONSerialization.data(withJSONObject: obj), let node = try? JSONDecoder().decode(Node.self, from: d2) {
+                var pos = lib0.positions, radii = lib0.radii
+                let p = lib0.positions[focus] ?? CanvasPosition(x: 0, y: 0)
+                pos[newID] = CanvasPosition(x: p.x + 60, y: p.y - 40)
+                radii[newID] = lib0.radii[focus] ?? 30
+                added = (node, pos, radii)
+            }
+        }
+        let rippleSteps = [1, 34, 67]   // elapsed 0, 0.275 s, 0.55 s on the model's clock (it starts on step 1)
+        let haloAges: [Double] = [0, 150, 300]
+        /// The added entry's ripple at `rippleSteps` and its halo at `haloAges` (s) on one Map; then the entry goes again
+        /// and every halo the ages ended is born again (for the next Map).
+        func haloAndRipple(_ h: any MapDebugHooks) -> [String: MapRingReading?] {
+            guard let added else { return [:] }
+            var out: [String: MapRingReading?] = [:]
+            let halos = h.model.haloIDs
+            h.proofBegin(); h.proofSetCamera(fr.position, scale: fr.scale); _ = MapProofHarness.stepToRest(h)
+            h.proofSync(nodes: [added.node] + lib0.nodes, positions: added.pos, radii: added.radii, newNodeID: newID)
+            for k in 1...rippleSteps.last! {
+                h.proofStep(dt: MapProofHarness.dt)
+                if rippleSteps.contains(k) { out["ripple@\(k)"] = h.debugRings().first { $0.kind == "ripple" } }
+            }
+            for age in haloAges {
+                h.model.setHalosBorn(at: MapProofClock.t - age)
+                h.proofStep(dt: MapProofHarness.dt)
+                out["halo@\(Int(age))"] = h.debugRings().first { $0.kind == "halo" && $0.id == newID }
+            }
+            h.proofSync(nodes: lib0.nodes, positions: lib0.positions, radii: lib0.radii, newNodeID: nil)
+            for _ in 0..<4 { h.proofStep(dt: MapProofHarness.dt) }
+            for id in halos { h.model.bearHalo(id, now: MapProofClock.t - 60) }
+            h.proofEnd()
+            return out
+        }
         // Today, light then dark (the appearance as launched first).
         var today: [Bool: ([MapRingReading], CGImage?)] = [:]
         for dark in [startDark, !startDark] {
@@ -946,6 +991,7 @@ enum MapRingsSelfTest {
             today[dark] = capture(scene0, still: todayStill)
             if scene0.appearanceIsLight == dark { lines.append("INVALID Today did not switch to \(dark ? "dark" : "light")") }
         }
+        let todayHR = haloAndRipple(scene0)
         for dark in [false, true] {
             let t = today[dark]?.0 ?? []
             let nSel = t.filter { $0.kind == "selection" }.count, nFoc = t.filter { $0.kind == "focus" }.count
@@ -974,11 +1020,36 @@ enum MapRingsSelfTest {
             new[dark] = capture(v, still: newStill)
             if v.appearanceIsLight == dark { lines.append("INVALID New did not switch to \(dark ? "dark" : "light")") }
         }
+        let newHR = haloAndRipple(v)
+        if added == nil { lines.append("INVALID could not make the added entry") }
+        let rAdded = added?.radii[newID] ?? 0
+        for k in rippleSteps {
+            let a = todayHR["ripple@\(k)"] ?? nil, b = newHR["ripple@\(k)"] ?? nil
+            let t = CGFloat(k - 1) * CGFloat(MapProofHarness.dt) / CGFloat(MapModel.rippleDuration)
+            let want = (rAdded + 50) * min(t, 1) / fr.scale, wantA = Float(0.45 * (1 - min(t, 1)))
+            let ok = a != nil && b != nil && hypot(a!.centre.x - b!.centre.x, a!.centre.y - b!.centre.y) <= 0.5
+                && abs(a!.radius - b!.radius) <= 0.5 && abs(a!.width - b!.width) <= 0.1 && abs(a!.rgba.w - b!.rgba.w) <= 1.0 / 255 + 1e-6
+                && abs(b!.radius - want) <= 0.5 && abs(b!.rgba.w - wantA) <= 0.01
+            row("ripple at elapsed \(String(format: "%.3f", Double(k - 1) * MapProofHarness.dt)) s: New = Today (≤ 0.5 pt, alpha ≤ 1/255) and = (r + 50)·t",
+                ok, "today \(a.map { "r \(f($0.radius)) w \(f($0.width)) a \(String(format: "%.3f", $0.rgba.w)) at \(f($0.centre.x)),\(f($0.centre.y))" } ?? "none") · new \(b.map { "r \(f($0.radius)) w \(f($0.width)) a \(String(format: "%.3f", $0.rgba.w)) at \(f($0.centre.x)),\(f($0.centre.y))" } ?? "none") · want r \(f(want)) a \(String(format: "%.3f", wantA))")
+        }
+        for age in haloAges {
+            let a = todayHR["halo@\(Int(age))"] ?? nil, b = newHR["halo@\(Int(age))"] ?? nil
+            let wantA = 0.5 * (1 - (age + MapProofHarness.dt) / 300)
+            let ok: Bool
+            if age >= 300 { ok = a == nil && b == nil }
+            else {
+                ok = a != nil && b != nil && hypot(a!.centre.x - b!.centre.x, a!.centre.y - b!.centre.y) <= 0.5 && abs(a!.radius - b!.radius) <= 0.5
+                    && abs(a!.width - b!.width) <= 0.1 && abs(a!.rgba.w - b!.rgba.w) <= 1.0 / 255 + 1e-6 && abs(Double(b!.rgba.w) - wantA) <= 0.002
+            }
+            row("halo at \(Int(age)) s: New = Today\(age >= 300 ? " (gone on both)" : " (≤ 0.5 pt, alpha = 0.5 · (1 − age / 300))")", ok,
+                "today \(a.map { "r \(f($0.radius)) w \(f($0.width)) a \(String(format: "%.4f", $0.rgba.w))" } ?? "none") · new \(b.map { "r \(f($0.radius)) w \(f($0.width)) a \(String(format: "%.4f", $0.rgba.w))" } ?? "none")\(age < 300 ? " · want a \(String(format: "%.4f", wantA))" : "")")
+        }
         // The two appearances' stills differ (the appearance really changed under both captures).
         let lightPx = sampler(new[false]?.1, scale: px)(CGPoint(x: 8, y: 8)), darkPx = sampler(new[true]?.1, scale: px)(CGPoint(x: 8, y: 8))
         lines.append("INFO New's ground at (8, 8): light \(lightPx.map { "\($0)" } ?? "-") · dark \(darkPx.map { "\($0)" } ?? "-")")
         // The kinds New draws (4.0: selection, focus; 4.1 adds the halos and the ripple).
-        let kinds: Set<String> = ["selection", "focus"]
+        let kinds: Set<String> = ["selection", "focus", "halo"]
         for dark in [false, true] {
             let name = dark ? "dark" : "light"
             let t = (today[dark]?.0 ?? []).filter { kinds.contains($0.kind) }, n = (new[dark]?.0 ?? []).filter { kinds.contains($0.kind) }
@@ -1024,7 +1095,7 @@ enum MapRingsSelfTest {
         }
         let msAll = timedPan(120)
         let sets1 = v.debugRingSets
-        row("⌘A-sized: one ring per orb, the lists not set again while the camera pans (120 frames)",
+        row("⌘A-sized: one ring per orb, the selection list not built again while the camera pans (120 frames)",
             nAll == all.count && sets1 == sets0, "\(nAll) rings for \(all.count) orbs · ring-list sets \(sets0) → \(sets1)")
         // Controls: nothing selected or focused → New draws no ring, and its pixels at the rings' points are not the ring's.
         sel.exit(); c.refreshSelectionOutlines()
@@ -1045,6 +1116,29 @@ enum MapRingsSelfTest {
         row("control: selection exited and focus cleared → New draws no ring, its pixels there are not the rings' colour",
             empty.filter { kinds.contains($0.kind) && $0.kind != "halo" }.isEmpty && n > 0 && onRing <= n / 4, "\(empty.count) rings · \(onRing)/\(n) points on a ring's colour")
         await MapProofHarness.setAppearance(v, dark: startDark)
+        // 4.1 — at rest with a halo fading: one soft "haloStep" frame every 2 s (today's rule), nothing else; none → 0.
+        func restWindow() async -> (ticks: Int, wakes: [String], restAtStart: Bool) {
+            for _ in 0..<40 where !v.debugRestPaused { await sleep(0.25) }
+            let rest0 = v.debugRestPaused
+            _ = v.debugTakeWakes()
+            let t0 = v.ticks
+            await sleep(10)
+            return (v.ticks - t0, v.debugTakeWakes(), rest0)
+        }
+        if c.model.haloIDs.isEmpty, let id = c.model.library.ids.first { c.model.bearHalo(id, now: mapClockNow() - 60) }
+        let withHalo = await restWindow()
+        // Other wakes from outside (a defaults write, the app's own) add up to two frames each (the wake's frame and the
+        // frame it asks for): counted, not input.
+        let steps = withHalo.wakes.filter { $0 == "haloStep" }.count, others = withHalo.wakes.filter { $0 != "haloStep" }
+        let input = others.filter { ["touch", "scroll", "pinch", "hover"].contains($0) }
+        row("at rest with a halo: 5 ± 1 soft haloStep frames in 10 s, no input, no frame unexplained",
+            withHalo.restAtStart && abs(steps - 5) <= 1 && input.isEmpty && withHalo.ticks <= steps + 2 * others.count,
+            "halos \(c.model.haloIDs.count) · ticks \(withHalo.ticks) · wakes \(withHalo.wakes.count) (\(Set(withHalo.wakes).sorted().joined(separator: ", "))) · at rest first \(withHalo.restAtStart)")
+        for id in c.model.haloIDs { c.model.clearHalo(id) }
+        v.wakeFromRest("debug", soft: false)
+        let noHalo = await restWindow()
+        row("control: no halo → 0 frames in 10 s at rest", noHalo.restAtStart && noHalo.ticks == 0,
+            "ticks \(noHalo.ticks) · wakes \(noHalo.wakes)")
         return MapNewMapSelfTest.head("MapRingsSelfTest", lines)
     }
 }

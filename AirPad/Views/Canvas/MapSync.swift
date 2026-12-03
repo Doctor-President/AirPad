@@ -224,7 +224,7 @@ extension MapController {
             let start = CGPoint(x: finalPosition.x, y: finalPosition.y + 60)
             model.placeOrb(node.id, at: start)
             let impact = model.dropIn(node.id, to: finalPosition)
-            model.startRipple()   // 2d · 2.2 — the ripple's 0.55 s is the model's (the renderer draws it)
+            model.startRipple(at: finalPosition, radius: radius)   // 2d · 2.2 — the ripple's 0.55 s is the model's; 4.1 — and its place
             fireHaptic(impact)
             arrival = .droppedIn(ripple: finalPosition, radius: radius)
         } else {

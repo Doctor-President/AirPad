@@ -284,10 +284,14 @@ final class MapModel {
     }
 }
 
-/// 2d · 2.2 — one landing ripple's clock.
+/// 2d · 2.2 — one landing ripple's clock. 2d · stage 4 · 4.1 — and its place: the centre (world) and the orb's radius
+/// (the ring grows to radius + 50 over the 0.55 s), so the new Map draws it from the model (today's scene draws its own
+/// SKAction from the sync's diff and ignores these).
 struct MapRippleTimer {
     var t0: Double?
     var ended = false
+    var centre: CGPoint = .zero
+    var radius: CGFloat = 0
 }
 
 // MARK: - 2d · 1.3 — the camera
@@ -1461,7 +1465,9 @@ extension MapModel {
     static let rippleDuration: Double = 0.55
     /// A landing ripple starts (a drop-in). Its clock starts on the first frame that advances it (elapsed 0 then), as an
     /// action added between frames did.
-    func startRipple() { ripples.append(MapRippleTimer()) }
+    func startRipple(at centre: CGPoint = .zero, radius: CGFloat = 0) {
+        ripples.append(MapRippleTimer(centre: centre, radius: radius))
+    }
     /// Any landing ripple still playing ("sceneAction" in the rest machinery's busy reason).
     var ripplePlaying: Bool { !ripples.isEmpty }
     /// One frame of the ripples (with the orbs' glides, where SpriteKit ran the actions): a ripple ends when 0.55 s have

@@ -251,14 +251,14 @@ final class MapMetalRenderer {
     private(set) var ringsUnder: [MMRing] = []
     private var ringsOverBuffer: MTLBuffer?
     private var ringsUnderBuffer: MTLBuffer?
-    /// How many times a ring list was set (DEBUG rows: not once a frame).
+    /// How many times the over list (selection, focus) was built anew (DEBUG rows: not once a frame). 4.1: the under list
+    /// (halos, ripples) changes while one fades or plays, as today's nodes do every frame; it is not counted.
     private(set) var ringSets = 0
     func setRings(over: [MMRing], under: [MMRing]) {
-        ringSets += 1
         func buffer(_ a: [MMRing]) -> MTLBuffer? {
             a.isEmpty ? nil : a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
         }
-        if over != ringsOver || ringsOverBuffer == nil && !over.isEmpty { ringsOver = over; ringsOverBuffer = buffer(over) }
+        if over != ringsOver || ringsOverBuffer == nil && !over.isEmpty { ringsOver = over; ringsOverBuffer = buffer(over); ringSets += 1 }
         if under != ringsUnder || ringsUnderBuffer == nil && !under.isEmpty { ringsUnder = under; ringsUnderBuffer = buffer(under) }
     }
     /// The instance a library slot draws as (the rings' owner), nil when it has none.
@@ -967,6 +967,10 @@ final class MapMetalView: UIView {
     private(set) var restPaused = false
     /// The newcomer halos' fade (alpha per id; drawn in stage 4).
     private var haloAlpha: [String: CGFloat] = [:]
+    #if DEBUG
+    /// 4.1 — the wake reasons (DEBUG rows).
+    fileprivate var debugWakes: [String] = []
+    #endif
     /// 2d · stage 4 · 4.0 — the orbs that wear a selection ring (the selection's, while its mode is on) and the focus ring
     /// (search / a Librarian citation): ids, resolved to instances when the ring lists are built (only when one of these,
     /// the instances, the appearance or the dark tuning changes; never once a frame).
@@ -1062,6 +1066,7 @@ final class MapMetalView: UIView {
     /// Stop the link (the flip tears the view down; the run loop would otherwise keep it).
     func tearDown() {
         link?.invalidate(); link = nil
+        restHaloTimer?.invalidate(); restHaloTimer = nil   // 4.1
         stills?.purge(); stills = nil   // 3.2
         for o in observers { NotificationCenter.default.removeObserver(o) }
         observers = []
@@ -1630,7 +1635,18 @@ final class MapMetalView: UIView {
         restPaused = true
         if canvasState?.mapAtRest == false { canvasState?.mapAtRest = true }   // the SwiftUI overlays' timelines pause too
         Perf.probe(.pause, 0)
+        // 4.1 — today's rule: while a halo fades the Map still rests, and one soft frame every 2 s steps it ("haloStep":
+        // not input, no frame asked, so that frame rests again at once).
+        if showsNewcomerHalos, model.hasHalos {
+            restHaloTimer?.invalidate()
+            restHaloTimer = Timer.scheduledTimer(withTimeInterval: Self.haloStepSeconds, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.wakeFromRest("haloStep", soft: true) }
+            }
+        }
     }
+    /// 4.1 — the halo's step while the Map rests (today's `restHaloTimer`, `haloStepSeconds`).
+    private var restHaloTimer: Timer?
+    private static let haloStepSeconds: TimeInterval = 2.0
 
     /// Bring the instances (the CPU's copy) up to date with the model.
     private func syncInstances() {
@@ -1650,6 +1666,27 @@ final class MapMetalView: UIView {
             }
         }
         if ringsStale { ringsStale = false; buildRings() }
+        stepUnderRings()
+    }
+
+    /// 2d · stage 4 · 4.1 — the newcomer halos and the landing ripples (under the orbs; today's z −0.5 / −1), set only when
+    /// they change: a halo is today's `addNewcomerHalo` ring (the orb's radius + 12, stroke 2, in the orb's space; white at
+    /// the halo's alpha 0.5 → 0 over 300 s); a ripple today's `playRipple` (world: radius (r + 50) × t, stroke 2, white
+    /// 0.45 × (1 − t), t = elapsed / 0.55 on the model's clock).
+    private func stepUnderRings() {
+        guard !haloAlpha.isEmpty || model.ripplePlaying || !renderer.ringsUnder.isEmpty else { return }
+        let lib = model.library
+        var under: [MMRing] = []
+        for id in haloAlpha.keys.sorted() {
+            guard let a = haloAlpha[id], a > 0, let i = lib.index[id], let k = renderer.instance(ofSlot: i) else { continue }
+            under.append(MMRing(p0: SIMD4(Float(k), 2, Float(lib.radius[i] + 12), 2), color: SIMD4(1, 1, 1, Float(a))))
+        }
+        for r in model.ripples {
+            let t = min(max((r.t0.map { lastUpdateTime - $0 } ?? 0) / MapModel.rippleDuration, 0), 1)
+            under.append(MMRing(p0: SIMD4(-1, 3, Float((r.radius + 50) * t), 2), color: SIMD4(1, 1, 1, Float(0.45 * (1 - t))),
+                                w: SIMD4(Float(r.centre.x), Float(r.centre.y), 0, 0)))
+        }
+        if under != renderer.ringsUnder { renderer.setRings(over: renderer.ringsOver, under: under) }
     }
 
     // MARK: 2d · stage 4 · 4.0 — the selection and focus rings (today's `applySelectionOutline` / `applyFocusOutline`)
@@ -1819,6 +1856,7 @@ extension MapMetalView: MapRendering {
         wakeFromRest("attach")
     }
     func detach() {
+        restHaloTimer?.invalidate(); restHaloTimer = nil   // 4.1
         selectionRingIDs = []; focusRingID = nil; ringsStale = false   // 4.0 — as today's sprites take their rings with them
         renderer.setRings(over: [], under: [])
         stills?.purge(); stills = nil; renderer.clearStills()   // 3.2
@@ -1883,6 +1921,10 @@ extension MapMetalView: MapRendering {
     func reloadOrbTitles() { stylesStale = true; wakeFromRest("titles") }
 
     func wakeFromRest(_ reason: String, soft: Bool) {
+        restHaloTimer?.invalidate(); restHaloTimer = nil   // 4.1 — any wake ends the rest's halo step (the next rest re-arms it)
+        #if DEBUG
+        debugWakes.append(reason); if debugWakes.count > 256 { debugWakes.removeFirst(128) }
+        #endif
         if !soft { restWakePending = true }
         if reason == "defaults", focusRingID != nil || !selectionRingIDs.isEmpty { ringsStale = true }   // 4.0 — the tuner's ring colours
         if Self.inputReasons.contains(reason) { lastInputTime = CACurrentMediaTime() }   // 2.6 — touch down, hover change
@@ -1975,6 +2017,8 @@ extension MapMetalView: MapDebugHooks {
     }
     /// 4.0 — how many times the ring lists were set (the ⌘A row: not once a frame).
     var debugRingSets: Int { renderer.ringSets }
+    /// 4.1 — the wake reasons since the last read (the halo-at-rest row).
+    func debugTakeWakes() -> [String] { defer { debugWakes = [] }; return debugWakes }
     func debugOrbCircle(_ id: String) -> (CGPoint, CGFloat)? {
         guard let p = debugOrbViewPoint(id), let i = model.library.index[id], let d = model.orbs.onScreenDiameter[i]
         else { return nil }

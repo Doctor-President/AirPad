@@ -2217,7 +2217,11 @@ extension MapMetalView: MapDebugHooks {
     }
     static func arm(period s: Double, why: String) {
         guard mode != nil, s > 1.0 / 250, s < 1.0 / 25 else { return }
-        let p = UInt32(abs(s)); guard p != armedPeriod else { return }
+        // Armed once per awake span: the link's period jitters by a few mach units per tick, so only a real change (> 5 %,
+        // 120 ↔ 60) re-arms.
+        let p = UInt32(abs(s))
+        if armedPeriod != 0, Swift.abs(Int64(p) - Int64(armedPeriod)) * 20 <= Int64(armedPeriod) { return }
+        let before = armedPeriod == 0 ? " · before \(readback())" : ""
         var pol = thread_time_constraint_policy_data_t(period: p, computation: UInt32(abs(0.002)), constraint: p, preemptible: 1)
         let n = mach_msg_type_number_t(MemoryLayout<thread_time_constraint_policy_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &pol) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) {
@@ -2225,7 +2229,7 @@ extension MapMetalView: MapDebugHooks {
         armedPeriod = kr == KERN_SUCCESS ? p : 0
         var wgNote = ""
         if mode == "wg", kr == KERN_SUCCESS, WG.token == nil { wgNote = " · wg " + WG.join() }
-        say("fastcores arm \(mode!) \(why) kr \(kr) period \(ms(p)) ms · readback \(readback())\(wgNote)")
+        say("fastcores arm \(mode!) \(why) kr \(kr) period \(ms(p)) ms · readback \(readback())\(wgNote)\(before)")
     }
     /// WG only: the interval's start + deadline (the next vsync, or start + `-MapFastCoresDeadlineMs`).
     static func frameStart(_ l: CADisplayLink) {

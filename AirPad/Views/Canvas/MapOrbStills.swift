@@ -84,6 +84,8 @@ final class GoodFlowMapSettings {
     var soft: Double { didSet { d.set(soft, forKey: K.soft) } }
     var sharp: Double { didSet { d.set(sharp, forKey: K.sharp) } }
     var regionRing: Bool { didSet { d.set(regionRing, forKey: K.regionRing) } }
+    /// 3.4 — the Map's floating tuner panel is open (not stored: it opens from the "Good Flow" capsule).
+    var tunerOpen = false
 
     private init() {
         let d = UserDefaults.standard
@@ -245,6 +247,12 @@ final class MapOrbStills {
     private(set) var stillMs: [[Double]] = [[], [], []]
     private(set) var filled = 0
     var onLand: (() -> Void)?
+    /// 3.4 — when stills landed (wall clock), for the tuner's "fills /s" (the last 64).
+    private var landTimes: [CFTimeInterval] = []
+    /// Stills landed per second over the last 2 s.
+    func fillsPerSecond(now: CFTimeInterval = CACurrentMediaTime()) -> Double {
+        Double(landTimes.filter { now - $0 <= 2 }.count) / 2
+    }
 
     init?(device: MTLDevice) {
         guard GoodFlowRenderer.shared.device === device else {
@@ -456,6 +464,9 @@ final class MapOrbStills {
         }
         guard n > 0 else { return }
         filled += n
+        let t = CACurrentMediaTime()
+        landTimes.append(contentsOf: repeatElement(t, count: n))
+        if landTimes.count > 64 { landTimes.removeFirst(landTimes.count - 64) }
         let per = gpuMs / Double(b.jobs.count)
         meanStillMs = meanStillMs * 0.8 + per * 0.2
         for j in b.jobs { stillMs[j.tier].append(per); if stillMs[j.tier].count > 512 { stillMs[j.tier].removeFirst(256) } }

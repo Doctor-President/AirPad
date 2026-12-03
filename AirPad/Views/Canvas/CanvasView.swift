@@ -945,9 +945,23 @@ struct CanvasView: View {
                 .allowsHitTesting(false)
                 .ignoresSafeArea()
             drillDownBackButton
+            #if DEBUG || DEVSWITCHES
+            goodFlowMapTuner   // 2d · stage 3 · 3.4 — the new Map's Good Flow tuner (testing builds only)
+            #endif
 
         }
     }
+
+    #if DEBUG || DEVSWITCHES
+    /// 2d · stage 3 · 3.4 — the "Good Flow" capsule and its panel, on the new Map only (it owns the only still pool).
+    @ViewBuilder
+    private var goodFlowMapTuner: some View {
+        let _ = mapRendererMounted
+        if map.choice == .new, let v = map.metalView {
+            GoodFlowMapTunerOverlay(mapView: v)
+        }
+    }
+    #endif
 
     /// 2d · 2.5 — the mounted Map's Config publishes the region pills to SwiftUI (re-read after a flip).
     private var pillsAreSwiftUI: Bool {

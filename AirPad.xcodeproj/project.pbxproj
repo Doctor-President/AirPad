@@ -82,6 +82,7 @@
 		20A15CA3D0F6100CB85D8AA1 /* NodeItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E4F251A686080806C62E071 /* NodeItem.swift */; };
 		21CD74A24FCAA544898228E0 /* CardLinkTile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AD607D873DD5FF571DE6C5D /* CardLinkTile.swift */; };
 		2249B0A6466ACB02E03C2E41 /* AirPadApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B3AEF4D4309C19AB2068A9E /* AirPadApp.swift */; };
+		22C17A1613860534789F2A29 /* MapGoodFlowTuner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B1208DC8B669B1DC31B464C /* MapGoodFlowTuner.swift */; };
 		2303084ED2267E83C85ED87E /* TextCaptureSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 801C2DAC6AF0F2DE2EB27A25 /* TextCaptureSheet.swift */; };
 		230C621B2436337F906706A5 /* WebSearchAnswerUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E713BD5708D29B15EB4BB18 /* WebSearchAnswerUI.swift */; };
 		23EF06FBC37B45C59878E401 /* sourceserifbold_msdf.png in Resources */ = {isa = PBXBuildFile; fileRef = 90E38D75A30514BED99D2082 /* sourceserifbold_msdf.png */; };
@@ -800,6 +801,7 @@
 		5A7FA11AA44164C72396196B /* SubstrateSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubstrateSelfTest.swift; sourceTree = "<group>"; };
 		5A96FFE17D3D32F62010C786 /* FirstRunCallout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstRunCallout.swift; sourceTree = "<group>"; };
 		5ACF91AFE4B56A560100046E /* BackgroundGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundGridView.swift; sourceTree = "<group>"; };
+		5B1208DC8B669B1DC31B464C /* MapGoodFlowTuner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapGoodFlowTuner.swift; sourceTree = "<group>"; };
 		5B35336B21B2B5161C241D7D /* LibrarianGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarianGlass.swift; sourceTree = "<group>"; };
 		5B3AEF4D4309C19AB2068A9E /* AirPadApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPadApp.swift; sourceTree = "<group>"; };
 		5C97F56B3D096A0F537DDB8B /* MacEnrichServerSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacEnrichServerSelfTest.swift; sourceTree = "<group>"; };
@@ -1218,6 +1220,7 @@
 				A86A204A4B913E467EDBA6B6 /* MapAdaptiveRate.swift */,
 				A48E1FF3016EEC4280202AF0 /* MapController.swift */,
 				686FE41A0973A50294D58862 /* MapDebugHooks.swift */,
+				5B1208DC8B669B1DC31B464C /* MapGoodFlowTuner.swift */,
 				6915E76A22D9337FC27C0447 /* MapInput.swift */,
 				ED15C691B3F98B0D96B05496 /* MapLaunchFrameLog.swift */,
 				D678F017464AFFF3BD65064D /* MapMetal.metal */,
@@ -2599,6 +2602,7 @@
 				3B6801F816A54E8556578089 /* MapAdaptiveRate.swift in Sources */,
 				4DE3C36A987609BCAFC36EEE /* MapController.swift in Sources */,
 				A683E41345BA2D61A6EFA40C /* MapDebugHooks.swift in Sources */,
+				22C17A1613860534789F2A29 /* MapGoodFlowTuner.swift in Sources */,
 				640AB9B9252927781C1F5291 /* MapInput.swift in Sources */,
 				824B29BC3D593E9E1D016DB9 /* MapLaunchFrameLog.swift in Sources */,
 				C8375DC2BEDA29FB96B05215 /* MapMetal.metal in Sources */,

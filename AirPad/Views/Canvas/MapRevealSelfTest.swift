@@ -35,7 +35,7 @@ enum MapRevealSelfTest {
                      + " · orbs \(orbs.label) · orbs in the library \(hooks.proofHomes.count) · budget \(MapOrbStills.budgetBytes >> 20) MB")
         defer {
             let K = GoodFlowMapSettings.K.self
-            for k in [K.orbs, K.size, K.sizeLinked, K.ring, K.ringLinked, K.soft] { UserDefaults.standard.removeObject(forKey: k) }
+            for k in [K.orbs, K.size, K.sizeLinked, K.ring, K.ringLinked, K.soft, K.sharp, K.regionRing] { UserDefaults.standard.removeObject(forKey: k) }
         }
         guard let v = hooks as? MapMetalView else {
             row("(8) Today with Orbs \(orbs.label): no still pool (0 made, 0 bytes, 0 pipeline asks)",
@@ -160,7 +160,147 @@ enum MapRevealSelfTest {
         row("(7) a memory warning → the pool holds 0 bytes (control: it held some)", before > 0 && after == 0 && MapOrbStills.liveBytes == 0,
             "before \(before) · after \(after) · live \(MapOrbStills.liveBytes)")
         v.proofEnd()
+
+        // 3.4 — the Map's Good Flow tuner (its capsule and panel, read by the accessibility tree; Copy values round trip)
+        await tunerRows(v, zoom: zoom, row: row, info: { lines.append("INFO " + $0) })
         return MapNewMapSelfTest.head("MapRevealSelfTest", lines)
+    }
+}
+
+extension MapRevealSelfTest {
+    /// Accessibility elements of the app's windows (SwiftUI's included): (label, identifier, value, element).
+    static func axElements() -> [(label: String, id: String, value: String, el: NSObject)] {
+        var out: [(label: String, id: String, value: String, el: NSObject)] = []
+        func walk(_ o: NSObject, _ depth: Int) {
+            guard depth < 60 else { return }
+            let id = (o as? UIAccessibilityIdentification)?.accessibilityIdentifier
+                ?? (o.responds(to: Selector(("accessibilityIdentifier"))) ? o.value(forKey: "accessibilityIdentifier") as? String : nil) ?? ""
+            if !(o is UIWindow), !(o.accessibilityLabel ?? "").isEmpty || !id.isEmpty {
+                out.append((label: o.accessibilityLabel ?? "", id: id, value: o.accessibilityValue ?? "", el: o))
+            }
+            if let v = o as? UIView { v.subviews.forEach { walk($0, depth + 1) } }
+            let n = o.accessibilityElementCount()
+            if n != NSNotFound, n > 0 { for i in 0..<n { if let e = o.accessibilityElement(at: i) as? NSObject { walk(e, depth + 1) } } }
+            (o.accessibilityElements as? [NSObject])?.forEach { walk($0, depth + 1) }
+        }
+        for w in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows) { walk(w, 0) }
+        return out
+    }
+
+    /// (T1) the capsule, then every label of the panel as design §3 writes it, found by its `goodflowMap.*` identifier;
+    /// (T2) "Copy values" (activated through the accessibility tree, written to a private pasteboard, never the general
+    /// one) read back and parsed: its lines, and its launch-argument line round-trips the values after "Reset".
+    static func tunerRows(_ v: MapMetalView, zoom: MapProofHarness.Framing, row: (String, Bool, String) -> Void,
+                          info: (String) -> Void) async {
+        func settle(_ s: Double = 0.8) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        let set = GoodFlowMapSettings.shared
+        set.orbs = .reveal; set.resetDials(); set.tunerOpen = false
+        // at the zoom framing, its stills filled (the readout then has something to count)
+        v.proofBegin(); v.proofSetCamera(zoom.position, scale: zoom.scale); _ = MapProofHarness.stepToRest(v); v.debugFillStillsNow(); v.proofEnd()
+        await settle(1.2)
+        var ax = axElements()
+        func el(_ id: String) -> (label: String, id: String, value: String, el: NSObject)? { ax.first { $0.id == id } }
+        let cap = el("goodflowMap.tunerButton")
+        let capMounted = GoodFlowMapSettings.debugCapsuleShown
+        set.tunerOpen = true
+        await settle(1.2)
+        ax = axElements()
+        // The Mac publishes SwiftUI's accessibility tree to an in-process walk; the iPhone Simulator builds it only for an
+        // assistive client (VoiceOver, UI tests). There the walk is reported, and the rows read the same code's state.
+        let walk = ax.contains { $0.id.hasPrefix("goodflowMap.") }
+        info("accessibility walk: \(ax.count) elements, \(ax.filter { $0.id.hasPrefix("goodflowMap.") }.count) goodflowMap.* · capsule mounted \(capMounted) · panel mounted \(GoodFlowMapSettings.debugPanelShown)")
+        if walk {
+            row("(T1) the capsule \"Good Flow\" on the new Map while Orbs ≠ Flat (panel closed)", cap?.label == "Good Flow" && capMounted,
+                "goodflowMap.tunerButton label \(cap.map { "\"\($0.label)\"" } ?? "absent")")
+        } else {
+            row("(T1, no accessibility tree here) the capsule is mounted while Orbs ≠ Flat (panel closed), then the panel when opened",
+                capMounted && GoodFlowMapSettings.debugPanelShown, "capsule \(capMounted) · panel \(GoodFlowMapSettings.debugPanelShown)")
+        }
+        let want: [(String, String)] = [
+            ("goodflowMap.title", "Good Flow on the Map (testing)"), ("goodflowMap.orbs.label", "Orbs"),
+            ("goodflowMap.size.label", "Starts at"), ("goodflowMap.size.value", "33 pt"), ("goodflowMap.sizeLinked", "Linked to titles"),
+            ("goodflowMap.ring.label", "Ring"), ("goodflowMap.ring.value", "300 pt"), ("goodflowMap.ringLinked", "Linked to the Map's ring"),
+            ("goodflowMap.soft.label", "Softness"), ("goodflowMap.soft.value", "0.50"), ("goodflowMap.sharp.label", "Sharpness"),
+            ("goodflowMap.sharp.value", "1.00×"), ("goodflowMap.regionRing", "Region ring"), ("goodflowMap.copy", "Copy values"),
+            ("goodflowMap.reset", "Reset"),
+        ]
+        if walk {
+            var missing: [String] = []
+            for (id, label) in want where el(id)?.label != label { missing.append("\(id): \(el(id).map { "\"\($0.label)\"" } ?? "absent")") }
+            let segs = ["Flat", "Reveal", "All Good Flow"].filter { l in !ax.contains { $0.label == l } }
+            let sliders = ["goodflowMap.size", "goodflowMap.ring", "goodflowMap.soft", "goodflowMap.sharp", "goodflowMap.orbs"].filter { el($0) == nil }
+            row("(T1) the panel's labels as design §3 writes them, by goodflowMap.* identifier (\(want.count) + the Orbs segments + 5 controls)",
+                missing.isEmpty && segs.isEmpty && sliders.isEmpty,
+                missing.isEmpty && segs.isEmpty && sliders.isEmpty ? "all present" :
+                    "wrong / absent: \((missing + segs.map { "segment \($0)" } + sliders.map { "control \($0)" }).joined(separator: "; "))")
+        } else {
+            info("labels: not walked here (no accessibility tree); the panel is the same code the Mac's walk checks")
+        }
+        let readout = walk ? (el("goodflowMap.readout")?.label ?? "") : v.goodFlowReadout.line
+        let shape = readout.range(of: #"^revealed \d+ · stills \d+ · \d+\.\d / \d+ MB · fills \d+\.\d/s$"#, options: .regularExpression) != nil
+        row("(T1) the readout line (revealed · stills · MB · fills/s)\(walk ? "" : ", read from the Map")", shape, "\"\(readout)\"")
+        // the fallback line appears when the heat guard is forced
+        MapHeatGuard.shared.debugSimulate("lowpower")
+        v.wakeFromRest("proof")
+        await settle(1.4)
+        let fb = walk ? axElements().first { $0.id == "goodflowMap.fallback" }?.label : GoodFlowMapSettings.fallbackLine(v.goodFlowReadout.fallback)
+        MapHeatGuard.shared.debugSimulate("normal")
+        v.wakeFromRest("proof")
+        await settle(1.2)
+        let fbGone = walk ? axElements().first { $0.id == "goodflowMap.fallback" } == nil : GoodFlowMapSettings.fallbackLine(v.goodFlowReadout.fallback) == nil
+        row("(T1) the fallback line under Low Power (\"Plain orbs: Low Power Mode\"), gone when cleared",
+            fb == "Plain orbs: Low Power Mode" && fbGone, "\(fb.map { "\"\($0)\"" } ?? "absent") · cleared: \(fbGone ? "gone" : "still there")")
+
+        // (T2) Copy values, read back from a private pasteboard
+        let pbName = UIPasteboard.Name("com.airpad.selftest.goodflowmap")
+        let pb = UIPasteboard(name: pbName, create: true)
+        GoodFlowMapSettings.debugCopyTarget = pb
+        defer { GoodFlowMapSettings.debugCopyTarget = nil; UIPasteboard.remove(withName: pbName) }
+        pb?.string = ""
+        set.sizeLinked = false; set.size = 50; set.soft = 0.3; set.sharp = 0.75; set.regionRing = true
+        let before = (set.orbs, set.sizeLinked, set.size, set.ringLinked, set.ring, set.soft, set.sharp, set.regionRing)
+        await settle(0.8)
+        let activated: Bool
+        if walk { activated = axElements().first { $0.id == "goodflowMap.copy" }?.el.accessibilityActivate() ?? false }
+        else {   // the button's own action
+            GoodFlowMapSettings.copyValues(v, displayScale: Double(v.traitCollection.displayScale), dark: !v.appearanceIsLight)
+            activated = true
+        }
+        await settle(0.6)
+        let text = pb?.string ?? ""
+        for l in text.split(separator: "\n") { info("copied: " + l) }
+        let L = text.split(separator: "\n").map(String.init)
+        let args = GoodFlowMapSettings.parseLaunchArguments(L.last ?? "")
+        let K = GoodFlowMapSettings.K.self
+        let expect: [String: String] = [K.orbs: "reveal", K.sizeLinked: "NO", K.size: "50.0", K.ringLinked: "YES", K.soft: "0.30",
+                                        K.sharp: "0.75", K.regionRing: "YES"]
+        let linesOK = L.count == 7 && L[0].hasPrefix("Good Flow on the Map · Copy values (") && L[1].hasPrefix("device ")
+            && L[2].hasPrefix("map ") && L[3].hasPrefix("orbs Reveal · starts at 50 pt (unlinked) · ring 300 pt (linked to the Map's ring)")
+            && L[4].hasPrefix("softness 0.30 · sharpness 0.75× (tier ") && L[4].contains("region ring on") && L[5].hasPrefix("now: revealed ")
+        row("(T2) Copy values (\(walk ? "activated through the accessibility tree" : "the button's action")) puts the §3 text on the pasteboard: 7 lines, the dials as set",
+            activated && linesOK, "activated \(activated) · \(L.count) lines")
+        row("(T2) its last line parses as launch arguments naming every key with the values set", args == expect,
+            args == expect ? "\(args.count) keys" : "got \(args.sorted { $0.key < $1.key })")
+        // Reset, then the pasted line sets the values again
+        let resetOK: Bool
+        if walk { resetOK = axElements().first { $0.id == "goodflowMap.reset" }?.el.accessibilityActivate() ?? false }
+        else { set.resetDials(); resetOK = true }
+        await settle(0.6)
+        let afterReset = set.sizeLinked && set.ringLinked && set.soft == GoodFlowMapSettings.D.soft && set.sharp == GoodFlowMapSettings.D.sharp
+            && !set.regionRing && MapReveal.dials.startsAt == Double(MapLensTuning.labelLOD) && MapReveal.dials.ring == Double(MapAnnulusTuning.radius)
+        set.apply(launchArguments: args)
+        let back = (set.orbs, set.sizeLinked, set.size, set.ringLinked, set.ring, set.soft, set.sharp, set.regionRing)
+        let same = back.0 == before.0 && back.1 == before.1 && back.2 == before.2 && back.3 == before.3 && back.4 == before.4
+            && back.5 == before.5 && back.6 == before.6 && back.7 == before.7
+        row("(T2) Reset puts every dial back to its linked default; the copied line then round-trips the values", resetOK && afterReset && same,
+            "reset \(resetOK) · defaults after reset \(afterReset) · values back \(same)")
+        // control: Orbs → Flat hides the capsule (the panel closed)
+        set.resetDials(); set.tunerOpen = false; set.orbs = .flat
+        await settle(1.0)
+        let capFlat = walk ? axElements().contains { $0.id == "goodflowMap.tunerButton" } : GoodFlowMapSettings.debugCapsuleShown
+        row("(T1) control: with Orbs Flat (panel closed) there is no capsule", !capFlat, "capsule \(capFlat ? "present" : "absent")")
+        set.orbs = .reveal
+        await settle(0.4)
     }
 }
 

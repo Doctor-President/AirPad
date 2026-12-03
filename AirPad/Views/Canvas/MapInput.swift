@@ -281,7 +281,8 @@ extension MapController: MapInputTarget {
     }
 
     /// The hover decision: the orb under the pointer (none while a finger or click-drag pans); only a change goes on.
-    private func decideHover(at viewPoint: CGPoint?) {
+    /// `byCamera`: decided again because the camera moved under a still pointer (2d · stage 3 · 3.8c: not input).
+    private func decideHover(at viewPoint: CGPoint?, byCamera: Bool = false) {
         var id: String?
         let dragging = touches.isPanning
         if let viewPoint, !dragging {
@@ -289,7 +290,7 @@ extension MapController: MapInputTarget {
         }
         guard id != model.hover.id else { return }
         model.setHover(id, tagSize: nil)
-        renderer?.hoverChanged(to: id)
+        if byCamera { renderer?.hoverChanged(to: id, byCamera: true) } else { renderer?.hoverChanged(to: id) }
     }
 
     /// 2d · stage 2 fix-ups (`Config.hoverFollowsCamera`; the renderer calls it once a frame, after the camera's last
@@ -301,7 +302,7 @@ extension MapController: MapInputTarget {
         let cam = SIMD3(Double(model.camera.position.x), Double(model.camera.position.y), Double(model.camera.scale))
         guard cam != hoverDecidedCamera else { return }
         hoverDecidedCamera = cam
-        decideHover(at: p)
+        decideHover(at: p, byCamera: true)   // 3.8c — the camera's change, not the user's: the ring follows, no input stamp
     }
 
     func orbID(atViewPoint viewPoint: CGPoint) -> String? {

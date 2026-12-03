@@ -1802,12 +1802,15 @@ extension MapMetalView: MapRendering {
 
     var viewSize: CGSize { bounds.size }
     func growNow() { grow() }
-    func hoverChanged(to id: String?) {
+    func hoverChanged(to id: String?) { hoverChanged(to: id, byCamera: false) }
+    /// 3.8c — `byCamera` (the camera moved orbs under a still pointer): the ring and tag follow and a frame is asked, but
+    /// the input clock isn't stamped (no 0.4 s awake after a coast ends: a camera-caused change is not the user's input).
+    func hoverChanged(to id: String?, byCamera: Bool) {
         hoverRingOn = false
         hoverTitle = nil
         if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
         hoverRingRadius = 0
-        wakeFromRest("hover")
+        wakeFromRest(byCamera ? "hoverCamera" : "hover")
         guard let id, model.library.index[id] != nil, let controller else { return }
         hoverRingOn = true
         if let node = controller.currentNodes.first(where: { $0.id == id }), !node.title.isEmpty {

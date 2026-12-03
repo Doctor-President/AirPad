@@ -287,6 +287,33 @@ enum MapNewMapSelfTest {
         row("a hover change wakes the Map, then it rests", hoverTicks > 0 && v.ticks - t3 == 0,
             "\(hoverTicks) ticks on the hover · \(v.ticks - t3) in 2 s from 1.2 s after")
         c.pointerHover(at: nil)
+        // 3b. 2d · stage 3 · 3.8c — a hover change the camera makes under a still pointer (`hoverFollowsCamera`) is not
+        // input: the ring follows, the input clock isn't stamped. Control: a pointer's hover change is input.
+        do {
+            await sleep(0.6)
+            for _ in 0..<20 where !v.restPaused { await sleep(0.1) }
+            let pA = near.flatMap { v.debugOrbViewPoint($0) } ?? mid
+            c.pointerHover(at: pA)   // the pointer comes to an orb: input
+            let ctlHover = v.model.hover.id, ctlReason = v.restReason ?? "-"
+            await sleep(0.8)
+            for _ in 0..<20 where !v.restPaused { await sleep(0.1) }
+            let restedBefore = v.restPaused
+            let cam = v.model.camera.position, sc = v.model.camera.scale
+            v.proofSetCamera(CGPoint(x: cam.x + 300 * sc, y: cam.y), scale: sc)   // the orb slides 300 pt from the pointer
+            v.wakeFromRest("proof")
+            await sleep(0.1)
+            let camHover = v.model.hover.id, camReason = v.restReason ?? "-"
+            let ring = v.debugHoverOverlay
+            let under = v.model.hitTest(view: pA)
+            let ringOK = under == nil ? ring == nil : ring.map { hypot($0.ringCentre.x - pA.x, $0.ringCentre.y - pA.y) <= $0.ringRadius } ?? false
+            row("3b · control: a pointer's hover change is input", ctlHover != nil && ctlReason == "input",
+                "hovered \(ctlHover.map { String($0.prefix(8)) } ?? "none") · rest reason \(ctlReason)")
+            row("3b · a hover change the camera makes is not input (the ring follows)",
+                restedBefore && camHover != ctlHover && camHover == under && ringOK && camReason != "input",
+                "rested first \(restedBefore) · hovered → \(camHover.map { String($0.prefix(8)) } ?? "none") · under the pointer \(under.map { String($0.prefix(8)) } ?? "none") · ring \(ring != nil) ok \(ringOK) · rest reason \(camReason)")
+            c.pointerHover(at: nil)
+            v.proofSetCamera(cam, scale: sc); v.wakeFromRest("proof")
+        }
         // 4. A glide (⌘−, 0.3 s) keeps it awake (busy), then it rests.
         await sleep(0.6)
         let t4 = v.ticks

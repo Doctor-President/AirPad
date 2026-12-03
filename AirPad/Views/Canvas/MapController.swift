@@ -219,6 +219,9 @@ protocol MapRendering: AnyObject {
     func growNow()
     /// The hovered orb changed (the model's hover is set): draw the ring and the tag.
     func hoverChanged(to id: String?)
+    /// 2d · stage 3 · 3.8c — the same, decided again because the camera moved orbs under a still pointer
+    /// (`Config.hoverFollowsCamera`, New only): not input. Default (today's scene): as `hoverChanged(to:)`.
+    func hoverChanged(to id: String?, byCamera: Bool)
     /// The legacy detail-preview zoom is up (an empty tap resets it).
     var legacyZoomActive: Bool { get }
     func resetZoom()
@@ -228,4 +231,5 @@ protocol MapRendering: AnyObject {
 
 extension MapRendering {
     func wakeFromRest(_ reason: String) { wakeFromRest(reason, soft: false) }
+    func hoverChanged(to id: String?, byCamera: Bool) { hoverChanged(to: id) }
 }

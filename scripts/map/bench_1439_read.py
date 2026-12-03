@@ -4,7 +4,8 @@
   bench_1439_read.py --table <run dir>…   → a markdown table, one column per run, the bars beside each row
 Input = the map-* steps of bench_1439.steps (rperf labels), from the first to the last posted input after the Map opened.
 Rows:
-  size        the Map layer's bounds in pt: the trial's "metal layers trial map:" mark (its CAMetalLayer), today's Map's
+  size        the Map layer's bounds in pt: the trial's "metal layers trial map:" mark (its CAMetalLayer), the new Map's
+              "metal layers new map:" mark (2d stage 3; its CAMetalLayer, once a second while recording), today's Map's
               "map views:" mark (the SKView on screen, win 1 hid 0); the last one before the input ends
   on time     present gaps of the Map's own drawables (code 32 = view id + 100000) inside the input block, not crossing a
               pause / wake (7 / 8): share < 11.5 ms (one vsync at 120 Hz); two-vsync share; gaps > 25 ms
@@ -18,6 +19,9 @@ Rows:
   rest        from 0.5 s after the last input, 10 s: frames presented, link ticks (1), scene updates (3), process CPU %
               mean (vitals, recorder on)
   asked rate  code 3 values inside the block (today's Map asks 120 / 60; the trial has no chooser) + "map rate 120→60" marks
+  fills       2d stage 3 (the new Map with Good Flow stills): codes 43 (a fill buffer's GPU ms), 44 (its stills), 45 (the
+              pool's bytes) inside the block: fill GPU per buffer p50 / p95 / max, frame + fill GPU p95 (each fill paired
+              with the last code 38 before it), fills / s over the input block, pool bytes max; absent (–) when none
 """
 import json, sys, re, os, collections, bisect
 
@@ -110,6 +114,23 @@ def read(run):
         out["work37_p50_p95"] = [round(pct(work, .5), 2), round(pct(work, .95), 2)]
     gp = [v for t, v in by[38] if a0 <= t <= a1]
     if gp: out["gpu38_p50_p95"] = [round(pct(gp, .5), 2), round(pct(gp, .95), 2)]
+    # 2d stage 3 — Good Flow's fills (codes 43–45), inside the block
+    fg = [(t, v) for t, v in by[43] if a0 <= t <= a1]
+    if fg:
+        g38 = sorted((t, v) for t, v in by[38])
+        t38 = [t for t, _ in g38]
+        pair = []
+        for t, v in fg:
+            i = bisect.bisect_right(t38, t) - 1
+            if i >= 0: pair.append(g38[i][1] + v)
+        fv = [v for _, v in fg]
+        out["fill_gpu_p50_p95_max"] = [round(pct(fv, .5), 2), round(pct(fv, .95), 2), round(max(fv), 2)]
+        out["fill_buffers"] = len(fv)
+        if pair: out["frame_fill_p95"] = round(pct(pair, .95), 2); out["frame_fill_over_4"] = sum(1 for x in pair if x > 4.0)
+    st = sum(v for t, v in by[44] if a0 <= t <= a1)
+    out["fills_per_s"] = round(st / max(a1 - a0, 0.001), 2) if by[44] else None
+    pb = [v for t, v in by[45]]
+    out["pool_mb_max"] = round(max(pb) / 1048576, 2) if pb else None
     dw = [v for t, v in by[19] if a0 <= t <= a1]
     out["drawable_wait_n"] = len(dw)
     out["drawable_wait_p50_p95"] = [round(pct(dw, .5), 2), round(pct(dw, .95), 2)] if dw else None
@@ -129,8 +150,8 @@ def read(run):
     for t, name in d.get("marks", []):
         name = str(name)
         if t > a1: break
-        m = re.search(r"metal layers trial map: \S+ depth \d+ bounds ([\d.]+)×([\d.]+)", name)
-        if m: size = (float(m.group(1)), float(m.group(2)), "trial CAMetalLayer")
+        m = re.search(r"metal layers (trial|new) map: \S+ depth \d+ bounds ([\d.]+)×([\d.]+)", name)
+        if m: size = (float(m.group(2)), float(m.group(3)), f"{m.group(1)} CAMetalLayer")
         if name.startswith("map views:") and t >= tmap:
             for m in re.finditer(r"win 1 hid 0 paused \d rate \d+ (\d+)x(\d+)\]", name):
                 size = (float(m.group(1)), float(m.group(2)), "SKView bounds (Int)")
@@ -165,6 +186,9 @@ def table(runs):
         ("drawable wait p50 / p95 (ms)", "p95 ≤ 1", lambda o: f2(o.get("drawable_wait_p50_p95"))),
         ("rest 10 s: frames · process CPU %", "0 frames", lambda o: f"{o.get('rest_frames')} · {o.get('rest_cpu_pct')}"),
         ("asked rate during input", "–", lambda o: "/".join(str(k) for k in sorted(o.get("asked", {}))) or "–"),
+        ("fill GPU per buffer p50 / p95 / max (codes 43) · buffers", "–", lambda o: "{:.2f} / {:.2f} / {:.2f} · {}".format(*o["fill_gpu_p50_p95_max"], o["fill_buffers"]) if o.get("fill_gpu_p50_p95_max") else "–"),
+        ("frame + fill GPU p95 · fill ticks > 4.0 ms", "p95 ≤ 4.0", lambda o: f"{o['frame_fill_p95']:.2f} · {o['frame_fill_over_4']}" if o.get("frame_fill_p95") is not None else "–"),
+        ("fills / s (input block) · pool MB max", "–", lambda o: f"{o.get('fills_per_s') if o.get('fills_per_s') is not None else '–'} · {o.get('pool_mb_max') if o.get('pool_mb_max') is not None else '–'}"),
     ]
     print("| row | bar | " + " | ".join(o["run"] for o in R) + " |")
     print("|---|---|" + "---|" * len(R))

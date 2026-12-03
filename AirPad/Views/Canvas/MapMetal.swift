@@ -1004,9 +1004,20 @@ final class MapMetalView: UIView {
         let ms = (CACurrentMediaTime() - now) * 1000
         Perf.probe(.newMapFrame, ms)
         Perf.mapFrame(updateMs: ms)
+        #if DEBUG || DEVSWITCHES
+        // 3.5 — the 1439 reading's size gate (`bench_1439_read.py`): the Map's layer, once a second while recording
+        if PerfRecorder.on, now - sizeMarkTime >= 1 {
+            sizeMarkTime = now
+            let b = metalLayer.bounds.size, d = metalLayer.drawableSize
+            Perf.mark("metal layers new map: \(Int(MapProbeID.of(metalLayer))) depth 0 bounds \(b.width)×\(b.height) drawable \(Int(d.width))×\(Int(d.height))")
+        }
+        #endif
         if !drewFirst { drewFirst = true; onFirstRender?() }
         decideRest(now: now)
     }
+    #if DEBUG || DEVSWITCHES
+    private var sizeMarkTime: CFTimeInterval = 0
+    #endif
     /// 2.6 — the last sync + instance / glyph build (ms).
     private(set) var lastSyncMs: Double = 0
     /// 2.6 — link ticks and presented drawables since launch (the rest self-test counts them; DEBUG reads them).
@@ -1212,24 +1223,39 @@ final class MapMetalView: UIView {
     /// After the frame's command buffer is committed: this tick's fills in a second command buffer on the same queue,
     /// committed straight after it (the GPU runs them after the frame's pass and before the next frame's). While input
     /// lasts at most one still, and only within the GPU budget; with none, up to `fillsAtRest`.
-    private func commitStillFills() {
-        guard let st = stills, !stillWants.isEmpty else { return }
+    /// Returns the fill buffer and its batch (nil = no fill this tick): the DEBUG bench waits on it.
+    @discardableResult
+    private func commitStillFills() -> (cb: MTLCommandBuffer, batch: MapOrbStills.Batch)? {
+        guard let st = stills, !stillWants.isEmpty else { return nil }
         let variant = GoodFlowSettings.shared.variant
-        guard MapOrbStills.pipelinesWarm(variant) else { return }   // still warming off the main thread: a later tick
+        guard MapOrbStills.pipelinesWarm(variant) else { return nil }   // still warming off the main thread: a later tick
         var budget = Self.fillBudgetMs
         #if DEBUG
         if let b = debugFillBudgetMs { budget = b }   // `-MapRevealSelfTest` (5): the per-tick cap alone
         #endif
         let n = stillsInput ? (lastFrameGPUms + st.meanStillMs <= budget ? 1 : 0) : Self.fillsAtRest
-        guard n > 0, let cb = renderer.queue.makeCommandBuffer() else { return }
+        guard n > 0, let cb = renderer.queue.makeCommandBuffer() else { return nil }
         cb.label = "MapOrbStills.fill"
         let jobs = stillWants.prefix(n).compactMap { stillJob(slot: $0.slot, tier: $0.tier) }
         let b = st.encode(jobs, into: cb, variant: variant, seq: stillsSeq)
+        #if DEBUG || DEVSWITCHES
+        if PerfRecorder.on, !b.jobs.isEmpty {   // 3.5 — rows 43–45 (the 1439 reading): fill GPU, its stills, the pool's bytes
+            let count = Double(b.jobs.count)
+            cb.addCompletedHandler { [weak self] cb in
+                let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+                DispatchQueue.main.async {
+                    Perf.probe(.newMapFillGPU, ms); Perf.probe(.newMapFillStills, count)
+                    Perf.probe(.newMapPoolBytes, Double(self?.stills?.bytes ?? 0))
+                }
+            }
+        }
+        #endif
         cb.commit()
         #if DEBUG
         debugFillLog.append((stillsSeq, debugFrameCommittedSeq == stillsSeq, b.jobs.count, stillsInput))
         debugLastBatch = b
         #endif
+        return (cb, b)
     }
     /// The frame's GPU time, for the pacing (only while there is a pool).
     private func noteFrameGPU(_ cb: MTLCommandBuffer) {
@@ -1983,6 +2009,14 @@ extension MapMetalView: MapDebugHooks {
         cb.commit()
         debugFrameCommittedSeq = stillsSeq
         commitStillFills()
+    }
+    /// 3.5 — `-NewMapBench` cases C / D: this tick's paced fills exactly as `draw()` commits them (right after the frame's
+    /// buffer), with `frameGPUms` as the pacing's "last frame's GPU time" (the bench waits on its frames, so their async
+    /// completions never reach the main queue while it runs). Returns the fill buffer to wait on and land (nil = none).
+    func debugBenchFills(lastFrameGPUms ms: Double) -> (cb: MTLCommandBuffer, batch: MapOrbStills.Batch)? {
+        lastFrameGPUms = ms
+        debugFrameCommittedSeq = stillsSeq
+        return commitStillFills()
     }
 
     /// The Map rendered OFFSCREEN by the same renderer (a texture, not the drawable): works with the screen locked.

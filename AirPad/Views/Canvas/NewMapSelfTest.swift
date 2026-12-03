@@ -430,19 +430,35 @@ enum MapNewMapSelfTest {
         // 2d · stage 3 · 3.1 — the cases (design §4b): A = Flat + the wells + the full ground, dark; B = A in light with a
         // Pro gradient ground (launch with `-ProUnlocked YES -MapGroundDebug <a light gradient>`). Both with the pills' blur
         // (the drawable is readable since stage 2's fix-ups). `-NewMapBenchStage2` = stage 2's three blur cases instead.
-        struct Case { let name: String; let blur: Bool; let readable: Bool; var dark: Bool? = nil }
+        // 3.5 — C = A with "Orbs" = "Reveal" and the live paced fills (the want list → at most one still a tick within the
+        // 3.0 ms budget, as `draw()` commits them: every bench frame is an input frame, the camera moves every frame);
+        // D = "All Good Flow" (every orb on screen reveals), the upper bound. Each fill round starts from an empty pool, so
+        // its stills are filled during the measured sweep. E / F = C / D with the GPU budget lifted (the per-tick cap alone,
+        // as `-MapRevealSelfTest` (5)): what the fills cost when they run under input. `-NewMapBenchCases "A B C D E F"` picks.
+        struct Case { let name: String; let blur: Bool; let readable: Bool; var dark: Bool? = nil; var orbs: GoodFlowMapOrbs = .flat; var lift = false }
+        let pick = Set((UserDefaults.standard.string(forKey: "NewMapBenchCases") ?? "A B C D E F").split(separator: " ").map(String.init))
         let cases = UserDefaults.standard.bool(forKey: "NewMapBenchStage2")
             ? [Case(name: "blur on (fbOnly off)", blur: true, readable: true),
                Case(name: "blur off, fbOnly on", blur: false, readable: false),
                Case(name: "blur off, fbOnly off", blur: false, readable: true)]
             : [Case(name: "A dark, wells + ground", blur: true, readable: true, dark: true),
-               Case(name: "B light, Pro gradient", blur: true, readable: true, dark: false)]
+               Case(name: "B light, Pro gradient", blur: true, readable: true, dark: false),
+               Case(name: "C dark, Reveal + fills", blur: true, readable: true, dark: true, orbs: .reveal),
+               Case(name: "D dark, All Good Flow", blur: true, readable: true, dark: true, orbs: .all),
+               Case(name: "E = C, budget lifted", blur: true, readable: true, dark: true, orbs: .reveal, lift: true),
+               Case(name: "F = D, budget lifted", blur: true, readable: true, dark: true, orbs: .all, lift: true)]
+                .filter { pick.contains(String($0.name.prefix(1))) }
+        let orbsBefore = GoodFlowMapSettings.shared.orbs
+        let orbsStored = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[GoodFlowMapSettings.K.orbs]
         lines.append(String(format: "INFO ground: Gravity %@ · heat stressed %d · sheen %@ · Pro ground dark %@ · light %@",
                             MapWells.userOn ? "on" : "off", MapHeatGuard.shared.stressed ? 1 : 0, MapSheen.active ? "on" : "off",
                             MapGround.override(light: false).map { $0.gradient ? "gradient" : "one colour" } ?? "none",
                             MapGround.override(light: true).map { $0.gradient ? "gradient" : "one colour" } ?? "none"))
         lines.append("case                      | CPU ms p50  p95  max | GPU ms p50  p95  max | pill frames | titles shown"
                      + " | field build ms p50  p95  max (builds) | of which pack p50 p95 | wells frames | GPU > 2× p50")
+        var fillLines: [String] = ["fills (C / D; ms; a tick = one frame + its fill buffer) | ticks with a fill | fill GPU per tick p50  p95  max"
+                                   + " | frame + fill p50  p95  max | ticks frame + fill > 4.0 | stills | fills/s (120 Hz) | pool MB end"
+                                   + " | revealed max · shown max | per still by tier 128 / 256 / 512: p50 p95 (n) | pacing mean still ms at end"]
         var t = CACurrentMediaTime()
         // Round 0 warms the CPU and GPU clocks (the first ~2,000 frames ran up to 3× slower: discarded, not printed).
         for round in 0...rounds {
@@ -455,6 +471,12 @@ enum MapNewMapSelfTest {
                 let tex = cs.readable ? readT : fbT
                 var cpu: [Double] = [], gpu: [Double] = [], field: [Double] = [], pack: [Double] = []
                 var pillFrames = 0, titles = 0, wellsFrames = 0
+                // 3.5 — the fill cases: the choice set, the pool emptied (its stills are filled during this sweep)
+                if GoodFlowMapSettings.shared.orbs != cs.orbs { GoodFlowMapSettings.shared.orbs = cs.orbs }
+                v.stills?.purge()
+                v.debugFillBudgetMs = cs.lift ? 1_000 : nil
+                var fillMs: [Double] = [], sumMs: [Double] = [], perTier: [[Double]] = [[], [], []]
+                var stillsFilled = 0, revealedMax = 0, shownMax = 0, lastGPU = 0.0
                 for i in 0..<(frames + 30) {
                     let u = Double(i % frames) / Double(frames)
                     let tri = u < 0.5 ? u * 2 : (1 - u) * 2               // 0 → 1 → 0
@@ -464,6 +486,7 @@ enum MapNewMapSelfTest {
                     m.camera.scale = CGFloat(s)
                     m.camera.position = CGPoint(x: centre.x + CGFloat(12 * s * cos(ph)), y: centre.y + CGFloat(12 * s * sin(ph)))
                     t += 1.0 / 120
+                    if cs.orbs != .flat { c.inputSinceLastFrame = true }   // 3.5 — a sweep under input: the paced fills
                     let c0 = CACurrentMediaTime()
                     let builds0 = v.fieldBuilds
                     v.frame(now: t)
@@ -473,10 +496,28 @@ enum MapNewMapSelfTest {
                     let F = v.benchUniforms(pxPerPt: k)
                     r.encode(into: tex, commandBuffer: cb, frame: F, orbs: orbs)
                     cb.commit()
+                    let fill = cs.orbs != .flat ? v.debugBenchFills(lastFrameGPUms: lastGPU) : nil   // as draw(): after the frame's
                     let c1 = CACurrentMediaTime()
                     cb.waitUntilCompleted()
+                    let frameMs = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+                    lastGPU = frameMs
+                    var tickFill = 0.0
+                    if let fill {
+                        fill.cb.waitUntilCompleted()
+                        tickFill = (fill.cb.gpuEndTime - fill.cb.gpuStartTime) * 1000
+                        v.stills?.land(fill.batch, gpuMs: tickFill)   // landed now (its completion then finds nothing in flight)
+                    }
+                    if i >= 30, cs.orbs != .flat {
+                        if let fill, !fill.batch.jobs.isEmpty {
+                            fillMs.append(tickFill); stillsFilled += fill.batch.jobs.count
+                            let per = tickFill / Double(fill.batch.jobs.count)
+                            for j in fill.batch.jobs { perTier[j.tier].append(per) }
+                        }
+                        sumMs.append(frameMs + tickFill)
+                        revealedMax = max(revealedMax, v.revealedCount); shownMax = max(shownMax, v.stillsShownCount)
+                    }
                     if i >= 30 {   // 30 warm frames
-                        cpu.append((c1 - c0) * 1000); gpu.append((cb.gpuEndTime - cb.gpuStartTime) * 1000)
+                        cpu.append((c1 - c0) * 1000); gpu.append(frameMs)
                         if r.pillsShowing { pillFrames += 1 }
                         if v.fieldBuilds != builds0 { field.append(v.lastFieldMs); pack.append(v.lastPackMs) }
                         if v.wellsUniforms.mode > 2.5 { wellsFrames += 1 }
@@ -490,8 +531,22 @@ enum MapNewMapSelfTest {
                                     pct(gpu, 0.5), pct(gpu, 0.95), gpu.max() ?? 0, pillFrames, cpu.count, titles,
                                     pct(field, 0.5), pct(field, 0.95), field.max() ?? 0, field.count, pct(pack, 0.5), pct(pack, 0.95), wellsFrames,
                                     gpu.filter { $0 > 2 * gp50 }.count))
+                if cs.orbs != .flat {
+                    let tiers = (0..<3).map { String(format: "%.3f %.3f (%d)", pct(perTier[$0], 0.5), pct(perTier[$0], 0.95), perTier[$0].count) }
+                    fillLines.append(String(format: "r%d %-22@ | %d | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %d | %d | %.1f | %.2f | %d · %d | %@ | %.3f",
+                                            round, cs.name as NSString, fillMs.count, pct(fillMs, 0.5), pct(fillMs, 0.95), fillMs.max() ?? 0,
+                                            pct(sumMs, 0.5), pct(sumMs, 0.95), sumMs.max() ?? 0, sumMs.filter { $0 > 4.0 }.count,
+                                            stillsFilled, Double(stillsFilled) / (Double(frames) / 120),
+                                            Double(v.stills?.bytes ?? 0) / 1_048_576, revealedMax, shownMax,
+                                            tiers.joined(separator: " / ") as NSString, v.stills?.meanStillMs ?? 0))
+                }
             }
         }
+        lines += fillLines
+        v.debugFillBudgetMs = nil
+        // the choice back as it was (the isolated copy's stored value too)
+        if GoodFlowMapSettings.shared.orbs != orbsBefore { GoodFlowMapSettings.shared.orbs = orbsBefore }
+        if orbsStored == nil { UserDefaults.standard.removeObject(forKey: GoodFlowMapSettings.K.orbs) }
         r.benchBlur = nil
         lines.append(String(format: "INFO renderer memory (instance ring, title glyphs, atlases, blur chain) %.1f MB",
                             Double(r.memoryBytes) / 1_048_576))

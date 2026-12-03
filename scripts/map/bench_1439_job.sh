@@ -1,5 +1,5 @@
 #!/bin/zsh
-# bench_1439_job.sh <isolated .app> <out dir> <sk|trial> [gpu|shot] — ONE measured Map run at T's size (Map 1439 × 1028).
+# bench_1439_job.sh <isolated .app> <out dir> <sk|trial|new|newflat> [gpu|shot] — ONE measured Map run at T's size (Map 1439 × 1028).
 # 2d stage 0. Runs INSIDE an axrun.sh job (T's Terminal helper: real events need Accessibility); bench_1439.sh queues it.
 # Launches the copy through kit/openapp.sh (never an exec of the binary), sidebar shown at $SB pt (default 288),
 # Librarian closed, window $WIN (default 1728 1028) at 0,$WINY (default 33, under the menu bar) = the window of T's
@@ -9,7 +9,7 @@
 # (the size / titles check run, not measured). Writes <out>/{setup.txt,rperf.txt,recording.json,app.log,…}.
 set -u
 ROOT=${0:A:h:h:h}; H=$ROOT/scripts/mac/realclick; B=$ROOT/build/mac-perf; K=$ROOT/build/kit
-APP=${1:?app}; OUT=${2:?out}; MAP=${3:?sk|trial}; MODE=${4:-}; mkdir -p $OUT; OUT=${OUT:A}
+APP=${1:?app}; OUT=${2:?out}; MAP=${3:?sk|trial|new|newflat}; MODE=${4:-}; mkdir -p $OUT; OUT=${OUT:A}
 C=~/Library/Containers/com.doctorpresident.airpad.macA/Data
 PREF=$C/Library/Preferences/com.doctorpresident.airpad.macA
 STEPS=${STEPS:-${0:A:h}/bench_1439.steps}
@@ -25,7 +25,9 @@ defaults write $PREF mac.layout.librarian.v1 -bool false
 defaults write $PREF mac.layout.librarianFloat.v1 -bool false
 pkill -f "AirPadMacA.app/Contents/MacOS/AirPad"; sleep 1
 rm -rf $C/Library/Caches/PerfRecordings
-X=(); [[ $MAP == trial ]] && X=(${=NEW_ARGS:--LivingTrial map})
+# the Map's launch arguments (bench_1439.sh's map_args: stage 3 passes MAP_ARGS for every Map; the stage-0 form NEW_ARGS
+# for the trial still works)
+X=(${=MAP_ARGS:-}); [[ -z ${MAP_ARGS:-} && $MAP == trial ]] && X=(${=NEW_ARGS:--LivingTrial map})
 P=$(zsh $ROOT/scripts/mac/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES -PerfRecorder YES -PerfRecorderSeconds 900 $X ${=EXTRA:-}) || exit 1
 trap "kill $P 2>/dev/null" EXIT
 sleep 8; for i in $(seq 1 30); do [[ $($R winpos $P) != *"0×0"* ]] && break; sleep 1; done

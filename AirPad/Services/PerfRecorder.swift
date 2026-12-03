@@ -122,6 +122,10 @@ enum MapProbe: UInt8 {
     case goodFlowDraw = 40      // a frame encoded: value = its pixels (+ live, − a still)
     case goodFlowFrame = 41     // its command buffer finished: value = GPU ms
     case goodFlowPresented = 42 // its drawable reached the screen: value = ms from encode to on screen (−1 = dropped)
+    // 2d · stage 3 · 3.5 — the new Map's Good Flow stills (a fill buffer committed after its frame's; only fill ticks).
+    case newMapFillGPU = 43     // a fill command buffer finished: value = GPU ms
+    case newMapFillStills = 44  // … the stills in it
+    case newMapPoolBytes = 45   // … the still pool's bytes then
 }
 
 /// Sweep 2b · 2.1 probe — a stable small number for a view (low pointer bits), to tell two SKViews apart.

@@ -1,11 +1,20 @@
 #!/bin/zsh
-# bench_1439.sh <today's Map Perf app> <trial / new Map Perf app> — 2d: both Maps at T's size (Map 1439 × 1028), one command.
+# bench_1439.sh <today's Map Perf app> [<trial / new Map Perf app>] — 2d: the Maps at T's size (Map 1439 × 1028), one command.
 # The map-port plan §6 reading ("Both Maps at 1439 pt"), first run at stage 0; again at the end of stages 3, 5 and 8.
 #   SK app    = build1.sh Perf <tag> on ws-mac           (today's SpriteKit Map)
 #   new app   = build1.sh Perf <tag> on the new-Map branch, opened with $NEW_ARGS (default "-LivingTrial map", the 2b trial)
 # Env: OUT (default build/runs/2d-s0-1439) · REPEATS (3) · GPU (1: one Metal System Trace run per Map) · CONFIRM (1: a
 #      stills run per Map first, the size gate) · MAPS ("sk trial") · SB (sidebar pt, 288 → Map 1439 wide) · WIN / WINY (1728 1028 at y 33 = T's window) · FS=1 (macOS full screen instead)
 #      NEW_ARGS ("-LivingTrial map") · IDLE (120 s of T idle before each run) · TWAIT (7200 s cap waiting for T)
+# 2d stage 3 (§6 item 1): three Maps from ONE Perf build of the stage's head (the second app defaults to the first):
+#   MAPS="sk new newflat" zsh scripts/map/bench_1439.sh build/runs/<Perf tag>/AirPadMacA.app
+#   sk      = today's Map, opened with SK_ARGS      (default "-MapRenderer today -goodflow.map.orbs flat")
+#   new     = the new Map, Gravity on, the full ground, "Orbs" = "Reveal": NEW_ARGS (default for `new`
+#             "-MapRenderer new -goodflow.map.orbs reveal"; for the stage-0 `trial` "-LivingTrial map")
+#   newflat = the new Map with Flat orbs, the control: NEWFLAT_ARGS (default "-MapRenderer new -goodflow.map.orbs flat")
+#   The reader adds the new Map's size mark ("metal layers new map:") and the fill rows (codes 43–45: fill GPU, frame +
+#   fill, fills / s, pool MB). DRY=1 prints each run's job line and the app's launch arguments and exits (no helper,
+#   no library restore, no launch).
 # Every real-event phase is queued to T's Terminal helper (Ops meta/relay/bin/axrun.sh); this script never posts an event
 # and never execs the app (the job launches it through kit/openapp.sh). Before each run: unlocked, T idle ≥ $IDLE s, no
 # build / Simulator / model server (quiet_watch.sh; a run with BUSY seconds is thrown away and repeated), ≥ 15 GB free.
@@ -20,13 +29,40 @@
 # "needs_ai_processing" : true, quit it, ditto Documents/AirPad → that folder.
 set -u
 ROOT=${0:A:h:h:h}; HERE=${0:A:h}; cd $ROOT
-SK=${1:?today\'s Map Perf app}; NEW=${2:?new Map Perf app}; SK=${SK:a}; NEW=${NEW:a}   # :a, not :A (the trial worktree's build/ is a symlink to ws-mac's)
+SK=${1:?today\'s Map Perf app}; NEW=${2:-$1}; SK=${SK:a}; NEW=${NEW:a}   # :a, not :A (the trial worktree's build/ is a symlink to ws-mac's)
 OUT=${OUT:-$ROOT/build/runs/2d-s0-1439}; mkdir -p $OUT; touch $OUT/.keep; OUT=${OUT:A}
 REPEATS=${REPEATS:-3}; IDLE=${IDLE:-120}; TWAIT=${TWAIT:-7200}
 AX=~/Developer/Ops/meta/relay/bin/axrun.sh; RELAY=~/Developer/Ops/meta/relay/bin/relay.py
 B=$ROOT/build/mac-perf; K=$ROOT/build/kit; H=$ROOT/scripts/mac/realclick; JOB=$HERE/bench_1439_job.sh
 C=~/Library/Containers/com.doctorpresident.airpad.macA/Data
 log() { echo "$(date '+%F %T') $*" | tee -a $OUT/progress.log }
+# each Map's app and launch arguments (stage 3: three Maps from one build)
+map_app() { [[ $1 == sk ]] && echo $SK || echo $NEW }
+map_args() {
+  case $1 in
+    sk)      echo ${SK_ARGS--MapRenderer today -goodflow.map.orbs flat} ;;
+    new)     echo ${NEW_ARGS:--MapRenderer new -goodflow.map.orbs reveal} ;;
+    newflat) echo ${NEWFLAT_ARGS:--MapRenderer new -goodflow.map.orbs flat} ;;
+    trial)   echo ${NEW_ARGS:--LivingTrial map} ;;
+    *)       echo "unknown map $1" >&2; return 1 ;;
+  esac
+}
+# the job line queued to T's Terminal helper (run_one sends it; DRY=1 prints it)
+job_line() {   # job_line <map> <out dir> [mode]
+  echo "SB=${SB:-288} WIN='${WIN:-1728 1028}' WINY=${WINY:-33} FS=${FS:-0} MAP_ARGS='$(map_args $1)' EXTRA='${EXTRA:-}' zsh $JOB $(map_app $1) $2 $1 ${3:-}"
+}
+MAPS=(${=MAPS:-sk trial})
+for m in $MAPS; do map_args $m >/dev/null || exit 2; done
+if [[ ${DRY:-0} == 1 ]]; then   # the argument assembly only: what each run would queue and launch
+  echo "DRY: OUT $OUT · REPEATS $REPEATS · GPU ${GPU:-1} · CONFIRM ${CONFIRM:-1} · MAPS $MAPS"
+  for m in $MAPS; do
+    echo "== $m · app $(map_app $m) ($(git -C ${$(map_app $m):h:h:h:h} rev-parse --short HEAD 2>/dev/null))"
+    echo "   job: $(job_line $m $OUT/$m-1)"
+    echo "   the job launches: openapp.sh $(map_app $m) <out>/app.log -ApplePersistenceIgnoreState YES -PerfRecorder YES -PerfRecorderSeconds 900 $(map_args $m) ${EXTRA:-}"
+  done
+  echo "   order: $( [[ ${CONFIRM:-1} == 1 ]] && for m in $MAPS; do echo -n "$m-confirm(shot) "; done)$(for i in $(seq 1 $REPEATS); do for m in $MAPS; do echo -n "$m-$i "; done; done)$( [[ ${GPU:-1} == 1 ]] && for m in $MAPS; do echo -n "$m-gpu(trace) "; done)"
+  exit 0
+fi
 
 # ── preflight (compiles happen here, never during a run) ──
 mkdir -p $B $K
@@ -75,13 +111,12 @@ gate() {
 
 # run_one <map> <tag> [gpu|shot] → 0 counted, 1 thrown (dir renamed), exits on a dead helper
 run_one() {
-  local map=$1 tag=$2 mode=${3:-} app=$SK o=$OUT/$2 rc busy
-  [[ $map == trial ]] && app=$NEW
+  local map=$1 tag=$2 mode=${3:-} o=$OUT/$2 rc busy
   gate
   rm -rf $o; mkdir -p $o
   zsh scripts/mac/perf/quiet_watch.sh $o/quiet.log & local QW=$!
-  # the job runs in T's Terminal; for the new Map it adds $NEW_ARGS (default -LivingTrial map) to the launch
-  $AX "SB=${SB:-288} WIN='${WIN:-1728 1028}' WINY=${WINY:-33} FS=${FS:-0} NEW_ARGS='${NEW_ARGS:--LivingTrial map}' EXTRA='${EXTRA:-}' zsh $JOB $app $o $map $mode" 420 > $o/job.out 2>&1; rc=$?
+  # the job runs in T's Terminal; it adds the Map's arguments (map_args) to the launch
+  $AX "$(job_line $map $o $mode)" 420 > $o/job.out 2>&1; rc=$?
   LASTEND=$(date +%s)
   kill $QW 2>/dev/null
   (( rc == 90 )) && { /usr/bin/python3 $RELAY clicks "2d stage-0 Map reading"; log "helper dead (90) at $tag: stop"; exit 90 }
@@ -103,7 +138,6 @@ run_one() {
 }
 try() { local n=0; while (( n < 3 )); do run_one "$@" && return 0; n=$((n+1)); done; log "$2: 3 tries thrown: stop"; exit 7 }
 
-MAPS=(${=MAPS:-sk trial})
 if [[ ${CONFIRM:-1} == 1 ]]; then
   for m in $MAPS; do
     run_one $m $m-confirm shot || { log "size gate failed for $m: read $OUT/$m-confirm-thrown-*/read.txt, then set SB (or report the size); stop"; exit 7 }

@@ -39,7 +39,7 @@ struct MMFrame {
     float4 sheenL;   // u_sh_l: the light's direction xyz, falloff near the wells
     float4 paper;    // stage 5: the looks' paper / grain (held at 0)
     // 2d · stage 3 · 3.2 — Good Flow's orb stills
-    float4 stills;   // a slice's cover (orb diameters across), the look's grain dial, 0, 0
+    float4 stills;   // a slice's cover (orb diameters across), the look's grain dial, region ring (3.3: 1 = on), 0
 };
 
 struct MMOrb {
@@ -48,8 +48,8 @@ struct MMOrb {
     float4 p2;       // alpha (the card's fade), defocus, title fade, slot
     float4 stroke;   // straight rgba (dark: white 0.12 / meta purple 0.7; light: alpha 0)
     float4 p4;       // stroke width (uv of the diameter), 0, 0, 0
-    float4 p5;       // 3.2 — the still: tier (0 | 1 | 2), slice, landed (0 | 1), reveal (0…1); landed × reveal = 0: Flat only
-    float4 p6;       // 3.2 — the still's ink (its 1 × 1 mip, rgb), the entry's patina
+    float4 p5;       // 3.2 — the still: tier (0 | 1 | 2), slice, landed (3.3: the land fade 0…1), reveal (0…1); landed × reveal = 0: Flat only
+    float4 p6;       // 3.2 — the titles' ink over the still (3.3: TitleInkRule on its mean under the title), the entry's patina
 };
 
 struct MMGlyph {
@@ -224,6 +224,7 @@ struct MMOrbOut {
     float tier [[flat]];
     float slice [[flat]];
     float patina [[flat]];
+    float ptUV [[flat]];     // 3.3 — one pt in uv of the diameter (the region ring's width)
 };
 vertex MMOrbOut mm_orb_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
                          const device MMOrb *orbs [[buffer(1)]]) {
@@ -244,6 +245,7 @@ vertex MMOrbOut mm_orb_v(uint vid [[vertex_id]], uint iid [[instance_id]], const
     out.aa = clamp(1.0 / max(2.0 * r, 0.5), 0.0003, 0.06);
     out.fill = o.fill; out.stroke = o.stroke; out.sw = o.p4.x; out.defocus = o.p2.y; out.alpha = o.p2.x;
     out.still = still; out.tier = o.p5.x; out.slice = o.p5.y; out.patina = o.p6.w;
+    out.ptUV = 1.0 / max(2.0 * r, 0.5);
     return out;
 }
 
@@ -360,7 +362,16 @@ fragment float4 mm_orb_f(MMOrbOut in [[stage_in]], constant MMFrame &F [[buffer(
     c += gr * F.stills.y * 0.10 * (1.0 + 0.8 * in.patina) * (0.3 + 0.7 * dot(c, float3(0.33)));
     float a = 1.0 - smoothstep(0.52, 0.62, d);
     float4 stillOut = float4(clamp(c, 0.0, 1.0) * a, a) * in.alpha;
-    return mix(flatOut, stillOut, in.still);
+    float4 outC = mix(flatOut, stillOut, in.still);
+    if (F.stills.z > 0.5) {
+        // 3.3 — the region ring: a 2 pt stroke centred on the orb's edge (0.5 D) in its Flat fill colour (its region
+        // colour as the Flat look draws it), over the blend, alpha = reveal × landed (nothing before its still shows).
+        float hw = in.ptUV, aaR = in.ptUV / max(F.cam.y, 1.0);
+        float rk = 1.0 - smoothstep(hw - aaR * 0.5, hw + aaR * 0.5, abs(d - R));
+        float ra = rk * in.still * in.alpha;
+        outC = float4(fillRGB * ra, ra) + outC * (1.0 - ra);
+    }
+    return outC;
 }
 
 // MARK: titles — MSDF glyph quads, one instanced draw (above every orb, as the title containers draw)
@@ -384,7 +395,9 @@ vertex MMGlyphOut mm_title_v(uint vid [[vertex_id]], uint iid [[instance_id]], c
     MMGlyphOut out;
     out.pos = fade > 0.0 ? toClip(c + float2(q.x, -q.y) * w2s, F) : float4(-2.0, -2.0, 0.0, 1.0);
     out.uv = g.uv.xy + float2(corner.x, 1.0 - corner.y) * g.uv.zw;
-    out.ink = g.ink;
+    // 3.3 — over a still the glyph cross-fades from its Flat ink to the still's ink by its owner's landed × reveal
+    float still = o.p5.z * o.p5.w;
+    out.ink = still > 0.0 ? float4(mix(g.ink.rgb, o.p6.rgb, still), g.ink.a) : g.ink;
     out.pxRange = max(1.0, g.g3.z * g.g3.y * w2s * F.cam.y / g.g3.w);
     out.alpha = fade;
     return out;

@@ -13,7 +13,17 @@ import Metal
 ///   (6) memory: after the sweep and an overview pass in "All Good Flow", the pool ≤ the budget (24 MB).
 ///   (7) a memory warning → the pool holds 0 bytes (control: it held some before).
 ///   (8) under Today with "Orbs" ≠ Flat: no pool exists (0 made, 0 bytes, Good Flow's pipelines never asked for).
-/// 3.3 adds rows (1)–(4) (the reveal). The test removes any `goodflow.map.orbs` it wrote (the launch argument stays).
+/// 3.3's rows (the reveal, run first, switching "Orbs" itself; launch with `all` or `reveal`):
+///   (1) the formula at known D, d: both bands' edges and middles, softness 0 = steps, the want gates (S ÷ 1.15, R × 1.15).
+///   (2) linked dials read the model's constants (titles at `MapLensTuning.labelLOD`, the ring `MapAnnulusTuning.radius`);
+///       unlinked ones read the dial.
+///   (3) "Reveal" at the zoom framing: every orb with reveal > 0 has D ≥ S and d < R, and its value is the function's on
+///       the model's D and home distance (one derivation); control: some are revealed. The want gates hold more orbs than
+///       the reveal. Control: "All Good Flow" reveals orbs beyond R. The land fade: a still that arrives shows at < 1, is
+///       busy ("still") until 1, ~0.2 s later. The titles' ink over the stills (INFO: contrast against the still's mean).
+///   (4) the heat fallback forced (Low Power): 0 revealed, 0 wants, 0 fills, the pool kept; control: cleared → revealed
+///       again and fills queued.
+/// The test removes any `goodflow.map.*` it wrote (the launch argument stays).
 @MainActor
 enum MapRevealSelfTest {
     static func run() async -> String {
@@ -23,17 +33,25 @@ enum MapRevealSelfTest {
         let orbs = GoodFlowMapOrbs.current
         lines.append("INFO renderer \(hooks is MapMetalView ? "new" : "today") · size \(Int(hooks.hookSize.width))×\(Int(hooks.hookSize.height))"
                      + " · orbs \(orbs.label) · orbs in the library \(hooks.proofHomes.count) · budget \(MapOrbStills.budgetBytes >> 20) MB")
-        defer { UserDefaults.standard.removeObject(forKey: GoodFlowMapSettings.K.orbs) }
+        defer {
+            let K = GoodFlowMapSettings.K.self
+            for k in [K.orbs, K.size, K.sizeLinked, K.ring, K.ringLinked, K.soft] { UserDefaults.standard.removeObject(forKey: k) }
+        }
         guard let v = hooks as? MapMetalView else {
             row("(8) Today with Orbs \(orbs.label): no still pool (0 made, 0 bytes, 0 pipeline asks)",
                 orbs != .flat && MapOrbStills.created == 0 && MapOrbStills.liveBytes == 0 && MapOrbStills.warmAsks == 0,
                 "made \(MapOrbStills.created) · bytes \(MapOrbStills.liveBytes) · asks \(MapOrbStills.warmAsks) · orbs \(orbs.label)")
             return MapNewMapSelfTest.head("MapRevealSelfTest", lines)
         }
-        guard orbs == .all else { return "[MapRevealSelfTest] FAIL — launch with -goodflow.map.orbs all" }
+        guard orbs != .flat else { return "[MapRevealSelfTest] FAIL — launch with -goodflow.map.orbs all (or reveal)" }
         let frs = MapProofHarness.framings(v)
         guard let zoom = frs.first(where: { $0.name == "zoom" }), let overview = frs.first(where: { $0.name == "overview" })
         else { return "[MapRevealSelfTest] FAIL — no framings" }
+
+        await revealRows(v, zoom: zoom, row: row, info: { lines.append("INFO " + $0) })
+
+        // 3.2's rows run in "All Good Flow"
+        GoodFlowMapSettings.shared.orbs = .all
 
         // (S) one still per tier against Good Flow's own still renderer
         v.proofBegin()
@@ -83,6 +101,9 @@ enum MapRevealSelfTest {
             v.debugTick(dt: 1.0 / 120, into: tex)
             try? await Task.sleep(nanoseconds: 2_000_000)
         }
+        // 3.3 — the pool is emptied first, so the overview has demand at rest (with a full tier falling back to a lower one
+        // the sweep can leave every 128 px slice held by an orb still on screen: nothing to fill, the control unmeasured)
+        v.stills?.purge()
         v.proofSetCamera(overview.position, scale: overview.scale)
         var idleTicks = 0
         for k in 0..<480 {
@@ -140,6 +161,155 @@ enum MapRevealSelfTest {
             "before \(before) · after \(after) · live \(MapOrbStills.liveBytes)")
         v.proofEnd()
         return MapNewMapSelfTest.head("MapRevealSelfTest", lines)
+    }
+}
+
+extension MapRevealSelfTest {
+    /// 3.3's rows (1)–(4).
+    static func revealRows(_ v: MapMetalView, zoom: MapProofHarness.Framing, row: (String, Bool, String) -> Void,
+                           info: (String) -> Void) async {
+        let set = GoodFlowMapSettings.shared
+        // (1) the formula
+        let k = MapReveal.Dials(startsAt: 33, ring: 300, soft: 0.5)
+        func A(_ D: Double, _ d: Double, _ k: MapReveal.Dials) -> Double { MapReveal.amount(onScreen: D, homeDistScreen: d, k) }
+        let cases: [(String, Double, Double)] = [
+            ("D = S (33), d 0 → 0", A(33, 0, k), 0), ("D = S·(1+k) (49.5), d 0 → 1", A(49.5, 0, k), 1),
+            ("D = S·(1+k/2) (41.25), d 0 → 0.5", A(41.25, 0, k), 0.5), ("D 20 (under S) → 0", A(20, 0, k), 0),
+            ("D 100, d = R/(1+k) (200) → 1", A(100, 200, k), 1), ("D 100, d = R (300) → 0", A(100, 300, k), 0),
+            ("D 100, d 250 (the band's middle) → 0.5", A(100, 250, k), 0.5), ("D 100, d 400 (beyond R) → 0", A(100, 400, k), 0),
+            ("D 41.25, d 250 → 0.25 (the product)", A(41.25, 250, k), 0.25),
+            ("softness 0: D 33.01, d 299.9 → 1", A(33.01, 299.9, MapReveal.Dials(startsAt: 33, ring: 300, soft: 0)), 1),
+            ("softness 0: D 33 (= S), d 0 → 1", A(33, 0, MapReveal.Dials(startsAt: 33, ring: 300, soft: 0)), 1),
+            ("softness 0: D 32.99, d 0 → 0", A(32.99, 0, MapReveal.Dials(startsAt: 33, ring: 300, soft: 0)), 0),
+            ("softness 0: D 100, d 300 → 0", A(100, 300, MapReveal.Dials(startsAt: 33, ring: 300, soft: 0)), 0),
+            ("want gates: D 31 (S ÷ 1.15 = 28.7 < 31 < 33), d 0 → > 0 (reveal 0)", A(31, 0, k.widened) > 0 && A(31, 0, k) == 0 ? 1 : 0, 1),
+            ("want gates: D 100, d 320 (300 < 320 < 345) → > 0 (reveal 0)", A(100, 320, k.widened) > 0 && A(100, 320, k) == 0 ? 1 : 0, 1),
+        ]
+        let bad = cases.filter { abs($0.1 - $0.2) > 1e-12 }
+        row("(1) the formula at known D, d (\(cases.count) cases: both bands' edges and middles, softness 0, the want gates)", bad.isEmpty,
+            bad.isEmpty ? "all exact" : bad.map { "\($0.0): got \($0.1)" }.joined(separator: "; "))
+
+        // (2) linked dials read the model's constants; unlinked read the dial
+        let saved = (set.size, set.sizeLinked, set.ring, set.ringLinked, set.soft)
+        set.sizeLinked = true; set.ringLinked = true; set.size = 50; set.ring = 420
+        let linked = MapReveal.dials
+        set.sizeLinked = false; set.ringLinked = false
+        let unlinked = MapReveal.dials
+        set.size = saved.0; set.sizeLinked = saved.1; set.ring = saved.2; set.ringLinked = saved.3; set.soft = saved.4
+        row("(2) linked: starts at = MapLensTuning.labelLOD, ring = MapAnnulusTuning.radius (dials hold 50 / 420); unlinked: the dials",
+            linked.startsAt == Double(MapLensTuning.labelLOD) && linked.ring == Double(MapAnnulusTuning.radius)
+                && unlinked.startsAt == 50 && unlinked.ring == 420,
+            String(format: "linked %.1f pt / %.1f pt (model %.1f / %.1f) · unlinked %.1f / %.1f · softness %.2f",
+                   linked.startsAt, linked.ring, Double(MapLensTuning.labelLOD), Double(MapAnnulusTuning.radius),
+                   unlinked.startsAt, unlinked.ring, linked.soft))
+
+        // (3) "Reveal" at the zoom framing
+        set.orbs = .reveal
+        v.proofBegin()
+        v.proofSetCamera(zoom.position, scale: zoom.scale)
+        _ = MapProofHarness.stepToRest(v)
+        v.debugFillStillsNow()
+        let dials = MapReveal.dials
+        func check() -> (revealed: Int, wrong: [String], beyondR: Int, maxDiff: Double) {
+            let lib = v.model.library, o = v.model.orbs, col = v.revealColumn
+            let gc = v.growCamera ?? (v.model.camera.position, v.model.camera.scale)
+            var n = 0, beyond = 0, maxDiff = 0.0
+            var wrong: [String] = []
+            for i in 0..<min(lib.count, col.count) where col[i] > 0 {
+                n += 1
+                let D = o.onScreenDiameter[i] ?? 0
+                let h = lib.home[i]
+                let d = hypot(Double(h.x) - Double(gc.position.x), Double(h.y) - Double(gc.position.y)) / Double(max(gc.scale, 0.0001))
+                if d >= dials.ring { beyond += 1 }
+                if !(D >= dials.startsAt && d < dials.ring) && wrong.count < 3 { wrong.append(String(format: "slot %d D %.1f d %.1f", i, D, d)) }
+                maxDiff = max(maxDiff, abs(Double(col[i]) - Double(Float(MapReveal.amount(onScreen: D, homeDistScreen: d, dials)))))
+            }
+            return (n, wrong, beyond, maxDiff)
+        }
+        let r = check()
+        row("(3) Reveal: every orb with reveal > 0 has D ≥ S and d < R, its value = MapReveal.amount on the model (control: some revealed)",
+            r.revealed > 0 && r.wrong.isEmpty && r.maxDiff == 0,
+            String(format: "revealed %d · outside the gates %@ · max |column − function| %.1e · S %.1f pt, R %.1f pt, softness %.2f",
+                   r.revealed, (r.wrong.isEmpty ? "0" : r.wrong.joined(separator: ", ")) as NSString, r.maxDiff,
+                   dials.startsAt, dials.ring, dials.soft))
+        row("(3) the want gates (S ÷ 1.15, R × 1.15) hold every revealed orb and more", v.wantGateCount > v.revealedCount && v.revealedCount > 0,
+            "on screen in the want gates \(v.wantGateCount) · revealed \(v.revealedCount) · stills shown \(v.stillsShownCount)")
+        row("(3) after the fills every orb in the want gates shows a still (a full tier falls back to a lower one)",
+            v.stillsShownCount == v.wantGateCount && v.wantGateCount > 0,
+            "shown \(v.stillsShownCount) of \(v.wantGateCount) · pool slices in use (128 / 256 / 512) "
+            + (v.stills.map { st in (0..<3).map { t in "\((0..<st.sliceCounts[t]).filter { st.slice(t, $0).landed }.count)" }.joined(separator: " / ") } ?? "-"))
+        // the titles' ink over the stills (the design's risk row: < 4.5 : 1 against the still's mean is reported)
+        if let st = v.stills {
+            var cs: [Float] = []
+            for i in 0..<v.revealColumn.count where v.revealColumn[i] > 0 {
+                guard let inst = v.renderer.drawnCPU(slot: i), inst.p5.z > 0 else { continue }
+                let sl = st.slice(Int(inst.p5.x), Int(inst.p5.y))
+                cs.append(TitleInkRule.contrast(sl.titleInk, sl.ink))
+            }
+            cs.sort()
+            info(String(format: "titles over stills: %d · contrast of the still's ink against its mean under the title: min %.2f · median %.2f · under 4.5 : 1: %d",
+                        cs.count, cs.first ?? 0, cs.isEmpty ? 0 : cs[cs.count / 2], cs.filter { $0 < 4.5 }.count))
+        }
+        // control: "All Good Flow" reveals orbs beyond R
+        set.orbs = .all
+        for _ in 0..<3 { v.proofStep(dt: 1.0 / 120) }
+        let rAll = check()
+        row("(3) control: All Good Flow reveals orbs beyond R", rAll.beyondR > 0,
+            "revealed \(rAll.revealed), of which beyond R \(rAll.beyondR)")
+
+        // the land fade: a still that arrives shows at < 1, the Map stays busy ("still") until 1, ~0.2 s later
+        set.orbs = .reveal
+        v.stills?.purge()
+        let size = v.bounds.size
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapMetalRenderer.pixelFormat, width: Int(size.width * 2),
+                                                          height: Int(size.height * 2), mipmapped: false)
+        td.usage = [.renderTarget, .shaderRead]; td.storageMode = .private
+        if let tex = v.renderer.device.makeTexture(descriptor: td) {
+            let dt = 1.0 / 120
+            // follow the first orb whose still shows (p5 set: its reveal > 0): landed from 0 to 1, the Map busy meanwhile
+            var slot: Int?, t0 = 0.0, z0: Float = -1, busy = true, full: Double?
+            var t = 0.0
+            for _ in 0..<600 {
+                v.debugTick(dt: dt, into: tex); t += dt
+                try? await Task.sleep(nanoseconds: 2_000_000)
+                if slot == nil {
+                    for i in 0..<v.revealColumn.count where v.revealColumn[i] > 0 {
+                        if let p = v.renderer.drawnCPU(slot: i)?.p5, p.w > 0 { slot = i; t0 = t; z0 = p.z; break }
+                    }
+                    if slot != nil { busy = busy && v.stillsFadingCount > 0 }
+                } else if let i = slot, let p = v.renderer.drawnCPU(slot: i)?.p5 {
+                    if p.z >= 1 { full = t - t0; break }
+                    busy = busy && v.stillsFadingCount > 0
+                    if t - t0 > 1 { break }
+                }
+            }
+            row("(3) land fade: a still shows first at landed 0 (Flat), the Map busy (\"still\") until it reaches 1, 0.2 s later",
+                slot != nil && z0 == 0 && busy && (full.map { abs($0 - MapReveal.landFade) <= 1.5 * dt } ?? false),
+                String(format: "slot %d first shown at landed %.3f · busy every frame %@ · landed 1 after %.4f s (bar 0.200 ± %.4f)",
+                       slot ?? -1, z0, busy ? "yes" : "no", full ?? -1, 1.5 * dt))
+        }
+
+        // (4) the heat fallback forced: 0 revealed, 0 wants, 0 fills, the pool kept
+        _ = MapProofHarness.stepToRest(v, min: 4, max: 60)
+        let poolBefore = v.stills?.bytes ?? 0
+        v.stills.map { st in for id in st.heldIDs { st.drop(id: id) } }   // wants would exist without the fallback
+        MapHeatGuard.shared.debugSimulate("lowpower")
+        v.debugFillLog = []
+        if let tex = v.renderer.device.makeTexture(descriptor: td) {
+            for _ in 0..<30 { v.debugTick(dt: 1.0 / 120, into: tex); try? await Task.sleep(nanoseconds: 2_000_000) }
+            let fb = v.revealFallback, rev = v.revealColumn.filter { $0 > 0 }.count, wants = v.stillWants.count
+            let fills = v.debugFillLog.reduce(0) { $0 + $1.stills }
+            let poolAfter = v.stills?.bytes ?? 0
+            MapHeatGuard.shared.debugSimulate("normal")
+            v.debugFillLog = []
+            for _ in 0..<30 { v.debugTick(dt: 1.0 / 120, into: tex); try? await Task.sleep(nanoseconds: 2_000_000) }
+            let cRev = v.revealedCount, cFills = v.debugFillLog.reduce(0) { $0 + $1.stills }
+            row("(4) fallback forced (Low Power): 0 revealed, 0 wants, 0 fills, the pool kept; control: cleared → revealed and filling",
+                fb == .lowPower && rev == 0 && wants == 0 && fills == 0 && poolAfter == poolBefore && poolBefore > 0 && cRev > 0 && cFills > 0,
+                "fallback \(fb.map { "\($0)" } ?? "none") · revealed \(rev) · wants \(wants) · fills \(fills) · pool \(poolBefore) → \(poolAfter) bytes"
+                + " · cleared: revealed \(cRev), fills \(cFills)")
+        }
+        v.proofEnd()
     }
 }
 

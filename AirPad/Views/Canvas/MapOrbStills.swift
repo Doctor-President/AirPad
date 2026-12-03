@@ -31,6 +31,15 @@ enum GoodFlowMapOrbs: CaseIterable {
         return 1
         #endif
     }
+    /// 3.3 — the "Region ring" dial (a 2 pt stroke in the orb's Flat colour at its edge, alpha = its reveal); off outside
+    /// testing builds.
+    @MainActor static var regionRing: Bool {
+        #if DEBUG || DEVSWITCHES
+        return GoodFlowMapSettings.shared.regionRing
+        #else
+        return false
+        #endif
+    }
 }
 
 #if DEBUG || DEVSWITCHES
@@ -88,6 +97,60 @@ final class GoodFlowMapSettings {
     }
 }
 #endif
+
+/// 2d · stage 3 · 3.3 — the reveal (design §2d): ONE pure function of what the model already holds, the orb's drawn size
+/// after growing (`MapOrbFrame.onScreenDiameter`) and its HOME distance from the camera in screen pt (the distance the
+/// growing's annulus reads: no feedback with the push-apart), against the dials. The new Map computes it once a frame
+/// after the grow and the push-apart into a per-orb column; the same column feeds the orb shader's blend, the titles' ink,
+/// the want list (`widened`: the stills land before an orb starts to reveal), the tuner's readout and the self-tests.
+enum MapReveal {
+    /// S = starts at (pt, the drawn diameter where the picture begins), R = the ring (screen pt from the centre where it
+    /// is gone), k = softness (both bands span a ratio of 1 + k).
+    struct Dials: Equatable {
+        var startsAt: Double
+        var ring: Double
+        var soft: Double
+        /// The want list's gates: S ÷ 1.15 and R × 1.15.
+        var widened: Dials { Dials(startsAt: startsAt / MapReveal.wantMargin, ring: ring * MapReveal.wantMargin, soft: soft) }
+    }
+    static let wantMargin = 1.15
+    /// `size = smoothstep(S, S·(1+k), D)`, `ring = 1 − smoothstep(R/(1+k), R, d)`, reveal = size × ring. With k = 0 both are
+    /// steps (D ≥ S, d < R).
+    static func amount(onScreen D: Double, homeDistScreen d: Double, _ k: Dials) -> Double {
+        let s = max(k.soft, 0)
+        let size = step(k.startsAt, k.startsAt * (1 + s), D)
+        let ring = 1 - step(k.ring / (1 + s), k.ring, d)
+        return size * ring
+    }
+    /// Clamped smoothstep; e1 ≤ e0 = a step at e0 (x ≥ e0 → 1).
+    static func step(_ e0: Double, _ e1: Double, _ x: Double) -> Double {
+        guard e1 > e0 else { return x >= e0 ? 1 : 0 }
+        let t = min(max((x - e0) / (e1 - e0), 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+    /// The dials as the Map reads them: a linked value is the model's own constant (titles begin at
+    /// `MapLensTuning.labelLOD`; the ring that drives growing and push-apart is `MapAnnulusTuning.radius`), else the dial.
+    @MainActor static var dials: Dials {
+        #if DEBUG || DEVSWITCHES
+        let s = GoodFlowMapSettings.shared
+        return Dials(startsAt: s.sizeLinked ? Double(MapLensTuning.labelLOD) : s.size,
+                     ring: s.ringLinked ? Double(MapAnnulusTuning.radius) : s.ring, soft: s.soft)
+        #else
+        return Dials(startsAt: Double(MapLensTuning.labelLOD), ring: Double(MapAnnulusTuning.radius), soft: 0.5)
+        #endif
+    }
+    /// The heat fallback (design §2f): Low Power or thermal ≥ serious (`MapHeatGuard.stressed`, which `critical` implies)
+    /// → reveal 0 for every orb and no new fills (the pool is kept until a memory warning). nil = none.
+    enum Fallback: Equatable { case lowPower, hot, critical }
+    @MainActor static var fallback: Fallback? {
+        let g = MapHeatGuard.shared
+        if g.critical { return .critical }
+        guard g.stressed else { return nil }
+        return g.lowPower ? .lowPower : .hot
+    }
+    /// The land fade: a still that arrives cross-fades over Flat in this long (a short busy reason "still").
+    static let landFade: Double = 0.2
+}
 
 extension GFUniforms {
     /// 3.2 — an orb's still: the spike's `.orb` case (Look.swift) on the app's look and housing — the padded slot (1.5 × the
@@ -151,9 +214,14 @@ final class MapOrbStills {
         var landed = false
         var inFlight = false
         var lastWanted = 0
-        /// The still's mean colour (its 1 × 1 mip, sRGB-encoded 0…1) and the entry's patina (the screen grain's weight).
+        /// The still's mean colour under the title (3.3: the centre 2 × 2 texels of its 4 × 4 mip = the middle ±0.31 D, where
+        /// the title box sits; sRGB-encoded 0…1) and the entry's patina (the screen grain's weight).
         var ink = SIMD3<Float>(repeating: 0.5)
         var patina: Float = 0
+        /// 3.3 — the titles' ink over this still: `TitleInkRule` (the Flat pair) on those four texels.
+        var titleInk = SIMD3<Float>(repeating: 1)
+        /// 3.3 — the frame time this slice was first shown (the land fade's start; nil = not yet shown).
+        var shownSince: Double?
     }
     let device: MTLDevice
     let sliceCounts: [Int]
@@ -254,6 +322,26 @@ final class MapOrbStills {
         return (shown, needsFill)
     }
     func slice(_ t: Int, _ k: Int) -> Slice { slices[t][k] }
+    /// 3.3 — `id` has a fill in flight at tier `t`.
+    func isInFlight(id: String, tier t: Int) -> Bool { held[id]?[t].map { slices[t][$0].inFlight } ?? false }
+    #if DEBUG
+    /// 3.3 — every landed still counts as shown long ago (its land fade done): the proof harness's stills.
+    func debugSettleFades() {
+        for t in 0..<3 { for k in slices[t].indices where slices[t][k].landed { slices[t][k].shownSince = -.infinity } }
+    }
+    #endif
+
+    /// 3.3 — the land fade of `id`'s still shown at `shown` (0 → 1 over `MapReveal.landFade` from the first frame any still
+    /// of this orb showed): a sharper tier replacing a lower one does not fade again. Stamps the shown slice.
+    func landedFade(id: String, shown: (tier: Int, slice: Int), now: Double) -> Double {
+        var since: Double?
+        if let h = held[id] {
+            for (t, k) in h where slices[t][k].landed { if let s = slices[t][k].shownSince { since = min(since ?? s, s) } }
+        }
+        if slices[shown.tier][shown.slice].shownSince == nil { slices[shown.tier][shown.slice].shownSince = since ?? now }
+        let s0 = since ?? now
+        return min(max((now - s0) / MapReveal.landFade, 0), 1)
+    }
 
     /// How many fills tier `t` can take this frame (free slices + ones not wanted this frame, not in flight).
     func room(tier t: Int, seq: Int) -> Int {
@@ -303,13 +391,15 @@ final class MapOrbStills {
     }
 
     struct Job { let id: String; let tier: Int; let u: GFUniforms; let patina: Float }
-    /// The fills encoded into one command buffer, and the buffer their 1 × 1 mips are copied into (16 bytes each).
+    /// The fills encoded into one command buffer, and the buffer their 4 × 4 mips are copied into (64 bytes each).
     struct Batch {
         var jobs: [(id: String, tier: Int, slice: Int, patina: Float)] = []
         var ink: MTLBuffer?
     }
 
-    /// Encode `jobs` into `cb`: each still drawn by Good Flow into its slice, its mips, its 1 × 1 mip copied for the ink.
+    /// Bytes of one still's ink read-back (its 4 × 4 mip, BGRA).
+    static let inkBytes = 64
+    /// Encode `jobs` into `cb`: each still drawn by Good Flow into its slice, its mips, its 4 × 4 mip copied for the ink.
     /// The caller commits `cb` (right after its frame's). A completion lands them on the main thread.
     func encode(_ jobs: [Job], into cb: MTLCommandBuffer, variant: GoodFlowVariant, seq: Int) -> Batch {
         var batch = Batch()
@@ -321,14 +411,16 @@ final class MapOrbStills {
             targets.append(v)
         }
         guard !batch.jobs.isEmpty else { return batch }
-        batch.ink = device.makeBuffer(length: 16 * batch.jobs.count, options: .storageModeShared)
+        batch.ink = device.makeBuffer(length: Self.inkBytes * batch.jobs.count, options: .storageModeShared)
         if let ink = batch.ink, let bl = cb.makeBlitCommandEncoder() {
             bl.label = "MapOrbStills.mips"
             for (n, v) in targets.enumerated() {
                 bl.generateMipmaps(for: v)
-                bl.copy(from: v, sourceSlice: 0, sourceLevel: v.mipmapLevelCount - 1, sourceOrigin: MTLOrigin(),
-                        sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: ink, destinationOffset: 16 * n,
-                        destinationBytesPerRow: 4, destinationBytesPerImage: 4)
+                // 3.3 — the 4 × 4 mip (64 bytes): its centre 2 × 2 is the still's mean under the title (the 1 × 1 mip
+                // would average in the page around the disc, about half the slice)
+                bl.copy(from: v, sourceSlice: 0, sourceLevel: v.mipmapLevelCount - 3, sourceOrigin: MTLOrigin(),
+                        sourceSize: MTLSize(width: 4, height: 4, depth: 1), to: ink, destinationOffset: Self.inkBytes * n,
+                        destinationBytesPerRow: 16, destinationBytesPerImage: 64)
             }
             bl.endEncoding()
         }
@@ -343,14 +435,22 @@ final class MapOrbStills {
     /// completion then finds nothing in flight).
     func land(_ b: Batch, gpuMs: Double) {
         var n = 0
-        let p = b.ink.map { $0.contents().bindMemory(to: UInt8.self, capacity: 16 * b.jobs.count) }
+        let p = b.ink.map { $0.contents().bindMemory(to: UInt8.self, capacity: Self.inkBytes * b.jobs.count) }
         for (i, j) in b.jobs.enumerated() {
             guard slices[j.tier].indices.contains(j.slice), slices[j.tier][j.slice].inFlight else { continue }
             if slices[j.tier][j.slice].id == nil { slices[j.tier][j.slice].inFlight = false; continue }   // dropped meanwhile
             guard slices[j.tier][j.slice].id == j.id else { continue }
             slices[j.tier][j.slice].inFlight = false
             slices[j.tier][j.slice].landed = true
-            if let p { slices[j.tier][j.slice].ink = SIMD3(Float(p[16 * i + 2]), Float(p[16 * i + 1]), Float(p[16 * i])) / 255 }   // BGRA
+            if let p {   // BGRA; the centre 2 × 2 of the 4 × 4 mip (rows 1–2, columns 1–2)
+                var under: [SIMD3<Float>] = []
+                for (x, y) in [(1, 1), (2, 1), (1, 2), (2, 2)] {
+                    let o = Self.inkBytes * i + y * 16 + x * 4
+                    under.append(SIMD3(Float(p[o + 2]), Float(p[o + 1]), Float(p[o])) / 255)
+                }
+                slices[j.tier][j.slice].ink = under.reduce(.zero, +) / 4
+                slices[j.tier][j.slice].titleInk = TitleInkRule.pick(samples: under, inks: TitleInkRule.legibleInks).ink
+            }
             slices[j.tier][j.slice].patina = j.patina
             n += 1
         }

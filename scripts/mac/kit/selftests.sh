@@ -23,7 +23,7 @@ TESTS=("MacClickSelfTest -UITestSeedChats -MacWindowSize 1350x840 -MacClickVia w
   "MapFlipSelfTest -OpenMap -UITestLibraryFresh -MapRenderer today"   # 2d · 2.6 — Today → New → Today mid-glide
   "MapCardHoverSelfTest -OpenMap -UITestLibraryFresh -MacWindowSize 1350x840"   # 2d · stage 2 fix-ups — card / hover bugs (Today: control; EXTRA="-MapRenderer new": fixed)
   "MapWellsSelfTest -OpenMap -UITestLibraryFresh -MapHeatSim normal"   # 2d · stage 3 — the wells' shared field (EXTRA="-MapRenderer new" too)
-  "MapRevealSelfTest -OpenMap -UITestLibraryFresh -MapHeatSim normal")   # 2d · stage 3 · 3.2 — EXTRA="-MapRenderer new -goodflow.map.orbs all" (or today + reveal: row 8)
+  "MapRevealSelfTest -OpenMap -UITestLibraryFresh -MapHeatSim normal")   # 2d · stage 3 · 3.2–3.3 — EXTRA="-MapRenderer new -goodflow.map.orbs all" or "… reveal" (or today + reveal: row 8)
 for T in $TESTS; do
   set -- ${=T}; N=$1; shift
   [[ -n ${ONLY:-} && " $ONLY " != *" $N "* ]] && continue

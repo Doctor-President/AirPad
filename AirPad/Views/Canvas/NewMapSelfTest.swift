@@ -203,8 +203,19 @@ enum MapNewMapSelfTest {
         var lines: [String] = []
         func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
         func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
-        // Let a launch's glides end first.
+        // 2d · stage 3 · 3.3 — with "Orbs" ≠ Flat, start at the harness's zoom framing, so orbs reveal and their stills
+        // fill and land (the fills and the land fade must end in rest too).
+        if GoodFlowMapOrbs.current != .flat, let zoom = MapProofHarness.framings(v).first(where: { $0.name == "zoom" }) {
+            await sleep(1.0)
+            v.proofSetCamera(zoom.position, scale: zoom.scale)
+            v.wakeFromRest("proof")
+        }
+        // Let a launch's glides end first (and, with Good Flow, its fills and land fades).
         for _ in 0..<40 where v.restReason != nil || !v.restPaused { await sleep(0.25) }
+        if GoodFlowMapOrbs.current != .flat {
+            lines.append("INFO Good Flow: revealed \(v.revealedCount) · stills shown \(v.stillsShownCount) · filled \(v.stills?.filled ?? 0)"
+                         + " · fallback \(v.revealFallback.map { "\($0)" } ?? "none")")
+        }
         lines.append("INFO before: rest \(v.restPaused) reason \(v.restReason ?? "-") · window \(v.window != nil) · screen \(v.window?.screen.bounds.size ?? .zero)")
         // 1. A pan through the controller (the scroll path): 0.6 s of movement, then the lift (no coast).
         let t0 = v.ticks, p0 = v.presents

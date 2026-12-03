@@ -155,8 +155,8 @@ struct MMOrb {
     var p2: SIMD4<Float>          // alpha, defocus, title fade, slot
     var stroke = SIMD4<Float>()   // straight rgba (2.4)
     var p4 = SIMD4<Float>()       // stroke width (uv of the diameter), title glyphs, 0, 0 (2.4)
-    var p5 = SIMD4<Float>()       // 3.2 — the still: tier, slice, landed (0 | 1), reveal (landed × reveal = 0: Flat only)
-    var p6 = SIMD4<Float>()       // 3.2 — the still's ink (its 1 × 1 mip, rgb), the entry's patina
+    var p5 = SIMD4<Float>()       // 3.2 — the still: tier, slice, landed (3.3: the 0.2 s land fade 0…1), reveal (landed × reveal = 0: Flat only)
+    var p6 = SIMD4<Float>()       // 3.2 — the titles' ink over the still (3.3: TitleInkRule on its mean under the title), the entry's patina
 }
 struct MMGlyph {
     var plane: SIMD4<Float>       // x0, y0, w, h (pt at the title's point size, y up, from the orb's centre)
@@ -337,12 +337,14 @@ final class MapMetalRenderer {
         return device.makeTexture(descriptor: d)
     }()
     /// Slot `i`'s still this frame (nil = Flat).
-    func setStill(slot i: Int, _ s: (tier: Int, slice: Int, landed: Bool, reveal: Float, ink: SIMD3<Float>, patina: Float)?) {
+    /// 3.3: `landed` = the land fade (0 → 1 over 0.2 s), `reveal` = the reveal column's value, `ink` = the titles' ink over
+    /// the still (the glyphs cross-fade to it by landed × reveal).
+    func setStill(slot i: Int, _ s: (tier: Int, slice: Int, landed: Float, reveal: Float, ink: SIMD3<Float>, patina: Float)?) {
         guard i < instanceOfSlot.count else { return }
         let k = instanceOfSlot[i]
         guard k < instances.count else { return }
         if let s {
-            instances[k].p5 = SIMD4(Float(s.tier), Float(s.slice), s.landed ? 1 : 0, s.reveal)
+            instances[k].p5 = SIMD4(Float(s.tier), Float(s.slice), s.landed, s.reveal)
             instances[k].p6 = SIMD4(s.ink, s.patina)
         } else if instances[k].p5 != .zero {
             instances[k].p5 = .zero; instances[k].p6 = .zero
@@ -606,7 +608,7 @@ final class MapMetalRenderer {
         F.sheen = g.sheen ? SIMD4(MapSheen.amount, MapSheen.softness, MapSheen.relief, MapSheen.colour) : .zero
         let l = MapSheen.light
         F.sheenL = SIMD4(l.x, l.y, l.z, MapSheen.falloffNearWells)
-        F.stills = SIMD4(Float(MapOrbStills.cover), Float(GoodFlowLook.dial("grain")), 0, 0)   // 3.2
+        F.stills = SIMD4(Float(MapOrbStills.cover), Float(GoodFlowLook.dial("grain")), GoodFlowMapOrbs.regionRing ? 1 : 0, 0)   // 3.2; 3.3 the region ring
         // 2.4 — the Flat look (the scene's orbSpriteShader uniforms: its init values, `applyMapComp`, `applyMapDarkTuning`)
         typealias D = CorpusPhysicsScene.DarkOrbTuning
         F.lt0 = SIMD4(MapCompTuning.lightHueShift, MapCompTuning.lightSatMul, MapCompTuning.lightValAdd,
@@ -1075,16 +1077,41 @@ final class MapMetalView: UIView {
     /// Fills a tick with no input (the link is kept awake by "fill" until the want list is empty).
     static let fillsAtRest = 4
 
-    /// What each orb shows this frame and which stills to fill. "All Good Flow": every orb on screen reveals (3.3 gives
-    /// "Reveal" its reveal from the model); a revealed orb asks for the smallest tier with ≥ its drawn diameter × the
-    /// slice's cover × the display scale × Sharpness pixels, shows the best still it has meanwhile.
+    /// 3.3 — the reveal column: each slot's reveal this frame (0 off screen, Flat, or under the heat fallback), from
+    /// `MapReveal.amount` on the model's drawn size and home distance. The shader's blend, the titles' ink, the want list,
+    /// the readout and the self-tests all read this one column.
+    private(set) var revealColumn: [Float] = []
+    /// 3.3 — the camera the last growing pass saw (the drawn size `onScreenDiameter` is from that pass): the reveal's home
+    /// distance is measured from it, exactly as the annulus measured it (nil = no pass yet: the current camera).
+    private(set) var growCamera: (position: CGPoint, scale: CGFloat)?
+    /// 3.3 — this frame: orbs on screen with reveal > 0; of those with a still shown, how many are still in their land
+    /// fade (the busy reason "still" while > 0); the orbs in the want gates (S ÷ 1.15, R × 1.15).
+    private(set) var revealedCount = 0
+    private(set) var stillsShownCount = 0
+    private(set) var stillsFadingCount = 0
+    private(set) var wantGateCount = 0
+    /// 3.3 — the heat fallback this frame (nil = none).
+    private(set) var revealFallback: MapReveal.Fallback?
+
+    /// What each orb shows this frame and which stills to fill. "All Good Flow": every orb on screen reveals (reveal 1).
+    /// "Reveal" (3.3): `MapReveal.amount` from the model (the drawn size after growing, the home distance against the ring);
+    /// an orb inside the widened gates (S ÷ 1.15, R × 1.15) wants its still, so it lands before the orb starts to reveal.
+    /// A wanted orb asks for the smallest tier with ≥ its drawn diameter × the slice's cover × the display scale ×
+    /// Sharpness pixels and shows the best still it has meanwhile; a still that arrives fades in over 0.2 s. The heat
+    /// fallback (Low Power / hot) → reveal 0 everywhere and no new fills; the pool is kept.
     private func stepStills() {
         let mode = GoodFlowMapOrbs.current
         stillWants.removeAll(keepingCapacity: true)
+        revealedCount = 0; stillsShownCount = 0; stillsFadingCount = 0; wantGateCount = 0
+        let n = model.library.count
+        if revealColumn.count != n { revealColumn = [Float](repeating: 0, count: n) }
+        else { for i in revealColumn.indices where revealColumn[i] != 0 { revealColumn[i] = 0 } }
         guard mode != .flat else {
+            revealFallback = nil
             if let st = stills { st.purge(); stills = nil; renderer.clearStills() }   // Flat frees everything
             return
         }
+        revealFallback = MapReveal.fallback
         if stills == nil, !stillsDeviceFailed {
             MapOrbStills.warmPipelines()
             stills = MapOrbStills(device: renderer.device)
@@ -1111,29 +1138,56 @@ final class MapMetalView: UIView {
         renderer.stillArrays = st.arrays
         let lib = model.library, o = model.orbs, cam = model.camera, size = mapSize
         let px = Double(metalLayer.contentsScale) * GoodFlowMapOrbs.sharpness * MapOrbStills.cover
-        let reveal: Float = mode == .all ? 1 : 0   // 3.3: "Reveal" = MapReveal.amount from the model
+        let dials = MapReveal.dials, wantDials = dials.widened
+        let gc = growCamera ?? (cam.position, cam.scale)
+        let gScale = Double(max(gc.scale, 0.0001))
+        let now = lastUpdateTime
+        let fallback = revealFallback
         let diam = o.onScreenDiameter
-        var wants: [(slot: Int, tier: Int, dist: CGFloat)] = []
+        var wants: [(slot: Int, tier: Int, shown: Int, dist: CGFloat)] = []
         for i in 0..<lib.count {
-            guard reveal > 0, i < diam.count, let D = diam[i], D > 0, o.alpha[i] > 0 else { renderer.setStill(slot: i, nil); continue }
+            guard fallback == nil, i < diam.count, let D = diam[i], D > 0, o.alpha[i] > 0 else { renderer.setStill(slot: i, nil); continue }
+            let reveal: Float, wanted: Bool
+            if mode == .all { reveal = 1; wanted = true } else {
+                let home = lib.home[i]
+                let d = hypot(Double(home.x) - Double(gc.position.x), Double(home.y) - Double(gc.position.y)) / gScale
+                reveal = Float(MapReveal.amount(onScreen: D, homeDistScreen: d, dials))
+                wanted = reveal > 0 || MapReveal.amount(onScreen: D, homeDistScreen: d, wantDials) > 0
+            }
+            guard wanted else { renderer.setStill(slot: i, nil); continue }
             let p = cam.worldToView(o.placePoint(i))
             let r = CGFloat(D) * CGFloat(MapOrbStills.cover) / 2
             guard p.x + r > 0, p.x - r < size.width, p.y + r > 0, p.y - r < size.height else { renderer.setStill(slot: i, nil); continue }
+            wantGateCount += 1
+            revealColumn[i] = reveal
+            if reveal > 0 { revealedCount += 1 }
             let tier = MapOrbStills.tier(forPx: D * px)
             let id = lib.ids[i]
             let use = st.use(id: id, tier: tier, seq: seq)
             if let sh = use.shown {
                 let sl = st.slice(sh.tier, sh.slice)
-                renderer.setStill(slot: i, (sh.tier, sh.slice, true, reveal, sl.ink, sl.patina))
+                let landed = Float(st.landedFade(id: id, shown: sh, now: now))
+                stillsShownCount += 1
+                if landed < 1, reveal > 0 { stillsFadingCount += 1 }
+                renderer.setStill(slot: i, (sh.tier, sh.slice, landed, reveal, sl.titleInk, sl.patina))
             } else {
                 renderer.setStill(slot: i, nil)
             }
-            if use.needsFill, stillsNodes[id] != nil { wants.append((i, tier, hypot(p.x - size.width / 2, p.y - size.height / 2))) }
+            if use.needsFill, stillsNodes[id] != nil {
+                wants.append((i, tier, use.shown?.tier ?? -1, hypot(p.x - size.width / 2, p.y - size.height / 2)))
+            }
         }
         guard !wants.isEmpty else { return }
         wants.sort { $0.dist < $1.dist }
         var room = (0..<3).map { st.room(tier: $0, seq: seq) }
-        for w in wants where room[w.tier] > 0 { room[w.tier] -= 1; stillWants.append((w.slot, w.tier)) }
+        // 3.3 — a tier with no room (the 512 px tier has 4 slices) falls back to the sharpest lower tier that has room and is
+        // sharper than what the orb shows; an orb with a fill in flight at that tier waits for it.
+        for w in wants {
+            var t = w.tier
+            while t > w.shown, room[t] == 0, !st.isInFlight(id: lib.ids[w.slot], tier: t) { t -= 1 }
+            guard t > w.shown, room[t] > 0, !st.isInFlight(id: lib.ids[w.slot], tier: t) else { continue }
+            room[t] -= 1; stillWants.append((w.slot, t))
+        }
     }
 
     /// One still's uniforms (the entry's signals held by its edit date, as the cards hold theirs).
@@ -1319,7 +1373,10 @@ final class MapMetalView: UIView {
     /// The growing pass (scale, on-screen size, title fade, focus): also run mid-pinch, between frames.
     private func grow() {
         if model.growOrbs(viewSize: mapSize, cardID: model.card.activeID, cardProgress: model.card.progress,
-                          force: false) != nil { allChanged = true }
+                          force: false) != nil {
+            allChanged = true
+            growCamera = (model.camera.position, model.camera.scale)   // 3.3 — the reveal's home distance reads this pass's camera
+        }
     }
 
     private func stepCard() {
@@ -1379,6 +1436,7 @@ final class MapMetalView: UIView {
         if cardMoving { return "card" }
         if orbsMovedLastFrame { return "relax" }
         if let st = stills, !stillWants.isEmpty || st.inFlightCount > 0 { return "fill" }   // 3.2 — bounded: wants have room
+        if stillsFadingCount > 0 { return "still" }   // 3.3 — a still's 0.2 s land fade (bounded)
         if frameAsked { return "frame" }
         return nil
     }
@@ -1904,6 +1962,7 @@ extension MapMetalView: MapDebugHooks {
             st.land(b, gpuMs: (cb.gpuEndTime - cb.gpuStartTime) * 1000)
             debugLastBatch = b
         }
+        stills?.debugSettleFades()   // 3.3 — the harness's stills show every landed still past its 0.2 s land fade
         stepStills()
     }
     /// 3.2 — one still's job (`-MapRevealSelfTest` (S)).

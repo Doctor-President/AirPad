@@ -2325,6 +2325,9 @@ private struct MapFocalOverlay: View {
                                 .contentShape(RoundedRectangle(cornerRadius: cardCorner))
                                 .onTapGesture {
                                     MapHaptics.detail()   // the set's arrival tick
+                                    #if DEBUG
+                                    MapHaptics.record("detail", id, 1)   // 2d · stage 4 · 4.5
+                                    #endif
                                     // live-16 — the card showed the cover (cached); prewarm the gallery's first photos.
                                     Task { await store.prewarmOpening(node) }
                                     canvasState.pendingNavigationNodeID = id  // → NodeDetailView (verified route)
@@ -2361,6 +2364,9 @@ private struct MapFocalOverlay: View {
                                              ended: { dy, velocity in
                                                  if isCarded && (dy > 120 || velocity > 1000) {
                                                      MapHaptics.release()
+                                                     #if DEBUG
+                                                     MapHaptics.record("release", id, 0.7)   // 2d · stage 4 · 4.5
+                                                     #endif
                                                      withAnimation(.easeOut(duration: 0.22)) { cardDragY = dismissDistance * 1.6 }
                                                      canvasState.cardedNodeID = nil
                                                  } else {
@@ -2388,6 +2394,9 @@ private struct MapFocalOverlay: View {
                                     let flick = value.predictedEndTranslation.height > 360
                                     if isCarded && (dy > 120 || flick) {
                                         MapHaptics.release()   // soft "let go"
+                                        #if DEBUG
+                                        MapHaptics.record("release", id, 0.7)   // 2d · stage 4 · 4.5
+                                        #endif
                                         withAnimation(.easeOut(duration: 0.22)) { cardDragY = dismissDistance * 1.6 }
                                         canvasState.cardedNodeID = nil
                                     } else {

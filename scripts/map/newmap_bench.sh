@@ -9,7 +9,7 @@
 # Headless (offscreen: works with the screen locked). Sample Library fresh scratch only; 5235 = -MapSyntheticEntries 5235.
 # One launch at a time; nothing else may build or run beside it.
 set -uo pipefail
-APP=${1:?app}; OUT=${2:?out}; OUT=${OUT:A}; mkdir -p $OUT
+APP=${1:?app}; APP=${APP:A}; OUT=${2:?out}; OUT=${OUT:A}; mkdir -p $OUT
 R=${0:A:h:h:h}
 CACHES=~/Library/Containers/com.doctorpresident.airpad.macA/Data/Library/Caches
 BASE=(-ApplePersistenceIgnoreState YES -UITestLibrary -UITestSampleLibrary -UITestLibraryFresh -EmbedCPUOnly -OpenMap -NoMapDebugHUD
@@ -18,7 +18,7 @@ for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode 
 run() {   # run <name> <done-pattern> <file in Caches> <args…>
   local N=$1 PAT=$2 F=$3; shift 3
   [[ -n ${ONLY:-} && " $ONLY " != *" $N "* ]] && return
-  pkill -f "AirPadMacA.app/Contents/MacOS/AirPad"; sleep 2
+  pkill -f "$APP/Contents/MacOS/AirPad"; sleep 2   # 2d · 4.5 — only this copy (never another AirPadMacA)
   rm -f $CACHES/$F
   local LOG=$OUT/$N.log; : > $LOG
   local PID=$(zsh $R/scripts/mac/kit/openapp.sh $APP $LOG $BASE "$@") || { echo "$N: launch failed"; return }

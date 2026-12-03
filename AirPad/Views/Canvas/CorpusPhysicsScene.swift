@@ -103,6 +103,13 @@ enum MapHaptics {
     }
     /// swipe-release dismiss — soft "let go" in every set.
     static func release() { soft.impactOccurred(intensity: 0.7) }
+
+    #if DEBUG
+    /// 2d · stage 4 · 4.5 — the haptics recorder (`-MapHapticsSelfTest`): every haptic the Map's shared paths fire (kind,
+    /// entry id, intensity), in order, while `recording` is non-nil. Compiled out of Release.
+    static var recording: [(kind: String, id: String?, intensity: CGFloat)]?
+    static func record(_ kind: String, _ id: String?, _ intensity: CGFloat) { recording?.append((kind, id, intensity)) }
+    #endif
 }
 
 /// The SpriteKit physics canvas that renders nodes as floating bubbles.

@@ -43,8 +43,8 @@ if [[ $P == ios ]]; then
   rm -rf $OUT/stills $OUT/replay $OUT/ground; cp -R $DATA/tmp/mapproof/* $OUT/ 2>/dev/null
   xcrun simctl terminate $SIM $APPID >/dev/null 2>&1; kill $LP 2>/dev/null
 else
-  APP=${APP:?APP=<isolated Debug AirPadMacA.app>}
-  pkill -f "AirPadMacA.app/Contents/MacOS/AirPad"; sleep 2
+  APP=${APP:?APP=<isolated Debug AirPadMacA.app>}; APP=${APP:A}
+  pkill -f "$APP/Contents/MacOS/AirPad"; sleep 2   # 2d · 4.5 — only this copy (never another AirPadMacA)
   SHOTS=~/Library/Containers/com.doctorpresident.airpad.macA/Data/tmp/mapproof
   rm -rf $SHOTS
   [[ $HASHV == 1 ]] && export OPEN_ENV="SWIFT_DETERMINISTIC_HASHING=1"

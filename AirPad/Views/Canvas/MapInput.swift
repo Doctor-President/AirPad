@@ -585,6 +585,9 @@ extension MapController: MapInputTarget {
             // card is already up is a free NEIGHBOR-HOP (the morph re-points to the
             // new orb — no teardown). Card→detail + X + swipe live in the SwiftUI overlay.
             MapHaptics.commit()   // the set's "firmer grab" tick
+            #if DEBUG
+            MapHaptics.record("commit", nodeID, 1)   // 2d · stage 4 · 4.5
+            #endif
             DispatchQueue.main.async { [weak self] in
                 self?.canvasState?.cardedNodeID = nodeID
             }

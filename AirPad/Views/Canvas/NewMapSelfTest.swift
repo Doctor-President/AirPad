@@ -620,8 +620,10 @@ enum MapNewMapSelfTest {
         // its stills are filled during the measured sweep. E / F = C / D with the GPU budget lifted (the per-tick cap alone,
         // as `-MapRevealSelfTest` (5)): what the fills cost when they run under input. `-NewMapBenchCases "A B C D E F"` picks.
         // 3.7a — Z = the control: a tick with only a 4-byte blit (what the timing reads for a buffer with next to no work).
-        struct Case { let name: String; let blur: Bool; let readable: Bool; var dark: Bool? = nil; var orbs: GoodFlowMapOrbs = .flat; var lift = false }
-        let pick = Set((UserDefaults.standard.string(forKey: "NewMapBenchCases") ?? "A B C D E F Z").split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init))
+        // 2d · stage 4 · 4.5 — S = A with every orb selected (one ring each), 20 newcomer halos fading and one landing ripple
+        // always playing (a new one started when the last ends): the rings' cost against A.
+        struct Case { let name: String; let blur: Bool; let readable: Bool; var dark: Bool? = nil; var orbs: GoodFlowMapOrbs = .flat; var lift = false; var rings = false }
+        let pick = Set((UserDefaults.standard.string(forKey: "NewMapBenchCases") ?? "A B C D E F Z S").split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init))
         let cases = UserDefaults.standard.bool(forKey: "NewMapBenchStage2")
             ? [Case(name: "blur on (fbOnly off)", blur: true, readable: true),
                Case(name: "blur off, fbOnly on", blur: false, readable: false),
@@ -632,7 +634,8 @@ enum MapNewMapSelfTest {
                Case(name: "D dark, All Good Flow", blur: true, readable: true, dark: true, orbs: .all),
                Case(name: "E = C, budget lifted", blur: true, readable: true, dark: true, orbs: .reveal, lift: true),
                Case(name: "F = D, budget lifted", blur: true, readable: true, dark: true, orbs: .all, lift: true),
-               Case(name: "Z control: 4-byte blit", blur: true, readable: true)]
+               Case(name: "Z control: 4-byte blit", blur: true, readable: true),
+               Case(name: "S = A + all sel, 20 halos, ripple", blur: true, readable: true, dark: true, rings: true)]
                 .filter { pick.contains(String($0.name.prefix(1))) }
         let orbsBefore = GoodFlowMapSettings.shared.orbs
         let orbsStored = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[GoodFlowMapSettings.K.orbs]
@@ -669,7 +672,17 @@ enum MapNewMapSelfTest {
                 // 3.6 — the fill buffer's timestamps against its frame's: how far it starts before the frame ends, what it
                 // adds to the tick (end − the frame's end), the tick's span (frame start → the later end), by tier
                 var fillLead: [Double] = [], fillSpan: [Double] = [], fillAdded: [Double] = [], tickSpan: [Double] = [], addedTier: [[Double]] = [[], [], []]
+                // 4.5 — case S: the selection (every orb), 20 halos born a minute ago on the bench's clock
+                var benchHalos: [String] = []
+                if cs.rings, let sel = c.selection {
+                    sel.enter(scope: .corpus); sel.set(Set(m.library.ids)); c.refreshSelectionOutlines()
+                    benchHalos = m.library.ids.filter { m.haloBorn($0) == nil }.prefix(20).map { $0 }
+                    for id in benchHalos { m.bearHalo(id, now: t - 60) }
+                }
+                let ringSets0 = r.ringSets
+                var ringsMax = 0, underMax = 0, ripples = 0
                 for i in 0..<(frames + 30) {
+                    if cs.rings, !m.ripplePlaying { m.startRipple(at: centre, radius: 30); ripples += 1 }
                     let u = Double(i % frames) / Double(frames)
                     let tri = u < 0.5 ? u * 2 : (1 - u) * 2               // 0 → 1 → 0
                     let s = 2.0 * pow(0.55 / 2.0, tri)                     // 2.0 → 0.55 → 2.0
@@ -731,10 +744,20 @@ enum MapNewMapSelfTest {
                         if v.fieldBuilds != builds0 { field.append(v.lastFieldMs); pack.append(v.lastPackMs) }
                         if v.wellsUniforms.mode > 2.5 { wellsFrames += 1 }
                         dotsMax = max(dotsMax, r.lastDotInstances); dotsSum += r.lastDotInstances
+                        ringsMax = max(ringsMax, r.ringsOver.count); underMax = max(underMax, r.ringsUnder.count)
                         titles = max(titles, m.library.ids.indices.filter { (m.orbs.titleFade[$0] ?? 0) > 0.5 }.count)
                     }
                 }
+                let ringSetsInSweep = r.ringSets - ringSets0
+                if cs.rings, let sel = c.selection {   // 4.5 — back as it was
+                    sel.exit(); c.refreshSelectionOutlines()
+                    for id in benchHalos { m.clearHalo(id) }
+                }
                 if round == 0 { continue }
+                if cs.rings {
+                    lines.append(String(format: "   S: rings over (selection) max %d · under (halos + ripples) max %d · ripples started %d · selection ring lists set in the sweep %d",
+                                        ringsMax, underMax, ripples, ringSetsInSweep))
+                }
                 let gp50 = pct(gpu, 0.5)
                 lines.append(String(format: "r%d %-22@ | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %4d/%d | %d | %6.3f %6.3f %6.3f (%d) | %6.3f %6.3f | %d | %d",
                                     round, cs.name as NSString, pct(cpu, 0.5), pct(cpu, 0.95), cpu.max() ?? 0,
@@ -1405,6 +1428,121 @@ enum MapCardMorphSelfTest {
                 "bubble frames while closing \(bubbleClosing) · wash at the end \(f(washEnd))")
         }
         return MapNewMapSelfTest.head("MapCardMorphSelfTest", lines)
+    }
+}
+
+// MARK: - 2d · stage 4 · 4.5 — the haptics, Today vs New
+
+@MainActor
+enum MapHapticsSelfTest {
+    /// `-MapHapticsSelfTest` (with `-OpenMap -MapRenderer today`; the iPhone Simulator, also runs on the Mac), on the harness
+    /// clock, the recorder in `MapHaptics` on: one scripted sequence on Today, then a live flip and the same on New:
+    ///  - a pan at the graze scenario's three speeds (the browse ticks: `graze`);
+    ///  - a tap on the orb nearest the centre through the controller's tap path (`commit`), the card open, then closed;
+    ///  - an entry added through the sync (`dropIn`), then removed again.
+    /// Row: the sequences equal (kind, id, intensity ≤ 1e-6). Control: Today's sequence holds each kind (the recorder sees
+    /// them). Not driven: `detail` and `release` (the SwiftUI card overlay over both Maps, one view: window F / stage 7).
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        guard let scene0 = MapHost.debugCurrent as? CorpusPhysicsScene, let c = scene0.controller, !c.model.library.isEmpty else {
+            return "[MapHapticsSelfTest] FAIL — not on today's Map (launch with -MapRenderer today)"
+        }
+        let frs = MapProofHarness.framings(scene0)
+        guard frs.count > 1 else { return "[MapHapticsSelfTest] FAIL — no framing" }
+        let pick = frs[1].position
+        let lib0 = scene0.proofLibrary
+        // The added entry (as MapRingsSelfTest's): a copy of the first entry, 60 pt right of it.
+        let newID = "HAPTICS-ADDED-0001"
+        var added: (node: Node, pos: [String: CanvasPosition], radii: [String: CGFloat])?
+        if let src = lib0.nodes.sorted(by: { $0.id < $1.id }).first, let data = try? JSONEncoder().encode(src),
+           var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            obj["id"] = newID; obj["title"] = "Haptics entry"
+            if let d2 = try? JSONSerialization.data(withJSONObject: obj), let node = try? JSONDecoder().decode(Node.self, from: d2) {
+                var pos = lib0.positions, radii = lib0.radii
+                let p = lib0.positions[src.id] ?? CanvasPosition(x: 0, y: 0)
+                pos[newID] = CanvasPosition(x: p.x + 60, y: p.y)
+                radii[newID] = lib0.radii[src.id] ?? 30
+                added = (node, pos, radii)
+            }
+        }
+        typealias Rec = (kind: String, id: String?, intensity: CGFloat)
+        func sequence(_ h: any MapDebugHooks, _ ctl: MapController) async -> [Rec] {
+            func step(_ n: Int) { for _ in 0..<n { h.proofStep(dt: MapProofHarness.dt) } }
+            h.proofBegin(); h.proofSetCamera(pick, scale: 0.75)
+            _ = MapProofHarness.stepToRest(h, min: 120)
+            let halos = h.model.haloIDs
+            MapHaptics.recording = []
+            // 1 — the pan (the graze scenario's three speeds)
+            for k in 0..<320 {
+                switch k {
+                case 20..<140: h.proofPan(by: CGPoint(x: 1.0, y: 0.3))
+                case 140..<200: h.proofPan(by: CGPoint(x: 6, y: -2))
+                case 200..<320: h.proofPan(by: CGPoint(x: -0.5, y: 0.8))
+                default: break
+                }
+                h.proofStep(dt: MapProofHarness.dt)
+            }
+            step(60)
+            // 2 — a tap on the orb nearest the view's centre (the controller's tap path: the commit tick), the card, closed
+            let size = h.hookSize, mid = CGPoint(x: size.width / 2, y: size.height / 2)
+            let target = h.model.library.ids.compactMap { id -> (String, CGFloat)? in
+                guard let p = h.debugOrbViewPoint(id) else { return nil }
+                return (id, hypot(p.x - mid.x, p.y - mid.y))
+            }.sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0 < $1.0 }.first?.0
+            if let target, let w = h.model.orbPlace(target) {
+                ctl.tapped(at: w, isDoubleTap: false, modifiers: [])
+                await sleep(0.05)   // the tap writes the card on the next main-queue turn
+                step(120)
+                h.proofCard(nil); step(150)
+            }
+            // 3 — an entry added (the drop-in), then gone again (and the halos as they were)
+            if let added {
+                h.proofSync(nodes: [added.node] + lib0.nodes, positions: added.pos, radii: added.radii, newNodeID: newID)
+                step(90)
+                h.proofSync(nodes: lib0.nodes, positions: lib0.positions, radii: lib0.radii, newNodeID: nil)
+                step(4)
+                for id in h.model.haloIDs where !halos.contains(id) { h.model.clearHalo(id) }
+            }
+            let out = MapHaptics.recording ?? []
+            MapHaptics.recording = nil
+            h.proofEnd()
+            return out
+        }
+        let today = await sequence(scene0, c)
+        let storedChoice = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[MapRendererChoice.key]
+        defer {
+            c.switchRenderer(to: .today)
+            MapRendererSwitch.shared.set(.today)
+            if let storedChoice { UserDefaults.standard.set(storedChoice, forKey: MapRendererChoice.key) }
+            else { UserDefaults.standard.removeObject(forKey: MapRendererChoice.key) }
+        }
+        c.switchRenderer(to: .new)
+        MapRendererSwitch.shared.set(.new)
+        for _ in 0..<40 where !(MapHost.debugCurrent is MapMetalView) { await sleep(0.25) }
+        await sleep(1.0)
+        guard let v = c.metalView, MapHost.debugCurrent === v else { return MapNewMapSelfTest.head("MapHapticsSelfTest", lines + ["FAIL no new Map after the flip"]) }
+        let new = await sequence(v, c)
+        func count(_ a: [Rec]) -> String {
+            Dictionary(grouping: a, by: \.kind).map { "\($0.key) \($0.value.count)" }.sorted().joined(separator: ", ")
+        }
+        lines.append("INFO Config Today pinCardedOrb \(scene0.model.config.pinCardedOrb) · New \(v.model.config.pinCardedOrb) · -MapNewMapConfig \(UserDefaults.standard.string(forKey: "MapNewMapConfig") ?? "-")")
+        lines.append("INFO Today: \(today.count) events (\(count(today))) · New: \(new.count) events (\(count(new)))")
+        let kinds = Set(today.map(\.kind))
+        row("control: Today's recorder sees each driven kind (graze, commit, dropIn)", kinds.isSuperset(of: ["graze", "commit", "dropIn"]),
+            "kinds \(kinds.sorted())")
+        var firstDiff = -1, dI: CGFloat = 0
+        for (k, (a, b)) in zip(today, new).enumerated() {
+            dI = max(dI, abs(a.intensity - b.intensity))
+            if firstDiff < 0, a.kind != b.kind || a.id != b.id || abs(a.intensity - b.intensity) > 1e-6 { firstDiff = k }
+        }
+        if firstDiff < 0, today.count != new.count { firstDiff = min(today.count, new.count) }
+        func show(_ a: [Rec], _ k: Int) -> String { k >= 0 && k < a.count ? "\(a[k].kind) \(a[k].id.map { String($0.prefix(8)) } ?? "-") \(String(format: "%.6f", Double(a[k].intensity)))" : "none" }
+        row("the sequence on New = Today's (kind, id, intensity ≤ 1e-6)", !today.isEmpty && firstDiff < 0,
+            firstDiff < 0 ? "\(today.count) events equal · max intensity Δ \(String(format: "%.2e", Double(dI)))"
+                          : "first difference at #\(firstDiff): today \(show(today, firstDiff)) · new \(show(new, firstDiff))")
+        return MapNewMapSelfTest.head("MapHapticsSelfTest", lines)
     }
 }
 #endif

@@ -336,10 +336,12 @@ extension MapController {
             MapHaptics.graze(intensity: h.intensity)
             #if DEBUG
             MapProofClock.note("graze", h.id, h.intensity)   // 2d · 1.0 — the replay logs each haptic
+            MapHaptics.record("graze", h.id, h.intensity)   // 2d · stage 4 · 4.5
             #endif
         case .dropIn:
             #if DEBUG
             MapProofClock.note("dropIn", h.id, h.intensity)   // 2d · 1.0 — the replay logs each haptic
+            MapHaptics.record("dropIn", h.id, 1)   // 2d · stage 4 · 4.5 (a .medium impact at full intensity)
             #endif
             DispatchQueue.main.async {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()

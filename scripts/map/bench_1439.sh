@@ -83,8 +83,9 @@ N=$(ls $C/Documents/AirPad/nodes | wc -l | tr -d ' '); E=$(grep -l '"substrate_s
 log "preflight: OS $(sw_vers -productVersion) ($(sw_vers -buildVersion)) · powermode $pm · AC · free $(df -g / | awk 'NR==2 {print $4}') GB · library $LIBK $N entries ($E with a substrate summary) · SK $(git -C ${SK:h:h:h:h} rev-parse --short HEAD) · new $(git -C ${NEW:h:h:h:h} rev-parse --short HEAD)"
 [[ $LIBK == realistic ]] || { log "the copy's library is not the realistic one: stop"; exit 2 }
 
-# ── keep awake for the whole phase (through the helper, like earlier runs; no -t) ──
-CAF=$($AX 'nohup caffeinate -d -u -i >/dev/null 2>&1 & echo $!' 60 | tr -dc '0-9')
+# ── keep awake for the whole phase (through the helper, like earlier runs), bound to this script's pid (-w: never
+#    open-ended, builder-common amend a; it ends with the script even if the EXIT trap never runs) ──
+CAF=$($AX "nohup caffeinate -d -u -i -w $$ >/dev/null 2>&1 & echo \$!" 60 | tr -dc '0-9')
 [[ -n $CAF ]] && kill -0 $CAF 2>/dev/null || { log "caffeinate did not start (helper rc $?): stop"; exit 90 }
 log "caffeinate -d -u -i pid $CAF"
 trap 'kill $CAF 2>/dev/null; log "caffeinate $CAF stopped"' EXIT

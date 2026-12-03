@@ -33,6 +33,9 @@ final class MapController {
     /// decided under (`Config.hoverFollowsCamera`: a camera move under a resting pointer decides it again).
     var hoverPoint: CGPoint?
     var hoverDecidedCamera: SIMD3<Double>?
+    /// 2d · stage 4 · 4.2 — Cards' selection model on the Map: the anchor, the range base, the box base (MapSelect.swift;
+    /// `Config.cardsSelection` only).
+    var select = MapSelectGesture()
 
     // 2d · 2.2 — the last sync's inputs (MapSync.swift; were the scene's).
     /// The layout's places (SwiftUI convention, y-down).
@@ -54,7 +57,14 @@ final class MapController {
 
     // What CanvasView sets (pushed to the attached renderer).
     var canvasState: CanvasState? { didSet { renderer?.canvasState = canvasState } }
-    var selection: SelectionService? { didSet { renderer?.selection = selection } }
+    var selection: SelectionService? {
+        didSet {
+            renderer?.selection = selection
+            #if targetEnvironment(macCatalyst)
+            observeSelectMode()   // 2d · stage 4 · 4.2 (Config.cardsSelection only: returns otherwise)
+            #endif
+        }
+    }
     /// 2d · stage 3 · 3.2 — the library store (the new Map's Good Flow stills read an entry's region slot from it, as the
     /// cards do: `GoodFlowRegion.slot`).
     weak var store: CorpusStore?

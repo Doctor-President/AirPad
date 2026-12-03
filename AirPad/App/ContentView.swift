@@ -239,6 +239,15 @@ struct ContentView: View {
                         NSLog("%@", await MapPinchReplaySelfTest.run())
                     }
                 }
+                // 2d · stage 4 · 4.2 — `-MapSelectionSelfTest` (with `-OpenMap`): Cards' selection model on the Map (New: the
+                // rows; Today: the split's controls). MapSelect.swift.
+                if ProcessInfo.processInfo.arguments.contains("-MapSelectionSelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        NSLog("%@", await MapSelectionSelfTest.run(store: store, router: router, selection: selection))
+                    }
+                }
                 // Mac fix-up X7 — `-CaptureClickSelfTest`: a new entry's Done, clicked for real.
                 if ProcessInfo.processInfo.arguments.contains("-CaptureClickSelfTest") {
                     Task { @MainActor in

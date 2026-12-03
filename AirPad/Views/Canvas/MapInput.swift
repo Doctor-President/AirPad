@@ -44,6 +44,9 @@ struct MapTouchTracker {
     var panSamples: [(time: TimeInterval, position: CGPoint)] = []
     // SB83d: True for any tapCandidate → honeycomb transition (idle navigation OR grace-exit pan).
     var momentumEligible: Bool = false
+    /// 2d · stage 4 · 4.2 — the press's modifier keys (⌘ / ⇧), from its events (the new Map passes them; today's scene
+    /// does not, so it never sees one). Read by Cards' selection model on the Map (`Config.cardsSelection`).
+    var pressModifiers: UIKeyModifierFlags = []
 
     static let dragThreshold: CGFloat = 10.0
     static let panSampleWindow: TimeInterval = 0.1
@@ -315,6 +318,16 @@ extension MapController: MapInputTarget {
 
     // MARK: touches (a finger on the iPhone; a click-drag on the Mac)
 
+    /// 2d · stage 4 · 4.2 — with the press's modifier keys (the new Map's view: `event?.modifierFlags`).
+    func touchesBegan(_ touches: Set<UITouch>, in view: UIView, modifiers: UIKeyModifierFlags) {
+        self.touches.pressModifiers = modifiers
+        touchesBegan(touches, in: view)
+    }
+    func touchesEnded(_ touches: Set<UITouch>, in view: UIView, modifiers: UIKeyModifierFlags) {
+        self.touches.pressModifiers.formUnion(modifiers)
+        touchesEnded(touches, in: view)
+    }
+
     func touchesBegan(_ touches: Set<UITouch>, in view: UIView) {
         Perf.probe(.touchBegan)
 
@@ -506,7 +519,20 @@ extension MapController: MapInputTarget {
         self.touches.lastTapTime = currentTime
         self.touches.lastTapLocation = scenePoint
 
-        if let nodeID = model.hitTest(world: scenePoint) {   // 2d · 1.8 — the model's hit-test
+        let modifiers = self.touches.pressModifiers
+        self.touches.pressModifiers = []
+        tapped(at: scenePoint, isDoubleTap: isDoubleTap, modifiers: modifiers)
+    }
+
+    /// A clean tap / click on the Map (scene point): today's rules (an orb opens its card, or toggles in the Select mode;
+    /// empty space clears the card), after Cards' selection model when `Config.cardsSelection` (Mac; MapSelect.swift).
+    /// 2d · stage 4 · 4.2 — moved out of `touchesEnded` unchanged, so the self-test clicks through the same path.
+    func tapped(at scenePoint: CGPoint, isDoubleTap: Bool, modifiers: UIKeyModifierFlags) {
+        let hit = model.hitTest(world: scenePoint)   // 2d · 1.8 — the model's hit-test
+        #if targetEnvironment(macCatalyst)
+        if model.config.cardsSelection, selectClick(on: hit, modifiers: modifiers) { return }
+        #endif
+        if let nodeID = hit {
 
             // Selection mode: tap toggles, does not commit a card.
             if selection?.isActive == true {

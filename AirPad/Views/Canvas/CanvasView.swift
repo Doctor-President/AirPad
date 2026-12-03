@@ -777,6 +777,10 @@ struct CanvasView: View {
         }
         .onChange(of: canvasState.pendingNavigationNodeID) { _, nodeID in
             guard let nodeID, let node = store.nodes.first(where: { $0.id == nodeID }) else { return }
+            #if targetEnvironment(macCatalyst)
+            // 2d · stage 4 · 4.2 — Cards' rule on the new Map (row 22): opening an entry ends the Select mode.
+            if map.model.config.cardsSelection, selection.isActive { MacSelLog.mark("open"); selection.exit() }
+            #endif
             if nodeID != currentDetailNodeID {
                 navigationPath.append(node)
                 currentDetailNodeID = nodeID

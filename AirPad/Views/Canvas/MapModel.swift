@@ -203,6 +203,10 @@ final class MapModel {
         /// today's scene writes `CanvasState.clusterCentroidScreenPositions`, so the new Map mounts none (on New it
         /// re-rendered an empty layer every awake frame: 0.26 ms/frame on main at 1439, investigator H).
         var swiftUIClusterLabels: Bool = true
+        /// 2d · stage 4 · 4.2 — Cards' selection model on the Map (Mac): ⌘-click, ⇧-click (the box between the anchor and
+        /// the orb), ⌘A, a plain click on empty space clears in the mode (MapSelect.swift). New only; today's Map keeps
+        /// today's selection (Select button, click toggles, Esc) until T says. Turning it on for Today is this one line.
+        var cardsSelection: Bool = false
         static var today: Config {
             #if targetEnvironment(macCatalyst)
             var c = Config(publishLabelsAtEnd: true, pinCardedOrb: false)
@@ -224,7 +228,7 @@ final class MapModel {
         /// The new Map (stage 2 on): pills at the end of the frame, the carded orb pinned.
         static var newMap: Config {
             Config(publishLabelsAtEnd: true, pinCardedOrb: true, publishPills: false, regrowAfterCard: true,
-                   hoverTagYieldsToCard: true, hoverFollowsCamera: true, swiftUIClusterLabels: false)
+                   hoverTagYieldsToCard: true, hoverFollowsCamera: true, swiftUIClusterLabels: false, cardsSelection: true)
         }
     }
     var config = Config.today
@@ -1403,6 +1407,25 @@ extension MapModel {
     }
     /// The orb under a view point (through the model's projection).
     func hitTest(view p: CGPoint) -> String? { hitTest(world: camera.viewToWorld(p)) }
+
+    /// 2d · stage 4 · 4.2 — an orb as drawn, in view points: its pushed place through the camera and its radius (layout
+    /// radius × the drawn scale ÷ the camera). nil for a hidden orb (alpha 0) or an unknown slot.
+    func drawnDisc(slot i: Int) -> (centre: CGPoint, radius: CGFloat)? {
+        guard i >= 0, i < library.count, orbs.alpha[i] > 0 else { return nil }
+        let r = CGFloat(orbs.layoutRadius[i]) * CGFloat(MapOrbFrame.stored(orbs.scale[i])) / max(camera.scale, 0.0001)
+        return (camera.worldToView(orbs.placePoint(i)), r)
+    }
+    /// 2d · stage 4 · 4.2 — the orbs a view rectangle touches (a disc–rectangle test on each orb as drawn), in slot order:
+    /// the Map's box (4.3) and its ⇧-click range (the box from the anchor orb to the clicked one).
+    func orbsTouching(viewRect r: CGRect) -> [Int] {
+        var out: [Int] = []
+        for i in 0..<library.count {
+            guard let d = drawnDisc(slot: i) else { continue }
+            let nx = min(max(d.centre.x, r.minX), r.maxX), ny = min(max(d.centre.y, r.minY), r.maxY)
+            if hypot(d.centre.x - nx, d.centre.y - ny) <= d.radius { out.append(i) }
+        }
+        return out
+    }
 
     /// The pointer moved onto another orb (or off the orbs: nil). `tagSize` nil = untitled.
     func setHover(_ id: String?, tagSize: CGSize?) {

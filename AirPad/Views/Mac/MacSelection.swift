@@ -49,6 +49,7 @@ import UIKit
             selection.enter(scope: s)
         }
         MacEntryCollectionView.Coordinator.current?.takeKeys()
+        MapKeys.take()   // 2d · stage 4 · 4.2 — the new Map's view, when it is the one on screen
         return true
     }
 
@@ -270,6 +271,27 @@ struct MacRecentsSelectionChrome: View {
     }
 }
 
+// MARK: - The keys
+
+/// 2d · stage 4 · 4.2 — a view takes the keys (arrows, Space, ↩, ⌘A), unless a text view is being typed in. Lifted
+/// textually from `MacEntryCollectionView.Coordinator.takeKeys` (sweep 2c, block 2 fixes) so the Map's view takes them
+/// by the same rules: a ONE-LINE field left holding the keys (the toolbar search after its Esc / Esc) gives them up on an
+/// explicit act on the content (a click on it, a box drag, Select / Select Entries); a text view keeps them.
+/// `fromField` false (the return from an entry, not a click): a field holding the keys keeps them.
+@MainActor enum MacKeys {
+    static func take(_ view: UIView, live: Bool, fromField: Bool = true) {
+        guard live, !view.isFirstResponder else { return }
+        FirstResponderProbe.current = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
+        if let input = FirstResponderProbe.current as? UITextInput {
+            guard fromField, let field = input as? UITextField else { return }
+            let resigned = field.resignFirstResponder()
+            MacProofLog.note("1.4", "the view takes the keys from \(type(of: field)): resigned \(resigned)")
+        }
+        view.becomeFirstResponder()
+    }
+}
+
 // MARK: - The grader's log
 
 /// `-MacSelLog YES` (DEBUG / PERFLOG builds): one stderr line per selection change, read by scripts/mac/perf/2c-select.py.
@@ -277,7 +299,8 @@ struct MacRecentsSelectionChrome: View {
 ///   MACSEL open idx=<i> via=<click|return|…> at=<ms>
 ///   MACSEL cursor idx=<i> cols=<c> extend=<0|1> at=<ms>
 ///   MACSEL menu kind=<batch|entry> n=<k> idx=<i> at=<ms>
-/// `idx` = positions in the collection view on screen (its flat order), sorted, the first 16; none on the Map.
+/// `idx` = positions in the collection view on screen (its flat order), sorted, the first 16; on the new Map (Cards'
+/// selection model, 2d · 4.2) its library slots; none on today's Map.
 /// The selection lines come from one observer of `SelectionService` (so a change made anywhere is logged once);
 /// `via` is what the code path that made it marked just before (`mark`), "bar" when nothing did (the chrome's buttons).
 @MainActor enum MacSelLog {
@@ -290,6 +313,8 @@ struct MacRecentsSelectionChrome: View {
     }()
     /// The collection view whose order the indices are in (the one on screen).
     static weak var source: MacEntryCollectionView.Coordinator?
+    /// 2d · stage 4 · 4.2 — the Map (Cards' selection model on): `idx` = library slots, sorted, when its view is on screen.
+    static weak var mapSource: MapController?
     private static var via: (String, CFTimeInterval)?
     private static var watching = false
     private static var last = ""
@@ -317,7 +342,8 @@ struct MacRecentsSelectionChrome: View {
     }
     /// The selection now, as a line (once per distinct state).
     static func emit(_ s: SelectionService) {
-        let idx = (source?.collectionView?.window != nil ? source?.indices(of: s.selected) : nil) ?? []
+        let idx = (source?.collectionView?.window != nil ? source?.indices(of: s.selected) : nil)
+            ?? (mapSource?.metalView?.window != nil ? mapSource?.selectionSlots(s.selected) : nil) ?? []
         let state = "n=\(s.count) mode=\(s.isActive ? 1 : 0) idx=\(idx.prefix(16).map(String.init).joined(separator: ","))"
         let v = via.flatMap { CACurrentMediaTime() - $0.1 < 1.0 ? $0.0 : nil } ?? "bar"
         via = nil

@@ -1121,9 +1121,28 @@ final class MapMetalView: UIView {
 
     // MARK: touches → the shared input (a finger on the iPhone, a click-drag on the Mac)
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { controller?.touchesBegan(touches, in: self) }
+    // 2d · stage 4 · 4.2 — the press's modifier keys go with it (Cards' selection model reads ⌘ / ⇧; today's scene
+    // passes none).
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        controller?.touchesBegan(touches, in: self, modifiers: event?.modifierFlags ?? [])
+    }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { controller?.touchesMoved(touches, in: self) }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { controller?.touchesEnded(touches, in: self) }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        controller?.touchesEnded(touches, in: self, modifiers: event?.modifierFlags ?? [])
+    }
+
+    #if targetEnvironment(macCatalyst)
+    // MARK: 2d · stage 4 · 4.2 — the keys (⌘A; stage 6's arrows / Return / Space plug in here)
+    /// The Map's view can take the keys: on screen, Cards' selection model on, not under an entry.
+    var keysLive: Bool { window != nil && controller?.model.config.cardsSelection == true && controller?.store?.isInDetailView != true }
+    override var canBecomeFirstResponder: Bool { keysLive }
+    /// Edit › Select All (⌘A) with the Map's view holding the keys: every orb, entering the mode.
+    override func selectAll(_ sender: Any?) { if keysLive { controller?.selectAllOrbs() } }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(UIResponderStandardEditActions.selectAll(_:)) { return keysLive }
+        return super.canPerformAction(action, withSender: sender)
+    }
+    #endif
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { controller?.touchesCancelled(touches) }
 
     // MARK: the frame
@@ -1853,6 +1872,9 @@ extension MapMetalView: MapRendering {
         if GoodFlowMapOrbs.current != .flat { MapOrbStills.warmPipelines() }   // 3.2 — off-main, before a fill needs them
         if let id = model.hover.id { hoverChanged(to: id) }   // 2d · stage 2 fix-ups (review note 6): the ring and tag come back
         refreshSelectionOutlines()   // 4.0 — as today's attach (the focus ring comes from CanvasView after a flip)
+        #if targetEnvironment(macCatalyst)
+        if controller.model.config.cardsSelection { MapKeys.current = self; controller.observeSelectMode() }   // 4.2
+        #endif
         wakeFromRest("attach")
     }
     func detach() {

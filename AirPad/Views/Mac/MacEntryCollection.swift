@@ -806,15 +806,8 @@ struct MacEntryCollectionView: UIViewRepresentable {
         /// keys from such a field, as a click outside one does (`MacClickEndsFieldEditing`, Finder's search ↔ results).
         /// `fromField` false (the return from an entry, not a click): a field holding the keys keeps them.
         func takeKeys(fromField: Bool = true) {
-            guard let cv = collectionView, cv.keysLive, !cv.isFirstResponder else { return }
-            FirstResponderProbe.current = nil
-            UIApplication.shared.sendAction(#selector(UIResponder.airpadCaptureFirstResponder), to: nil, from: nil, for: nil)
-            if let input = FirstResponderProbe.current as? UITextInput {
-                guard fromField, let field = input as? UITextField else { return }
-                let resigned = field.resignFirstResponder()
-                MacProofLog.note("1.4", "the view takes the keys from \(type(of: field)): resigned \(resigned)")
-            }
-            cv.becomeFirstResponder()
+            guard let cv = collectionView else { return }
+            MacKeys.take(cv, live: cv.keysLive, fromField: fromField)   // 2d · stage 4 · 4.2 — lifted unchanged (MacSelection.swift)
         }
 
         // MARK: Click — the one path (real clicks via `clicked`, the self-test directly)

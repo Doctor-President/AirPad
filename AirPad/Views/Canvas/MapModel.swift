@@ -190,7 +190,8 @@ final class MapModel {
         /// layer). One flag back: if the Metal pill reads wrong, New can show the SwiftUI layer again.
         var publishPills: Bool = true
         // 2d · stage 2 fix-ups (builder K) — three bugs the day window found, all older than stage 1 (51211ea7 has them):
-        // fixed for the new Map only; today's Map keeps them until T says (offers in the stage-2 log).
+        // fixed for the new Map first; 2d · stage 4 · 4.d (amend d, T ruled "Yes"): on for today's Map too, by default.
+        // DEBUG `-MapTodayOldBugs` turns them off on Today again (the self-tests' "before" control).
         /// The growing pass runs once more after the card lets go of its orb. Without it the orb keeps the scale it had
         /// under the card (its annulus damped to none) until the camera next moves: about half size after Esc.
         var regrowAfterCard: Bool = false
@@ -208,8 +209,15 @@ final class MapModel {
             #else
             var c = Config(publishLabelsAtEnd: false, pinCardedOrb: false)
             #endif
+            // 2d · stage 4 · 4.d (amend d) — the three old-bug fixes, on today's Map too.
+            c.regrowAfterCard = true
+            c.hoverTagYieldsToCard = true
+            c.hoverFollowsCamera = true
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-MapPinCardedOrb") { c.pinCardedOrb = true }   // testing only
+            if ProcessInfo.processInfo.arguments.contains("-MapTodayOldBugs") {   // testing only: Today as at 7e4097ab
+                c.regrowAfterCard = false; c.hoverTagYieldsToCard = false; c.hoverFollowsCamera = false
+            }
             #endif
             return c
         }

@@ -2259,7 +2259,7 @@ final class CorpusPhysicsScene: SKScene {
         if MapProofClock.stepping { MapProofClock.finishes += 1 }
         #endif
         Perf.probe(.didFinishUpdate)
-        controller?.followHoverWithCamera()   // 2d · stage 2 fix-ups — Config.hoverFollowsCamera (off on Today: returns)
+        controller?.followHoverWithCamera()   // 2d · stage 2 fix-ups — Config.hoverFollowsCamera (on for Today too since 4.d)
         if hoveredOrbID != nil { updateHoverOverlay() }
         #if DEBUG
         if Self.debugLabelLagOn { debugMeasureLabelLag() }

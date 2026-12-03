@@ -220,7 +220,7 @@ protocol MapRendering: AnyObject {
     /// The hovered orb changed (the model's hover is set): draw the ring and the tag.
     func hoverChanged(to id: String?)
     /// 2d · stage 3 · 3.8c — the same, decided again because the camera moved orbs under a still pointer
-    /// (`Config.hoverFollowsCamera`, New only): not input. Default (today's scene): as `hoverChanged(to:)`.
+    /// (`Config.hoverFollowsCamera`): not input. Default (today's scene, awake while its camera moves): as `hoverChanged(to:)`.
     func hoverChanged(to id: String?, byCamera: Bool)
     /// The legacy detail-preview zoom is up (an empty tap resets it).
     var legacyZoomActive: Bool { get }

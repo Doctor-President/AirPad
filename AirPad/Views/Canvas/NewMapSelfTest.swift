@@ -126,8 +126,9 @@ enum MapNewMapSelfTest {
 
     /// `-MapCardHoverSelfTest` (with `-OpenMap`; Today or `-MapRenderer new`; Mac and iPhone), on the harness clock. The
     /// three bugs are older than stage 1 (51211ea7 has them, reproduced headless), so they are fixed behind
-    /// `MapModel.Config` flags that only `Config.newMap` turns on: on New each row asks for the fix; on Today each row asks
-    /// that today's behaviour is unchanged, which is also the positive control (the measurement sees the bug).
+    /// `MapModel.Config` flags (on for both Maps since 2d · stage 4 · 4.d, amend d): with a flag on each row asks for the
+    /// fix; with it off (Today with DEBUG `-MapTodayOldBugs`, i.e. Today as at 7e4097ab) each row asks for the old
+    /// behaviour, which is the positive control (the same measurement sees the bug).
     ///  1. `regrowAfterCard`: an orb's card opens (the camera glides it to the centre) and closes: its on-screen radius
     ///     equals one forced growing pass's (Today: about half of it, until the camera moves).
     ///  2. `hoverTagYieldsToCard`: the pointer on the carded orb shows the ring but no tag (Today: the tag, over the card).
@@ -168,7 +169,7 @@ enum MapNewMapSelfTest {
             row("2 · no hover tag over the open card (its ring stays)", h.debugHoveredOrbID == x && ov != nil && !tagUp,
                 "hovered \(short(h.debugHoveredOrbID)) · ring \(ov != nil) · tag \(ov?.label.map { "\($0)" } ?? "none")")
         } else {
-            row("2 · Today unchanged (control): the tag shows over the open card", h.debugHoveredOrbID == x && tagUp,
+            row("2 · old behaviour (control, -MapTodayOldBugs): the tag shows over the open card", h.debugHoveredOrbID == x && tagUp,
                 "hovered \(short(h.debugHoveredOrbID)) · tag \(ov?.label.map { "\($0)" } ?? "none")")
         }
         h.proofHover(at: nil)
@@ -179,7 +180,7 @@ enum MapNewMapSelfTest {
         let stuck = abs(r2 - r1) / max(r2, 0.01) > 0.01
         let d1 = "before the card r \(f(r0)) (off centre) · after it closed r \(f(r1)) · one forced growing pass r \(f(r2))"
         if cfg.regrowAfterCard { row("1 · the orb regrows when its card closes", !stuck && r2 > 0, d1) }
-        else { row("1 · Today unchanged (control): the orb stays small after its card", stuck, d1) }
+        else { row("1 · old behaviour (control, -MapTodayOldBugs): the orb stays small after its card", stuck, d1) }
         // 3 — the pointer rests on the orb, the camera pans 300 pt under it.
         let p3 = h.debugOrbViewPoint(x) ?? .zero
         h.proofHover(at: p3); step(3)
@@ -194,7 +195,7 @@ enum MapNewMapSelfTest {
             let ringOK = under == nil ? ring == nil : ring.map { hypot($0.ringCentre.x - p3.x, $0.ringCentre.y - p3.y) <= $0.ringRadius } ?? false
             row("3 · the hover follows a camera move under a still pointer", before == x && after == under && after != x && ringOK, d3)
         } else {
-            row("3 · Today unchanged (control): the hover stays on the orb that panned away", before == x && after == x && under != x, d3)
+            row("3 · old behaviour (control, -MapTodayOldBugs): the hover stays on the orb that panned away", before == x && after == x && under != x, d3)
         }
         // 4 — the hover drawn again after detach + attach (pointer on an orb: the one under p3, or x put back under it).
         if h.debugHoveredOrbID == nil { h.proofHover(at: nil); h.proofHover(at: h.debugOrbViewPoint(x) ?? p3) }

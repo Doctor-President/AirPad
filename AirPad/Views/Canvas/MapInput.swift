@@ -296,7 +296,7 @@ extension MapController: MapInputTarget {
     /// 2d · stage 2 fix-ups (`Config.hoverFollowsCamera`; the renderer calls it once a frame, after the camera's last
     /// write and before the hover is drawn): the camera moved under a pointer resting over the Map → decide the hover
     /// again at the same view point (the orb that panned away lets go; the one now under the pointer takes it). Off
-    /// (today's Map): returns at once.
+    /// (`-MapTodayOldBugs` on Today): returns at once.
     func followHoverWithCamera() {
         guard model.config.hoverFollowsCamera, let p = hoverPoint else { return }
         let cam = SIMD3(Double(model.camera.position.x), Double(model.camera.position.y), Double(model.camera.scale))

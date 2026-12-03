@@ -1142,4 +1142,269 @@ enum MapRingsSelfTest {
         return MapNewMapSelfTest.head("MapRingsSelfTest", lines)
     }
 }
+
+// MARK: - 2d · stage 4 · 4.4 — the card on New: the title during the morph, the picture's bubble
+
+@MainActor
+enum MapCardMorphSelfTest {
+    private static func f(_ v: CGFloat) -> String { String(format: "%.3f", Double(v)) }
+    /// The card's 8 published values (CanvasState), one frame.
+    struct Vals {
+        var current: String?, disengaging: String?, centre: CGPoint, diameter: CGFloat, finalDiameter: CGFloat
+        var progress: CGFloat, morph: CGFloat, shade: String?, wash: CGFloat
+    }
+    static func read(_ s: CanvasState) -> Vals {
+        Vals(current: s.currentFocalNodeID, disengaging: s.disengagingFocalNodeID, centre: s.focalNodeScreenPosition,
+             diameter: s.focalNodeDiameter, finalDiameter: s.focalNodeFinalDiameter, progress: s.focalScaleProgress,
+             morph: s.focalMorph, shade: s.focalNodeShadeHex, wash: s.focalWashOpacity)
+    }
+    /// A still's bytes as straight RGBX (whatever the image's layout).
+    static func rgbx(_ img: CGImage?) -> (w: Int, h: Int, px: [UInt8])? {
+        guard let img else { return nil }
+        let w = img.width, h = img.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+            else { return false }
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        return ok ? (w, h, px) : nil
+    }
+    /// Two stills inside a disc (view pt, `k` px per pt): mean and max channel Δ (0…255) and the pixels with Δ > 8.
+    static func discDelta(_ a: CGImage?, _ b: CGImage?, centre c: CGPoint, radius r: CGFloat, k: CGFloat) -> (mean: Double, max: Int, n: Int, of: Int)? {
+        guard let A = rgbx(a), let B = rgbx(b), A.w == B.w, A.h == B.h else { return nil }
+        var sum = 0.0, mx = 0, n = 0, of = 0
+        let x0 = max(0, Int((c.x - r) * k)), x1 = min(A.w - 1, Int((c.x + r) * k)), y0 = max(0, Int((c.y - r) * k)), y1 = min(A.h - 1, Int((c.y + r) * k))
+        guard x0 <= x1, y0 <= y1 else { return nil }
+        for y in y0...y1 { for x in x0...x1 {
+            let dx = (CGFloat(x) + 0.5) / k - c.x, dy = (CGFloat(y) + 0.5) / k - c.y
+            guard dx * dx + dy * dy <= r * r else { continue }
+            let o = (y * A.w + x) * 4
+            let d = max(abs(Int(A.px[o]) - Int(B.px[o])), abs(Int(A.px[o + 1]) - Int(B.px[o + 1])), abs(Int(A.px[o + 2]) - Int(B.px[o + 2])))
+            sum += Double(d); mx = max(mx, d); of += 1; if d > 8 { n += 1 }
+        } }
+        return (sum / Double(max(of, 1)), mx, n, of)
+    }
+
+    /// `-MapCardMorphSelfTest` (with `-OpenMap -MapRenderer today -MapNewMapConfig today`; Mac and iPhone), on the harness
+    /// clock. One titled orb near the layout's centre (the card-hover framing), its card opened and closed on each Map:
+    ///  - the title during the morph (design §1d): each Map's still at progress 0 and at the first frame with progress ≥ 0.5,
+    ///    each rendered again with that orb's title hidden; the title's contribution = the pair's Δ inside the orb's disc
+    ///    (progress 0 = the control: the title is there on both);
+    ///  - (a) Today vs New under Config.today: the 8 published values every frame of the open and the close (Δ ≤ 0.5 pt,
+    ///    progress / morph ≤ 1e-6, ids and shade equal); the wash stays 1 on both (Flat);
+    ///  - (c) Flat on New: no bubble instance, wash 1, the mid-morph still byte-identical with the bubble code off;
+    ///  - (b) New + "All Good Flow" / "Reveal": every frame of the open, bubble alpha = (1 − morph) × reveal × landed (1e-6),
+    ///    at the published centre and the overlay's width (≤ 0.5 pt), wash = 1 − reveal × landed; the picture stays once the
+    ///    orb has faded out (alpha 0); the still differs from the same frame with the bubble code off (the pixels see it);
+    ///    the close puts the wash back to 1 and draws no bubble.
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        guard let scene0 = MapHost.debugCurrent as? CorpusPhysicsScene, let c = scene0.controller, !c.model.library.isEmpty,
+              let cs = scene0.canvasState else {
+            return "[MapCardMorphSelfTest] FAIL — not on today's Map (launch with -MapRenderer today)"
+        }
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return "[MapCardMorphSelfTest] FAIL — no Metal" }
+        let skr = SKRenderer(device: device)
+        let k: CGFloat = 2
+        // The orb: the titled one nearest the layout's centre, 150 pt left of the view's centre at scale 1.185 (MapCardHover's).
+        let homes = scene0.proofHomes, titled = scene0.proofTitledIDs
+        let n = CGFloat(max(homes.count, 1))
+        let mid = CGPoint(x: homes.values.map(\.x).reduce(0, +) / n, y: homes.values.map(\.y).reduce(0, +) / n)
+        guard let x = titled.filter({ homes[$0] != nil }).sorted().min(by: {
+            hypot(homes[$0]!.x - mid.x, homes[$0]!.y - mid.y) < hypot(homes[$1]!.x - mid.x, homes[$1]!.y - mid.y) }),
+              let hx = homes[x] else { return "[MapCardMorphSelfTest] FAIL — no titled orb" }
+        let scale: CGFloat = 1.185, camAt = CGPoint(x: hx.x + 150 * scale, y: hx.y)
+        lines.append("INFO orb \(x.prefix(8)) · view \(scene0.hookSize) · launched Config: pinCardedOrb \(c.model.config.pinCardedOrb) · -MapNewMapConfig \(UserDefaults.standard.string(forKey: "MapNewMapConfig") ?? "-")")
+        let openFrames = 150, closeFrames = 150
+
+        struct Run { var vals: [Vals] = []; var midFrame = -1; var s0: CGImage?; var s0h: CGImage?; var sm: CGImage?; var smh: CGImage?
+                     var s0o: CGImage?; var smo: CGImage?
+                     var disc0: (CGPoint, CGFloat) = (.zero, 0); var discM: (CGPoint, CGFloat) = (.zero, 0); var alphaM: CGFloat = 0 }
+        /// Open and close the card on one Map, the stills at progress 0 and at `midAt` (nil: the first frame ≥ 0.5).
+        /// `render(m)`: m 0 = as drawn, 1 = the orb's title hidden, 2 = the whole orb hidden.
+        func sequence(_ h: any MapDebugHooks, midAt: Int?, render: (Int) -> CGImage?) -> Run {
+            var r = Run()
+            h.proofBegin(); h.proofSetCamera(camAt, scale: scale)
+            for _ in 0..<60 { h.proofStep(dt: MapProofHarness.dt) }
+            r.disc0 = h.debugOrbCircle(x) ?? (.zero, 0)
+            r.s0 = render(0); r.s0h = render(1); r.s0o = render(2)
+            h.proofCard(x)
+            for f in 0..<(openFrames + closeFrames) {
+                if f == openFrames { h.proofCard(nil) }
+                h.proofStep(dt: MapProofHarness.dt)
+                r.vals.append(read(cs))
+                let isMid = midAt.map { $0 == f } ?? (r.midFrame < 0 && f < openFrames && cs.focalScaleProgress >= 0.5)
+                if isMid {
+                    r.midFrame = f
+                    r.discM = h.debugOrbCircle(x) ?? (.zero, 0)
+                    r.alphaM = h.model.library.index[x].map { CGFloat(h.model.orbs.alpha[$0]) } ?? -1
+                    r.sm = render(0); r.smh = render(1); r.smo = render(2)
+                }
+            }
+            h.proofEnd()
+            return r
+        }
+        // Today.
+        let today = sequence(scene0, midAt: nil, render: { m in
+            scene0.debugSetTitleHidden(x, m == 1); scene0.debugSetOrbHidden(x, m == 2)
+            defer { scene0.debugSetTitleHidden(x, false); scene0.debugSetOrbHidden(x, false) }
+            return scene0.proofRender(scale: k, clear: MapProofHarness.groundRGB(dark: !scene0.appearanceIsLight), renderer: skr, device: device, queue: queue)
+        })
+        guard today.midFrame >= 0 else { return MapNewMapSelfTest.head("MapCardMorphSelfTest", lines + ["FAIL the card never reached progress 0.5 on Today"]) }
+
+        // The live flip to New (the stored choice put back at the end, as MapRingsSelfTest does).
+        let storedChoice = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[MapRendererChoice.key]
+        let set = GoodFlowMapSettings.shared, orbsBefore = set.orbs
+        let orbsStored = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[GoodFlowMapSettings.K.orbs]
+        defer {
+            MapMetalView.debugNoBubble = false
+            if set.orbs != orbsBefore { set.orbs = orbsBefore }
+            if orbsStored == nil { UserDefaults.standard.removeObject(forKey: GoodFlowMapSettings.K.orbs) }
+            c.switchRenderer(to: .today)
+            MapRendererSwitch.shared.set(.today)
+            if let storedChoice { UserDefaults.standard.set(storedChoice, forKey: MapRendererChoice.key) }
+            else { UserDefaults.standard.removeObject(forKey: MapRendererChoice.key) }
+        }
+        if set.orbs != .flat { set.orbs = .flat }
+        c.switchRenderer(to: .new)
+        MapRendererSwitch.shared.set(.new)
+        for _ in 0..<40 where !(MapHost.debugCurrent is MapMetalView) { await sleep(0.25) }
+        await sleep(1.0)
+        guard let v = c.metalView, MapHost.debugCurrent === v else { return MapNewMapSelfTest.head("MapCardMorphSelfTest", lines + ["FAIL no new Map after the flip"]) }
+        let ground = MapProofHarness.groundRGB(dark: !v.appearanceIsLight)
+        var bubbleSeen = 0
+        let new = sequence(v, midAt: today.midFrame, render: { m in
+            if v.renderer.bubble != nil { bubbleSeen += 1 }
+            return v.proofRender(scale: k, clear: ground, hidingTitleOf: m == 1 ? x : nil, hidingOrbOf: m == 2 ? x : nil)
+        })
+        lines.append("INFO New's Config: pinCardedOrb \(v.model.config.pinCardedOrb) · mid frame \(today.midFrame) (progress \(f(today.vals[today.midFrame].progress)), morph \(f(today.vals[today.midFrame].morph)))")
+
+        // The title during the morph: its contribution inside the orb's disc, each Map, progress 0 vs mid.
+        let t0 = discDelta(today.s0, today.s0h, centre: today.disc0.0, radius: today.disc0.1, k: k)
+        let tm = discDelta(today.sm, today.smh, centre: today.discM.0, radius: today.discM.1, k: k)
+        let n0 = discDelta(new.s0, new.s0h, centre: new.disc0.0, radius: new.disc0.1, k: k)
+        let nm = discDelta(new.sm, new.smh, centre: new.discM.0, radius: new.discM.1, k: k)
+        func td(_ d: (mean: Double, max: Int, n: Int, of: Int)?) -> String {
+            d.map { String(format: "mean Δ %.2f max %d, %d of %d px > 8", $0.mean, $0.max, $0.n, $0.of) } ?? "none"
+        }
+        let pm = discDelta(today.sm, new.sm, centre: today.discM.0, radius: today.discM.1, k: k)
+        lines.append("INFO title · Today p 0: \(td(t0)) · mid (orb alpha \(f(today.alphaM))): \(td(tm))")
+        lines.append("INFO title · New   p 0: \(td(n0)) · mid (orb alpha \(f(new.alphaM))): \(td(nm))")
+        lines.append("INFO mid-morph still, Today vs New inside the disc: \(td(pm)) · control at progress 0: \(td(discDelta(today.s0, new.s0, centre: today.disc0.0, radius: today.disc0.1, k: k)))")
+        // The orb itself (with its title, against the same frame with the orb hidden), at progress 0 and mid.
+        func orbIn(_ r: Run, mid: Bool) -> String {
+            td(mid ? discDelta(r.sm, r.smo, centre: r.discM.0, radius: r.discM.1 * 0.8, k: k) : discDelta(r.s0, r.s0o, centre: r.disc0.0, radius: r.disc0.1 * 0.8, k: k))
+        }
+        lines.append("INFO the orb's own card fade (the orb vs the same frame without it): Today p 0 \(orbIn(today, mid: false)) · mid \(orbIn(today, mid: true))")
+        lines.append("INFO the orb's own card fade: New p 0 \(orbIn(new, mid: false)) · mid \(orbIn(new, mid: true))")
+        let todayKeeps = (t0?.n ?? 0) > 0 && Double(tm?.n ?? 0) >= 0.6 * Double(t0?.n ?? 0) && (tm?.mean ?? 0) >= 0.6 * (t0?.mean ?? 1)
+        let newKeeps = (n0?.n ?? 0) > 0 && Double(nm?.n ?? 0) >= 0.6 * Double(n0?.n ?? 0) && (nm?.mean ?? 0) >= 0.6 * (n0?.mean ?? 1)
+        lines.append("INFO title decision input: Today \(todayKeeps ? "keeps" : "fades") its title mid-morph · New \(newKeeps ? "keeps" : "fades") it")
+        row("the title mid-morph: New does what Today does (controls: the title is seen at progress 0 on both)",
+            (t0?.n ?? 0) > 0 && (n0?.n ?? 0) > 0 && todayKeeps == newKeeps, "Today \(todayKeeps ? "keeps" : "fades") · New \(newKeeps ? "keeps" : "fades")")
+
+        // (a) the 8 values every frame, Today vs New (Config.today on both when launched with -MapNewMapConfig today).
+        var dPt: CGFloat = 0, dP: CGFloat = 0, idDiff = 0, washOff = 0
+        for (a, b) in zip(today.vals, new.vals) {
+            dPt = max(dPt, hypot(a.centre.x - b.centre.x, a.centre.y - b.centre.y), abs(a.diameter - b.diameter), abs(a.finalDiameter - b.finalDiameter))
+            dP = max(dP, abs(a.progress - b.progress), abs(a.morph - b.morph))
+            if a.current != b.current || a.disengaging != b.disengaging || a.shade != b.shade { idDiff += 1 }
+            if a.wash != 1 || b.wash != 1 { washOff += 1 }
+        }
+        let sameConfig = v.model.config.pinCardedOrb == c.model.config.pinCardedOrb
+        row("(a) the 8 values, Today vs New, \(today.vals.count) frames (open + close)\(sameConfig ? "" : " [INVALID: New is not under Config.today]")",
+            sameConfig && today.vals.count == new.vals.count && dPt <= 0.5 && dP <= 1e-6 && idDiff == 0,
+            "max Δ \(f(dPt)) pt · progress / morph \(String(format: "%.2e", Double(dP))) · frames with other ids / shade \(idDiff) · final progress \(f(today.vals.last?.progress ?? -1)) / \(f(new.vals.last?.progress ?? -1))")
+        row("(a) Flat: the wash stays 1 on both Maps every frame", washOff == 0, "frames with wash ≠ 1: \(washOff)")
+        // (c) Flat on New: no bubble, and the mid-morph still byte-identical with the bubble code off.
+        func midStill(noBubble: Bool, orbs: GoodFlowMapOrbs) -> (CGImage?, MMOrb?, CGFloat) {
+            MapMetalView.debugNoBubble = noBubble
+            if set.orbs != orbs { set.orbs = orbs }
+            v.proofBegin(); v.proofSetCamera(camAt, scale: scale)
+            for _ in 0..<60 { v.proofStep(dt: MapProofHarness.dt) }
+            v.debugFillStillsNow(); v.proofStep(dt: MapProofHarness.dt)
+            v.proofCard(x)
+            for _ in 0...today.midFrame { v.proofStep(dt: MapProofHarness.dt) }
+            let img = v.proofRender(scale: k, clear: ground), b = v.renderer.bubble, w = cs.focalWashOpacity
+            v.proofCard(nil)
+            for _ in 0..<closeFrames { v.proofStep(dt: MapProofHarness.dt) }
+            v.proofEnd()
+            MapMetalView.debugNoBubble = false
+            return (img, b, w)
+        }
+        let flatOn = midStill(noBubble: false, orbs: .flat), flatOff = midStill(noBubble: true, orbs: .flat)
+        let A = rgbx(flatOn.0), B = rgbx(flatOff.0)
+        let same = A != nil && B != nil && A!.px == B!.px
+        row("(c) Flat on New: no bubble instance, wash 1, the mid-morph still byte-identical with the bubble code off",
+            bubbleSeen == 0 && flatOn.1 == nil && flatOn.2 == 1 && same,
+            "bubble at the renders \(bubbleSeen) · at mid \(flatOn.1 == nil ? "none" : "drawn") · wash \(f(flatOn.2)) · stills \(same ? "byte-identical" : "differ") (\(A?.px.count ?? 0) bytes)")
+        // (b) "All Good Flow" and "Reveal": the bubble every frame of the open.
+        for mode in [GoodFlowMapOrbs.all, .reveal] {
+            let name = mode == .all ? "All Good Flow" : "Reveal"
+            set.orbs = mode
+            v.proofBegin(); v.proofSetCamera(camAt, scale: scale)
+            for _ in 0..<60 { v.proofStep(dt: MapProofHarness.dt) }
+            v.debugFillStillsNow(); v.proofStep(dt: MapProofHarness.dt)
+            guard let i = v.model.library.index[x] else { continue }
+            let rl0 = v.renderer.drawnCPU(slot: i).map { $0.p5.z * $0.p5.w } ?? 0
+            v.proofCard(x)
+            var frames = 0, drawn = 0, dA: Float = 0, dW: CGFloat = 0, dC: CGFloat = 0, dR: CGFloat = 0, fadedOut = 0, minRL: Float = 1
+            var px: (mean: Double, max: Int, n: Int, of: Int)?, pxAt = "", pxAlpha: Float = 0
+            for _ in 0..<openFrames {
+                v.proofStep(dt: MapProofHarness.dt)
+                // The pixels at the first frame with morph ≥ 0.3: the same frame with and without the bubble (proofRender
+                // does not run the frame).
+                if px == nil, cs.focalMorph >= 0.3, let b = v.renderer.bubble {
+                    let withB = v.proofRender(scale: k, clear: ground)
+                    v.renderer.bubble = nil
+                    let withoutB = v.proofRender(scale: k, clear: ground)
+                    v.renderer.bubble = b
+                    let r = CGFloat(b.p0.z * b.p0.w) / v.model.camera.scale
+                    px = discDelta(withB, withoutB, centre: cs.focalNodeScreenPosition, radius: r * 0.8, k: k)
+                    pxAt = "progress \(f(cs.focalScaleProgress)) morph \(f(cs.focalMorph)) bubble r \(f(r))"; pxAlpha = b.p2.x
+                }
+                guard let o = v.renderer.drawnCPU(slot: i) else { continue }
+                frames += 1
+                let rl = o.p5.z * o.p5.w
+                minRL = min(minRL, rl)
+                let m = cs.focalMorph, d = cs.focalNodeDiameter
+                let fin = cs.focalNodeFinalDiameter > 0 ? cs.focalNodeFinalDiameter : d
+                let wantA = Float(1 - m) * rl
+                dW = max(dW, abs(cs.focalWashOpacity - CGFloat(1 - rl)))
+                if let b = v.renderer.bubble {
+                    drawn += 1
+                    dA = max(dA, abs(b.p2.x - wantA))
+                    let cv = v.model.camera.worldToView(CGPoint(x: CGFloat(b.p0.x), y: CGFloat(b.p0.y)))
+                    dC = max(dC, hypot(cv.x - cs.focalNodeScreenPosition.x, cv.y - cs.focalNodeScreenPosition.y))
+                    dR = max(dR, abs(CGFloat(b.p0.z * b.p0.w) / v.model.camera.scale - (d + (fin - d) * m) / 2))
+                    if v.model.orbs.alpha[i] == 0, b.p2.x > 0 { fadedOut += 1 }
+                } else if wantA > 1e-6 { dA = max(dA, wantA) }
+            }
+            v.proofCard(nil)
+            var washEnd: CGFloat = -1, bubbleClosing = 0
+            for _ in 0..<closeFrames { v.proofStep(dt: MapProofHarness.dt); if v.renderer.bubble != nil { bubbleClosing += 1 }; washEnd = cs.focalWashOpacity }
+            v.proofEnd()
+            if rl0 <= 0 && minRL <= 0 {
+                lines.append("INFO (b) \(name): the orb shows no still at this framing (reveal × landed \(rl0)): nothing to draw")
+                row("(b) \(name): no still → no bubble, wash 1", drawn == 0 && dW <= 1e-6, "bubble frames \(drawn) · wash max Δ \(f(dW))")
+                continue
+            }
+            row("(b) \(name): bubble alpha = (1 − morph) × reveal × landed, wash = 1 − reveal × landed, every frame of the open",
+                frames == openFrames && drawn > 0 && dA <= 1e-6 && dW <= 1e-6,
+                "reveal × landed at the start \(String(format: "%.3f", rl0)) (min \(String(format: "%.3f", minRL))) · bubble on \(drawn)/\(frames) frames · max Δ alpha \(String(format: "%.2e", dA)) · wash \(String(format: "%.2e", Double(dW)))")
+            row("(b) \(name): the bubble at the published centre and the overlay's width (≤ 0.5 pt); it stays once the orb faded out",
+                drawn > 0 && dC <= 0.5 && dR <= 0.5 && fadedOut > 0, "max Δ centre \(f(dC)) · radius \(f(dR)) pt · frames with the orb at alpha 0 and the picture on \(fadedOut)")
+            row("(b) \(name): the pixels see the picture (the same frame with vs without the bubble, morph ≥ 0.3)",
+                (px?.n ?? 0) > (px?.of ?? 0) / 4, "\(pxAt) · alpha \(String(format: "%.3f", pxAlpha)) · \(td(px))")
+            row("(b) \(name): the close draws no picture and puts the wash back to 1", bubbleClosing == 0 && washEnd == 1,
+                "bubble frames while closing \(bubbleClosing) · wash at the end \(f(washEnd))")
+        }
+        return MapNewMapSelfTest.head("MapCardMorphSelfTest", lines)
+    }
+}
 #endif

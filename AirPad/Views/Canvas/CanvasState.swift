@@ -56,6 +56,11 @@ final class CanvasState {
     /// solidity-law card footprint.
     var focalMorph: CGFloat = 0
 
+    /// 2d · stage 4 · 4.4 — the bubble's wash opacity (1 = today's). Only the new Map writes it: when the carded orb shows a
+    /// Good Flow still ("Reveal" / "All Good Flow", testing builds), 1 − reveal × landed, and the Map draws the orb's picture
+    /// under the bubble in its place (MapMetal.swift `stepBubble`). Today's Map never writes it.
+    var focalWashOpacity: CGFloat = 1
+
     /// ID of the previously-focal node while it shrinks back into the corpus
     /// during preCollapse and disengaging. Lets the SwiftUI overlay remain
     /// parented to the sprite as it animates back to its resting state, so the

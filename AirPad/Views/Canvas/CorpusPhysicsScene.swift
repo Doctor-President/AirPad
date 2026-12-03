@@ -7201,6 +7201,12 @@ extension CorpusPhysicsScene {
     /// The resting (home) places of every orb, for framing.
     var proofHomes: [String: CGPoint] { nodeRestingPositions.dictionary }
     var proofTitledIDs: Set<String> { Set(model.library.ids.indices.filter { !model.library.title[$0].isEmpty }.map { model.library.ids[$0] }) }
+    /// 2d · stage 4 · 4.4 — `-MapCardMorphSelfTest`'s title read: one orb's title container hidden (or shown again).
+    func debugSetTitleHidden(_ id: String, _ hidden: Bool) {
+        nodeSprites[id]?.children.first(where: { $0.name == "titleLabel" })?.isHidden = hidden
+    }
+    /// … and the whole orb (its sprite and children).
+    func debugSetOrbHidden(_ id: String, _ hidden: Bool) { nodeSprites[id]?.isHidden = hidden }
     /// The scene through its camera, rendered OFFSCREEN with an SKRenderer at `scale` px per pt over `clear` — what the
     /// SKView would draw now, even with the display asleep / the screen locked. Sibling order as the view draws it.
     func proofRender(scale: CGFloat, clear: (Double, Double, Double), renderer: SKRenderer, device: MTLDevice,

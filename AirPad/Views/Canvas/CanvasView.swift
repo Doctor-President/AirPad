@@ -2274,6 +2274,7 @@ private struct MapFocalOverlay: View {
                             baseHex: canvasState.focalNodeShadeHex ?? "#5B8FFF")
                         LinearGradient(colors: [washLight, washDark],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
+                            .opacity(canvasState.focalWashOpacity)   // 2d · stage 4 · 4.4 — 1 unless New draws the picture
 
                         // The wash guarantees a dark region under the text, so the
                         // contrast rule resolves to light ink + a dark halo (the

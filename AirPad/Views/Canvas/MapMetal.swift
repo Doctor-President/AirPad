@@ -280,6 +280,18 @@ final class MapMetalRenderer {
     }
     static let pixelFormat: MTLPixelFormat = .bgra8Unorm
 
+    /// 2d · stage 4 · 4.4 — the card's bubble from a revealed orb: one extra orb instance (a copy of the carded orb's, at
+    /// the bubble's centre and width, alpha (1 − morph) × reveal × landed), drawn last: over the Map, under the SwiftUI
+    /// bubble whose wash fades by the same reveal × landed. nil = none (Flat, no card, the orb shows no still).
+    var bubble: MMOrb?
+    private func encodeBubble(_ enc: MTLRenderCommandEncoder) {
+        guard var b = bubble, b.p2.x > 0 else { return }
+        enc.setRenderPipelineState(orbPipe)
+        enc.setVertexBytes(&b, length: MemoryLayout<MMOrb>.stride, index: 1)
+        for t in 0..<3 { enc.setFragmentTexture(stillArrays[t] ?? stillStandIn, index: 1 + t) }
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: 1)
+    }
+
     /// The orbs, one instance each in draw order (the CPU's copy; `upload` copies it into the ring buffer the GPU reads).
     private(set) var instances: [MMOrb] = []
     /// Library slot → instance index.
@@ -824,7 +836,7 @@ final class MapMetalRenderer {
             enc.setRenderPipelineState(bandPipe)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
-        guard !pills.isEmpty else { enc.endEncoding(); return }
+        guard !pills.isEmpty else { encodeBubble(enc); enc.endEncoding(); return }
         // 2.5 — the pills: with the blur, end the pass, blur a half-size copy of it, draw them over it in a second pass
         // (the target must be readable: a drawable with framebufferOnly off, or a shader-readable texture).
         let readable = !texture.isFramebufferOnly && texture.usage.contains(.shaderRead)
@@ -853,10 +865,12 @@ final class MapMetalRenderer {
             guard let pe = cb.makeRenderCommandEncoder(descriptor: pp) else { return }
             F.pillMisc.w = 1
             encodePills(pe, &F, blur: blurTex[4])
+            encodeBubble(pe)   // 4.4 — last: over the pills, as the SwiftUI bubble is
             pe.endEncoding()
         } else {
             F.pillMisc.w = 0
             encodePills(enc, &F, blur: nil)
+            encodeBubble(enc)
             enc.endEncoding()
         }
     }
@@ -1233,6 +1247,44 @@ final class MapMetalView: UIView {
         stillsInput = currentTime - stillsInputTime < Self.idleDelay || !controller.heldInputs.isEmpty
             || model.camera.coastVelocity != .zero || model.camera.pending.events > 0
         stepStills()
+        stepBubble()   // 2d · stage 4 · 4.4 — after the stills: the carded orb's reveal × landed this frame
+    }
+
+    // MARK: 2d · stage 4 · 4.4 — the card's bubble from a revealed orb (design §2g)
+
+    #if DEBUG
+    /// The self-test's control: the bubble code off (Flat must draw byte-identically either way).
+    static var debugNoBubble = false
+    #else
+    static let debugNoBubble = false
+    #endif
+    /// When the presented card's orb shows a still (`reveal × landed > 0`: "Reveal" / "All Good Flow"), the bubble starts
+    /// from the picture: a copy of the orb's instance at the bubble's centre and width (the overlay's `w`), alpha
+    /// (1 − morph) × reveal × landed, and the SwiftUI wash at 1 − reveal × landed (title and summary unchanged; the
+    /// cross-fade into the card stays at `morph`). The values are the ones this frame published (`stepCard`), so the
+    /// picture sits exactly under the SwiftUI bubble. Flat, no card, or no still: nothing drawn, the wash at 1.
+    private func stepBubble() {
+        var b: MMOrb?
+        var wash: CGFloat = 1
+        if !Self.debugNoBubble, GoodFlowMapOrbs.current != .flat, let cs = canvasState,
+           let id = cs.currentFocalNodeID ?? cs.disengagingFocalNodeID, cs.focalNodeDiameter > 0, !cs.isZoomed,
+           let i = model.library.index[id], var o = renderer.drawnCPU(slot: i) {
+            let rl = o.p5.z * o.p5.w
+            if rl > 0 {
+                wash = CGFloat(1 - rl)
+                if cs.currentFocalNodeID != nil {   // a closing card: SwiftUI fades the whole overlay out; no picture
+                    let d = cs.focalNodeDiameter, m = cs.focalMorph
+                    let final = cs.focalNodeFinalDiameter > 0 ? cs.focalNodeFinalDiameter : d
+                    let w = d + (final - d) * m   // the overlay's bubble width
+                    let world = model.camera.viewToWorld(cs.focalNodeScreenPosition)
+                    o.p0 = SIMD4(Float(world.x), Float(world.y), o.p0.z, Float(w / 2 * model.camera.scale) / max(o.p0.z, 0.0001))
+                    o.p2.x = Float(1 - m) * rl
+                    b = o
+                }
+            }
+        }
+        renderer.bubble = b
+        if let cs = canvasState, cs.focalWashOpacity != wash { cs.focalWashOpacity = wash }
     }
 
     // MARK: 2d · stage 3 · 3.2 — Good Flow's orb stills ("Orbs" = Reveal / All Good Flow; New only)
@@ -1334,9 +1386,11 @@ final class MapMetalView: UIView {
         let now = lastUpdateTime
         let fallback = revealFallback
         let diam = o.onScreenDiameter
+        // 4.4 — the presented card's orb keeps its still while the card fades it out (the bubble draws the picture)
+        let cardSlot = model.card.activeID.flatMap { lib.index[$0] } ?? -1
         var wants: [(slot: Int, tier: Int, shown: Int, dist: CGFloat)] = []
         for i in 0..<lib.count {
-            guard fallback == nil, i < diam.count, let D = diam[i], D > 0, o.alpha[i] > 0 else { renderer.setStill(slot: i, nil); continue }
+            guard fallback == nil, i < diam.count, let D = diam[i], D > 0, o.alpha[i] > 0 || i == cardSlot else { renderer.setStill(slot: i, nil); continue }
             let reveal: Float, wanted: Bool
             if mode == .all { reveal = 1; wanted = true } else {
                 let home = lib.home[i]
@@ -1812,7 +1866,9 @@ final class MapMetalView: UIView {
         let ringOn = hoverRingOn && model.hover.id != nil
         MapMetalRenderer.setRing(&F, centre: ringOn ? model.camera.cameraToView(hoverRingCentre) : nil, radius: hoverRingRadius)
         #if targetEnvironment(macCatalyst)
-        if let r = controller?.bandViewRect {   // 4.3 — the box: Klein #1B59C2 at 12 % with a 60 % edge (a stand-in for the system band's look)
+        // 4.3 — the box: Klein #1B59C2 at 12 % with a 60 % edge. 4.4: kept as the stand-in: Cards draw no box of their own
+        // (`UIBandSelectionInteraction` draws the system's band; its colours are not in our code to read).
+        if let r = controller?.bandViewRect {
             F.band = SIMD4(Float(r.minX), Float(r.minY), Float(r.maxX), Float(r.maxY))
             F.bandFill = SIMD4(0x1B / 255.0, 0x59 / 255.0, 0xC2 / 255.0, 0.12)
             F.bandEdge = SIMD4(0x1B / 255.0, 0x59 / 255.0, 0xC2 / 255.0, 0.6)
@@ -1904,6 +1960,8 @@ extension MapMetalView: MapRendering {
         selectionRingIDs = []; focusRingID = nil; ringsStale = false   // 4.0 — as today's sprites take their rings with them
         renderer.setRings(over: [], under: [])
         stills?.purge(); stills = nil; renderer.clearStills()   // 3.2
+        renderer.bubble = nil   // 4.4 — and the wash back to today's (the next renderer may be Today's, which never writes it)
+        if canvasState?.focalWashOpacity != 1 { canvasState?.focalWashOpacity = 1 }
         renderer.rebuild(MapModel(), drawOrder: [], isLight: appearanceIsLight)
         hoverRingOn = false; hoverTitle = nil; hoverRingRadius = 0
         if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
@@ -2347,9 +2405,17 @@ extension MapMetalView: MapDebugHooks {
     }
 
     /// The Map rendered OFFSCREEN by the same renderer (a texture, not the drawable): works with the screen locked.
-    func proofRender(scale: CGFloat, clear: (Double, Double, Double)) -> CGImage? {
+    func proofRender(scale: CGFloat, clear: (Double, Double, Double), hidingTitleOf hidden: String? = nil,
+                     hidingOrbOf hiddenOrb: String? = nil) -> CGImage? {
         debugFillStillsNow()   // 3.2 — "Orbs" ≠ Flat: every wanted still filled first (unpaced; the harness's stills)
         upload()
+        // 4.4 — `-MapCardMorphSelfTest`'s title read: one orb's title faded to 0 in this render only (the uploaded copy)
+        if let hidden, let i = model.library.index[hidden], let k = renderer.instance(ofSlot: i), let b = renderer.uploaded {
+            b.contents().bindMemory(to: MMOrb.self, capacity: renderer.instances.count)[k].p2.z = 0
+        }
+        if let hiddenOrb, let i = model.library.index[hiddenOrb], let k = renderer.instance(ofSlot: i), let b = renderer.uploaded {
+            b.contents().bindMemory(to: MMOrb.self, capacity: renderer.instances.count)[k].p2.x = 0   // the orb and its title
+        }
         let w = Int((bounds.width * scale).rounded()), h = Int((bounds.height * scale).rounded())
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapMetalRenderer.pixelFormat, width: w, height: h, mipmapped: false)
         desc.usage = [.renderTarget, .shaderRead]

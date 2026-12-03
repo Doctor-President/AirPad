@@ -23,6 +23,12 @@ Rows:
               after its frame's end), 44 (its stills), 45 (the
               pool's bytes) inside the block: fill GPU per buffer p50 / p95 / max, frame + fill GPU p95 (each fill paired
               with the last code 38 before it), fills / s over the input block, pool bytes max; absent (–) when none
+  fastcores   2d fast-core try (-MapFastCores): the "fastcores arm / disarm" marks (the kernel's readback): arms, arms that
+              took (kr 0 and the thread in mode RR), disarms, once-a-second readbacks not RR while armed (demoted), arms
+              inside the rest window, and whether the input block ended disarmed (the last mark before the rest window
+              is a disarm); absent (–) when the run had no flag (the control must show none)
+  energy      energy.csv (scripts/map/energy.py, proc_pid_rusage every 0.5 s), interpolated at the block's / rest's ends:
+              process CPU energy mJ per s and CPU %, the P-core share of CPU time and of cycles; input block and rest
 """
 import json, sys, re, os, collections, bisect
 
@@ -165,6 +171,39 @@ def read(run):
         m = re.search(r"WindowServer: (\d+) cmdbufs, GPU ms per cmdbuf p50 ([\d.]+) p95 ([\d.]+)", open(gs).read())
         if m: out["ws_trace"] = {"p50": float(m.group(2)), "p95": float(m.group(3))}
     out["size_ok"] = bool(size and abs(size[0] - 1439) <= 1 and abs(size[1] - 1028) <= 1)
+    # 2d fast-core try — the policy's marks (a flagged run with no arm that took is thrown away, not read as "no effect")
+    fc = [(t, str(n)) for t, n in d.get("marks", []) if str(n).startswith("fastcores")]
+    if fc:
+        arms = [(t, n) for t, n in fc if n.startswith("fastcores arm")]
+        before_rest = [n for t, n in fc if t < r0 and not n.startswith("fastcores armed")]
+        out["fastcores"] = {
+            "arms": len(arms), "arms_ok": sum(1 for t, n in arms if " kr 0 " in n and "mode RR" in n),
+            "disarms": sum(1 for t, n in fc if n.startswith("fastcores disarm")),
+            "demoted": sum(1 for t, n in fc if n.startswith("fastcores armed") and " rt " in n and "mode RR" not in n),
+            "arms_in_rest": sum(1 for t, n in arms if r0 <= t < r1),
+            "disarmed_by_rest": bool(before_rest and before_rest[-1].startswith("fastcores disarm")),
+            "first_arm": arms[0][1][:200] if arms else None,
+            "last_disarm": next((n[:200] for t, n in reversed(fc) if n.startswith("fastcores disarm")), None)}
+    en = os.path.join(run, "energy.csv")
+    if os.path.exists(en):
+        rows = []
+        for l in open(en).read().splitlines()[1:]:
+            v = l.split(",")
+            if len(v) == 7: rows.append([float(v[0]) - wall] + [float(x) for x in v[1:]])
+        def at(t):   # the cumulative counters at recording time t (linear between the polls)
+            for x, y in zip(rows, rows[1:]):
+                if x[0] <= t <= y[0]:
+                    f = (t - x[0]) / max(y[0] - x[0], 1e-9)
+                    return [a + (b - a) * f for a, b in zip(x[1:], y[1:])]
+            return None
+        def span(t0, t1):
+            a, b = at(t0), at(t1)
+            if a is None or b is None: return None
+            dc = [y - x for x, y in zip(a, b)]; dt = t1 - t0
+            return {"mj_per_s": round(dc[4] / 1e6 / dt, 1), "cpu_pct": round(dc[0] / 1e9 / dt * 100, 1),
+                    "p_share_time": round(dc[1] / dc[0], 3) if dc[0] else None,
+                    "p_share_cycles": round(dc[3] / dc[2], 3) if dc[2] else None}
+        out["energy_input"] = span(a0, a1); out["energy_rest"] = span(r0, r1)
     return out
 
 def f2(x): return "–" if x is None else f"{x[0]:.2f} / {x[1]:.2f}"
@@ -189,6 +228,12 @@ def table(runs):
         ("asked rate during input", "–", lambda o: "/".join(str(k) for k in sorted(o.get("asked", {}))) or "–"),
         ("fill GPU per buffer p50 / p95 / max (codes 43) · buffers", "–", lambda o: "{:.2f} / {:.2f} / {:.2f} · {}".format(*o["fill_gpu_p50_p95_max"], o["fill_buffers"]) if o.get("fill_gpu_p50_p95_max") else "–"),
         ("frame + fill GPU p95 · fill ticks > 4.0 ms", "p95 ≤ 4.0", lambda o: f"{o['frame_fill_p95']:.2f} · {o['frame_fill_over_4']}" if o.get("frame_fill_p95") is not None else "–"),
+        ("fast cores: arms (took) · disarms · demoted · arms in rest · disarmed by rest", "took = arms; 0 demoted; 0 in rest",
+         lambda o: "{arms} ({arms_ok}) · {disarms} · {demoted} · {arms_in_rest} · {disarmed_by_rest}".format(**o["fastcores"]) if o.get("fastcores") else "–"),
+        ("energy input: mJ / s · CPU % · P share time / cycles", "≤ +20 % mJ/s",
+         lambda o: "{mj_per_s} · {cpu_pct} · {p_share_time} / {p_share_cycles}".format(**o["energy_input"]) if o.get("energy_input") else "–"),
+        ("energy rest 10 s: mJ / s · CPU % · P share time", "unchanged",
+         lambda o: "{mj_per_s} · {cpu_pct} · {p_share_time}".format(**o["energy_rest"]) if o.get("energy_rest") else "–"),
         ("fills / s (input block) · pool MB max", "–", lambda o: f"{o.get('fills_per_s') if o.get('fills_per_s') is not None else '–'} · {o.get('pool_mb_max') if o.get('pool_mb_max') is not None else '–'}"),
     ]
     print("| row | bar | " + " | ".join(o["run"] for o in R) + " |")

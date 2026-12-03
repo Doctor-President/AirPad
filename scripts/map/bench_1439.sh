@@ -12,6 +12,10 @@
 #   new     = the new Map, Gravity on, the full ground, "Orbs" = "Reveal": NEW_ARGS (default for `new`
 #             "-MapRenderer new -goodflow.map.orbs reveal"; for the stage-0 `trial` "-LivingTrial map")
 #   newflat = the new Map with Flat orbs, the control: NEWFLAT_ARGS (default "-MapRenderer new -goodflow.map.orbs flat")
+#   newfast = 2d fast-core try (amend c): `new` + -MapFastCores rt (NEWFAST_ARGS). MAPS="new newfast" interleaves them.
+#   TP=1: after the repeats, one more run per Map with a Time Profiler attached over the Map part (job mode tp), then
+#   scripts/map/tp/report.py → <run>/tp-report.txt (the E-core share row, per cause). Every run also samples
+#   proc_pid_rusage (scripts/map/energy.py → energy.csv: energy mJ / s and the P-core share, input block and rest).
 #   The reader adds the new Map's size mark ("metal layers new map:") and the fill rows (codes 43–45: fill GPU, frame +
 #   fill, fills / s, pool MB). DRY=1 prints each run's job line and the app's launch arguments and exits (no helper,
 #   no library restore, no launch).
@@ -43,6 +47,7 @@ map_args() {
     sk)      echo ${SK_ARGS--MapRenderer today -goodflow.map.orbs flat} ;;
     new)     echo ${NEW_ARGS:--MapRenderer new -goodflow.map.orbs reveal} ;;
     newflat) echo ${NEWFLAT_ARGS:--MapRenderer new -goodflow.map.orbs flat} ;;
+    newfast) echo ${NEWFAST_ARGS:--MapRenderer new -goodflow.map.orbs reveal -MapFastCores rt} ;;   # 2d fast-core try
     trial)   echo ${NEW_ARGS:--LivingTrial map} ;;
     *)       echo "unknown map $1" >&2; return 1 ;;
   esac
@@ -60,7 +65,7 @@ if [[ ${DRY:-0} == 1 ]]; then   # the argument assembly only: what each run woul
     echo "   job: $(job_line $m $OUT/$m-1)"
     echo "   the job launches: openapp.sh $(map_app $m) <out>/app.log -ApplePersistenceIgnoreState YES -PerfRecorder YES -PerfRecorderSeconds 900 $(map_args $m) ${EXTRA:-}"
   done
-  echo "   order: $( [[ ${CONFIRM:-1} == 1 ]] && for m in $MAPS; do echo -n "$m-confirm(shot) "; done)$(for i in $(seq 1 $REPEATS); do for m in $MAPS; do echo -n "$m-$i "; done; done)$( [[ ${GPU:-1} == 1 ]] && for m in $MAPS; do echo -n "$m-gpu(trace) "; done)"
+  echo "   order: $( [[ ${CONFIRM:-1} == 1 ]] && for m in $MAPS; do echo -n "$m-confirm(shot) "; done)$(for i in $(seq 1 $REPEATS); do for m in $MAPS; do echo -n "$m-$i "; done; done)$( [[ ${GPU:-1} == 1 ]] && for m in $MAPS; do echo -n "$m-gpu(trace) "; done)$( [[ ${TP:-0} == 1 ]] && for m in $MAPS; do echo -n "$m-tp(time profiler) "; done)"
   exit 0
 fi
 
@@ -128,9 +133,14 @@ run_one() {
     rm -f $o/gpu.xml; [[ ${KEEPTRACE:-1} == 1 ]] || rm -rf $o/gpu.trace
   fi
   [[ -f $o/recording.json ]] && python3 $HERE/bench_1439_read.py $o > $o/read.txt 2>&1
+  if [[ $mode == tp && -d $o/tp.trace ]]; then   # the fast-core try: main-thread samples by cause and core type
+    xcrun xctrace export --input $o/tp.trace --xpath '/trace-toc/run[@number="1"]/data/table[@schema="time-profile"]' --output $o/tp.xml > /dev/null 2>&1
+    python3 $HERE/tp/tp.py $o/tp.xml > /dev/null 2>&1 && python3 $HERE/tp/report.py $o > $o/tp-report.txt 2>&1
+    rm -f $o/tp.xml; [[ ${KEEPTRACE:-1} == 1 ]] || rm -rf $o/tp.trace
+  fi
   local ok=$(python3 -c "import json; print(int(json.load(open('$o/read.json')).get('size_ok', False)))" 2>/dev/null)
   local sz=$(grep '^size:' $o/read.txt 2>/dev/null | head -1)
-  log "$tag ($map${mode:+ $mode}) rc $rc · $GATE · BUSY $busy · $sz · $(grep -E '^one_vsync_pct|^per_second_median|^per_second_min|^main_vitals_p50_p95|^drawable_wait_p50_p95|^rest_frames' $o/read.txt 2>/dev/null | tr '\n' ' ')"
+  log "$tag ($map${mode:+ $mode}) rc $rc · $GATE · BUSY $busy · $sz · $(grep -E '^one_vsync_pct|^per_second_median|^per_second_min|^main_vitals_p50_p95|^drawable_wait_p50_p95|^rest_frames|^fastcores|^energy' $o/read.txt 2>/dev/null | tr '\n' ' ')$(head -1 $o/tp-report.txt 2>/dev/null)"
   if [[ $rc != 0 || $busy != 0 || $ok != 1 ]]; then
     local k=1; while [[ -e $o-thrown-$k ]]; do k=$((k+1)); done; mv $o $o-thrown-$k
     log "$tag THROWN (rc $rc, BUSY $busy, size_ok ${ok:-?}) → $tag-thrown-$k"; return 1
@@ -146,7 +156,9 @@ if [[ ${CONFIRM:-1} == 1 ]]; then
 fi
 for i in $(seq 1 $REPEATS); do for m in $MAPS; do try $m $m-$i; done; done
 [[ ${GPU:-1} == 1 ]] && for m in $MAPS; do try $m $m-gpu gpu; done
-(( REPEATS + ${GPU:-1} == 0 )) && { log "confirm only: done"; exit 0 }
-python3 $HERE/bench_1439_read.py --table $(for m in $MAPS; do for i in $(seq 1 $REPEATS); do echo $OUT/$m-$i; done; [[ ${GPU:-1} == 1 ]] && echo $OUT/$m-gpu; done) > $OUT/table.md
+[[ ${TP:-0} == 1 ]] && for m in $MAPS; do try $m $m-tp tp; done
+(( REPEATS + ${GPU:-1} + ${TP:-0} == 0 )) && { log "confirm only: done"; exit 0 }
+python3 $HERE/bench_1439_read.py --table $(for m in $MAPS; do for i in $(seq 1 $REPEATS); do echo $OUT/$m-$i; done; [[ ${GPU:-1} == 1 ]] && echo $OUT/$m-gpu; [[ ${TP:-0} == 1 ]] && echo $OUT/$m-tp; done) > $OUT/table.md
+[[ ${TP:-0} == 1 ]] && for m in $MAPS; do { echo; echo "### $m-tp (Time Profiler, main thread)"; echo '```'; cat $OUT/$m-tp/tp-report.txt 2>/dev/null; echo '```'; } >> $OUT/table.md; done
 log "done: $OUT/table.md"
 cat $OUT/table.md

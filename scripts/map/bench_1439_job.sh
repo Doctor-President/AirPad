@@ -1,15 +1,16 @@
 #!/bin/zsh
-# bench_1439_job.sh <isolated .app> <out dir> <sk|trial|new|newflat> [gpu|shot] — ONE measured Map run at T's size (Map 1439 × 1028).
+# bench_1439_job.sh <isolated .app> <out dir> <sk|trial|new|newflat|newfast> [gpu|shot|tp] — ONE measured Map run at T's size (Map 1439 × 1028).
 # 2d stage 0. Runs INSIDE an axrun.sh job (T's Terminal helper: real events need Accessibility); bench_1439.sh queues it.
 # Launches the copy through kit/openapp.sh (never an exec of the binary), sidebar shown at $SB pt (default 288),
 # Librarian closed, window $WIN (default 1728 1028) at 0,$WINY (default 33, under the menu bar) = the window of T's
 # 11-25 recordings (windowPt 1728 × 1028, Map 1439 × 1028). macOS full screen (FS=1, AXFullScreen) gives a 1728 × 1084
 # window and a 1438 × 1084 Map on this display (2d stage 0, 12-02), not T's size, and hides the toolbar's view buttons
 # (the steps' toolbar clicks miss). Library place, then bench_1439.steps in two parts with the app's recorder on. gpu = a Metal System Trace (all processes) over the Map part; shot = stills after the pinch-in
-# (the size / titles check run, not measured). Writes <out>/{setup.txt,rperf.txt,recording.json,app.log,…}.
+# (the size / titles check run, not measured); tp = a Time Profiler attached to the app over the Map part (2d fast-core
+# try; from investigator H's uncommitted kit edit). Every run samples proc_pid_rusage into energy.csv (scripts/map/energy.py). Writes <out>/{setup.txt,rperf.txt,recording.json,app.log,…}.
 set -u
 ROOT=${0:A:h:h:h}; H=$ROOT/scripts/mac/realclick; B=$ROOT/build/mac-perf; K=$ROOT/build/kit
-APP=${1:?app}; OUT=${2:?out}; MAP=${3:?sk|trial|new|newflat}; MODE=${4:-}; mkdir -p $OUT; OUT=${OUT:A}
+APP=${1:?app}; OUT=${2:?out}; MAP=${3:?sk|trial|new|newflat|newfast}; MODE=${4:-}; mkdir -p $OUT; OUT=${OUT:A}
 C=~/Library/Containers/com.doctorpresident.airpad.macA/Data
 PREF=$C/Library/Preferences/com.doctorpresident.airpad.macA
 STEPS=${STEPS:-${0:A:h}/bench_1439.steps}
@@ -59,13 +60,18 @@ if [[ $MODE == shot ]]; then   # size / titles check: stills after the pinch-in 
 fi
 RPERF_CSV=$OUT/steps-pre.csv $B/rperf $P $OUT/steps-pre.steps > $OUT/rperf.txt 2>&1
 XT=
-if [[ $MODE == gpu ]]; then
+if [[ $MODE == gpu || $MODE == tp ]]; then
   (( $(df -g / | awk 'NR==2 {print $4}') < 20 )) && { echo "DISK < 20 GB: no trace" >> $OUT/setup.txt; MODE=; }
 fi
 if [[ $MODE == gpu ]]; then
   xcrun xctrace record --template 'Metal System Trace' --all-processes --time-limit ${TL:-50}s --output $OUT/gpu.trace --no-prompt > $OUT/xctrace.log 2>&1 & XT=$!
   ( while kill -0 $XT 2>/dev/null; do (( $(df -g / | awk 'NR==2 {print $4}') < 15 )) && { echo "DISK GUARD: stopping xctrace" >> $OUT/setup.txt; kill -9 $XT; pkill -9 -f DTServiceHub; }; sleep 2; done ) &
 fi
+if [[ $MODE == tp ]]; then   # the app's own samples only (attached), main thread split by cause and core type afterwards
+  xcrun xctrace record --template 'Time Profiler' --attach $P --time-limit ${TL:-50}s --output $OUT/tp.trace --no-prompt > $OUT/xctrace-tp.log 2>&1 & XT=$!
+  ( while kill -0 $XT 2>/dev/null; do (( $(df -g / | awk 'NR==2 {print $4}') < 15 )) && { echo "DISK GUARD: stopping xctrace" >> $OUT/setup.txt; kill -9 $XT; }; sleep 2; done ) &
+fi
+python3 $ROOT/scripts/map/energy.py $P $OUT/energy.csv 0.5 & EN=$!   # proc_pid_rusage every 0.5 s (energy, P-core share)
 sleep 4   # the same pause in every run (the trace's start-up when asked)
 date +%s > $OUT/map-start.txt
 RPERF_SHOTS=$OUT RPERF_CONTINUOUS=1 RPERF_CSV=$OUT/steps-map.csv $B/rperf $P $OUT/steps-map.steps >> $OUT/rperf.txt 2>&1
@@ -75,5 +81,6 @@ for i in $(seq 1 30); do ls $C/Library/Caches/PerfRecordings/*.json(N) | grep -q
 REC=$(ls -t $C/Library/Caches/PerfRecordings/*.json 2>/dev/null | head -1)
 [[ -n $REC ]] && cp $REC $OUT/recording.json || echo "NO RECORDING" >> $OUT/setup.txt
 [[ -n $XT ]] && wait $XT 2>/dev/null
+kill $EN 2>/dev/null
 kill $P 2>/dev/null; trap - EXIT
 cat $OUT/setup.txt

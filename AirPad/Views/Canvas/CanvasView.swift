@@ -612,6 +612,7 @@ struct CanvasView: View {
             }
             map.canvasState = canvasState
             map.selection = selection
+            map.store = store   // 2d · stage 3 · 3.2 — the new Map's Good Flow stills (an entry's region slot)
             store.canvasState = canvasState
             #if DEBUG
             // live-26 (3b) — `-MapCardNode <id>`: open that entry's card on the Map (the popover still), as a tap would.

@@ -62,6 +62,12 @@ final class GoodFlowRenderer {
         return p
     }
 
+    /// 2d · stage 3 · 3.2 — whether `fragment`'s pipeline is built (the Map fills only with warm pipelines).
+    func hasPipe(_ fragment: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pipes[fragment] != nil
+    }
+
     func encode(_ enc: MTLRenderCommandEncoder, _ u: GFUniforms, pipeline p: MTLRenderPipelineState) {
         var u = u
         enc.setRenderPipelineState(p)

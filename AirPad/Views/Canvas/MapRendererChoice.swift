@@ -51,7 +51,8 @@ struct MapRendererTestingPanel: View {
             .pickerStyle(.segmented)
             .accessibilityLabel("Map")
             .accessibilityIdentifier("mapRendererPicker")
-            Text("Today\u{2019}s Map stays the default. New is the Metal Map: Flat look only for now.")
+            GoodFlowMapOrbsControl(newMap: sw.choice == .new)   // 2d · stage 3 · 3.2 — "Orbs": Flat | Reveal | All Good Flow
+            Text("Today\u{2019}s Map stays the default. New is the Metal Map: Flat or Good Flow, other looks later.")
                 .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
         }
         .padding(.top, 8)

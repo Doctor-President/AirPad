@@ -1,0 +1,388 @@
+import UIKit
+import SwiftUI
+import Metal
+import Observation
+import simd
+
+// 2d · stage 3 · 3.2 — Good Flow orb stills on the new Map (design `sweep-2d/stage3-design.md` §2c, §2e).
+// One stored choice, "Orbs": Flat | Reveal | All Good Flow, read by the new Map only (`MapMetalView` owns the only still
+// pool: Today cannot show one, whatever the default says). An App Store build (no DEBUG, no DEVSWITCHES) compiles the
+// choice to Flat and carries none of its keys or labels. The stills are Good Flow's own draw (`GoodFlowDraw.encode`, the
+// app's variant) of each orb's padded slot (`GFUniforms.orb`, the spike's `.orb` case), filled into three tiers of
+// mipmapped texture arrays on the Map's own queue, in a second command buffer committed right after the frame's.
+
+/// What the new Map's orbs show (3.2: "All Good Flow" reveals every orb; "Reveal" reveals by the model in 3.3).
+enum GoodFlowMapOrbs: CaseIterable {
+    case flat, reveal, all
+
+    /// What the new Map draws: Flat unless a testing build (structural, as `MapRendererChoice.current`).
+    @MainActor static var current: GoodFlowMapOrbs {
+        #if DEBUG || DEVSWITCHES
+        return GoodFlowMapSettings.shared.orbs
+        #else
+        return .flat
+        #endif
+    }
+    /// The Map's sharpness dial (1 = one still pixel per screen pixel at the orb's drawn size); 1 outside testing builds.
+    @MainActor static var sharpness: Double {
+        #if DEBUG || DEVSWITCHES
+        return GoodFlowMapSettings.shared.sharp
+        #else
+        return 1
+        #endif
+    }
+}
+
+#if DEBUG || DEVSWITCHES
+extension GoodFlowMapOrbs {
+    var key: String { switch self { case .flat: return "flat"; case .reveal: return "reveal"; case .all: return "all" } }
+    /// The on-screen labels (design §2c / §3).
+    var label: String { switch self { case .flat: return "Flat"; case .reveal: return "Reveal"; case .all: return "All Good Flow" } }
+    init?(key: String) {
+        guard let o = GoodFlowMapOrbs.allCases.first(where: { $0.key == key }) else { return nil }
+        self = o
+    }
+}
+
+/// The `goodflow.map.*` values (UserDefaults, so they are also launch arguments: `-goodflow.map.orbs all`). Testing builds
+/// only. 3.2 reads "Orbs" and "Sharpness"; the reveal's dials (3.3) and the tuner (3.4) read the rest. Every default is
+/// linked to the Map's own values (design §3), never a spike value.
+@MainActor @Observable
+final class GoodFlowMapSettings {
+    static let shared = GoodFlowMapSettings()
+    enum K {
+        static let orbs = "goodflow.map.orbs", size = "goodflow.map.size", sizeLinked = "goodflow.map.sizeLinked"
+        static let ring = "goodflow.map.ring", ringLinked = "goodflow.map.ringLinked", soft = "goodflow.map.soft"
+        static let sharp = "goodflow.map.sharp", regionRing = "goodflow.map.regionRing"
+    }
+    enum D {
+        static var size: Double { Double(MapLensTuning.labelLOD) }   // where titles begin to show (33 pt)
+        static var ring: Double { Double(MapAnnulusTuning.radius) }  // the ring that drives growing and push-apart (300 pt)
+        static let soft = 0.5, sharp = 1.0
+    }
+    @ObservationIgnored private let d = UserDefaults.standard
+
+    var orbs: GoodFlowMapOrbs {
+        didSet {
+            d.set(orbs.key, forKey: K.orbs)
+            if orbs != .flat { MapOrbStills.warmPipelines() }   // off-main, before the Map asks for a still
+        }
+    }
+    var size: Double { didSet { d.set(size, forKey: K.size) } }
+    var sizeLinked: Bool { didSet { d.set(sizeLinked, forKey: K.sizeLinked) } }
+    var ring: Double { didSet { d.set(ring, forKey: K.ring) } }
+    var ringLinked: Bool { didSet { d.set(ringLinked, forKey: K.ringLinked) } }
+    var soft: Double { didSet { d.set(soft, forKey: K.soft) } }
+    var sharp: Double { didSet { d.set(sharp, forKey: K.sharp) } }
+    var regionRing: Bool { didSet { d.set(regionRing, forKey: K.regionRing) } }
+
+    private init() {
+        let d = UserDefaults.standard
+        func dbl(_ k: String, _ def: Double) -> Double { d.object(forKey: k) != nil ? d.double(forKey: k) : def }
+        func bool(_ k: String, _ def: Bool) -> Bool { d.object(forKey: k) != nil ? d.bool(forKey: k) : def }
+        orbs = GoodFlowMapOrbs(key: d.string(forKey: K.orbs) ?? "") ?? .flat
+        size = dbl(K.size, D.size); sizeLinked = bool(K.sizeLinked, true)
+        ring = dbl(K.ring, D.ring); ringLinked = bool(K.ringLinked, true)
+        soft = dbl(K.soft, D.soft); sharp = min(1.5, max(0.25, dbl(K.sharp, D.sharp)))
+        regionRing = bool(K.regionRing, false)
+    }
+}
+#endif
+
+extension GFUniforms {
+    /// 3.2 — an orb's still: the spike's `.orb` case (Look.swift) on the app's look and housing — the padded slot (1.5 × the
+    /// orb's diameter) with the theme-0 circle, no tank, mass 1, zoom fit 0.986 × 1.3 / 1.5, the page as its surface, the
+    /// still time. `slotPx` = the slot's side in pixels; `org` = its top-left in the target (negative: the target is the
+    /// slot's centre, cropped). No grain: the Map adds it per screen pixel. Same draw as the entry's and the card's
+    /// (`GoodFlowDraw`), the same frame-fit off as a card's.
+    static func orb(slotPx S: Int, org: Double, scale: Double, signals e: GoodFlowSignals, theme: GoodFlowTheme,
+                    page: SIMD3<Double>, framing F: GoodFlowFraming) -> GFUniforms {
+        var f = F
+        f.zoom = 0.986 * 1.3 / 1.5; f.posX = 0; f.posY = 0; f.fit = 0
+        var u = GFUniforms.detail(widthPx: S, heightPx: S, scale: scale, signals: e, theme: theme, page: page, framing: f,
+                                  fadeFoot: false)
+        u.theme = 0; u.tank = 0; u.mass = 1
+        u.surf = u.back
+        u.org = SIMD2(Float(org), Float(org))
+        u.grainOn = 0
+        return u
+    }
+}
+
+/// The still pool of one new Map: three tiers of `texture2DArray` (bgra8, mipmapped), 128 / 256 / 512 px, sliced and
+/// least-recently-wanted. Capped by the app's still budget (24 MB, `GoodFlowStillCache`'s) through the slice counts
+/// (24 / 16 / 4 ≈ 13 MB with mips). Fills are encoded into a command buffer the caller commits right after its frame's.
+/// A memory warning purges; "Orbs" → Flat frees the pool (the Map drops it).
+@MainActor
+final class MapOrbStills {
+    static let tierPx = [128, 256, 512]
+    static let defaultSlices = [24, 16, 4]
+    /// The Good Flow slot is 1.5 D; a slice holds its centre, `tierPx` of `slotPx` pixels (an even crop, the same for every
+    /// tier: 128 of 154) = `cover` D, about the 1.25 D the Map draws.
+    static func slotPx(_ t: Int) -> Int { t * 154 / 128 }
+    static var cover: Double { 1.5 * Double(tierPx[0]) / Double(slotPx(tierPx[0])) }
+    /// The app's still budget (24 MB); DEBUG `-GoodFlowMapBudgetMB` changes it.
+    static var budgetBytes: Int {
+        #if DEBUG
+        if let mb = Double(UserDefaults.standard.string(forKey: "GoodFlowMapBudgetMB") ?? ""), mb > 0 { return Int(mb * 1_048_576) }
+        #endif
+        return 24 << 20
+    }
+
+    // DEBUG rows (8): how many pools were made and how many times the Map asked Good Flow's pipelines to warm.
+    static private(set) var created = 0
+    static private(set) var warmAsks = 0
+    /// Bytes held by every live pool (row (8): 0 under Today).
+    static private(set) var liveBytes = 0
+
+    /// Good Flow's pipelines, built off the main thread (the Map never compiles one on a frame).
+    static func warmPipelines() {
+        warmAsks += 1
+        GoodFlowRenderer.warmUp()
+    }
+    /// The pipelines the variant draws with are built (else a fill would compile one on the main thread: wait).
+    nonisolated static func pipelinesWarm(_ v: GoodFlowVariant) -> Bool {
+        let R = GoodFlowRenderer.shared
+        return v.passScale == nil ? R.hasPipe("gf_fragment") : (R.hasPipe("gf_body") && R.hasPipe("gf_fringe"))
+    }
+
+    struct Slice {
+        var id: String?
+        var landed = false
+        var inFlight = false
+        var lastWanted = 0
+        /// The still's mean colour (its 1 × 1 mip, sRGB-encoded 0…1) and the entry's patina (the screen grain's weight).
+        var ink = SIMD3<Float>(repeating: 0.5)
+        var patina: Float = 0
+    }
+    let device: MTLDevice
+    let sliceCounts: [Int]
+    private(set) var arrays: [MTLTexture?] = [nil, nil, nil]
+    private var views: [[MTLTexture?]] = [[], [], []]
+    private(set) var slices: [[Slice]]
+    /// id → the slices it holds, by tier.
+    private var held: [String: [Int: Int]] = [:]
+    private let scratch = [GoodFlowScratch(), GoodFlowScratch(), GoodFlowScratch()]
+    private var memoryObserver: NSObjectProtocol?
+    /// The look the stills were drawn for (appearance, variant, parts floor, ground, tint): a change drops them all.
+    private var generation: Int?
+    /// Stills encoded and not yet landed.
+    var inFlightCount: Int {
+        var n = 0
+        for tier in slices { for s in tier where s.inFlight { n += 1 } }
+        return n
+    }
+    /// Running mean of one still's GPU ms (the pacing budget), and the per-tier samples (the bench / self-test rows).
+    private(set) var meanStillMs = 0.5
+    private(set) var stillMs: [[Double]] = [[], [], []]
+    private(set) var filled = 0
+    var onLand: (() -> Void)?
+
+    init?(device: MTLDevice) {
+        guard GoodFlowRenderer.shared.device === device else {
+            NSLog("[MapOrbStills] Good Flow's device is not the Map's: plain orbs")
+            return nil
+        }
+        self.device = device
+        let k = min(1.0, Double(Self.budgetBytes) / Double(24 << 20))
+        sliceCounts = Self.defaultSlices.map { max(1, Int((Double($0) * k).rounded(.down))) }
+        slices = sliceCounts.map { [Slice](repeating: Slice(), count: $0) }
+        Self.created += 1
+        memoryObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                                                object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.purge() }
+        }
+    }
+    deinit {
+        if let o = memoryObserver { NotificationCenter.default.removeObserver(o) }
+    }
+
+    /// Bytes the pool holds: its arrays' texels, every mip level (from their sizes: the Simulator reports
+    /// `allocatedSize` 0 for private textures).
+    var bytes: Int { arrays.reduce(0) { $0 + ($1.map(Self.texelBytes) ?? 0) } }
+    static func texelBytes(_ a: MTLTexture) -> Int {
+        var n = 0
+        for l in 0..<a.mipmapLevelCount { n += max(1, a.width >> l) * max(1, a.height >> l) * 4 }
+        return n * a.arrayLength
+    }
+
+    /// Free every still (a memory warning; the Map drops the pool on Flat).
+    func purge() {
+        Self.liveBytes -= bytes
+        arrays = [nil, nil, nil]; views = [[], [], []]
+        slices = sliceCounts.map { [Slice](repeating: Slice(), count: $0) }
+        held = [:]
+        for s in scratch { s.release() }
+    }
+    /// A new look: every still is stale (dropped; the orbs show Flat until they refill).
+    func setGeneration(_ g: Int) {
+        guard g != generation else { return }
+        if generation != nil { for id in Array(held.keys) { drop(id: id) } }
+        generation = g
+    }
+    /// An entry changed (its picture is stale): drop its stills (one in flight lands, then is dropped by the next check).
+    func drop(id: String) {
+        guard let h = held[id] else { return }
+        for (t, k) in h {
+            if slices[t][k].inFlight { slices[t][k].id = nil }   // lands into nothing (`land` checks the id); free again
+            else { slices[t][k] = Slice() }
+        }
+        held[id] = nil
+    }
+    var heldIDs: [String] { Array(held.keys) }
+
+    /// The smallest tier with at least `px` pixels across its slice (the top tier past 512).
+    static func tier(forPx px: Double) -> Int {
+        for (t, p) in tierPx.enumerated() where Double(p) >= px { return t }
+        return tierPx.count - 1
+    }
+
+    /// One frame's use of `id` at `tier`: stamps what it shows (least-recently-wanted). Returns the slice to draw (the
+    /// wanted tier if landed; else the best landed below it; else one above) and whether the wanted tier needs a fill.
+    func use(id: String, tier: Int, seq: Int) -> (shown: (tier: Int, slice: Int)?, needsFill: Bool) {
+        guard let h = held[id] else { return (nil, true) }
+        var shown: (tier: Int, slice: Int)?
+        if let k = h[tier], slices[tier][k].landed { shown = (tier, k) }
+        else {
+            for t in stride(from: tier - 1, through: 0, by: -1) { if let k = h[t], slices[t][k].landed { shown = (t, k); break } }
+            if shown == nil { for t in (tier + 1)..<3 { if let k = h[t], slices[t][k].landed { shown = (t, k); break } } }
+        }
+        if let s = shown { slices[s.tier][s.slice].lastWanted = seq }
+        let pending = h[tier].map { slices[tier][$0].inFlight } ?? false
+        if pending, let k = h[tier] { slices[tier][k].lastWanted = seq }
+        let needsFill = !pending && !(shown.map { $0.tier >= tier } ?? false)
+        return (shown, needsFill)
+    }
+    func slice(_ t: Int, _ k: Int) -> Slice { slices[t][k] }
+
+    /// How many fills tier `t` can take this frame (free slices + ones not wanted this frame, not in flight).
+    func room(tier t: Int, seq: Int) -> Int {
+        slices[t].reduce(0) { $0 + (($1.id == nil || ($1.lastWanted < seq && !$1.inFlight)) ? 1 : 0) }
+    }
+
+    private func ensureArray(_ t: Int) -> MTLTexture? {
+        if let a = arrays[t] { return a }
+        let px = Self.tierPx[t]
+        let d = MTLTextureDescriptor()
+        d.textureType = .type2DArray; d.pixelFormat = .bgra8Unorm
+        d.width = px; d.height = px; d.arrayLength = sliceCounts[t]
+        d.mipmapLevelCount = Int(log2(Double(px))) + 1
+        d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+        guard let a = device.makeTexture(descriptor: d) else { return nil }
+        a.label = "MapOrbStills.\(px)"
+        arrays[t] = a
+        views[t] = [MTLTexture?](repeating: nil, count: sliceCounts[t])
+        Self.liveBytes += Self.texelBytes(a)
+        return a
+    }
+    private func view(_ t: Int, _ k: Int) -> MTLTexture? {
+        guard let a = ensureArray(t) else { return nil }
+        if let v = views[t][k] { return v }
+        let v = a.makeTextureView(pixelFormat: .bgra8Unorm, textureType: .type2D, levels: 0..<a.mipmapLevelCount, slices: k..<(k + 1))
+        views[t][k] = v
+        return v
+    }
+    /// A slice of tier `t` for `id`: free, else the least recently wanted one not wanted this frame and not in flight.
+    private func allocate(_ t: Int, id: String, seq: Int) -> Int? {
+        var best: Int?
+        for k in slices[t].indices {
+            let s = slices[t][k]
+            if s.id == nil { best = k; break }
+            guard s.lastWanted < seq, !s.inFlight else { continue }
+            if best == nil || s.lastWanted < slices[t][best!].lastWanted { best = k }
+        }
+        guard let k = best else { return nil }
+        if let old = slices[t][k].id {
+            held[old]?[t] = nil
+            if held[old]?.isEmpty == true { held[old] = nil }
+        }
+        if let prev = held[id]?[t], prev != k { slices[t][prev] = Slice() }   // an older one of this tier (stale) goes
+        slices[t][k] = Slice(id: id, landed: false, inFlight: true, lastWanted: seq)
+        held[id, default: [:]][t] = k
+        return k
+    }
+
+    struct Job { let id: String; let tier: Int; let u: GFUniforms; let patina: Float }
+    /// The fills encoded into one command buffer, and the buffer their 1 × 1 mips are copied into (16 bytes each).
+    struct Batch {
+        var jobs: [(id: String, tier: Int, slice: Int, patina: Float)] = []
+        var ink: MTLBuffer?
+    }
+
+    /// Encode `jobs` into `cb`: each still drawn by Good Flow into its slice, its mips, its 1 × 1 mip copied for the ink.
+    /// The caller commits `cb` (right after its frame's). A completion lands them on the main thread.
+    func encode(_ jobs: [Job], into cb: MTLCommandBuffer, variant: GoodFlowVariant, seq: Int) -> Batch {
+        var batch = Batch()
+        var targets: [MTLTexture] = []
+        for j in jobs {
+            guard let k = allocate(j.tier, id: j.id, seq: seq), let v = view(j.tier, k) else { continue }
+            GoodFlowDraw.encode(cb, target: v, j.u, variant, scratch: scratch[j.tier])
+            batch.jobs.append((j.id, j.tier, k, j.patina))
+            targets.append(v)
+        }
+        guard !batch.jobs.isEmpty else { return batch }
+        batch.ink = device.makeBuffer(length: 16 * batch.jobs.count, options: .storageModeShared)
+        if let ink = batch.ink, let bl = cb.makeBlitCommandEncoder() {
+            bl.label = "MapOrbStills.mips"
+            for (n, v) in targets.enumerated() {
+                bl.generateMipmaps(for: v)
+                bl.copy(from: v, sourceSlice: 0, sourceLevel: v.mipmapLevelCount - 1, sourceOrigin: MTLOrigin(),
+                        sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: ink, destinationOffset: 16 * n,
+                        destinationBytesPerRow: 4, destinationBytesPerImage: 4)
+            }
+            bl.endEncoding()
+        }
+        let b = batch
+        cb.addCompletedHandler { [weak self] cb in
+            let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.land(b, gpuMs: ms) } }
+        }
+        return batch
+    }
+    /// A fill's command buffer completed: its stills show. Idempotent (DEBUG lands a waited-on batch at once; its
+    /// completion then finds nothing in flight).
+    func land(_ b: Batch, gpuMs: Double) {
+        var n = 0
+        let p = b.ink.map { $0.contents().bindMemory(to: UInt8.self, capacity: 16 * b.jobs.count) }
+        for (i, j) in b.jobs.enumerated() {
+            guard slices[j.tier].indices.contains(j.slice), slices[j.tier][j.slice].inFlight else { continue }
+            if slices[j.tier][j.slice].id == nil { slices[j.tier][j.slice].inFlight = false; continue }   // dropped meanwhile
+            guard slices[j.tier][j.slice].id == j.id else { continue }
+            slices[j.tier][j.slice].inFlight = false
+            slices[j.tier][j.slice].landed = true
+            if let p { slices[j.tier][j.slice].ink = SIMD3(Float(p[16 * i + 2]), Float(p[16 * i + 1]), Float(p[16 * i])) / 255 }   // BGRA
+            slices[j.tier][j.slice].patina = j.patina
+            n += 1
+        }
+        guard n > 0 else { return }
+        filled += n
+        let per = gpuMs / Double(b.jobs.count)
+        meanStillMs = meanStillMs * 0.8 + per * 0.2
+        for j in b.jobs { stillMs[j.tier].append(per); if stillMs[j.tier].count > 512 { stillMs[j.tier].removeFirst(256) } }
+        onLand?()
+    }
+}
+
+#if DEBUG || DEVSWITCHES
+/// Settings › About › Version ×5 › "Map (testing)" › "Orbs": Flat | Reveal | All Good Flow — New Map only.
+struct GoodFlowMapOrbsControl: View {
+    @State private var settings = GoodFlowMapSettings.shared
+    let newMap: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Orbs").font(.system(size: 12)).foregroundStyle(AppearancePalette.ink)
+            Picker("Orbs", selection: Binding(get: { settings.orbs }, set: { settings.orbs = $0 })) {
+                ForEach(GoodFlowMapOrbs.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(!newMap)
+            .accessibilityLabel("Orbs")
+            .accessibilityIdentifier("mapOrbsPicker")
+            if !newMap {
+                Text("New Map only").font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
+                    .accessibilityIdentifier("mapOrbsNewOnly")
+            }
+        }
+    }
+}
+#endif

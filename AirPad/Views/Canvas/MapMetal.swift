@@ -44,6 +44,7 @@ struct MMFrame {
     var sheen = SIMD4<Float>()    // amount (0 = off), softness, relief, colour
     var sheenL = SIMD4<Float>()   // light direction xyz, falloff near the wells
     var paper = SIMD4<Float>()    // stage 5: paper / grain (held at 0)
+    var stills = SIMD4<Float>()   // 3.2 — a still slice's cover (orb diameters), the look's grain dial, 0, 0
 }
 
 /// 2d · stage 3 · 3.1 — what the new Map's ground draws this frame, read once per frame from the sources today's scene
@@ -154,6 +155,8 @@ struct MMOrb {
     var p2: SIMD4<Float>          // alpha, defocus, title fade, slot
     var stroke = SIMD4<Float>()   // straight rgba (2.4)
     var p4 = SIMD4<Float>()       // stroke width (uv of the diameter), title glyphs, 0, 0 (2.4)
+    var p5 = SIMD4<Float>()       // 3.2 — the still: tier, slice, landed (0 | 1), reveal (landed × reveal = 0: Flat only)
+    var p6 = SIMD4<Float>()       // 3.2 — the still's ink (its 1 × 1 mip, rgb), the entry's patina
 }
 struct MMGlyph {
     var plane: SIMD4<Float>       // x0, y0, w, h (pt at the title's point size, y up, from the orb's centre)
@@ -321,6 +324,34 @@ final class MapMetalRenderer {
         device = p.device; queue = p.queue; groundPipe = p.ground; orbPipe = p.orb; titlePipe = p.title
         ringPipe = p.ring; pillPipe = p.pill; pillTextPipe = p.pillText; blurDownPipe = p.blurDown; blurUpPipe = p.blurUp
         fieldPipe = p.field
+    }
+
+    // MARK: 3.2 — Good Flow's orb stills (the pool lives with the view; the renderer binds its three tier arrays)
+
+    /// The pool's tier arrays this frame (nil = none: a 1 × 1 stand-in is bound, never sampled: every `p5` is 0).
+    var stillArrays: [MTLTexture?] = [nil, nil, nil]
+    private lazy var stillStandIn: MTLTexture? = {
+        let d = MTLTextureDescriptor()
+        d.textureType = .type2DArray; d.pixelFormat = .bgra8Unorm; d.width = 1; d.height = 1; d.arrayLength = 1
+        d.usage = .shaderRead; d.storageMode = .private
+        return device.makeTexture(descriptor: d)
+    }()
+    /// Slot `i`'s still this frame (nil = Flat).
+    func setStill(slot i: Int, _ s: (tier: Int, slice: Int, landed: Bool, reveal: Float, ink: SIMD3<Float>, patina: Float)?) {
+        guard i < instanceOfSlot.count else { return }
+        let k = instanceOfSlot[i]
+        guard k < instances.count else { return }
+        if let s {
+            instances[k].p5 = SIMD4(Float(s.tier), Float(s.slice), s.landed ? 1 : 0, s.reveal)
+            instances[k].p6 = SIMD4(s.ink, s.patina)
+        } else if instances[k].p5 != .zero {
+            instances[k].p5 = .zero; instances[k].p6 = .zero
+        }
+    }
+    /// Every orb Flat (the pool went).
+    func clearStills() {
+        for k in instances.indices where instances[k].p5 != .zero { instances[k].p5 = .zero; instances[k].p6 = .zero }
+        stillArrays = [nil, nil, nil]
     }
 
     // MARK: the orbs' instances
@@ -575,6 +606,7 @@ final class MapMetalRenderer {
         F.sheen = g.sheen ? SIMD4(MapSheen.amount, MapSheen.softness, MapSheen.relief, MapSheen.colour) : .zero
         let l = MapSheen.light
         F.sheenL = SIMD4(l.x, l.y, l.z, MapSheen.falloffNearWells)
+        F.stills = SIMD4(Float(MapOrbStills.cover), Float(GoodFlowLook.dial("grain")), 0, 0)   // 3.2
         // 2.4 — the Flat look (the scene's orbSpriteShader uniforms: its init values, `applyMapComp`, `applyMapDarkTuning`)
         typealias D = CorpusPhysicsScene.DarkOrbTuning
         F.lt0 = SIMD4(MapCompTuning.lightHueShift, MapCompTuning.lightSatMul, MapCompTuning.lightValAdd,
@@ -642,6 +674,7 @@ final class MapMetalRenderer {
         if let orbs, !instances.isEmpty {
             enc.setRenderPipelineState(orbPipe)
             enc.setVertexBuffer(orbs, offset: 0, index: 1)
+            for t in 0..<3 { enc.setFragmentTexture(stillArrays[t] ?? stillStandIn, index: 1 + t) }   // 3.2 — the stills
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
             if let gb = glyphBuffer, let atlas, !glyphs.isEmpty {   // 2.4 — the titles, above every orb
                 enc.setRenderPipelineState(titlePipe)
@@ -897,6 +930,7 @@ final class MapMetalView: UIView {
     /// Stop the link (the flip tears the view down; the run loop would otherwise keep it).
     func tearDown() {
         link?.invalidate(); link = nil
+        stills?.purge(); stills = nil   // 3.2
         for o in observers { NotificationCenter.default.removeObserver(o) }
         observers = []
         #if DEBUG
@@ -1013,7 +1047,152 @@ final class MapMetalView: UIView {
         syncInstances()
         drainGroundInk(queueAll: groundEdit)
         stepWells()   // 2d · stage 3 · 3.1 — after the frame's grow, push-apart and settle: no one-frame lag
+        // 3.2 — Good Flow's stills: what each orb shows and what to fill (the input state paces the fills)
+        stillsInput = currentTime - stillsInputTime < Self.idleDelay || !controller.heldInputs.isEmpty
+            || model.camera.coastVelocity != .zero || model.camera.pending.events > 0
+        stepStills()
     }
+
+    // MARK: 2d · stage 3 · 3.2 — Good Flow's orb stills ("Orbs" = Reveal / All Good Flow; New only)
+
+    /// The pool (made on the first frame that is not Flat; dropped, its textures freed, on Flat).
+    private(set) var stills: MapOrbStills?
+    private var stillsDeviceFailed = false
+    private(set) var stillsSeq = 0
+    /// Input in the last 0.4 s, held, a coast or queued camera events: at most one fill a tick, within the GPU budget.
+    private(set) var stillsInput = false
+    /// The last frame that took input (the frame's own clock: the harness's fixed clock in the self-tests).
+    private var stillsInputTime: TimeInterval = -1_000
+    /// This frame's wanted fills, nearest the centre first, each with room in its tier.
+    private(set) var stillWants: [(slot: Int, tier: Int)] = []
+    private var stillsNodes: [String: Node] = [:]
+    private var stillsNodesStale = true
+    private var stillSignals: [String: (updated: Date, floor: Double, signals: GoodFlowSignals)] = [:]
+    /// The last frame's GPU ms (its command buffer's completion), the pacing's other half.
+    private(set) var lastFrameGPUms = 0.0
+    /// While input lasts a fill goes only if the last frame's GPU time + a still's running mean fit in this (ms).
+    static let fillBudgetMs = 3.0
+    /// Fills a tick with no input (the link is kept awake by "fill" until the want list is empty).
+    static let fillsAtRest = 4
+
+    /// What each orb shows this frame and which stills to fill. "All Good Flow": every orb on screen reveals (3.3 gives
+    /// "Reveal" its reveal from the model); a revealed orb asks for the smallest tier with ≥ its drawn diameter × the
+    /// slice's cover × the display scale × Sharpness pixels, shows the best still it has meanwhile.
+    private func stepStills() {
+        let mode = GoodFlowMapOrbs.current
+        stillWants.removeAll(keepingCapacity: true)
+        guard mode != .flat else {
+            if let st = stills { st.purge(); stills = nil; renderer.clearStills() }   // Flat frees everything
+            return
+        }
+        if stills == nil, !stillsDeviceFailed {
+            MapOrbStills.warmPipelines()
+            stills = MapOrbStills(device: renderer.device)
+            if stills == nil { stillsDeviceFailed = true }   // Good Flow's device is not the Map's: plain orbs (logged)
+            stills?.onLand = { [weak self] in self?.wakeFromRest("still") }
+        }
+        guard let st = stills else { return }
+        stillsSeq &+= 1
+        let seq = stillsSeq
+        let light = appearanceIsLight
+        let gf = GoodFlowSettings.shared
+        let page = (groundInputs ?? MapGroundInputs.current(isLight: light)).meanGround
+        var h = Hasher()   // the look the stills are drawn for: a change drops them all
+        h.combine(light); h.combine(gf.variant.rawValue); h.combine(gf.partsFloor); h.combine(page.x); h.combine(page.y)
+        h.combine(page.z); h.combine(light ? gf.tintLight : gf.tintDark); h.combine(gf.glass); h.combine(gf.edgeBend)
+        st.setGeneration(h.finalize())
+        if stillsNodesStale, let c = controller {   // a sync: an edited entry's stills are stale
+            stillsNodesStale = false
+            stillsNodes = Dictionary(c.currentNodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            for id in st.heldIDs where stillsNodes[id] == nil || stillSignals[id].map({ $0.updated != stillsNodes[id]?.updatedAt }) == true {
+                st.drop(id: id); stillSignals[id] = nil
+            }
+        }
+        renderer.stillArrays = st.arrays
+        let lib = model.library, o = model.orbs, cam = model.camera, size = mapSize
+        let px = Double(metalLayer.contentsScale) * GoodFlowMapOrbs.sharpness * MapOrbStills.cover
+        let reveal: Float = mode == .all ? 1 : 0   // 3.3: "Reveal" = MapReveal.amount from the model
+        let diam = o.onScreenDiameter
+        var wants: [(slot: Int, tier: Int, dist: CGFloat)] = []
+        for i in 0..<lib.count {
+            guard reveal > 0, i < diam.count, let D = diam[i], D > 0, o.alpha[i] > 0 else { renderer.setStill(slot: i, nil); continue }
+            let p = cam.worldToView(o.placePoint(i))
+            let r = CGFloat(D) * CGFloat(MapOrbStills.cover) / 2
+            guard p.x + r > 0, p.x - r < size.width, p.y + r > 0, p.y - r < size.height else { renderer.setStill(slot: i, nil); continue }
+            let tier = MapOrbStills.tier(forPx: D * px)
+            let id = lib.ids[i]
+            let use = st.use(id: id, tier: tier, seq: seq)
+            if let sh = use.shown {
+                let sl = st.slice(sh.tier, sh.slice)
+                renderer.setStill(slot: i, (sh.tier, sh.slice, true, reveal, sl.ink, sl.patina))
+            } else {
+                renderer.setStill(slot: i, nil)
+            }
+            if use.needsFill, stillsNodes[id] != nil { wants.append((i, tier, hypot(p.x - size.width / 2, p.y - size.height / 2))) }
+        }
+        guard !wants.isEmpty else { return }
+        wants.sort { $0.dist < $1.dist }
+        var room = (0..<3).map { st.room(tier: $0, seq: seq) }
+        for w in wants where room[w.tier] > 0 { room[w.tier] -= 1; stillWants.append((w.slot, w.tier)) }
+    }
+
+    /// One still's uniforms (the entry's signals held by its edit date, as the cards hold theirs).
+    private func stillJob(slot i: Int, tier t: Int) -> MapOrbStills.Job? {
+        let id = model.library.ids[i]
+        guard let node = stillsNodes[id] else { return nil }
+        let gf = GoodFlowSettings.shared
+        let sig: GoodFlowSignals
+        if let held = stillSignals[id], held.updated == node.updatedAt, held.floor == gf.partsFloor { sig = held.signals } else {
+            let region = controller?.store.flatMap { GoodFlowRegion.slot(for: node, store: $0) }
+            sig = GoodFlowSignals.make(for: node, regionSlot: region, now: Date(), partsFloor: gf.partsFloor)
+            stillSignals[id] = (node.updatedAt, gf.partsFloor, sig)
+        }
+        let theme: GoodFlowTheme = appearanceIsLight ? .light : .dark
+        let g = (groundInputs ?? MapGroundInputs.current(isLight: appearanceIsLight)).meanGround
+        let T = MapOrbStills.tierPx[t], S = MapOrbStills.slotPx(T)
+        let u = GFUniforms.orb(slotPx: S, org: -Double(S - T) / 2, scale: 2, signals: sig, theme: theme,
+                               page: SIMD3(Double(g.x), Double(g.y), Double(g.z)), framing: gf.framing(theme))
+        return MapOrbStills.Job(id: id, tier: t, u: u, patina: Float(sig.patina))
+    }
+
+    /// After the frame's command buffer is committed: this tick's fills in a second command buffer on the same queue,
+    /// committed straight after it (the GPU runs them after the frame's pass and before the next frame's). While input
+    /// lasts at most one still, and only within the GPU budget; with none, up to `fillsAtRest`.
+    private func commitStillFills() {
+        guard let st = stills, !stillWants.isEmpty else { return }
+        let variant = GoodFlowSettings.shared.variant
+        guard MapOrbStills.pipelinesWarm(variant) else { return }   // still warming off the main thread: a later tick
+        var budget = Self.fillBudgetMs
+        #if DEBUG
+        if let b = debugFillBudgetMs { budget = b }   // `-MapRevealSelfTest` (5): the per-tick cap alone
+        #endif
+        let n = stillsInput ? (lastFrameGPUms + st.meanStillMs <= budget ? 1 : 0) : Self.fillsAtRest
+        guard n > 0, let cb = renderer.queue.makeCommandBuffer() else { return }
+        cb.label = "MapOrbStills.fill"
+        let jobs = stillWants.prefix(n).compactMap { stillJob(slot: $0.slot, tier: $0.tier) }
+        let b = st.encode(jobs, into: cb, variant: variant, seq: stillsSeq)
+        cb.commit()
+        #if DEBUG
+        debugFillLog.append((stillsSeq, debugFrameCommittedSeq == stillsSeq, b.jobs.count, stillsInput))
+        debugLastBatch = b
+        #endif
+    }
+    /// The frame's GPU time, for the pacing (only while there is a pool).
+    private func noteFrameGPU(_ cb: MTLCommandBuffer) {
+        guard stills != nil else { return }
+        cb.addCompletedHandler { [weak self] cb in
+            let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+            DispatchQueue.main.async { self?.lastFrameGPUms = ms }
+        }
+    }
+    #if DEBUG
+    /// Every fill commit: the tick, whether the frame's buffer of that tick was committed first, stills in it, input.
+    var debugFillLog: [(seq: Int, afterFrame: Bool, stills: Int, input: Bool)] = []
+    /// The GPU budget while input lasts, overridden (nil = `fillBudgetMs`).
+    var debugFillBudgetMs: Double?
+    private var debugFrameCommittedSeq = -1
+    private(set) var debugLastBatch: MapOrbStills.Batch?
+    #endif
 
     // MARK: 2d · stage 3 · 3.1 — the wells and the ground
 
@@ -1174,7 +1353,7 @@ final class MapMetalView: UIView {
     private func noteActivity(_ now: TimeInterval) {
         cardMoving = abs(model.card.progress - lastCardProgressForIdle) > 0.0005
         lastCardProgressForIdle = model.card.progress
-        if controller?.takeInputSinceLastFrame() == true { lastInputTime = now }
+        if controller?.takeInputSinceLastFrame() == true { lastInputTime = now; stillsInputTime = now }
         if restWakePending { restWakePending = false; frameAsked = true }
         orbsMovedLastFrame = animatingThisFrame
         animatingThisFrame = false
@@ -1199,6 +1378,7 @@ final class MapMetalView: UIView {
         if let b = model.busyReason { return b }
         if cardMoving { return "card" }
         if orbsMovedLastFrame { return "relax" }
+        if let st = stills, !stillWants.isEmpty || st.inFlightCount > 0 { return "fill" }   // 3.2 — bounded: wants have room
         if frameAsked { return "frame" }
         return nil
     }
@@ -1248,6 +1428,7 @@ final class MapMetalView: UIView {
         guard let orbs = renderer.upload(gpu: true) else { return }
         let sem = renderer.inFlight
         cb.addCompletedHandler { _ in sem.signal() }
+        noteFrameGPU(cb)   // 3.2 — the pacing reads it
         let F = frameUniforms(pxPerPt: metalLayer.contentsScale)
         let w0 = CACurrentMediaTime()
         guard let drawable = metalLayer.nextDrawable() else { cb.commit(); return }
@@ -1272,6 +1453,10 @@ final class MapMetalView: UIView {
         #endif
         cb.present(drawable)
         cb.commit()
+        #if DEBUG
+        debugFrameCommittedSeq = stillsSeq
+        #endif
+        commitStillFills()   // 3.2 — right after the frame's
     }
 
     /// 2.5 — this frame's uniforms with the hover ring, and the renderer given this frame's pills (the model's labels,
@@ -1354,10 +1539,13 @@ extension MapMetalView: MapRendering {
         model.invalidateGrowing(all: true)
         if pointerInput == nil, window != nil { pointerInput = MapPointerInput(target: controller, view: self) }
         syncInstances()
+        stillsNodesStale = true
+        if GoodFlowMapOrbs.current != .flat { MapOrbStills.warmPipelines() }   // 3.2 — off-main, before a fill needs them
         if let id = model.hover.id { hoverChanged(to: id) }   // 2d · stage 2 fix-ups (review note 6): the ring and tag come back
         wakeFromRest("attach")
     }
     func detach() {
+        stills?.purge(); stills = nil; renderer.clearStills()   // 3.2
         renderer.rebuild(MapModel(), drawOrder: [], isLight: appearanceIsLight)
         hoverRingOn = false; hoverTitle = nil; hoverRingRadius = 0
         if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
@@ -1386,6 +1574,7 @@ extension MapMetalView: MapRendering {
                             neighborhoodCache: neighborhoodCache, nodeRadii: nodeRadii, territoryColors: territoryColors,
                             territorySlots: territorySlots, halos: showsNewcomerHalos)
         stylesStale = true
+        stillsNodesStale = true   // 3.2 — the stills' nodes (an edited entry's picture is redrawn)
         syncInstances()
         lastSyncMs = (CACurrentMediaTime() - t0) * 1000
         Perf.probe(.newMapSync, lastSyncMs)
@@ -1699,8 +1888,47 @@ extension MapMetalView: MapDebugHooks {
         return "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
+    /// 3.2 — every wanted still filled now, unpaced, waited on and landed (the proof harness's stills and the self-tests;
+    /// never the frame path). Nothing under Flat.
+    func debugFillStillsNow() {
+        guard GoodFlowMapOrbs.current != .flat else { return }
+        let variant = GoodFlowSettings.shared.variant
+        for _ in 0..<400 where !MapOrbStills.pipelinesWarm(variant) { MapOrbStills.warmPipelines(); Thread.sleep(forTimeInterval: 0.02) }
+        for _ in 0..<64 {
+            stepStills()
+            guard let st = stills, !stillWants.isEmpty, let cb = renderer.queue.makeCommandBuffer() else { break }
+            let jobs = stillWants.compactMap { stillJob(slot: $0.slot, tier: $0.tier) }
+            guard !jobs.isEmpty else { break }
+            let b = st.encode(jobs, into: cb, variant: variant, seq: stillsSeq)
+            cb.commit(); cb.waitUntilCompleted()
+            st.land(b, gpuMs: (cb.gpuEndTime - cb.gpuStartTime) * 1000)
+            debugLastBatch = b
+        }
+        stepStills()
+    }
+    /// 3.2 — one still's job (`-MapRevealSelfTest` (S)).
+    func debugStillJob(slot i: Int, tier t: Int) -> MapOrbStills.Job? { stillJob(slot: i, tier: t) }
+    /// 3.2 — one tick as the link runs it, offscreen into `tex`: the frame on the harness clock, the frame's command buffer
+    /// committed, then this tick's paced fills (`-MapRevealSelfTest` (5)).
+    func debugTick(dt: TimeInterval, into tex: MTLTexture) {
+        MapProofClock.t += dt
+        MapProofClock.stepping = true
+        frame(now: MapProofClock.t)
+        MapProofClock.stepping = false
+        guard let cb = renderer.queue.makeCommandBuffer(), let orbs = renderer.upload(gpu: true) else { return }
+        let sem = renderer.inFlight
+        cb.addCompletedHandler { _ in sem.signal() }
+        noteFrameGPU(cb)
+        let F = frameUniforms(pxPerPt: 2)
+        renderer.encode(into: tex, commandBuffer: cb, frame: F, orbs: orbs)
+        cb.commit()
+        debugFrameCommittedSeq = stillsSeq
+        commitStillFills()
+    }
+
     /// The Map rendered OFFSCREEN by the same renderer (a texture, not the drawable): works with the screen locked.
     func proofRender(scale: CGFloat, clear: (Double, Double, Double)) -> CGImage? {
+        debugFillStillsNow()   // 3.2 — "Orbs" ≠ Flat: every wanted still filled first (unpaced; the harness's stills)
         upload()
         let w = Int((bounds.width * scale).rounded()), h = Int((bounds.height * scale).rounded())
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapMetalRenderer.pixelFormat, width: w, height: h, mipmapped: false)

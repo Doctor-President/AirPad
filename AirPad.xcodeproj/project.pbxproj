@@ -152,6 +152,7 @@
 		4611C69283387272DB003C74 /* Sweep2cStep2SelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = F095B31BD0F59A7A8DD9D0E4 /* Sweep2cStep2SelfTest.swift */; };
 		468DE498EEA3D172C04C0726 /* MacAttachmentOut.swift in Sources */ = {isa = PBXBuildFile; fileRef = F236CD08C3DDF00724E7A9D6 /* MacAttachmentOut.swift */; };
 		477F08FD09F9D4C6A9418BB6 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6150CF6FB6E8BBB89B1C5C8F /* Security.framework */; };
+		479415F0298126DB5133E961 /* MapRevealSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6289A3CF94BE7BDB6ED29753 /* MapRevealSelfTest.swift */; };
 		48043B3C310828936B349842 /* BGEMicro.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = 8C73593D5F5CF884769506DE /* BGEMicro.mlpackage */; };
 		482DEB06493226E28C6252D5 /* SampleLibrary in Resources */ = {isa = PBXBuildFile; fileRef = FF17153136D015CF18EF722D /* SampleLibrary */; };
 		48F889B689808B42A745DCFB /* CardEmbeddingParityTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = A68F48BA8AA932943F118533 /* CardEmbeddingParityTest.swift */; };
@@ -555,6 +556,7 @@
 		FCF0EF49EFC72072CD23BFC4 /* EntryReorderController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 187960A25A4BDEA3F5BABA31 /* EntryReorderController.swift */; };
 		FD2F516F643CD089B6E84F12 /* ClipboardContentRouterDiagnostic.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED83A2DE515939345223CDCB /* ClipboardContentRouterDiagnostic.swift */; };
 		FECCB805C814A96F715033C8 /* Batch11CUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA752DDF3F6D7D89EED21870 /* Batch11CUI.swift */; };
+		FEE4A655FD8A34AB2A5EBBC5 /* MapOrbStills.swift in Sources */ = {isa = PBXBuildFile; fileRef = 145C382E84DE24E30721C302 /* MapOrbStills.swift */; };
 		FFD48E6B856977AF776488D7 /* AttributeTile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E766D5A76F8E33EC9A24C07 /* AttributeTile.swift */; };
 /* End PBXBuildFile section */
 
@@ -642,6 +644,7 @@
 		12FFD0E4E7DD235786396C38 /* PasteProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteProbe.swift; sourceTree = "<group>"; };
 		13209372046A2ACD8BAB1789 /* DocumentNaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentNaming.swift; sourceTree = "<group>"; };
 		1418C24367159079E8597E6C /* RelatedNodesSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelatedNodesSection.swift; sourceTree = "<group>"; };
+		145C382E84DE24E30721C302 /* MapOrbStills.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapOrbStills.swift; sourceTree = "<group>"; };
 		14867A0B45778C994E66A93D /* LibrarianRecorderSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarianRecorderSelfTest.swift; sourceTree = "<group>"; };
 		14A496221AE6C3413C97B757 /* WebEvidenceSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebEvidenceSelfTest.swift; sourceTree = "<group>"; };
 		14E0A70C721C874921860A43 /* HDBSCANSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HDBSCANSelfTest.swift; sourceTree = "<group>"; };
@@ -812,6 +815,7 @@
 		6123D1D38AF585588EBDF3F2 /* CollectionCreationSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionCreationSheet.swift; sourceTree = "<group>"; };
 		613177CF17502A7D0A1B2388 /* LinkGalleryTile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkGalleryTile.swift; sourceTree = "<group>"; };
 		6150CF6FB6E8BBB89B1C5C8F /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		6289A3CF94BE7BDB6ED29753 /* MapRevealSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapRevealSelfTest.swift; sourceTree = "<group>"; };
 		62E2EC2958AAC24AD281B70D /* NodeGridTileTuning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NodeGridTileTuning.swift; sourceTree = "<group>"; };
 		63415948576B3EC6DC78941B /* LibraryFormatGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryFormatGuard.swift; sourceTree = "<group>"; };
 		64DE32F1BD5B9B909D92BB3B /* HDBSCAN.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HDBSCAN.swift; sourceTree = "<group>"; };
@@ -1220,9 +1224,11 @@
 				07691D0CC8EA4BA641F5B766 /* MapMetal.swift */,
 				D4B8DB8C12A968A46E78E157 /* MapModel.swift */,
 				3B89C5E88E55FAD4043F6DBC /* MapModelSelfTest.swift */,
+				145C382E84DE24E30721C302 /* MapOrbStills.swift */,
 				9A1192C01F48D65E220E33D0 /* MapPointerSelfTest.swift */,
 				17799E8F40CDD8B213E5B1B2 /* MapProofHarness.swift */,
 				12CEDF063430580D0E38A4EA /* MapRendererChoice.swift */,
+				6289A3CF94BE7BDB6ED29753 /* MapRevealSelfTest.swift */,
 				723208637219A8F8BA7E54D8 /* MapSync.swift */,
 				A0D55750B768E0F4B6B5743F /* MapTitleLayout.swift */,
 				504247957F6B73436BBD39C9 /* MapWellsField.swift */,
@@ -2599,9 +2605,11 @@
 				38941831D94746EB3F90D9C5 /* MapMetal.swift in Sources */,
 				3C3B91B887F3D3990FFB9388 /* MapModel.swift in Sources */,
 				26C142AF912CDC64692D2005 /* MapModelSelfTest.swift in Sources */,
+				FEE4A655FD8A34AB2A5EBBC5 /* MapOrbStills.swift in Sources */,
 				387AC23E16A52397AB46891A /* MapPointerSelfTest.swift in Sources */,
 				589FA1D591A4C407210A31F2 /* MapProofHarness.swift in Sources */,
 				3A25465012F4FC3D960D3EF0 /* MapRendererChoice.swift in Sources */,
+				479415F0298126DB5133E961 /* MapRevealSelfTest.swift in Sources */,
 				D4263D3A8B583663F365CF2D /* MapSync.swift in Sources */,
 				4C23B467F997CBCBC97701C9 /* MapTitleLayout.swift in Sources */,
 				7330315DB5EE69FE1D95C950 /* MapWellsField.swift in Sources */,

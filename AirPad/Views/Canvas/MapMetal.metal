@@ -38,6 +38,8 @@ struct MMFrame {
     float4 sheen;    // u_sh: amount (0 = off), softness, relief, colour
     float4 sheenL;   // u_sh_l: the light's direction xyz, falloff near the wells
     float4 paper;    // stage 5: the looks' paper / grain (held at 0)
+    // 2d · stage 3 · 3.2 — Good Flow's orb stills
+    float4 stills;   // a slice's cover (orb diameters across), the look's grain dial, 0, 0
 };
 
 struct MMOrb {
@@ -46,6 +48,8 @@ struct MMOrb {
     float4 p2;       // alpha (the card's fade), defocus, title fade, slot
     float4 stroke;   // straight rgba (dark: white 0.12 / meta purple 0.7; light: alpha 0)
     float4 p4;       // stroke width (uv of the diameter), 0, 0, 0
+    float4 p5;       // 3.2 — the still: tier (0 | 1 | 2), slice, landed (0 | 1), reveal (0…1); landed × reveal = 0: Flat only
+    float4 p6;       // 3.2 — the still's ink (its 1 × 1 mip, rgb), the entry's patina
 };
 
 struct MMGlyph {
@@ -216,6 +220,10 @@ struct MMOrbOut {
     float sw;
     float defocus;
     float alpha;
+    float still [[flat]];    // 3.2 — reveal × landed (0 = Flat, exactly today's quad and maths)
+    float tier [[flat]];
+    float slice [[flat]];
+    float patina [[flat]];
 };
 vertex MMOrbOut mm_orb_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
                          const device MMOrb *orbs [[buffer(1)]]) {
@@ -224,10 +232,18 @@ vertex MMOrbOut mm_orb_v(uint vid [[vertex_id]], uint iid [[instance_id]], const
     float2 c = toView(o.p0.xy, F);
     float2 corner = kCorner[vid];
     MMOrbOut out;
-    out.pos = (o.p2.x > 0.0) ? toClip(c + float2(corner.x, -corner.y) * r, F) : float4(-2.0, -2.0, 0.0, 1.0);
-    out.p = corner * 0.5;
+    float still = o.p5.z * o.p5.w;
+    if (still > 0.0) {   // 3.2 — a still: the quad grows to the slice's cover (its soft edge reaches 0.62 D)
+        float k = F.stills.x;
+        out.pos = (o.p2.x > 0.0) ? toClip(c + float2(corner.x, -corner.y) * (r * k), F) : float4(-2.0, -2.0, 0.0, 1.0);
+        out.p = corner * (0.5 * k);
+    } else {
+        out.pos = (o.p2.x > 0.0) ? toClip(c + float2(corner.x, -corner.y) * r, F) : float4(-2.0, -2.0, 0.0, 1.0);
+        out.p = corner * 0.5;
+    }
     out.aa = clamp(1.0 / max(2.0 * r, 0.5), 0.0003, 0.06);
     out.fill = o.fill; out.stroke = o.stroke; out.sw = o.p4.x; out.defocus = o.p2.y; out.alpha = o.p2.x;
+    out.still = still; out.tier = o.p5.x; out.slice = o.p5.y; out.patina = o.p6.w;
     return out;
 }
 
@@ -274,7 +290,14 @@ static float3 palette(float3 col, float3 lch) {
     return clamp(float3(l2s(lin.r), l2s(lin.g), l2s(lin.b)), 0.0, 1.0);
 }
 
-fragment float4 mm_orb_f(MMOrbOut in [[stage_in]], constant MMFrame &F [[buffer(0)]]) {
+static float mmHash(float2 p) {   // GoodFlow.metal's ihash (the look's grain), per screen pixel
+    uint2 q = uint2(int2(p)) * uint2(1597334673u, 3812015801u);
+    uint n = (q.x ^ q.y) * 1597334673u;
+    return float(n) * (1.0 / 4294967295.0);
+}
+fragment float4 mm_orb_f(MMOrbOut in [[stage_in]], constant MMFrame &F [[buffer(0)]],
+                         texture2d_array<float> st0 [[texture(1)]], texture2d_array<float> st1 [[texture(2)]],
+                         texture2d_array<float> st2 [[texture(3)]]) {
     float2 p = in.p;
     float d = length(p);              // sdRoundBox(p, 0.5, 0.5) + 0.5 with the corner radius held at 0.5 = a circle
     float R = 0.5;
@@ -323,7 +346,21 @@ fragment float4 mm_orb_f(MMOrbOut in [[stage_in]], constant MMFrame &F [[buffer(
     float sa = ring * in.stroke.a;
     float outA = sa + fa * (1.0 - sa);
     float3 outRGB = in.stroke.rgb * sa + fillRGB * fa * (1.0 - sa);   // premultiplied, stroke over fill
-    return float4(outRGB, outA) * F.cam.z * in.alpha;                  // × the orb opacity (light 0.6) × the card's fade
+    float4 flatOut = float4(outRGB, outA) * F.cam.z * in.alpha;        // × the orb opacity (light 0.6) × the card's fade
+    if (in.still <= 0.0) return flatOut;
+    // 3.2 — Good Flow's still (the slot's centre, `F.stills.x` D across; row 0 = its top), opaque to 0.52 D and gone by
+    // 0.62 D, the look's grain added per SCREEN pixel (the still is drawn without it), blended over Flat by reveal ×
+    // landed. Not × the light orbs' opacity: the picture is the orb.
+    constexpr sampler ss(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    float k = F.stills.x;
+    float2 uv = float2(p.x / k + 0.5, 0.5 - p.y / k);
+    int sl = int(in.slice + 0.5);
+    float3 c = in.tier < 0.5 ? st0.sample(ss, uv, sl).rgb : (in.tier < 1.5 ? st1.sample(ss, uv, sl).rgb : st2.sample(ss, uv, sl).rgb);
+    float gr = mmHash(in.pos.xy) - 0.5;
+    c += gr * F.stills.y * 0.10 * (1.0 + 0.8 * in.patina) * (0.3 + 0.7 * dot(c, float3(0.33)));
+    float a = 1.0 - smoothstep(0.52, 0.62, d);
+    float4 stillOut = float4(clamp(c, 0.0, 1.0) * a, a) * in.alpha;
+    return mix(flatOut, stillOut, in.still);
 }
 
 // MARK: titles — MSDF glyph quads, one instanced draw (above every orb, as the title containers draw)

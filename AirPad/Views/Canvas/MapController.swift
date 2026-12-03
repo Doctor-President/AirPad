@@ -55,6 +55,9 @@ final class MapController {
     // What CanvasView sets (pushed to the attached renderer).
     var canvasState: CanvasState? { didSet { renderer?.canvasState = canvasState } }
     var selection: SelectionService? { didSet { renderer?.selection = selection } }
+    /// 2d · stage 3 · 3.2 — the library store (the new Map's Good Flow stills read an entry's region slot from it, as the
+    /// cards do: `GoodFlowRegion.slot`).
+    weak var store: CorpusStore?
 
     init() {
         mount(MapRendererChoice.current)

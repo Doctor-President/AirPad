@@ -2206,6 +2206,9 @@ extension MapMetalView: MapDebugHooks {
     static func abs(_ s: Double) -> UInt64 { UInt64(max(s, 0) * 1e9 * Double(tb.denom) / Double(tb.numer)) }
     static func ms(_ a: UInt32) -> String { String(format: "%.3f", Double(a) * Double(tb.numer) / Double(tb.denom) / 1e6) }
     private static var armedPeriod: UInt32 = 0
+    private static var savedQoS: (qos_class_t, Int32) = (QOS_CLASS_UNSPECIFIED, 0)
+    /// The thread's base priority before its first arm (47 = User Interactive on main).
+    private static var savedPri: Int32 = 0
     private(set) static var armedTicks = 0
     private static var thread: thread_act_t { pthread_mach_thread_np(pthread_self()) }
 
@@ -2222,6 +2225,13 @@ extension MapMetalView: MapDebugHooks {
         let p = UInt32(abs(s))
         if armedPeriod != 0, Swift.abs(Int64(p) - Int64(armedPeriod)) * 20 <= Int64(armedPeriod) { return }
         let before = armedPeriod == 0 ? " · before \(readback())" : ""
+        // The thread's QoS before the first arm: setting the time constraint clears it (main read 0x21, pri 47 before,
+        // 0x0, pri 31 after the standard policy), so disarm puts it back.
+        if armedPeriod == 0 {
+            var c = QOS_CLASS_UNSPECIFIED; var rel: Int32 = 0
+            if pthread_get_qos_class_np(pthread_self(), &c, &rel) == 0, c != QOS_CLASS_UNSPECIFIED { savedQoS = (c, rel) }
+            if savedPri == 0, let p = pri() { savedPri = p.base }
+        }
         var pol = thread_time_constraint_policy_data_t(period: p, computation: UInt32(abs(0.002)), constraint: p, preemptible: 1)
         let n = mach_msg_type_number_t(MemoryLayout<thread_time_constraint_policy_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &pol) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) {
@@ -2245,7 +2255,18 @@ extension MapMetalView: MapDebugHooks {
         let kr = withUnsafeMutablePointer(to: &std) { $0.withMemoryRebound(to: integer_t.self, capacity: 1) {
             thread_policy_set(thread, thread_policy_flavor_t(THREAD_STANDARD_POLICY), $0, 0) } }
         armedPeriod = 0
-        say("fastcores disarm \(why) kr \(kr) · readback \(readback())\(wgNote)")
+        // Back as near the prior state as the public API allows: the timeshare policy above, then the QoS the thread had
+        // before the first arm. A thread_policy_set of the time constraint opts the thread out of QoS for good
+        // (<pthread/qos.h>: later QoS requests fail with EPERM; measured: rc 1), so the prior BASE PRIORITY comes back
+        // through the precedence policy instead (importance = saved − current base). QoS stays 0x0 after the first arm.
+        var q = "qos 0x\(String(savedQoS.0.rawValue, radix: 16)) rc \(pthread_set_qos_class_self_np(savedQoS.0, savedQoS.1))"
+        if savedPri > 0, let p = pri(), p.base != savedPri {
+            var prec = thread_precedence_policy_data_t(importance: savedPri - p.base)
+            let kp = withUnsafeMutablePointer(to: &prec) { $0.withMemoryRebound(to: integer_t.self, capacity: 1) {
+                thread_policy_set(thread, thread_policy_flavor_t(THREAD_PRECEDENCE_POLICY), $0, 1) } }
+            q += " · precedence +\(savedPri - p.base) kr \(kp)"
+        }
+        say("fastcores disarm \(why) kr \(kr) · \(q) · readback \(readback())\(wgNote)")
     }
     /// The kernel's view: the time constraint (`get_default` true = not RT), the scheduling mode (RR = real-time,
     /// TS = timeshare: an RT request the kernel demoted or refused reads "rt … mode TS"), the current priority, the QoS.
@@ -2264,6 +2285,14 @@ extension MapMetalView: MapDebugHooks {
         let sched = ki != KERN_SUCCESS ? "info kr \(ki)"
             : "mode \(info.pth_policy == POLICY_TIMESHARE ? "TS" : info.pth_policy == POLICY_RR ? "RR" : info.pth_policy == POLICY_FIFO ? "FIFO" : "\(info.pth_policy)") pri \(info.pth_curpri)/\(info.pth_priority)"
         return "\(tc) · \(sched) · qos 0x\(String(qos_class_self().rawValue, radix: 16))"
+    }
+    /// The thread's current and base scheduling priority.
+    static func pri() -> (cur: Int32, base: Int32)? {
+        var info = thread_extended_info_data_t()
+        var ni = mach_msg_type_number_t(MemoryLayout<thread_extended_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let ki = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(ni)) {
+            thread_info(thread, thread_flavor_t(THREAD_EXTENDED_INFO), $0, &ni) } }
+        return ki == KERN_SUCCESS ? (info.pth_curpri, info.pth_priority) : nil
     }
     static func say(_ s: String) {
         Perf.mark(s)

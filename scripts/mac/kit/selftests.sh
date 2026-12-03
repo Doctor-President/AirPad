@@ -21,7 +21,8 @@ TESTS=("MacClickSelfTest -UITestSeedChats -MacWindowSize 1350x840 -MacClickVia w
   "NewMapGapSelfTest -OpenMap -UITestLibraryFresh -MapRenderer new"   # 2d · 2.5 — the new Map's pills / ring on their orbs
   "NewMapRestSelfTest -OpenMap -UITestLibraryFresh -MapRenderer new"   # 2d · 2.6 — the new Map's rest rule (needs the screen awake)
   "MapFlipSelfTest -OpenMap -UITestLibraryFresh -MapRenderer today"   # 2d · 2.6 — Today → New → Today mid-glide
-  "MapCardHoverSelfTest -OpenMap -UITestLibraryFresh -MacWindowSize 1350x840")   # 2d · stage 2 fix-ups — card / hover bugs (Today: control; EXTRA="-MapRenderer new": fixed)
+  "MapCardHoverSelfTest -OpenMap -UITestLibraryFresh -MacWindowSize 1350x840"   # 2d · stage 2 fix-ups — card / hover bugs (Today: control; EXTRA="-MapRenderer new": fixed)
+  "MapWellsSelfTest -OpenMap -UITestLibraryFresh -MapHeatSim normal")   # 2d · stage 3 — the wells' shared field (EXTRA="-MapRenderer new" too)
 for T in $TESTS; do
   set -- ${=T}; N=$1; shift
   [[ -n ${ONLY:-} && " $ONLY " != *" $N "* ]] && continue

@@ -3487,12 +3487,7 @@ final class CorpusPhysicsScene: SKScene {
     private var lastFieldReach = GridWarpTuning.reachOrbRadii   // live-40 — the tuner's reach rebuilds the field
     private var orbsMovedLastFrame = false   // latched from animatingThisFrame each frame (band ease)
 
-    /// Cached corpus-wide resting-radius references (the grid-warp mass normalisers). Invalidated by
-    /// `captureRestingState`; the count/exponent checks are a second line of defence.
-    private var cachedMeanRestingRadius: (count: Int, exponent: Double, linear: Double, mass: Double)? {   // 2d · 1.2
-        get { model.library.meanRestingRadius }
-        set { model.cacheMeanRestingRadius(newValue) }
-    }
+    // (The grid-warp mass references' cache lives in the model's library; `MapWellsField.massReferenceRadii` reads it.)
     /// Grid-warp reads on-screen size + title-LOD fade from these, populated by applyOrbScales (the
     /// ONE place on-screen size is derived). Never recomputed in updateGridWarp — two copies drift.
     /// 2d · 1.4 — views of the model's per-orb columns (`MapOrbFrame.onScreenDiameter` / `.titleFade`).
@@ -3508,13 +3503,11 @@ final class CorpusPhysicsScene: SKScene {
     /// ruling): the field moves each dot's CENTRE and draws a round dot around it, so dots can't
     /// smear, and they shrink near mass. The CPU builds a low-res displacement field once per frame.
     func updateGridWarp() {
-        let nodeIntrinsicRadii = self.nodeIntrinsicRadii   // 2d · 1.2 — the library view, read once
         guard let grid = gridNode, let view = view else { return }
         let isLight = currentIsLight
         let mode: Float = 3                                   // Relocate C — the only mode that ships
         let cameraScale = model.camera.scale, camPos = model.camera.position
         let viewW = Double(view.bounds.width), viewH = Double(view.bounds.height)
-        let cs = Double(cameraScale)
 
         // Brief AY — DIRTY-TRACK: rebuild the CPU field only when something that feeds it changed. Reuse
         // last frame's texture at rest. Rebuild if the camera moved, an orb moved (band ease, latched from
@@ -3552,93 +3545,17 @@ final class CorpusPhysicsScene: SKScene {
         lastFieldCamPos = camPos; lastFieldCamScale = cameraScale; lastFieldOrbCount = nodeSprites.count
         lastFieldMeasuredCount = model.orbs.measuredCount
 
-        // ── ORB-UNIT BASIS (2026-09-14) ───────────────────────────────────────────────────────────
-        // Reach and depth are dialled in ORB UNITS, converted to px per frame from each orb's ACTUAL
-        // on-screen size. The old pixel values were anchored at cs = 1, so the look held at exactly one
-        // zoom; three compensator dials (zoomWiden/zoomTighten/massReach) tried to patch that and each
-        // was inert on one side of cs = 1. In orb units "distortion scales with the orb" is true BY
-        // CONSTRUCTION at every zoom. Everything the shader consumes is still PIXELS: u_viewport_size
-        // and the screenDist rank key live in the same point space applyOrbScales measures in, so there
-        // is NO unit conversion — reach (orb-radii × on-screen radius) is already px.
-        let ramp = max(Double(zoomRampScale(cameraScale)), 0.0001)
-        let influence = min(1, max(0, GridWarpTuning.massInfluence(isLight: isLight)))
-        let exponent = max(0.1, GridWarpTuning.massLaw)
-        let massCeil = Double(BackgroundGridNode.warpMassCeiling)
-        let massRange = BackgroundGridNode.warpMassRange(influence: influence)
-        let refs = massReferenceRadii(exponent: exponent)
-        // Corpus-average orb's on-screen RADIUS (px). refs.linear is a resting world radius (it already
-        // folds in restingScale), so a resting orb draws at refs.linear × ramp / cs — the same formula
-        // applyOrbScales uses per orb (onScreen ÷ 2), for the mean. This is the encode base.
-        let refScreen = refs.linear * ramp / cs
-        var reachUnits = GridWarpTuning.reachOrbRadii             // ORB RADII
-        if !isLight, let m = mapTuning { reachUnits = m.shrinkReach }   // live-40 — tuner reach (dark)
-        // DEFENSIVE CEILING on a single orb's reach. `buildWarpField` early-exits per texel with
-        // `dist > o.reach`, which is what keeps its cost bounded; reach in ORB UNITS grows with the
-        // orb's on-screen size, so zoomed close enough one orb's ring can cover the whole viewport
-        // and that early-exit stops firing — every texel then sums every orb. A ring wider than half
-        // the screen diagonal adds nothing visible, so capping there restores the exit without
-        // touching the look. INERT at normal zooms (see the byte-identical check in the report).
-        let reachCeiling = 0.5 * (viewW * viewW + viewH * viewH).squareRoot()
-        let depth = GridWarpTuning.depthOrbRadii                  // fraction of an orb radius
-        let strengthEff = depth * refScreen                      // px — global displacement depth; per-orb
-                                                                 //      depth-dependence rides mass, as before
-
-        // ── MASS (unchanged) — an orb dents in proportion to its AMPLIFIED radius. Zoom-invariant via
-        // ÷ ramp; frame-invariant references so an orb's mass can't change because another orb moved.
-        var scored: [(key: Double, sx: Double, sy: Double, mass: Double, reach: Double, fade: Double)] = []
-        scored.reserveCapacity(nodeSprites.count)
-        var titlesVisible = 0
-        let wellLib = model.library, wellOrbs = model.orbs   // 2d · 1.9 — places and drawn scales from the model
-        // 2d · stage 1 review fix — the sizes and fades by slot, read once (the `nodeOnScreenDiameter` / `nodeTitleLodFade`
-        // views build a column view, a copy of the whole library, on every lookup: two per orb per moving frame).
-        let wellOnScreen = wellOrbs.onScreenDiameter, wellFade = wellOrbs.titleFade
-        for (slot, id) in wellLib.ids.enumerated() {   // 2d · 1.1 — fixed order (the field sums the packed orbs in it)
-            guard nodeSprites[id] != nil else { continue }
-            // ONE derivation of on-screen size: read what applyOrbScales already measured (DIAMETER,
-            // pt) from the cache — never recompute intrinsic × xScale / cs here (the two would drift).
-            // A node not yet measured this launch is simply skipped for this frame.
-            guard let onScreen = wellOnScreen[slot] else { continue }
-            let orbScreen = Double(onScreen) / 2                 // on-screen RADIUS, px
-            // EASE-IN is PER ORB, tied to TITLE VISIBILITY: fade = the exact lodFade applyOrbScales
-            // assigned to this orb's title (LensTuning.labelLOD … labelLOD×1.5 band — referenced, not
-            // copied). An orb's pinch and its title appear together by construction. Fully zoomed out
-            // every fade is 0 → every packed weight is 0 → the grid is exactly undistorted.
-            let fade = wellFade[slot] ?? 0
-            if fade > 0 { titlesVisible += 1 }
-            // 2d · 1.9 — last frame's pushed place and drawn scale (`stored`: the Float the sprite holds), from the model
-            let p = wellOrbs.placePoint(slot)
-            let sx = 0.5 + Double((p.x - camPos.x) / cameraScale) / viewW
-            let sy = 0.5 + Double((p.y - camPos.y) / cameraScale) / viewH
-            let rWorld = Double(CGFloat(wellLib.radius[slot]) * CGFloat(MapOrbFrame.stored(wellOrbs.scale[slot]))) / ramp
-            // MASS LAW: displacement ∝ r^exponent, mixed against 1.0 by the influence dial (0 = uniform).
-            let mass = min(massCeil, (1 - influence) + influence * pow(rWorld / refs.mass, exponent))
-            // REACH in orb radii → px off THIS orb's live on-screen radius (annulus included). Wider for
-            // a bigger orb by construction — this is what the retired warpMassReach dial approximated.
-            let reach = min(reachUnits * orbScreen, reachCeiling)
-            // RANK by the influence circle's distance from centre so a far-reaching big orb isn't
-            // evicted from the 48-set by a nearer small one.
-            let screenDist = Double(hypot(p.x - camPos.x, p.y - camPos.y)) / cs
-            scored.append((screenDist - reach, sx, sy, mass, reach, fade))
-        }
-        scored.sort { $0.key < $1.key }
-        let n = BackgroundGridNode.maxWarpOrbs
-        // MEMBERSHIP WEIGHT: fade each orb's contribution to 0 over the last ~25% of the nearest-48 set
-        // so an orb crossing the set boundary does so at ~0 weight → no pop.
-        func membership(_ i: Int) -> Double { 1 - smoothstepD(0.75, 1.0, Double(i) / Double(n)) }
-        var packed: [(sx: Double, sy: Double, w: Double, reach: Double)] = []
-        packed.reserveCapacity(n)
-        var maxW = 0.0
-        for (i, e) in scored.prefix(n).enumerated() {
-            // PER-ORB EASE folds into the weight: w = membership × mass × title-fade.
-            let w = membership(i) * e.mass * e.fade
-            maxW = max(maxW, w)
-            packed.append((e.sx, e.sy, w, e.reach))
-        }
+        // 2d · stage 3 · 3.0 — the packing (orb-unit basis, mass, the 48-set) is the shared builder's (`MapWellsField`),
+        // moved there unchanged; this call site, its dirty-tracking and its place in `update` are today's.
+        let wp = MapWellsField.pack(model: model, viewW: viewW, viewH: viewH, isLight: isLight,
+                                    reachUnits: MapWellsField.reachUnits(isLight: isLight, tuning: isLight ? nil : mapTuning),
+                                    present: { [nodeSprites] in nodeSprites[$0] != nil }, count: nodeSprites.count)
+        let packed = wp.orbs, massRange = wp.massRange, strengthEff = wp.strengthEff
 
         // OFF when the warp would contribute nothing — depth 0, OR fully zoomed out (no title visible →
         // every weight 0). Push the exact mode-0 path → byte-identical to an unwarped grid. This is what
         // delivers "fully zoomed out = undistorted" by construction.
-        guard depth > 0.0001, maxW > 0.002 else {
+        guard wp.drawn else {
             if lastWarpMode != 0 {
                 BackgroundGridNode.setWarp(grid, mode: 0, strength: 0, sign: 1,
                                            shrink: 0, massRange: 1, field: nil)
@@ -3654,10 +3571,10 @@ final class CorpusPhysicsScene: SKScene {
         let field = buildWarpField(orbs: packed, falloff: 1.0, massRange: massRange, viewW: viewW, viewH: viewH)
         #if DEBUG
         // 1.1-B study export — the field's exact inputs this frame.
-        Self.debugLastWarp = ["mode": Double(mode), "strengthEff": strengthEff, "massRange": massRange, "refScreen": refScreen,
-                              "refLinear": refs.linear, "refMass": refs.mass, "ramp": ramp, "influence": influence, "exponent": exponent,
-                              "reachUnits": reachUnits, "depth": depth, "reachCeiling": reachCeiling, "viewW": viewW, "viewH": viewH,
-                              "cs": cs, "rippleK": Double(MapCompTuning.rippleK), "rippleGamma": Double(MapCompTuning.rippleGamma),
+        Self.debugLastWarp = ["mode": Double(mode), "strengthEff": strengthEff, "massRange": massRange, "refScreen": wp.refScreen,
+                              "refLinear": wp.refLinear, "refMass": wp.refMass, "ramp": wp.ramp, "influence": wp.influence,
+                              "exponent": wp.exponent, "reachUnits": wp.reachUnits, "depth": wp.depth, "reachCeiling": wp.reachCeiling,
+                              "viewW": viewW, "viewH": viewH, "cs": wp.cs, "rippleK": Double(MapCompTuning.rippleK), "rippleGamma": Double(MapCompTuning.rippleGamma),
                               "compBaked": currentIsLight ? 0 : 1]
         Self.debugLastPacked = packed.map { [$0.sx, $0.sy, $0.w, $0.reach] }
         #endif
@@ -3674,91 +3591,19 @@ final class CorpusPhysicsScene: SKScene {
                                    massRange: Float(massRange), field: field)
     }
 
-    /// The two corpus-wide reference radii the grid-warp mass normalises against (world units).
-    ///
-    /// `linear` = the plain mean resting radius, used for the REACH widening (which must not move
-    /// when the mass law changes). `mass` = the power mean `(mean rᵉ)^(1/e)`, chosen so that the
-    /// MEAN MASS over the resting corpus is exactly 1 whatever the exponent — switching the law
-    /// between linear and area then redistributes weight between big and small orbs WITHOUT
-    /// changing the overall gain, so T's already-dialled Strength keeps its meaning and the A/B
-    /// compares one thing at a time.
-    ///
-    /// Cached on (node count, exponent) and invalidated from `captureRestingState`. It must NOT
-    /// vary per frame, or an orb's mass would change because another orb moved — which is the
-    /// invisible driver this whole change exists to remove.
-    private func massReferenceRadii(exponent: Double) -> (linear: Double, mass: Double) {
-        if let c = cachedMeanRestingRadius, c.count == nodeSprites.count, c.exponent == exponent {
-            return (c.linear, c.mass)
-        }
-        var sum = 0.0, sumPow = 0.0
-        for id in orderedIDs {   // 2d · 1.1 — fixed order (a Double sum)
-            let r = Double(nodeRadii[id] ?? nodeIntrinsicRadii[id] ?? 30)
-            sum += r; sumPow += pow(r, exponent)
-        }
-        let n = Double(max(nodeSprites.count, 1))
-        let linear = nodeSprites.isEmpty ? 30 : max(1, sum / n)
-        let mass = nodeSprites.isEmpty ? 30 : max(1, pow(sumPow / n, 1 / exponent))
-        cachedMeanRestingRadius = (nodeSprites.count, exponent, linear, mass)
-        return (linear, mass)
-    }
-
-    /// B — CPU-build a low-res signed AWAY-pull field (rg = 0.5-biased). Same sign as A (converge).
-    /// Cost O(texels × orbs), done ONCE/frame → the grid's per-fragment cost is constant at any count.
-    /// `orbs.w` already carries membership × mass and `orbs.reach` is that orb's own mass-widened
-    /// reach, so B and C agree with A. This is the ONLY consumer for modes B/C, and it works in full
-    /// Double precision — the 8-bit squeeze happens once, at the encode below.
+    /// 2d · stage 3 · 3.0 — the field's bytes are the shared builder's (`MapWellsField.build`, moved there unchanged); the
+    /// scene wraps them in its SpriteKit texture and keeps the DEBUG study export.
     private func buildWarpField(orbs: [(sx: Double, sy: Double, w: Double, reach: Double)],
                                 falloff: Double, massRange: Double, viewW: Double, viewH: Double) -> SKTexture {
-        let fw = 40, fh = 80
-        var bytes = [UInt8](repeating: 128, count: fw * fh * 4)   // 128 = 0.5 = no pull
-        let invRange = 1 / max(massRange, 0.001)
-        let compBaked = !currentIsLight   // Brief AS — bake the ripple B channel only in dark
-        let K = Double(MapCompTuning.rippleK)
-        for j in 0..<fh {
-            let fy = (Double(j) + 0.5) / Double(fh)
-            let fragPy = (fy - 0.5) * viewH
-            for i in 0..<fw {
-                let fx = (Double(i) + 0.5) / Double(fw)
-                let fragPx = (fx - 0.5) * viewW
-                var px = 0.0, py = 0.0
-                for o in orbs where o.w > 0.001 {
-                    let dx = fragPx - (o.sx - 0.5) * viewW      // FRAGMENT - orb, in PIXELS = AWAY (matches A)
-                    let dy = fragPy - (o.sy - 0.5) * viewH
-                    let dist = (dx * dx + dy * dy).squareRoot()  // real px, isotropic
-                    if dist > o.reach || dist < 1e-3 { continue }
-                    let f = pow(max(0, 1 - dist / o.reach), 1 + falloff * 4)
-                    px += (dx / dist) * f * o.w; py += (dy / dist) * f * o.w
-                }
-                // Encode against the same full-scale the shader decodes with. At influence 0 the
-                // range is 1 and this is the pre-mass encoding byte-for-byte; at influence 1 it is
-                // the mass ceiling, which is what stops a heavy orb's dimple CLIPPING flat at its
-                // core (the pre-mass field already saturated at 1.0 directly under an orb).
-                let ex = min(1, max(-1, px * invRange)), ey = min(1, max(-1, py * invRange))
-                let b = (j * fw + i) * 4
-                bytes[b] = UInt8((0.5 + ex * 0.5) * 255)
-                bytes[b + 1] = UInt8((0.5 + ey * 0.5) * 255)
-                if compBaked {
-                    // Brief AS (AR1) — bake the RIPPLE layer value R into the B channel (DARK only) at FULL
-                    // CPU precision (‖warp‖/K → invert → AE Levels gamma). The shader reads this single
-                    // linear-filtered channel → no in-shader ^8.33 on an 8-bit field → no stepping.
-                    let magN = (ex * ex + ey * ey).squareRoot()
-                    let u = min(1, max(0, magN * massRange / K))
-                    let R = pow(1 - u, 1 / max(Double(MapCompTuning.rippleGamma), 0.001))
-                    bytes[b + 2] = UInt8(min(255, max(0, R * 255)))
-                }
-            }
-        }
+        let fw = MapWellsField.width, fh = MapWellsField.height
+        let bytes = MapWellsField.build(orbs: orbs, falloff: falloff, massRange: massRange, viewW: viewW, viewH: viewH,
+                                        isLight: currentIsLight)
         #if DEBUG
         Self.debugLastField = (bytes, fw, fh)   // 1.1-B study export
         #endif
         let tex = SKTexture(data: Data(bytes), size: CGSize(width: fw, height: fh))
         tex.filteringMode = .linear
         return tex
-    }
-
-    /// Double smoothstep (the shader has one; the scene didn't).
-    private func smoothstepD(_ e0: Double, _ e1: Double, _ x: Double) -> Double {
-        let t = min(1, max(0, (x - e0) / max(e1 - e0, 1e-6))); return t * t * (3 - 2 * t)
     }
 
     // (The per-orb DROP SHADOW spike was DELETED at the bake, 2026-09-14 — T ruled it out: the
@@ -6644,6 +6489,36 @@ extension CorpusPhysicsScene {
     static var debugLastField: ([UInt8], Int, Int) = ([], 0, 0)
     static var debugLastPacked: [[Double]] = []
     static var debugLastWarp: [String: Double] = [:]
+
+    /// 2d · stage 3 · 3.0 — `-MapWellsSelfTest`: what the grid was last given (its mode uniform and the last field built),
+    /// and the shared builder called afresh on the model as it is now (nil bytes = the warp draws nothing: mode 0).
+    var debugWells: MapWellsDebugState {
+        let u = gridNode?.fillShader?.uniforms ?? []
+        var s = MapWellsDebugState()
+        s.mode = u.first { $0.name == "u_warp_mode" }?.floatValue ?? -1
+        s.rippleAmt = u.first { $0.name == "u_ripple_amt" }?.floatValue ?? -1
+        s.last = Self.debugLastField.0
+        guard let view else { return s }
+        let isLight = currentIsLight
+        let viewW = Double(view.bounds.width), viewH = Double(view.bounds.height)
+        // The scene's own last inputs (its study export), rebuilt by the shared builder: the bytes the scene holds come
+        // from it (no second copy of the maths).
+        let lastPacked = Self.debugLastPacked.map { (sx: $0[0], sy: $0[1], w: $0[2], reach: $0[3]) }
+        s.lastMaxW = lastPacked.map(\.w).max() ?? 0
+        if let mr = Self.debugLastWarp["massRange"], let lw = Self.debugLastWarp["viewW"], let lh = Self.debugLastWarp["viewH"] {
+            s.rebuiltFromLast = MapWellsField.build(orbs: lastPacked, falloff: 1.0, massRange: mr, viewW: lw, viewH: lh,
+                                                    isLight: Self.debugLastWarp["compBaked"] == 0)
+        }
+        let wp = MapWellsField.pack(model: model, viewW: viewW, viewH: viewH, isLight: isLight,
+                                    reachUnits: MapWellsField.reachUnits(isLight: isLight, tuning: isLight ? nil : mapTuning),
+                                    present: { [nodeSprites] in nodeSprites[$0] != nil }, count: nodeSprites.count)
+        s.maxW = wp.maxW; s.titles = wp.titlesVisible; s.packed = wp.orbs.count
+        if wp.drawn {
+            s.fresh = MapWellsField.build(orbs: wp.orbs, falloff: 1.0, massRange: wp.massRange, viewW: viewW, viewH: viewH,
+                                          isLight: isLight)
+        }
+        return s
+    }
 
     /// `-ExportMapLayout <tag>`: after the orbs settle (and `-MapFrameOrbs` has framed), write the Map AS DRAWN — every
     /// orb's position / size / shader attributes / title lines, both shaders' uniforms, the warp field and its inputs —

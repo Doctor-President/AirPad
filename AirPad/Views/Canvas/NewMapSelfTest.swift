@@ -626,6 +626,7 @@ enum MapNewMapSelfTest {
                 let tex = cs.readable ? readT : fbT
                 var cpu: [Double] = [], gpu: [Double] = [], field: [Double] = [], pack: [Double] = []
                 var pillFrames = 0, titles = 0, wellsFrames = 0
+                var dotsMax = 0, dotsSum = 0   // 3.7c — the dots drawn a frame (instances)
                 // 3.5 — the fill cases: the choice set, the pool emptied (its stills are filled during this sweep)
                 if GoodFlowMapSettings.shared.orbs != cs.orbs { GoodFlowMapSettings.shared.orbs = cs.orbs }
                 v.stills?.purge()
@@ -696,6 +697,7 @@ enum MapNewMapSelfTest {
                         if r.pillsShowing { pillFrames += 1 }
                         if v.fieldBuilds != builds0 { field.append(v.lastFieldMs); pack.append(v.lastPackMs) }
                         if v.wellsUniforms.mode > 2.5 { wellsFrames += 1 }
+                        dotsMax = max(dotsMax, r.lastDotInstances); dotsSum += r.lastDotInstances
                         titles = max(titles, m.library.ids.indices.filter { (m.orbs.titleFade[$0] ?? 0) > 0.5 }.count)
                     }
                 }
@@ -706,6 +708,9 @@ enum MapNewMapSelfTest {
                                     pct(gpu, 0.5), pct(gpu, 0.95), gpu.max() ?? 0, pillFrames, cpu.count, titles,
                                     pct(field, 0.5), pct(field, 0.95), field.max() ?? 0, field.count, pct(pack, 0.5), pct(pack, 0.95), wellsFrames,
                                     gpu.filter { $0 > 2 * gp50 }.count))
+                if !cs.name.hasPrefix("Z") {
+                    lines.append(String(format: "   dots drawn a frame (3.7c instances): mean %.0f max %d", Double(dotsSum) / Double(max(cpu.count, 1)), dotsMax))
+                }
                 if cs.orbs != .flat {
                     let tiers = (0..<3).map { String(format: "%.3f %.3f (%d)", pct(perTier[$0], 0.5), pct(perTier[$0], 0.95), perTier[$0].count) }
                     fillLines.append(String(format: "r%d %-22@ | %d | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %d | %d | %.1f | %.2f | %d · %d | %@ | %@",

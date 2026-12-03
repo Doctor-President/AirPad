@@ -70,8 +70,9 @@ static float4 toClip(float2 v, constant MMFrame &F) {
 }
 
 // MARK: ground — BackgroundGridNode's shader, ported line for line (2d · stage 3 · 3.1): three nested dot levels at ratio 5;
-// mode C moves each dot's centre by the wells' field and shrinks it (27 taps); the Pro ground (one colour or two stops along
-// a direction); the sheen from the field's slope; the dark ripple from its B channel. The field is the shared builder's
+// mode C moves each dot's centre by the wells' field and shrinks it; the Pro ground (one colour or two stops along
+// a direction); the sheen from the field's slope; the dark ripple from its B channel. 3.7c: the dots are drawn as dots
+// (`mm_dot_v` / `mm_dot_f`, below) into a coverage target the ground reads with one load. The field is the shared builder's
 // (MapWellsField, 40 × 80 RGBA8, row 0 = the bottom of the screen: sampled with SpriteKit's y-up v_tex_coord).
 // Stage 5's paper / grain are not drawn (F.paper held at 0). The ground is opaque on both Maps (the layer owns it).
 
@@ -84,61 +85,88 @@ static float mmLevelOpacity(float screenPeriod, float targetPx) {
     float t = log2(screenPeriod / targetPx);
     return clamp(1.0 - abs(t) * 0.3, 0.0, 1.0);
 }
+// 2d · stage 3 · 3.7c — the ground cut: the dots drawn as dots. Was: every pixel of the layer tested 3 levels × the 9
+// neighbouring cells (27 filtered field taps a pixel, 2878 × 2054 px at T's size). Now one instanced quad per lattice cell of
+// each drawn level (the screen + 2 cells round it: a moved dot can reach in), its centre moved and its size shrunk by the
+// wells in the VERTEX stage (one field tap per dot, at the cell centre's uv, exactly the per-pixel loop's maths), and the
+// fragment measures the same round dot at the pixel. The coverage is max-combined in a Depth32Float target (depth compare
+// greater, cleared to 0: the per-pixel `max` over neighbours and levels, exact in float), which the ground pass reads with
+// one load. Exactness: the per-pixel loop saw only the 3 × 3 cells round a pixel; a dot can't reach past them while its
+// level is drawn (moved ≤ 0.9 p + radius + feather 1.25 pt < 1.5 p for a period ≥ 5.95 pt, the faintest a level is drawn at),
+// so every dot that touched a pixel then touches it now, and no other.
+
+struct MMDotLevel {
+    float4 a;   // first cell x, y (integers: world cell indices), columns, level (0 | 1 | 2)
+};
+struct MMDotOut {
+    float4 pos [[position]];
+    float2 moved [[flat]];   // the dot's centre (world)
+    float r [[flat]];        // its radius (world): baseR × shrink
+    float a [[flat]];        // its level's opacity
+};
+vertex MMDotOut mm_dot_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
+                         constant MMDotLevel &Lv [[buffer(1)]], texture2d<float> field [[texture(0)]]) {
+    constexpr sampler fs(filter::linear, address::clamp_to_edge);
+    uint cols = uint(Lv.a.z);
+    float2 cell = float2(Lv.a.x + float(iid % cols), Lv.a.y + float(iid / cols));
+    float cs = F.cam.x;
+    float2 vp = F.view.xy;
+    float2 camPos = F.view.zw;
+    float p1 = F.grid.x, p0 = p1 / F.grid.y, p2 = p1 * F.grid.y;
+    int L = int(Lv.a.w);
+    float p = L == 0 ? p0 : (L == 2 ? p2 : p1);
+    float a = mmLevelOpacity(p / cs, 60.0);
+    float baseR = F.dot.w * cs, feather = 0.75 * cs;
+    float2 cc = (cell + 0.5) * p;                                       // cell centre, world
+    float2 moved = cc;
+    float shrink = 1.0;
+    if (F.wells.x > 2.5) {   // mode C, as the per-pixel loop
+        float massRange = F.wells2.x;
+        float kBase = F.wells.y * cs;
+        float maxOff = 0.9 * p;
+        float2 ccUV = ((cc - camPos) / cs) / vp + float2(0.5);
+        float2 pull = (field.sample(fs, ccUV, level(0)).rg - float2(0.5)) * (2.0 * massRange);
+        float pullLen = length(pull);
+        float off = pullLen * kBase;
+        float k = off > maxOff ? kBase * (maxOff / off) : kBase;
+        moved = cc - pull * (k * F.wells.z);
+        shrink = clamp(1.0 - F.wells.w * pullLen, 0.15, 1.0);
+    }
+    float r = baseR * shrink;
+    // The quad: the dot's reach (radius + feather) + one pixel, in view pt round the moved centre.
+    float ext = (r + feather) / cs + 1.0 / F.cam.y;
+    float2 c = toView(moved, F);
+    float2 corner = kCorner[vid];
+    MMDotOut o;
+    o.pos = a > 0.0 ? toClip(c + float2(corner.x, -corner.y) * ext, F) : float4(-2.0, -2.0, 0.0, 1.0);
+    o.moved = moved; o.r = r; o.a = a;
+    return o;
+}
+struct MMDotCov { float d [[depth(any)]]; };
+fragment MMDotCov mm_dot_f(MMDotOut in [[stage_in]], constant MMFrame &F [[buffer(0)]]) {
+    float2 pt = in.pos.xy / F.cam.y;                                    // view pt (as mm_ground_f)
+    float2 vp = F.view.xy;
+    float2 screenOffset = float2(pt.x - vp.x * 0.5, vp.y * 0.5 - pt.y);
+    float cs = F.cam.x;
+    float2 camPos = F.view.zw;
+    float2 worldPos = camPos + screenOffset * cs;
+    float feather = 0.75 * cs;
+    float d = length(worldPos - in.moved) - in.r;
+    MMDotCov o;
+    o.d = (1.0 - smoothstep(0.0, feather, d)) * in.a;
+    return o;
+}
+
 fragment float4 mm_ground_f(MMGroundOut in [[stage_in]], constant MMFrame &F [[buffer(0)]],
-                            texture2d<float> field [[texture(0)]]) {
+                            texture2d<float> field [[texture(0)]], depth2d<float> dots [[texture(1)]]) {
     constexpr sampler fs(filter::linear, address::clamp_to_edge);
     float2 pt = in.pos.xy / F.cam.y;                                    // view pt
     float2 vp = F.view.xy;                                              // u_viewport_size
     float2 screenOffset = float2(pt.x - vp.x * 0.5, vp.y * 0.5 - pt.y);  // pt from the centre, y up
     float2 tc = screenOffset / vp + 0.5;                                // SpriteKit's v_tex_coord (y up)
-    float cs = F.cam.x;
-    float2 camPos = F.view.zw;
-    float2 worldPos = camPos + screenOffset * cs;
-    float baseR = F.dot.w * cs, feather = 0.75 * cs;
-    float p1 = F.grid.x, p0 = p1 / F.grid.y, p2 = p1 * F.grid.y;
-    float a0 = mmLevelOpacity(p0 / cs, 60.0), a1 = mmLevelOpacity(p1 / cs, 60.0), a2 = mmLevelOpacity(p2 / cs, 60.0);
     float massRange = F.wells2.x;
-    float c0, c1, c2;
-    if (F.wells.x > 2.5) {
-        // MODE C: DOT RELOCATION — move each dot's centre by the field-sampled pull, measure a round dot around the moved
-        // centre (the containing cell + its 8 neighbours per level), shrink it near mass.
-        float kBase = F.wells.y * cs;   // world units per unit of pull
-        float ps[3] = { p0, p1, p2 };
-        float as[3] = { a0, a1, a2 };
-        float covs[3] = { 0.0, 0.0, 0.0 };
-        for (int L = 0; L < 3; L++) {
-            float p = ps[L];
-            float maxOff = 0.9 * p;
-            float2 cell = floor(worldPos / p);
-            float cov = 0.0;
-            for (int ny = -1; ny <= 1; ny++) {
-                for (int nx = -1; nx <= 1; nx++) {
-                    float2 cc = (cell + float2(float(nx), float(ny)) + 0.5) * p;    // cell centre, world
-                    float2 ccUV = ((cc - camPos) / cs) / vp + float2(0.5);
-                    float2 pull = (field.sample(fs, ccUV).rg - float2(0.5)) * (2.0 * massRange);
-                    float pullLen = length(pull);
-                    float off = pullLen * kBase;
-                    float k = off > maxOff ? kBase * (maxOff / off) : kBase;
-                    float2 moved = cc - pull * (k * F.wells.z);
-                    float shrink = clamp(1.0 - F.wells.w * pullLen, 0.15, 1.0);
-                    float d = length(worldPos - moved) - baseR * shrink;
-                    cov = max(cov, 1.0 - smoothstep(0.0, feather, d));
-                }
-            }
-            covs[L] = cov * as[L];
-        }
-        c0 = covs[0]; c1 = covs[1]; c2 = covs[2];
-    } else {
-        float d0 = length(worldPos - (floor(worldPos / p0) + 0.5) * p0) - baseR;
-        float d1 = length(worldPos - (floor(worldPos / p1) + 0.5) * p1) - baseR;
-        float d2 = length(worldPos - (floor(worldPos / p2) + 0.5) * p2) - baseR;
-        c0 = (1.0 - smoothstep(0.0, feather, d0)) * a0;
-        c1 = (1.0 - smoothstep(0.0, feather, d1)) * a1;
-        c2 = (1.0 - smoothstep(0.0, feather, d2)) * a2;
-    }
-    float c0g = c0 * step(2.5, F.grid.z);
-    float c2g = c2 * step(1.5, F.grid.z);
-    float coverage = max(c1, max(c0g, c2g));
+    // 3.7c — the dots' coverage: the max over every dot of every drawn level (was 3 levels × 9 cells per pixel, here).
+    float coverage = dots.read(uint2(in.pos.xy));
     float alpha = clamp(coverage * F.ground.w, 0.0, 1.0);
     // The (Pro-editable) ground: one colour, or two stops across the screen along the direction.
     float3 G = F.ground.rgb;

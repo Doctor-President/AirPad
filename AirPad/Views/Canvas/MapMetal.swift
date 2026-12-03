@@ -179,6 +179,9 @@ final class MapMetalPipelines {
     let ground, orb, title, ring, pill, pillText, blurDown, blurUp: MTLRenderPipelineState
     /// 2d · stage 3 · 3.1b — the wells' field pass (40 × 80 RGBA8).
     let field: MTLRenderPipelineState
+    /// 2d · stage 3 · 3.7c — the ground's dots as dots: a depth-only pass (Depth32Float coverage, compare greater = max).
+    let dot: MTLRenderPipelineState
+    let dotDepth: MTLDepthStencilState
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let q = device.makeCommandQueue(),
               let lib = device.makeDefaultLibrary() else { return nil }
@@ -201,8 +204,16 @@ final class MapMetalPipelines {
               let bd = make("mm_blur_v", "mm_kawase_down_f", blend: false), let bu = make("mm_blur_v", "mm_kawase_up_f", blend: false),
               let fl = make("mm_ground_v", "mm_field_f", blend: false, format: .rgba8Unorm)
         else { return nil }
+        let dd = MTLRenderPipelineDescriptor()
+        dd.vertexFunction = lib.makeFunction(name: "mm_dot_v"); dd.fragmentFunction = lib.makeFunction(name: "mm_dot_f")
+        dd.depthAttachmentPixelFormat = .depth32Float
+        let ds = MTLDepthStencilDescriptor()
+        ds.depthCompareFunction = .greater; ds.isDepthWriteEnabled = true
+        guard dd.vertexFunction != nil, dd.fragmentFunction != nil, let dp = try? device.makeRenderPipelineState(descriptor: dd),
+              let dss = device.makeDepthStencilState(descriptor: ds) else { return nil }
         self.device = device; queue = q
         ground = g; orb = o; title = t; ring = rg; pill = pl; pillText = pt; blurDown = bd; blurUp = bu; field = fl
+        dot = dp; dotDepth = dss
         Self.builds += 1
     }
 }
@@ -324,6 +335,76 @@ final class MapMetalRenderer {
         device = p.device; queue = p.queue; groundPipe = p.ground; orbPipe = p.orb; titlePipe = p.title
         ringPipe = p.ring; pillPipe = p.pill; pillTextPipe = p.pillText; blurDownPipe = p.blurDown; blurUpPipe = p.blurUp
         fieldPipe = p.field
+        dotPipe = p.dot; dotDepth = p.dotDepth
+    }
+
+    // MARK: 2d · stage 3 · 3.7c — the ground's dots as dots (MapMetal.metal `mm_dot_v` / `mm_dot_f`)
+
+    /// The dots' coverage (Depth32Float, the target's size): written by the dots pass (max-combined by the depth test),
+    /// read once a pixel by the ground. One texture: the frames on the queue run in order and Metal orders its write after
+    /// the last frame's read.
+    private var dotsTex: MTLTexture?
+    private let dotPipe: MTLRenderPipelineState
+    private let dotDepth: MTLDepthStencilState
+    /// The dots drawn by the last encode (DEBUG rows, the bench).
+    private(set) var lastDotInstances = 0
+
+    /// The lattice levels to draw this frame: (first cell x, y, columns, level) and the instance count. A level is left out
+    /// where its opacity is 0 for certain (screen period outside 5.95 … 604.7 pt, a margin each side; inside, the GPU's
+    /// own `mmLevelOpacity` decides) or where `grid.z` gates it (level 0 below 3 levels, level 2 below 2), as the ground's
+    /// `c0g` / `c2g`. The cells cover the screen + 2 each side (a moved dot reaches in from the next cell; the per-pixel loop
+    /// saw the 3 × 3 round a pixel).
+    static func dotLevels(_ F: MMFrame) -> [(lv: SIMD4<Float>, count: Int)] {
+        let cs = Double(F.cam.x), vw = Double(F.view.x), vh = Double(F.view.y), cx = Double(F.view.z), cy = Double(F.view.w)
+        let p1 = Double(F.grid.x), ratio = Double(F.grid.y)
+        guard cs > 0, p1 > 0, ratio > 0 else { return [] }
+        var out: [(SIMD4<Float>, Int)] = []
+        for L in 0..<3 {
+            if L == 0 && F.grid.z < 2.5 { continue }
+            if L == 2 && F.grid.z < 1.5 { continue }
+            let p = L == 0 ? p1 / ratio : (L == 2 ? p1 * ratio : p1)
+            let sp = p / cs
+            guard sp > 5.9, sp < 610 else { continue }
+            let x0 = floor((cx - vw * 0.5 * cs) / p) - 2, x1 = floor((cx + vw * 0.5 * cs) / p) + 2
+            let y0 = floor((cy - vh * 0.5 * cs) / p) - 2, y1 = floor((cy + vh * 0.5 * cs) / p) + 2
+            let cols = Int(x1 - x0) + 1, rows = Int(y1 - y0) + 1
+            guard cols > 0, rows > 0, cols * rows <= 2_000_000 else { continue }
+            out.append((SIMD4(Float(x0), Float(y0), Float(cols), Float(L)), cols * rows))
+        }
+        return out
+    }
+
+    /// The dots pass: the coverage target cleared to 0, one instanced draw per level. Returns the coverage (nil: no texture).
+    private func encodeDots(_ cb: MTLCommandBuffer, width: Int, height: Int, frame: MMFrame) -> MTLTexture? {
+        if dotsTex?.width != width || dotsTex?.height != height {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: width, height: height, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+            dotsTex = device.makeTexture(descriptor: d)
+        }
+        guard let t = dotsTex else { return nil }
+        let pass = MTLRenderPassDescriptor()
+        pass.depthAttachment.texture = t
+        pass.depthAttachment.loadAction = .clear
+        pass.depthAttachment.clearDepth = 0
+        pass.depthAttachment.storeAction = .store
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        enc.label = "MapGroundDots"
+        var F = frame
+        enc.setRenderPipelineState(dotPipe)
+        enc.setDepthStencilState(dotDepth)
+        enc.setVertexBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
+        enc.setFragmentBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
+        enc.setVertexTexture(field ?? neutralField, index: 0)
+        var n = 0
+        for l in Self.dotLevels(F) {
+            var lv = l.lv
+            enc.setVertexBytes(&lv, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: l.count)
+            n += l.count
+        }
+        enc.endEncoding()
+        lastDotInstances = n
+        return t
     }
 
     // MARK: 3.2 — Good Flow's orb stills (the pool lives with the view; the renderer binds its three tier arrays)
@@ -663,6 +744,8 @@ final class MapMetalRenderer {
     func encode(into texture: MTLTexture, commandBuffer cb: MTLCommandBuffer, frame: MMFrame, orbs: MTLBuffer?) {
         var F = frame
         encodeField(cb)   // 3.1b — the frame's field first (same command buffer: the ground's sample is ordered after it)
+        // 3.7c — the dots, then the ground reads their coverage (no coverage target: nothing drawn this frame)
+        guard let dots = encodeDots(cb, width: texture.width, height: texture.height, frame: F) else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .dontCare
@@ -672,6 +755,7 @@ final class MapMetalRenderer {
         enc.setFragmentBytes(&F, length: MemoryLayout<MMFrame>.stride, index: 0)
         enc.setRenderPipelineState(groundPipe)
         enc.setFragmentTexture(field ?? neutralField, index: 0)   // 3.1 — the wells' field
+        enc.setFragmentTexture(dots, index: 1)                      // 3.7c — the dots' coverage
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         if let orbs, !instances.isEmpty {
             enc.setRenderPipelineState(orbPipe)
@@ -786,6 +870,7 @@ final class MapMetalRenderer {
         var n = (ring.compactMap { $0?.length }.reduce(0, +)) + (glyphBuffer?.length ?? 0) + pillRing.compactMap { $0?.length }.reduce(0, +)
         n += atlasTextures.values.reduce(0) { $0 + $1.allocatedSize }
         n += blurTex.reduce(0) { $0 + $1.allocatedSize }
+        n += dotsTex?.allocatedSize ?? 0   // 3.7c
         return n
     }
 }

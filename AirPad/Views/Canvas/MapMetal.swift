@@ -1076,15 +1076,25 @@ final class MapMetalView: UIView {
     private(set) var stillsInput = false
     /// The last frame that took input (the frame's own clock: the harness's fixed clock in the self-tests).
     private var stillsInputTime: TimeInterval = -1_000
-    /// This frame's wanted fills, nearest the centre first, each with room in its tier.
-    private(set) var stillWants: [(slot: Int, tier: Int)] = []
+    /// This frame's wanted fills, each with room in its tier: nearest the centre first at rest; under input the smallest
+    /// tier first (3.6). `tier` = the fill's, `wanted` = the orb's own tier, `shown` = what it shows (-1 = nothing).
+    private(set) var stillWants: [(slot: Int, tier: Int, wanted: Int, shown: Int)] = []
     private var stillsNodes: [String: Node] = [:]
     private var stillsNodesStale = true
     private var stillSignals: [String: (updated: Date, floor: Double, signals: GoodFlowSignals)] = [:]
     /// The last frame's GPU ms (its command buffer's completion), the pacing's other half.
     private(set) var lastFrameGPUms = 0.0
-    /// While input lasts a fill goes only if the last frame's GPU time + a still's running mean fit in this (ms).
-    static let fillBudgetMs = 3.0
+    /// 3.6 — while input lasts a fill goes only if the last frame's GPU time + its tier's measured cost
+    /// (`MapOrbStills.costMs`) fit in this (ms): headroom under the plan's 4.0 ms GPU p95 bar (the lead's ruling; the
+    /// design's 3.0 was inferred, and the cost it was summed with was the fill buffer's span, not its cost).
+    static let fillBudgetDefaultMs = 3.5
+    /// The budget in force: `fillBudgetDefaultMs`; DEBUG `-MapStillFillBudgetMs <ms>` overrides it.
+    static var fillBudgetMs: Double {
+        #if DEBUG
+        if let v = Double(UserDefaults.standard.string(forKey: "MapStillFillBudgetMs") ?? ""), v > 0 { return v }
+        #endif
+        return fillBudgetDefaultMs
+    }
     /// Fills a tick with no input (the link is kept awake by "fill" until the want list is empty).
     static let fillsAtRest = 4
 
@@ -1191,13 +1201,19 @@ final class MapMetalView: UIView {
         guard !wants.isEmpty else { return }
         wants.sort { $0.dist < $1.dist }
         var room = (0..<3).map { st.room(tier: $0, seq: seq) }
+        // 3.6 — under input a lower tier now: the next above what the orb shows (128 px when it shows nothing), the smallest
+        // tier first; the sharper one fills at rest
+        let lower = stillsInput
         // 3.3 — a tier with no room (the 512 px tier has 4 slices) falls back to the sharpest lower tier that has room and is
         // sharper than what the orb shows; an orb with a fill in flight at that tier waits for it.
         for w in wants {
-            var t = w.tier
+            var t = lower ? min(w.tier, w.shown + 1) : w.tier
             while t > w.shown, room[t] == 0, !st.isInFlight(id: lib.ids[w.slot], tier: t) { t -= 1 }
             guard t > w.shown, room[t] > 0, !st.isInFlight(id: lib.ids[w.slot], tier: t) else { continue }
-            room[t] -= 1; stillWants.append((w.slot, t))
+            room[t] -= 1; stillWants.append((w.slot, t, w.tier, w.shown))
+        }
+        if lower, stillWants.count > 1 {   // smallest tier first, nearest the centre within a tier
+            stillWants = stillWants.enumerated().sorted { ($0.element.tier, $0.offset) < ($1.element.tier, $1.offset) }.map(\.element)
         }
     }
 
@@ -1220,12 +1236,13 @@ final class MapMetalView: UIView {
         return MapOrbStills.Job(id: id, tier: t, u: u, patina: Float(sig.patina))
     }
 
-    /// After the frame's command buffer is committed: this tick's fills in a second command buffer on the same queue,
-    /// committed straight after it (the GPU runs them after the frame's pass and before the next frame's). While input
-    /// lasts at most one still, and only within the GPU budget; with none, up to `fillsAtRest`.
+    /// After the frame's command buffer (`frame`) is committed: this tick's fills in a second command buffer on the same
+    /// queue, committed straight after it (the slice pass runs after the frame's pass and before the next frame's). While
+    /// input lasts at most one still, the smallest tier wanted, and only if the last frame's GPU time + that tier's
+    /// measured cost ≤ `fillBudgetMs`; with none, up to `fillsAtRest`.
     /// Returns the fill buffer and its batch (nil = no fill this tick): the DEBUG bench waits on it.
     @discardableResult
-    private func commitStillFills() -> (cb: MTLCommandBuffer, batch: MapOrbStills.Batch)? {
+    private func commitStillFills(after frame: MTLCommandBuffer?) -> (cb: MTLCommandBuffer, batch: MapOrbStills.Batch)? {
         guard let st = stills, !stillWants.isEmpty else { return nil }
         let variant = GoodFlowSettings.shared.variant
         guard MapOrbStills.pipelinesWarm(variant) else { return nil }   // still warming off the main thread: a later tick
@@ -1233,16 +1250,22 @@ final class MapMetalView: UIView {
         #if DEBUG
         if let b = debugFillBudgetMs { budget = b }   // `-MapRevealSelfTest` (5): the per-tick cap alone
         #endif
-        let n = stillsInput ? (lastFrameGPUms + st.meanStillMs <= budget ? 1 : 0) : Self.fillsAtRest
+        let first = stillWants[0]
+        let n = stillsInput ? (lastFrameGPUms + st.costMs[first.tier] <= budget ? 1 : 0) : Self.fillsAtRest
+        #if DEBUG
+        if stillsInput {   // 3.6 — every decision under input, for `-MapRevealSelfTest` (5)
+            debugPaceLog.append((stillsSeq, first.tier, first.wanted, first.shown, lastFrameGPUms, st.costMs[first.tier], budget, n))
+        }
+        #endif
         guard n > 0, let cb = renderer.queue.makeCommandBuffer() else { return nil }
         cb.label = "MapOrbStills.fill"
         let jobs = stillWants.prefix(n).compactMap { stillJob(slot: $0.slot, tier: $0.tier) }
-        let b = st.encode(jobs, into: cb, variant: variant, seq: stillsSeq)
+        let b = st.encode(jobs, into: cb, variant: variant, seq: stillsSeq, after: frame)
         #if DEBUG || DEVSWITCHES
         if PerfRecorder.on, !b.jobs.isEmpty {   // 3.5 — rows 43–45 (the 1439 reading): fill GPU, its stills, the pool's bytes
             let count = Double(b.jobs.count)
             cb.addCompletedHandler { [weak self] cb in
-                let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+                let ms = MapOrbStills.ownGPUms(cb, after: frame)   // 3.6 — what the fill adds after its frame
                 DispatchQueue.main.async {
                     Perf.probe(.newMapFillGPU, ms); Perf.probe(.newMapFillStills, count)
                     Perf.probe(.newMapPoolBytes, Double(self?.stills?.bytes ?? 0))
@@ -1270,6 +1293,9 @@ final class MapMetalView: UIView {
     var debugFillLog: [(seq: Int, afterFrame: Bool, stills: Int, input: Bool)] = []
     /// The GPU budget while input lasts, overridden (nil = `fillBudgetMs`).
     var debugFillBudgetMs: Double?
+    /// 3.6 — every pacing decision while input lasts: the tick, the first want's tier (the fill's), the orb's wanted tier,
+    /// what it showed, the last frame's GPU ms, that tier's cost, the budget, stills let through.
+    var debugPaceLog: [(seq: Int, tier: Int, wanted: Int, shown: Int, frameMs: Double, costMs: Double, budget: Double, n: Int)] = []
     private var debugFrameCommittedSeq = -1
     private(set) var debugLastBatch: MapOrbStills.Batch?
     #endif
@@ -1540,7 +1566,7 @@ final class MapMetalView: UIView {
         #if DEBUG
         debugFrameCommittedSeq = stillsSeq
         #endif
-        commitStillFills()   // 3.2 — right after the frame's
+        commitStillFills(after: cb)   // 3.2 — right after the frame's
     }
 
     /// 2.5 — this frame's uniforms with the hover ring, and the renderer given this frame's pills (the model's labels,
@@ -1978,6 +2004,9 @@ extension MapMetalView: MapDebugHooks {
         guard GoodFlowMapOrbs.current != .flat else { return }
         let variant = GoodFlowSettings.shared.variant
         for _ in 0..<400 where !MapOrbStills.pipelinesWarm(variant) { MapOrbStills.warmPipelines(); Thread.sleep(forTimeInterval: 0.02) }
+        let input = stillsInput
+        stillsInput = false   // 3.6 — every still at the tier it wants (no lower tier first)
+        defer { stillsInput = input }
         for _ in 0..<64 {
             stepStills()
             guard let st = stills, !stillWants.isEmpty, let cb = renderer.queue.makeCommandBuffer() else { break }
@@ -1985,7 +2014,7 @@ extension MapMetalView: MapDebugHooks {
             guard !jobs.isEmpty else { break }
             let b = st.encode(jobs, into: cb, variant: variant, seq: stillsSeq)
             cb.commit(); cb.waitUntilCompleted()
-            st.land(b, gpuMs: (cb.gpuEndTime - cb.gpuStartTime) * 1000)
+            st.land(b, gpuMs: MapOrbStills.ownGPUms(cb, after: nil))
             debugLastBatch = b
         }
         stills?.debugSettleFades()   // 3.3 — the harness's stills show every landed still past its 0.2 s land fade
@@ -2008,15 +2037,15 @@ extension MapMetalView: MapDebugHooks {
         renderer.encode(into: tex, commandBuffer: cb, frame: F, orbs: orbs)
         cb.commit()
         debugFrameCommittedSeq = stillsSeq
-        commitStillFills()
+        commitStillFills(after: cb)
     }
     /// 3.5 — `-NewMapBench` cases C / D: this tick's paced fills exactly as `draw()` commits them (right after the frame's
     /// buffer), with `frameGPUms` as the pacing's "last frame's GPU time" (the bench waits on its frames, so their async
     /// completions never reach the main queue while it runs). Returns the fill buffer to wait on and land (nil = none).
-    func debugBenchFills(lastFrameGPUms ms: Double) -> (cb: MTLCommandBuffer, batch: MapOrbStills.Batch)? {
+    func debugBenchFills(lastFrameGPUms ms: Double, frame: MTLCommandBuffer) -> (cb: MTLCommandBuffer, batch: MapOrbStills.Batch)? {
         lastFrameGPUms = ms
         debugFrameCommittedSeq = stillsSeq
-        return commitStillFills()
+        return commitStillFills(after: frame)
     }
 
     /// The Map rendered OFFSCREEN by the same renderer (a texture, not the drawable): works with the screen locked.

@@ -431,12 +431,13 @@ enum MapNewMapSelfTest {
         // Pro gradient ground (launch with `-ProUnlocked YES -MapGroundDebug <a light gradient>`). Both with the pills' blur
         // (the drawable is readable since stage 2's fix-ups). `-NewMapBenchStage2` = stage 2's three blur cases instead.
         // 3.5 — C = A with "Orbs" = "Reveal" and the live paced fills (the want list → at most one still a tick within the
-        // 3.0 ms budget, as `draw()` commits them: every bench frame is an input frame, the camera moves every frame);
+        // GPU budget, as `draw()` commits them: every bench frame is an input frame, the camera moves every frame; 3.6: the
+        // smallest tier first, last frame + that tier's cost ≤ `MapMetalView.fillBudgetMs`);
         // D = "All Good Flow" (every orb on screen reveals), the upper bound. Each fill round starts from an empty pool, so
         // its stills are filled during the measured sweep. E / F = C / D with the GPU budget lifted (the per-tick cap alone,
         // as `-MapRevealSelfTest` (5)): what the fills cost when they run under input. `-NewMapBenchCases "A B C D E F"` picks.
         struct Case { let name: String; let blur: Bool; let readable: Bool; var dark: Bool? = nil; var orbs: GoodFlowMapOrbs = .flat; var lift = false }
-        let pick = Set((UserDefaults.standard.string(forKey: "NewMapBenchCases") ?? "A B C D E F").split(separator: " ").map(String.init))
+        let pick = Set((UserDefaults.standard.string(forKey: "NewMapBenchCases") ?? "A B C D E F").split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init))
         let cases = UserDefaults.standard.bool(forKey: "NewMapBenchStage2")
             ? [Case(name: "blur on (fbOnly off)", blur: true, readable: true),
                Case(name: "blur off, fbOnly on", blur: false, readable: false),
@@ -456,9 +457,9 @@ enum MapNewMapSelfTest {
                             MapGround.override(light: true).map { $0.gradient ? "gradient" : "one colour" } ?? "none"))
         lines.append("case                      | CPU ms p50  p95  max | GPU ms p50  p95  max | pill frames | titles shown"
                      + " | field build ms p50  p95  max (builds) | of which pack p50 p95 | wells frames | GPU > 2× p50")
-        var fillLines: [String] = ["fills (C / D; ms; a tick = one frame + its fill buffer) | ticks with a fill | fill GPU per tick p50  p95  max"
-                                   + " | frame + fill p50  p95  max | ticks frame + fill > 4.0 | stills | fills/s (120 Hz) | pool MB end"
-                                   + " | revealed max · shown max | per still by tier 128 / 256 / 512: p50 p95 (n) | pacing mean still ms at end"]
+        var fillLines: [String] = ["fills (C–F; ms; a tick = one frame + its fill buffer) | ticks with a fill | fill GPU per tick (its own: end − the later of its start and the frame's end) p50  p95  max"
+                                   + " | frame + fill (tick span: frame start → the later end) p50  p95  max | ticks frame + fill > 4.0 | stills | fills/s (120 Hz) | pool MB end"
+                                   + " | revealed max · shown max | per still by tier 128 / 256 / 512: p50 p95 (n) | pacing cost by tier at end"]
         var t = CACurrentMediaTime()
         // Round 0 warms the CPU and GPU clocks (the first ~2,000 frames ran up to 3× slower: discarded, not printed).
         for round in 0...rounds {
@@ -477,6 +478,9 @@ enum MapNewMapSelfTest {
                 v.debugFillBudgetMs = cs.lift ? 1_000 : nil
                 var fillMs: [Double] = [], sumMs: [Double] = [], perTier: [[Double]] = [[], [], []]
                 var stillsFilled = 0, revealedMax = 0, shownMax = 0, lastGPU = 0.0
+                // 3.6 — the fill buffer's timestamps against its frame's: how far it starts before the frame ends, what it
+                // adds to the tick (end − the frame's end), the tick's span (frame start → the later end), by tier
+                var fillLead: [Double] = [], fillSpan: [Double] = [], fillAdded: [Double] = [], tickSpan: [Double] = [], addedTier: [[Double]] = [[], [], []]
                 for i in 0..<(frames + 30) {
                     let u = Double(i % frames) / Double(frames)
                     let tri = u < 0.5 ? u * 2 : (1 - u) * 2               // 0 → 1 → 0
@@ -496,15 +500,16 @@ enum MapNewMapSelfTest {
                     let F = v.benchUniforms(pxPerPt: k)
                     r.encode(into: tex, commandBuffer: cb, frame: F, orbs: orbs)
                     cb.commit()
-                    let fill = cs.orbs != .flat ? v.debugBenchFills(lastFrameGPUms: lastGPU) : nil   // as draw(): after the frame's
+                    let fill = cs.orbs != .flat ? v.debugBenchFills(lastFrameGPUms: lastGPU, frame: cb) : nil   // as draw(): after the frame's
                     let c1 = CACurrentMediaTime()
                     cb.waitUntilCompleted()
                     let frameMs = (cb.gpuEndTime - cb.gpuStartTime) * 1000
                     lastGPU = frameMs
-                    var tickFill = 0.0
+                    var tickFill = 0.0, tickSpan0 = frameMs
                     if let fill {
                         fill.cb.waitUntilCompleted()
-                        tickFill = (fill.cb.gpuEndTime - fill.cb.gpuStartTime) * 1000
+                        tickFill = MapOrbStills.ownGPUms(fill.cb, after: cb)   // 3.6 — what the fill adds after its frame
+                        tickSpan0 = (max(fill.cb.gpuEndTime, cb.gpuEndTime) - cb.gpuStartTime) * 1000
                         v.stills?.land(fill.batch, gpuMs: tickFill)   // landed now (its completion then finds nothing in flight)
                     }
                     if i >= 30, cs.orbs != .flat {
@@ -512,8 +517,13 @@ enum MapNewMapSelfTest {
                             fillMs.append(tickFill); stillsFilled += fill.batch.jobs.count
                             let per = tickFill / Double(fill.batch.jobs.count)
                             for j in fill.batch.jobs { perTier[j.tier].append(per) }
+                            let fe = fill.cb.gpuEndTime, fs = fill.cb.gpuStartTime, re = cb.gpuEndTime, rs = cb.gpuStartTime
+                            fillLead.append((re - fs) * 1000); fillSpan.append((fe - fs) * 1000)
+                            let added = (max(fe, re) - re) * 1000
+                            fillAdded.append(added); tickSpan.append((max(fe, re) - rs) * 1000)
+                            for j in fill.batch.jobs { addedTier[j.tier].append(added / Double(fill.batch.jobs.count)) }
                         }
-                        sumMs.append(frameMs + tickFill)
+                        sumMs.append(tickSpan0)   // 3.6 — the tick's GPU: the frame's start → the later end
                         revealedMax = max(revealedMax, v.revealedCount); shownMax = max(shownMax, v.stillsShownCount)
                     }
                     if i >= 30 {   // 30 warm frames
@@ -533,16 +543,25 @@ enum MapNewMapSelfTest {
                                     gpu.filter { $0 > 2 * gp50 }.count))
                 if cs.orbs != .flat {
                     let tiers = (0..<3).map { String(format: "%.3f %.3f (%d)", pct(perTier[$0], 0.5), pct(perTier[$0], 0.95), perTier[$0].count) }
-                    fillLines.append(String(format: "r%d %-22@ | %d | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %d | %d | %.1f | %.2f | %d · %d | %@ | %.3f",
+                    fillLines.append(String(format: "r%d %-22@ | %d | %6.3f %6.3f %6.3f | %6.3f %6.3f %6.3f | %d | %d | %.1f | %.2f | %d · %d | %@ | %@",
                                             round, cs.name as NSString, fillMs.count, pct(fillMs, 0.5), pct(fillMs, 0.95), fillMs.max() ?? 0,
                                             pct(sumMs, 0.5), pct(sumMs, 0.95), sumMs.max() ?? 0, sumMs.filter { $0 > 4.0 }.count,
                                             stillsFilled, Double(stillsFilled) / (Double(frames) / 120),
                                             Double(v.stills?.bytes ?? 0) / 1_048_576, revealedMax, shownMax,
-                                            tiers.joined(separator: " / ") as NSString, v.stills?.meanStillMs ?? 0))
+                                            tiers.joined(separator: " / ") as NSString,
+                                            (v.stills?.costMs.map { String(format: "%.3f", $0) }.joined(separator: " / ") ?? "-") as NSString))
+                    if !fillAdded.isEmpty {
+                        let at = (0..<3).map { String(format: "%.3f %.3f (%d)", pct(addedTier[$0], 0.5), pct(addedTier[$0], 0.95), addedTier[$0].count) }
+                        fillLines.append(String(format: "   timestamps %@: fill buffer span (gpuEnd − gpuStart, 3.5's column) p50 %.3f p95 %.3f · it starts before its frame ends by p50 %.3f max %.3f · adds to the tick p50 %.3f p95 %.3f max %.3f · tick span (frame start → later end) p50 %.3f p95 %.3f max %.3f · added by tier %@",
+                                                cs.name.prefix(1) as NSString, pct(fillSpan, 0.5), pct(fillSpan, 0.95), pct(fillLead, 0.5), fillLead.max() ?? 0,
+                                                pct(fillAdded, 0.5), pct(fillAdded, 0.95), fillAdded.max() ?? 0,
+                                                pct(tickSpan, 0.5), pct(tickSpan, 0.95), tickSpan.max() ?? 0, at.joined(separator: " / ") as NSString))
+                    }
                 }
             }
         }
         lines += fillLines
+        if pick.contains("P") { lines += fillProbe(v, tex: readT, pxPerPt: k, t: &t) }
         v.debugFillBudgetMs = nil
         // the choice back as it was (the isolated copy's stored value too)
         if GoodFlowMapSettings.shared.orbs != orbsBefore { GoodFlowMapSettings.shared.orbs = orbsBefore }
@@ -561,5 +580,78 @@ enum MapNewMapSelfTest {
         return lines.joined(separator: "\n")
     }
     private static func canvasHoverOff(_ c: MapController) { c.pointerHover(at: nil) }
+
+    /// 3.6 — where a still's fill buffer's GPU time goes (`-NewMapBenchCases P`). Per tier, 40 samples each, on probe
+    /// textures of the pool's shape (one mipmapped slice; the pool is untouched), the same encode as `MapOrbStills.encode`
+    /// (Good Flow's draw, the slice's mips, its 4 × 4 mip copied out). Modes: after = committed right after a frame's buffer
+    /// (as `draw()` does); alone = after the frame's buffer completed; draw = the draw only; blit = the mips + ink only;
+    /// ctl = one 4-byte buffer fill (the control: a buffer with next to no work); idle = alone after 20 ms of GPU idle.
+    /// Rows: the buffer's span (gpuEnd − gpuStart), its start relative to the frame's end, what it adds after the frame.
+    static func fillProbe(_ v: MapMetalView, tex: MTLTexture, pxPerPt k: CGFloat, t: inout Double) -> [String] {
+        let r = v.renderer, dev = r.device
+        let variant = GoodFlowSettings.shared.variant
+        guard let slot = v.model.library.ids.indices.first(where: { v.debugStillJob(slot: $0, tier: 0) != nil }),
+              let ink = dev.makeBuffer(length: 64, options: .storageModeShared),
+              let tiny = dev.makeBuffer(length: 64, options: .storageModePrivate) else { return ["fill probe: no job"] }
+        var out = ["fill probe (ms; 40 samples per row; variant \(variant.rawValue); span = gpuEnd − gpuStart) | mode tier | span p50 p95 | starts after frame end p50 | adds after frame end p50 p95 | CPU encode p50"]
+        let scratch = [GoodFlowScratch(), GoodFlowScratch(), GoodFlowScratch()]
+        var views: [MTLTexture] = []
+        for px in MapOrbStills.tierPx {
+            let d = MTLTextureDescriptor()
+            d.textureType = .type2DArray; d.pixelFormat = .bgra8Unorm; d.width = px; d.height = px; d.arrayLength = 1
+            d.mipmapLevelCount = Int(log2(Double(px))) + 1; d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+            let a = dev.makeTexture(descriptor: d)!
+            views.append(a.makeTextureView(pixelFormat: .bgra8Unorm, textureType: .type2D, levels: 0..<a.mipmapLevelCount, slices: 0..<1)!)
+        }
+        func frameCB() -> MTLCommandBuffer? {
+            t += 1.0 / 120
+            v.frame(now: t)
+            guard let cb = r.queue.makeCommandBuffer(), let orbs = r.upload(gpu: true) else { return nil }
+            let sem = r.inFlight
+            cb.addCompletedHandler { _ in sem.signal() }
+            r.encode(into: tex, commandBuffer: cb, frame: v.benchUniforms(pxPerPt: k), orbs: orbs)
+            cb.commit()
+            return cb
+        }
+        func pct(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? 0 : a.sorted()[min(a.count - 1, Int(Double(a.count) * q))] }
+        for mode in ["after", "alone", "draw", "blit", "ctl-after", "ctl", "idle"] {
+            for tier in 0..<3 {
+                guard let job = v.debugStillJob(slot: slot, tier: tier) else { continue }
+                let tv = views[tier]
+                var span: [Double] = [], startAfter: [Double] = [], added: [Double] = [], cpu: [Double] = []
+                for _ in 0..<40 {
+                    guard let f = frameCB() else { continue }
+                    if mode != "after" && mode != "ctl-after" { f.waitUntilCompleted() }
+                    if mode == "idle" { usleep(20_000) }
+                    guard let cb = r.queue.makeCommandBuffer() else { continue }
+                    let c0 = CACurrentMediaTime()
+                    if mode.hasPrefix("ctl") {
+                        let bl = cb.makeBlitCommandEncoder()!; bl.fill(buffer: tiny, range: 0..<4, value: 1); bl.endEncoding()
+                    } else {
+                        if mode != "blit" { GoodFlowDraw.encode(cb, target: tv, job.u, variant, scratch: scratch[tier]) }
+                        if mode != "draw" {
+                            let bl = cb.makeBlitCommandEncoder()!
+                            bl.generateMipmaps(for: tv)
+                            bl.copy(from: tv, sourceSlice: 0, sourceLevel: tv.mipmapLevelCount - 3, sourceOrigin: MTLOrigin(),
+                                    sourceSize: MTLSize(width: 4, height: 4, depth: 1), to: ink, destinationOffset: 0,
+                                    destinationBytesPerRow: 16, destinationBytesPerImage: 64)
+                            bl.endEncoding()
+                        }
+                    }
+                    cpu.append((CACurrentMediaTime() - c0) * 1000)
+                    cb.commit()
+                    f.waitUntilCompleted(); cb.waitUntilCompleted()
+                    span.append((cb.gpuEndTime - cb.gpuStartTime) * 1000)
+                    startAfter.append((cb.gpuStartTime - f.gpuEndTime) * 1000)
+                    added.append((max(cb.gpuEndTime, f.gpuEndTime) - f.gpuEndTime) * 1000)
+                }
+                out.append(String(format: "   %-9@ %3d | %6.3f %6.3f | %7.3f | %6.3f %6.3f | %6.3f",
+                                  mode as NSString, MapOrbStills.tierPx[tier], pct(span, 0.5), pct(span, 0.95), pct(startAfter, 0.5),
+                                  pct(added, 0.5), pct(added, 0.95), pct(cpu, 0.5)))
+                if mode.hasPrefix("ctl") { break }   // the control has no tier
+            }
+        }
+        return out
+    }
 }
 #endif

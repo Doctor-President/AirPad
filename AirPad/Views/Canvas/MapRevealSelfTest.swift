@@ -9,7 +9,9 @@ import Metal
 ///       slot's centre cropped), byte for byte.
 ///   (5) pacing: over a scripted zoom sweep, no tick encodes more than one still while input lasts, and every fill buffer
 ///       is committed right after its tick's frame buffer (the commit log); controls: fills do happen during input, and
-///       more than one in a tick once input stops.
+///       more than one in a tick once input stops. 3.6: the shipped budget (last frame GPU + the fill tier's measured cost
+///       ≤ `MapMetalView.fillBudgetMs`, 3.5 ms) decides each input tick, at the tier above what the orb shows; controls:
+///       some input fills go in below the wanted tier, and a 0.01 ms budget lets none through.
 ///   (6) memory: after the sweep and an overview pass in "All Good Flow", the pool ≤ the budget (24 MB).
 ///   (7) a memory warning → the pool holds 0 bytes (control: it held some before).
 ///   (8) under Today with "Orbs" ≠ Flat: no pool exists (0 made, 0 bytes, Good Flow's pipelines never asked for).
@@ -82,9 +84,9 @@ enum MapRevealSelfTest {
         v.proofSetCamera(zoom.position, scale: 1.6)
         _ = MapProofHarness.stepToRest(v)
         v.debugFillLog = []
-        // The GPU budget (last frame + a still's mean ≤ 3.0 ms) depends on this machine's GPU and the view's size (a Debug
-        // Mac at 746 × 840 pt let 0–1 through in an earlier run): lifted here, so the per-tick cap is what is tested.
-        v.debugFillBudgetMs = .infinity
+        v.debugPaceLog = []
+        // 3.6 — the shipped budget (`MapMetalView.fillBudgetMs`: last frame GPU + the fill tier's measured cost ≤ 3.5 ms)
+        v.debugFillBudgetMs = nil
         defer { v.debugFillBudgetMs = nil }
         let centre = CGPoint(x: size.width / 2, y: size.height / 2)
         let s0 = v.model.camera.scale
@@ -95,6 +97,7 @@ enum MapRevealSelfTest {
             try? await Task.sleep(nanoseconds: 2_000_000)
         }
         let s1 = v.model.camera.scale
+        let pace = v.debugPaceLog
         v.proofGestureEnded(velocity: nil)
         // the input window runs out (0.4 s), then the camera is moved by no input (the overview): the wants fill at rest
         for _ in 0..<60 {
@@ -115,12 +118,48 @@ enum MapRevealSelfTest {
         let log = v.debugFillLog
         let duringInput = log.filter { $0.input }, idle = log.filter { !$0.input }
         let maxInput = duringInput.map { $0.stills }.max() ?? 0
-        row("(5) pacing: while input lasts no tick encodes more than one still (GPU budget lifted; control: fills do happen)",
+        row("(5) pacing: while input lasts no tick encodes more than one still (the shipped budget; control: fills do happen)",
             !duringInput.isEmpty && maxInput <= 1,
             String(format: "fill commits during input %d (stills in them: max %d, total %d) · camera scale %.3f → %.3f", duringInput.count,
                    maxInput, duringInput.reduce(0) { $0 + $1.stills }, Double(s0), Double(s1)))
-        lines.append(String(format: "INFO the budget it lifted: last frame GPU %.3f ms + a still's running mean %.3f ms against %.1f ms",
-                            v.lastFrameGPUms, v.stills?.meanStillMs ?? 0, MapMetalView.fillBudgetMs))
+        // 3.6 — each decision under input: let through iff last frame GPU + the fill tier's cost ≤ the budget; the tier is the
+        // next above what the orb shows (a lower tier now), and the decisions saw both answers (control: the budget bites)
+        let wrong = pace.filter { ($0.frameMs + $0.costMs <= $0.budget) != ($0.n == 1) }
+        let lowerOK = pace.allSatisfy { $0.tier == $0.shown + 1 }
+        let demoted = pace.filter { $0.n == 1 && $0.tier < $0.wanted }.count
+        let fms = pace.map { $0.frameMs }.sorted()
+        row("(5) pacing: under input a still goes iff last frame GPU + its tier's cost ≤ \(MapMetalView.fillBudgetMs) ms, at the tier above what the orb shows",
+            !pace.isEmpty && wrong.isEmpty && lowerOK && pace.allSatisfy({ $0.budget == MapMetalView.fillBudgetMs }),
+            String(format: "%d decisions, %d let through, %d wrong, tier = shown + 1 in %d · frame GPU p50 %.3f max %.3f · tier costs %@",
+                   pace.count, pace.filter { $0.n == 1 }.count, wrong.count, pace.filter { $0.tier == $0.shown + 1 }.count,
+                   fms.isEmpty ? 0 : fms[fms.count / 2], fms.last ?? 0,
+                   (v.stills?.costMs.map { String(format: "%.3f", $0) }.joined(separator: " / ") ?? "-") as NSString))
+        row("(5) control: under input some stills went in below the orb's wanted tier (a lower tier now, the sharper at rest)",
+            demoted > 0, "\(demoted) of \(pace.filter { $0.n == 1 }.count) input fills below the wanted tier")
+        // control: the same sweep with a budget no frame fits (0.01 ms) lets nothing through while wants exist
+        v.stills?.purge()
+        v.proofSetCamera(zoom.position, scale: 1.6)
+        _ = MapProofHarness.stepToRest(v)
+        v.debugPaceLog = []
+        v.debugFillLog = []
+        v.debugFillBudgetMs = 0.01
+        v.proofGestureBegan()
+        for _ in 0..<40 {
+            v.proofZoom(by: 0.985, at: centre)
+            v.debugTick(dt: 1.0 / 120, into: tex)
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        let tight = v.debugPaceLog, tightFills = v.debugFillLog.filter { $0.input }.reduce(0) { $0 + $1.stills }
+        v.proofGestureEnded(velocity: nil)
+        for _ in 0..<60 {   // the input window runs out (its rest fills happen; not counted)
+            v.debugTick(dt: 1.0 / 120, into: tex)
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        v.debugFillBudgetMs = nil
+        row("(5) control: a 0.01 ms budget lets no still through while input lasts (the budget decides)",
+            !tight.isEmpty && tightFills == 0 && tight.allSatisfy { $0.n == 0 },
+            "\(tight.count) decisions with wants, \(tightFills) stills filled")
+        v.debugFillLog = log
         row("(5) pacing: every fill buffer is committed right after its tick's frame buffer", !log.isEmpty && log.allSatisfy { $0.afterFrame },
             "\(log.filter { $0.afterFrame }.count) of \(log.count) fill commits follow their tick's frame commit")
         row("(5) control: with no input a tick takes more than one still (up to \(MapMetalView.fillsAtRest)) — the overview, moved to without input",
@@ -148,7 +187,7 @@ enum MapRevealSelfTest {
         if let st {
             for t in 0..<3 where !st.stillMs[t].isEmpty {
                 let a = st.stillMs[t].sorted()
-                lines.append(String(format: "INFO fill GPU per still, tier %d px: p50 %.3f · p95 %.3f · max %.3f ms (%d stills, a batch's GPU ÷ its stills)",
+                lines.append(String(format: "INFO fill GPU per still, tier %d px: p50 %.3f · p95 %.3f · max %.3f ms (%d single-tier buffers: its own GPU ÷ its stills)",
                                     MapOrbStills.tierPx[t], a[a.count / 2], a[min(a.count - 1, Int(Double(a.count) * 0.95))], a.last ?? 0, a.count))
             }
         }

@@ -242,8 +242,12 @@ final class MapOrbStills {
         for tier in slices { for s in tier where s.inFlight { n += 1 } }
         return n
     }
-    /// Running mean of one still's GPU ms (the pacing budget), and the per-tier samples (the bench / self-test rows).
-    private(set) var meanStillMs = 0.5
+    /// 3.6 — what one still of each tier costs the GPU (ms): a running mean per tier of the GPU time its fill buffer adds
+    /// after its frame's buffer ends (`ownGPUms`), from single-tier buffers. The pacing reads it per tier. Seeded until a
+    /// tier is measured (a Debug -O M1 Max at 1439 pt measured p50 0.07 / 0.08 / 0.26, p95 0.16 / 0.17 / 0.29).
+    static let costSeedMs = [0.3, 0.5, 1.0]
+    private(set) var costMs = MapOrbStills.costSeedMs
+    /// The per-tier samples of the same (the bench / self-test rows).
     private(set) var stillMs: [[Double]] = [[], [], []]
     private(set) var filled = 0
     var onLand: (() -> Void)?
@@ -407,9 +411,20 @@ final class MapOrbStills {
 
     /// Bytes of one still's ink read-back (its 4 × 4 mip, BGRA).
     static let inkBytes = 64
+    /// 3.6 — the GPU time a fill buffer costs: its end − the later of its start and its frame's end. The GPU starts a fill
+    /// buffer while the frame's is still running (its first pass draws into Good Flow's scratch, which the frame does not
+    /// read) and its slice pass waits for the frame (the frame samples the array), so `gpuEnd − gpuStart` spans most of
+    /// the frame: ~1.6 ms at every tier on a 1.8 ms frame, against ~0.07–0.26 ms of its own (`-NewMapBenchCases E P`,
+    /// 3.6). `frame` = the frame buffer committed just before (nil, or not yet complete: the plain span).
+    nonisolated static func ownGPUms(_ cb: MTLCommandBuffer, after frame: MTLCommandBuffer?) -> Double {
+        var start = cb.gpuStartTime
+        if let f = frame, f.gpuEndTime > start { start = f.gpuEndTime }   // 0 until the frame completes
+        return max(0, cb.gpuEndTime - start) * 1000
+    }
+
     /// Encode `jobs` into `cb`: each still drawn by Good Flow into its slice, its mips, its 4 × 4 mip copied for the ink.
-    /// The caller commits `cb` (right after its frame's). A completion lands them on the main thread.
-    func encode(_ jobs: [Job], into cb: MTLCommandBuffer, variant: GoodFlowVariant, seq: Int) -> Batch {
+    /// The caller commits `cb` (right after its frame's, `after`). A completion lands them on the main thread.
+    func encode(_ jobs: [Job], into cb: MTLCommandBuffer, variant: GoodFlowVariant, seq: Int, after frame: MTLCommandBuffer? = nil) -> Batch {
         var batch = Batch()
         var targets: [MTLTexture] = []
         for j in jobs {
@@ -434,13 +449,13 @@ final class MapOrbStills {
         }
         let b = batch
         cb.addCompletedHandler { [weak self] cb in
-            let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+            let ms = MapOrbStills.ownGPUms(cb, after: frame)
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.land(b, gpuMs: ms) } }
         }
         return batch
     }
     /// A fill's command buffer completed: its stills show. Idempotent (DEBUG lands a waited-on batch at once; its
-    /// completion then finds nothing in flight).
+    /// completion then finds nothing in flight). `gpuMs` = the buffer's own GPU time (`ownGPUms`).
     func land(_ b: Batch, gpuMs: Double) {
         var n = 0
         let p = b.ink.map { $0.contents().bindMemory(to: UInt8.self, capacity: Self.inkBytes * b.jobs.count) }
@@ -468,8 +483,10 @@ final class MapOrbStills {
         landTimes.append(contentsOf: repeatElement(t, count: n))
         if landTimes.count > 64 { landTimes.removeFirst(landTimes.count - 64) }
         let per = gpuMs / Double(b.jobs.count)
-        meanStillMs = meanStillMs * 0.8 + per * 0.2
-        for j in b.jobs { stillMs[j.tier].append(per); if stillMs[j.tier].count > 512 { stillMs[j.tier].removeFirst(256) } }
+        if let t = b.jobs.first?.tier, b.jobs.allSatisfy({ $0.tier == t }) {   // 3.6 — per tier, single-tier buffers only
+            costMs[t] = costMs[t] * 0.8 + per * 0.2
+            stillMs[t].append(per); if stillMs[t].count > 512 { stillMs[t].removeFirst(256) }
+        }
         onLand?()
     }
 }

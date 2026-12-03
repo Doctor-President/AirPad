@@ -30,10 +30,12 @@ run() {   # run <name> <done-pattern> <file in Caches> <args…>
 # 2d · stage 3 · 3.1 — the bench's cases A (dark, wells + ground) and B (light, a Pro gradient ground): Gravity on, the heat
 # guard held normal, Pro unlocked and the light side's ground a gradient (`-MapGroundDebug`, base64 JSON; the dark side
 # stays today's ground). NEWBENCH_ARGS adds more.
-# 3.5 — cases C (dark, "Orbs" = "Reveal", live paced fills: every frame an input frame, one still a tick within the 3.0 ms
+# 3.5 — cases C (dark, "Orbs" = "Reveal", live paced fills: every frame an input frame, one still a tick within the GPU
 # budget, the pool emptied at each round's start) and D ("All Good Flow", the upper bound) in the same launch, with a
 # second table: ticks with a fill, fill GPU per tick, frame + fill (and ticks > 4.0 ms), stills, fills/s at 120 Hz, pool
-# MB, revealed / shown, per still by tier. -NewMapBenchCases "A B C D" picks (in NEWBENCH_ARGS).
+# MB, revealed / shown, per still by tier. -NewMapBenchCases A,B,C,D picks (in NEWBENCH_ARGS: commas, since it is split on
+# spaces). 3.6 — fill GPU = the buffer's own (what it adds after its frame's end), frame + fill = the tick's span (frame start
+# → the later end); E / F also print the buffer's raw span; P = the fill probe (draw / blit / control, per tier).
 GROUND_LIGHT=$(python3 -c 'import json,base64;d=dict(custom=False,color="111115",gradient=False,color2="1D1D26",angle=90,dot="FFFFFF",dotOpacity=0.809,dotEdited=False);l=dict(custom=True,color="FFEEED",gradient=True,color2="E4EEF8",angle=60,dot="3B362F",dotOpacity=0.805,dotEdited=False);print(base64.b64encode(json.dumps(dict(dark=d,light=l)).encode()).decode())')
 NEWB=(-MapRenderer new -NewMapBench -MapHeatSim normal -map.gravityWells.v1 YES -ProUnlocked YES -MapGroundDebug $GROUND_LIGHT ${=NEWBENCH_ARGS:-})
 run new210    "\[NEWMAPBENCH\] done" newmapbench.txt $NEWB

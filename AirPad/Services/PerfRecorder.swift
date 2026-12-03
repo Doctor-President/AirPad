@@ -123,7 +123,8 @@ enum MapProbe: UInt8 {
     case goodFlowFrame = 41     // its command buffer finished: value = GPU ms
     case goodFlowPresented = 42 // its drawable reached the screen: value = ms from encode to on screen (−1 = dropped)
     // 2d · stage 3 · 3.5 — the new Map's Good Flow stills (a fill buffer committed after its frame's; only fill ticks).
-    case newMapFillGPU = 43     // a fill command buffer finished: value = GPU ms
+    case newMapFillGPU = 43     // a fill command buffer finished: value = its own GPU ms (3.6: end − the later of its start
+                                // and its frame's end; the buffer starts while the frame runs, so its span is not its cost)
     case newMapFillStills = 44  // … the stills in it
     case newMapPoolBytes = 45   // … the still pool's bytes then
 }

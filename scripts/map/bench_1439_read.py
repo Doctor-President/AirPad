@@ -19,7 +19,8 @@ Rows:
   rest        from 0.5 s after the last input, 10 s: frames presented, link ticks (1), scene updates (3), process CPU %
               mean (vitals, recorder on)
   asked rate  code 3 values inside the block (today's Map asks 120 / 60; the trial has no chooser) + "map rate 120→60" marks
-  fills       2d stage 3 (the new Map with Good Flow stills): codes 43 (a fill buffer's GPU ms), 44 (its stills), 45 (the
+  fills       2d stage 3 (the new Map with Good Flow stills): codes 43 (a fill buffer's own GPU ms, from 3.6: what it adds
+              after its frame's end), 44 (its stills), 45 (the
               pool's bytes) inside the block: fill GPU per buffer p50 / p95 / max, frame + fill GPU p95 (each fill paired
               with the last code 38 before it), fills / s over the input block, pool bytes max; absent (–) when none
 """

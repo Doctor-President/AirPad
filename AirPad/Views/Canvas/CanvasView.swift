@@ -928,8 +928,11 @@ struct CanvasView: View {
                     .transition(.opacity)
             }
 
-            clusterLabelOverlay
-                .opacity(mapContentRevealed ? 1 : 0)
+            // 2d · stage 3 · 3.8a — only where the Map writes the cluster centroids (today's); the new Map mounts none.
+            if clusterLabelsAreSwiftUI {
+                clusterLabelOverlay
+                    .opacity(mapContentRevealed ? 1 : 0)
+            }
             // 2d · 2.5 — the SwiftUI region pills only where the model publishes them (today's Map); the new Map draws
             // its pills in its Metal pass (`MapModel.Config.publishPills`).
             if pillsAreSwiftUI {
@@ -962,6 +965,12 @@ struct CanvasView: View {
         }
     }
     #endif
+
+    /// 2d · stage 3 · 3.8a — the mounted Map's Config mounts the SwiftUI cluster-label layer (re-read after a flip).
+    private var clusterLabelsAreSwiftUI: Bool {
+        let _ = mapRendererMounted
+        return map.model.config.swiftUIClusterLabels
+    }
 
     /// 2d · 2.5 — the mounted Map's Config publishes the region pills to SwiftUI (re-read after a flip).
     private var pillsAreSwiftUI: Bool {

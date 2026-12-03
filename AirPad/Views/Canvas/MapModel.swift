@@ -198,6 +198,10 @@ final class MapModel {
         var hoverTagYieldsToCard: Bool = false
         /// A camera move under a resting pointer decides the hover again (else it stays on an orb that panned away).
         var hoverFollowsCamera: Bool = false
+        /// 2d · stage 3 · 3.8a — CanvasView mounts the SwiftUI cluster-label layer (its per-frame `TimelineView`). Only
+        /// today's scene writes `CanvasState.clusterCentroidScreenPositions`, so the new Map mounts none (on New it
+        /// re-rendered an empty layer every awake frame: 0.26 ms/frame on main at 1439, investigator H).
+        var swiftUIClusterLabels: Bool = true
         static var today: Config {
             #if targetEnvironment(macCatalyst)
             var c = Config(publishLabelsAtEnd: true, pinCardedOrb: false)
@@ -212,7 +216,7 @@ final class MapModel {
         /// The new Map (stage 2 on): pills at the end of the frame, the carded orb pinned.
         static var newMap: Config {
             Config(publishLabelsAtEnd: true, pinCardedOrb: true, publishPills: false, regrowAfterCard: true,
-                   hoverTagYieldsToCard: true, hoverFollowsCamera: true)
+                   hoverTagYieldsToCard: true, hoverFollowsCamera: true, swiftUIClusterLabels: false)
         }
     }
     var config = Config.today

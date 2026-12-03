@@ -709,7 +709,14 @@ final class MapMetalView: UIView {
         super.didMoveToWindow()
         // 2d · stage 2 fix-ups (review note 5) — off the window the link goes (Map → List → Map left a paused link and its
         // target in the run loop per close); the next window makes a new one.
-        guard let w = window else { link?.invalidate(); link = nil; return }
+        guard let w = window else {
+            link?.invalidate(); link = nil
+            // Off the window it draws nothing: at rest, and the overlays' timelines pause (today's `viewLeftWindow`).
+            // Without this a view that left while awake (a wake just before) read "not at rest" forever.
+            restPaused = true
+            if canvasState?.mapAtRest == false { canvasState?.mapAtRest = true }
+            return
+        }
         metalLayer.contentsScale = w.traitCollection.displayScale
         installObservers()
         if link == nil {

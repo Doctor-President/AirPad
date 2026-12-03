@@ -419,6 +419,123 @@ enum MapNewMapSelfTest {
         return head("MapFlipSelfTest", lines)
     }
 
+    // MARK: 2d · stage 3 · 3.7b — the ground stills (the ground cut's before / after)
+
+    /// `-NewMapGroundStills <name>` (with `-MapRenderer new -ProUnlocked YES -MapHeatSim normal`, the Sample Library scratch,
+    /// `SWIFT_DETERMINISTIC_HASHING=1`): the new Map rendered offscreen at T's 1439 × 1027 pt × 2 on the harness clock, for
+    /// every ground the cut redraws: dark / light × the default ground, a Pro one-colour ground, a Pro two-stop gradient
+    /// (each Pro ground with Pro dots), with Gravity on (sheen on; the dark ripple on) at seven zooms across all three dot
+    /// levels' fades (0.25 … 4.0 and the overview fit), centred on the titled orb nearest the layout's centre (the wells under
+    /// orbs), each at rest and once mid-pan (12 frames into a scroll pan); plus Gravity off (mode 0) at two zooms. Writes
+    /// `<cell>.png` (the target's bytes, lossless) + `manifest.jsonl` under `<tmp>/mapproof/<name>/` and logs
+    /// `[GROUNDSTILLS] done <dir>`. The stored ground and the Gravity switch are put back at the end.
+    static func runGroundStills(name: String) async -> String {
+        guard let v = MapHost.debugCurrent as? MapMetalView, !v.model.library.isEmpty else {
+            return "[GROUNDSTILLS] FAIL — not on the new Map (launch with -MapRenderer new)"
+        }
+        let out = MapProofHarness.dir(name)
+        let r = v.renderer, m = v.model
+        let pt = CGSize(width: 1439, height: 1027), k: CGFloat = 2
+        let W = Int(pt.width * k), H = Int(pt.height * k)
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapMetalRenderer.pixelFormat, width: W, height: H, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared
+        guard let tex = r.device.makeTexture(descriptor: d) else { return "[GROUNDSTILLS] FAIL — no texture" }
+        func side(_ json: String) -> MapGroundSide { try! JSONDecoder().decode(MapGroundSide.self, from: Data(json.utf8)) }
+        let darkDefault = MapGround.defaults.dark, lightDefault = MapGround.defaults.light
+        let grounds: [(name: String, dark: MapGroundSide, light: MapGroundSide)] = [
+            ("default", darkDefault, lightDefault),
+            ("pro1", side(#"{"custom":true,"color":"1B2430","gradient":false,"color2":"1B2430","angle":90,"dot":"C8D2DC","dotOpacity":0.62,"dotEdited":true}"#),
+                     side(#"{"custom":true,"color":"F4EFE6","gradient":false,"color2":"F4EFE6","angle":90,"dot":"5A4A3A","dotOpacity":0.7,"dotEdited":true}"#)),
+            ("pro2", side(#"{"custom":true,"color":"111115","gradient":true,"color2":"1D2A3A","angle":60,"dot":"D6E2EE","dotOpacity":0.75,"dotEdited":true}"#),
+                     side(#"{"custom":true,"color":"FFEEED","gradient":true,"color2":"E4EEF8","angle":60,"dot":"3B362F","dotOpacity":0.805,"dotEdited":true}"#)),
+        ]
+        let storedBefore = MapGround.edited
+        let hadStored = UserDefaults.standard.object(forKey: MapGround.storageKey) != nil
+        let gravityBefore = MapWells.userOn
+        let hadGravity = UserDefaults.standard.object(forKey: MapWells.storageKey) != nil
+        v.benchSize = pt
+        m.camera.viewSize = SIMD2(pt.width, pt.height)
+        let frs = MapProofHarness.framings(v)
+        let centre = frs.last?.position ?? .zero
+        let fit = frs.first?.scale ?? 2
+        // Level 0 (16.6 pt) fades out above scale 2.79, level 2 (415 pt) below 0.686: these cross every fade.
+        let zooms: [(String, CGFloat)] = [("z025", 0.25), ("z050", 0.5), ("z075", 0.75), ("z120", 1.2), ("z200", 2.0),
+                                          ("z275", 2.75), ("z400", 4.0), ("fit", fit)]
+        var manifest: [String] = []
+        var lines: [String] = []
+        func render(_ cell: String) {
+            guard let cb = r.queue.makeCommandBuffer() else { return }
+            r.encode(into: tex, commandBuffer: cb, frame: v.benchUniforms(pxPerPt: k), orbs: r.uploaded)
+            cb.commit(); cb.waitUntilCompleted()
+            var bytes = [UInt8](repeating: 0, count: W * H * 4)
+            tex.getBytes(&bytes, bytesPerRow: W * 4, from: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0)
+            let img: CGImage? = bytes.withUnsafeMutableBytes { buf in
+                CGContext(data: buf.baseAddress, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4,
+                          space: CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)?.makeImage()
+            }
+            guard let img, let png = UIImage(cgImage: img).pngData() else { lines.append("FAIL render \(cell)"); return }
+            try? png.write(to: out.appendingPathComponent("\(cell).png"))
+            let F = v.benchUniforms(pxPerPt: k)
+            manifest.append(String(format: "{\"cell\":\"%@\",\"scale\":%.4f,\"cam\":[%.3f,%.3f],\"wellsMode\":%.0f,\"sheen\":%.3f,\"ripple\":%.4f,\"gradient\":%@,\"px\":\"%@\"}",
+                                   cell, Double(m.camera.scale), Double(m.camera.position.x), Double(m.camera.position.y),
+                                   F.wells.x, F.sheen.x, F.wells2.y, (F.wells2.z != 0 || F.wells2.w != 0) ? "true" : "false",
+                                   MapProofHarness.pixelHash(img)))
+            lines.append(String(format: "still %@ scale %.3f wells %.0f sheen %.2f ripple %.3f", cell, Double(m.camera.scale), F.wells.x, F.sheen.x, F.wells2.y))
+        }
+        func atRest(_ pos: CGPoint, _ s: CGFloat) {
+            v.proofBegin()
+            v.benchSize = pt
+            v.proofSetCamera(pos, scale: s)
+            _ = MapProofHarness.stepToRest(v)
+        }
+        for dark in [true, false] {
+            if MapProofClock.owns { v.proofEnd() }
+            await MapProofHarness.setAppearance(v, dark: dark)
+            v.benchSize = pt; m.camera.viewSize = SIMD2(pt.width, pt.height)
+            let a = dark ? "dark" : "light"
+            MapWells.userOn = true
+            for g in grounds {
+                var s = MapGround.edited
+                if dark { s.dark = g.dark } else { s.light = g.light }
+                MapGround.edited = s
+                for (zn, zs) in zooms {
+                    atRest(zn == "fit" ? (frs.first?.position ?? centre) : centre, zs)
+                    render("\(a)-\(g.name)-\(zn)-rest")
+                }
+                // mid-pan at the titled zoom: 12 frames into a scroll pan (the field follows the moving camera)
+                atRest(centre, 0.75)
+                v.proofGestureBegan()
+                for _ in 0..<12 { v.proofPan(by: CGPoint(x: 7, y: 3)); v.proofStep(dt: MapProofHarness.dt) }
+                render("\(a)-\(g.name)-z075-pan")
+                v.proofGestureEnded(velocity: nil)
+            }
+            // Gravity off: the dots on the lattice (mode 0), the ripple still drawn (dark)
+            var s = MapGround.edited
+            if dark { s.dark = darkDefault } else { s.light = lightDefault }
+            MapGround.edited = s
+            MapWells.userOn = false
+            for (zn, zs) in [("z075", CGFloat(0.75)), ("z200", 2.0)] {
+                atRest(centre, zs)
+                render("\(a)-default-\(zn)-gravityoff")
+            }
+            MapWells.userOn = true
+        }
+        v.proofEnd()
+        MapGround.edited = storedBefore
+        if !hadStored { UserDefaults.standard.removeObject(forKey: MapGround.storageKey) }
+        MapWells.userOn = gravityBefore
+        if !hadGravity { UserDefaults.standard.removeObject(forKey: MapWells.storageKey) }
+        v.benchSize = nil
+        v.setNeedsLayout()
+        v.wakeFromRest("groundstills")
+        try? (manifest.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("manifest.jsonl"), atomically: true, encoding: .utf8)
+        for l in lines { NSLog("[GROUNDSTILLS] %@", l) }
+        NSLog("[GROUNDSTILLS] done %@", out.path)
+        MapProofHarness.log("done \(out.path)")   // run_proof.sh waits on it
+        return lines.joined(separator: "\n")
+    }
+
     // MARK: 2.6 — the offscreen bench
 
     static func runBench() async -> String {

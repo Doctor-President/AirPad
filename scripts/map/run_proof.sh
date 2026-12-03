@@ -1,6 +1,6 @@
 #!/bin/zsh
 # 2d stage 0 — run the Map proof harnesses once on one platform (headless; works with the screen locked).
-#   run_proof.sh <ios|mac> <out_dir> [stills|replay|both]      (default both)
+#   run_proof.sh <ios|mac> <out_dir> [stills|replay|both|ground]      (default both)
 # ios: the DEBUG Simulator build (build/dd-ios-debug) on the ONE simulator "CC 2d" (created if missing).
 # mac: APP=<isolated Debug AirPadMacA.app> (build1.sh Debug <tag>), launched through kit/openapp.sh only.
 # Library: the Sample Library in a FRESH UI-test scratch (-UITestLibrary -UITestSampleLibrary -UITestLibraryFresh: its baked
@@ -14,6 +14,8 @@ for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode 
 NEED=0
 [[ $WHAT == stills || $WHAT == both ]] && { ARGS+=(-MapLookStills stills); NEED=$((NEED+1)); }
 [[ $WHAT == replay || $WHAT == both ]] && { ARGS+=(-MapReplay replay); NEED=$((NEED+1)); }
+# 2d · stage 3 · 3.7b — ground: the new Map's ground stills (-NewMapGroundStills; add EXTRA_ARGS="-MapRenderer new -ProUnlocked YES")
+[[ $WHAT == ground ]] && { ARGS+=(-NewMapGroundStills ground); NEED=$((NEED+1)); }
 [[ -n ${EXTRA_ARGS:-} ]] && ARGS+=(${=EXTRA_ARGS})   # e.g. EXTRA_ARGS=-MapProofDirectStep (stage 0's stepping, the 1.0 control)
 HASHV=${HASH:-1}
 LOG=$OUT/app.log; : > $LOG
@@ -38,7 +40,7 @@ if [[ $P == ios ]]; then
   LP=$!
   waitdone "" 900; ok=$?
   DATA=$(xcrun simctl get_app_container $SIM $APPID data)
-  rm -rf $OUT/stills $OUT/replay; cp -R $DATA/tmp/mapproof/* $OUT/ 2>/dev/null
+  rm -rf $OUT/stills $OUT/replay $OUT/ground; cp -R $DATA/tmp/mapproof/* $OUT/ 2>/dev/null
   xcrun simctl terminate $SIM $APPID >/dev/null 2>&1; kill $LP 2>/dev/null
 else
   APP=${APP:?APP=<isolated Debug AirPadMacA.app>}
@@ -53,7 +55,7 @@ else
   PID=$(zsh $R/scripts/mac/kit/openapp.sh $APP $LOG -ApplePersistenceIgnoreState YES -MacWindowSize 1200x800 \
         -mac.layout.sidebarWidth.v1 232 -MacSidebar on -MacLibrarian closed -MacPanelFloat off $ARGS) || exit 1
   waitdone $PID 900; ok=$?
-  rm -rf $OUT/stills $OUT/replay; cp -R $SHOTS/* $OUT/ 2>/dev/null
+  rm -rf $OUT/stills $OUT/replay $OUT/ground; cp -R $SHOTS/* $OUT/ 2>/dev/null
   kill $PID 2>/dev/null; for i in {1..20}; do kill -0 $PID 2>/dev/null || break; sleep 0.5; done
 fi
 grep -h "\[MAPPROOF\]" $LOG | sed 's/.*\[MAPPROOF\]/[MAPPROOF]/' | grep -v "^\[MAPPROOF\] still " > $OUT/summary.txt

@@ -210,7 +210,8 @@ struct ContentView: View {
                 if UserDefaults.standard.bool(forKey: "MapHookReader") { MapHookReader.shared.install() }
                 // 2d · stage 2 · 2.5–2.6 — the new Map's self-tests and bench (NewMapSelfTest.swift; with `-OpenMap`).
                 for (arg, wait) in [("-NewMapGapSelfTest", 4.0), ("-NewMapRestSelfTest", 4.0), ("-MapFlipSelfTest", 4.0), ("-NewMapBench", 6.0),
-                                  ("-MapCardHoverSelfTest", 4.0), ("-MapWellsSelfTest", 4.0), ("-MapRevealSelfTest", 4.0)]
+                                  ("-MapCardHoverSelfTest", 4.0), ("-MapWellsSelfTest", 4.0), ("-MapRevealSelfTest", 4.0),
+                                  ("-NewMapGroundStills", 6.0)]
                     where ProcessInfo.processInfo.arguments.contains(arg) {
                     Task { @MainActor in
                         for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
@@ -222,6 +223,8 @@ struct ContentView: View {
                         case "-MapCardHoverSelfTest": NSLog("%@", await MapNewMapSelfTest.runCardHover())   // 2d · stage 2 fix-ups
                         case "-MapWellsSelfTest": NSLog("%@", await MapWellsSelfTest.run())   // 2d · stage 3 · 3.0
                         case "-MapRevealSelfTest": NSLog("%@", await MapRevealSelfTest.run())   // 2d · stage 3 · 3.2
+                        case "-NewMapGroundStills":   // 2d · stage 3 · 3.7b — the ground cut's before / after
+                            _ = await MapNewMapSelfTest.runGroundStills(name: UserDefaults.standard.string(forKey: "NewMapGroundStills") ?? "ground")
                         default: _ = await MapNewMapSelfTest.runBench()
                         }
                     }

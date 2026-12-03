@@ -458,6 +458,50 @@ fragment float4 mm_ring_f(MMRingOut in [[stage_in]], constant MMFrame &F [[buffe
     return float4(F.ringColor.rgb * a, a);
 }
 
+// MARK: 2d · stage 4 · 4.0 — the rings (today's selection / focus outlines; 4.1: halos and the landing ripple): one
+// instanced quad each. A ring on an orb reads the orb's drawn place, scale and alpha from the ORB BUFFER by its instance
+// (as the titles do), so it follows its orb with no CPU work per frame and hides with it; its radius and stroke width are
+// in the orb's own space (today's SKShapeNode child of the sprite: × the drawn scale ÷ the camera), its alpha × the orb's
+// (SpriteKit multiplies a parent's alpha into its children). A world ring (owner −1: the landing ripple) has its centre,
+// radius and width in world points.
+
+struct MMRing {
+    float4 p0;       // owner instance (−1 = a world ring), kind (0 sel, 1 focus, 2 halo, 3 ripple), radius, stroke width (the orb's space; world: world pt)
+    float4 color;    // straight rgba
+    float4 w;        // a world ring's centre x, y (world), 0, 0
+};
+struct MMRingIOut { float4 pos [[position]]; float2 lp; float r; float hw; float4 color; };
+vertex MMRingIOut mm_rings_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
+                             const device MMOrb *orbs [[buffer(1)]], const device MMRing *rings [[buffer(3)]]) {
+    MMRing g = rings[iid];
+    float s = 1.0 / max(F.cam.x, 0.0001), a = 1.0;
+    float2 c;
+    int k = int(g.p0.x);
+    if (k >= 0) {
+        MMOrb o = orbs[k];
+        s *= o.p0.w;
+        c = toView(o.p0.xy, F);
+        a = o.p2.x;
+    } else {
+        c = toView(g.w.xy, F);
+    }
+    float r = g.p0.z * s, hw = 0.5 * g.p0.w * s;
+    float ext = r + hw + 2.0;
+    float2 lp = kCorner[vid] * ext;
+    MMRingIOut out;
+    out.pos = (a > 0.0 && g.color.a > 0.0) ? toClip(c + lp, F) : float4(-2.0, -2.0, 0.0, 1.0);
+    out.lp = lp; out.r = r; out.hw = hw;
+    out.color = float4(g.color.rgb, g.color.a * a);
+    return out;
+}
+fragment float4 mm_rings_f(MMRingIOut in [[stage_in]], constant MMFrame &F [[buffer(0)]]) {
+    float d = abs(length(in.lp) - in.r);                     // stroked centred on the path (SKShapeNode's)
+    float aa = 1.0 / F.cam.y;
+    float k = 1.0 - smoothstep(in.hw - aa * 0.5, in.hw + aa * 0.5, d);
+    float a = k * in.color.a;
+    return float4(in.color.rgb * a, a);
+}
+
 // MARK: 2.5 — the region pills (today's TerritoryLabelPill: a capsule of glass = the blurred Map + the material's tint,
 // the territory outline, a soft shadow, the name in bold caps; text and material on their own alphas)
 

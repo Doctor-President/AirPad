@@ -44,6 +44,7 @@ ALLOW = [
     # observers of the DRAWN output (they measure what SpriteKit drew; reading the model would test the model with itself)
     ('drawnBodyLocalRadius',     r'sp', '-AuraSizeScript audit: the drawn sprite\'s own size vs the layout radius'),
     ('auditOrbSizes',            r'sp', '-AuraSizeScript audit: the drawn sprite\'s own size vs the layout radius'),
+    ('debugRings',               r'^q$', 'proof harness (2d · 4.0): reads each ring as SpriteKit draws it, through its node chain (-MapRingsSelfTest)'),
     ('proofFrame',               r'sp|ring|^n$', 'proof harness: logs what the frame DREW (the replay compares drawn places / scales / alphas; the model is the reader\'s input)'),
     ('proofActionsRunning',      r'.*', 'proof harness: asserts no stray SpriteKit action runs anywhere (a guard, not Map state)'),
     # not nodes at all

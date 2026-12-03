@@ -6174,6 +6174,30 @@ extension CorpusPhysicsScene {
         return model.camera.worldToView(p)   // 2d · 1.3; 2d · 1.9 — the model's pushed place
     }
     var debugOrbIDs: [String] { nodeSprites.keys.sorted() }
+    /// 2d · stage 4 · 4.0 — the rings as SpriteKit draws them (read-only): each named shape node through its node chain
+    /// (position via `convert`, scale and alpha multiplied up to the scene, hidden → alpha 0), then the camera.
+    func debugRings() -> [MapRingReading] {
+        var out: [MapRingReading] = []
+        let cam = max(model.camera.scale, 0.0001)
+        func read(_ n: SKShapeNode, kind: String, id: String?) {
+            var s: CGFloat = 1, a: CGFloat = 1
+            var p: SKNode? = n
+            while let q = p, q !== self { s *= q.xScale; a *= q.alpha; if q.isHidden { a = 0 }; p = q.parent }
+            guard p === self else { return }
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, al: CGFloat = 0
+            n.strokeColor.getRed(&r, green: &g, blue: &b, alpha: &al)
+            out.append(MapRingReading(kind: kind, id: id, centre: model.camera.worldToView(convert(CGPoint.zero, from: n)),
+                                      radius: (n.path?.boundingBox.width ?? 0) / 2 * s / cam, width: n.lineWidth * s / cam,
+                                      rgba: SIMD4(Float(r), Float(g), Float(b), Float(al * a))))
+        }
+        let kinds = ["selectionOutline": "selection", "focusOutline": "focus", "newcomerHalo": "halo"]
+        for id in nodeSprites.keys.sorted() {
+            guard let sp = nodeSprites[id] else { continue }
+            for c in sp.children { if let sh = c as? SKShapeNode, let k = c.name.flatMap({ kinds[$0] }) { read(sh, kind: k, id: id) } }
+        }
+        for rp in ripples where rp.parent != nil { if let sh = rp as? SKShapeNode { read(sh, kind: "ripple", id: nil) } }
+        return out
+    }
     var debugTitledOrbIDs: [String] { currentNodes.filter { !$0.title.isEmpty }.map(\.id) }
     func debugPointerGesture(_ body: (any MapDebugHooks) -> Void) {   // 2d · 2.1 — through the controller's input
         controller?.pointerGestureBegan(.scroll); body(self); controller?.applyPendingCamera()

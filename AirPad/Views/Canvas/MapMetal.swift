@@ -158,6 +158,13 @@ struct MMOrb {
     var p5 = SIMD4<Float>()       // 3.2 — the still: tier, slice, landed (3.3: the 0.2 s land fade 0…1), reveal (landed × reveal = 0: Flat only)
     var p6 = SIMD4<Float>()       // 3.2 — the titles' ink over the still (3.3: TitleInkRule on its mean under the title), the entry's patina
 }
+/// 2d · stage 4 · 4.0 — one ring (MapMetal.metal `MMRing`): a selection / focus outline on an orb (4.1: a halo, the
+/// landing ripple in world space).
+struct MMRing: Equatable {
+    var p0: SIMD4<Float>          // owner instance (−1 = a world ring), kind (0 selection, 1 focus, 2 halo, 3 ripple), radius, stroke width (the orb's space; world: pt)
+    var color: SIMD4<Float>       // straight rgba
+    var w = SIMD4<Float>()        // a world ring's centre x, y (world), 0, 0
+}
 struct MMGlyph {
     var plane: SIMD4<Float>       // x0, y0, w, h (pt at the title's point size, y up, from the orb's centre)
     var uv: SIMD4<Float>          // atlas u0, v0, w, h
@@ -177,6 +184,8 @@ final class MapMetalPipelines {
     let device: MTLDevice
     let queue: MTLCommandQueue
     let ground, orb, title, ring, pill, pillText, blurDown, blurUp: MTLRenderPipelineState
+    /// 2d · stage 4 · 4.0 — the instanced rings (selection, focus; 4.1 halos, ripples).
+    let rings: MTLRenderPipelineState
     /// 2d · stage 3 · 3.1b — the wells' field pass (40 × 80 RGBA8).
     let field: MTLRenderPipelineState
     /// 2d · stage 3 · 3.7c — the ground's dots as dots: a depth-only pass (Depth32Float coverage, compare greater = max).
@@ -202,7 +211,8 @@ final class MapMetalPipelines {
               let rg = make("mm_ring_v", "mm_ring_f", blend: true), let pl = make("mm_pill_v", "mm_pill_f", blend: true),
               let pt = make("mm_pilltext_v", "mm_glyph_f", blend: true),
               let bd = make("mm_blur_v", "mm_kawase_down_f", blend: false), let bu = make("mm_blur_v", "mm_kawase_up_f", blend: false),
-              let fl = make("mm_ground_v", "mm_field_f", blend: false, format: .rgba8Unorm)
+              let fl = make("mm_ground_v", "mm_field_f", blend: false, format: .rgba8Unorm),
+              let rs = make("mm_rings_v", "mm_rings_f", blend: true)
         else { return nil }
         let dd = MTLRenderPipelineDescriptor()
         dd.vertexFunction = lib.makeFunction(name: "mm_dot_v"); dd.fragmentFunction = lib.makeFunction(name: "mm_dot_f")
@@ -212,7 +222,7 @@ final class MapMetalPipelines {
         guard dd.vertexFunction != nil, dd.fragmentFunction != nil, let dp = try? device.makeRenderPipelineState(descriptor: dd),
               let dss = device.makeDepthStencilState(descriptor: ds) else { return nil }
         self.device = device; queue = q
-        ground = g; orb = o; title = t; ring = rg; pill = pl; pillText = pt; blurDown = bd; blurUp = bu; field = fl
+        ground = g; orb = o; title = t; ring = rg; rings = rs; pill = pl; pillText = pt; blurDown = bd; blurUp = bu; field = fl
         dot = dp; dotDepth = dss
         Self.builds += 1
     }
@@ -233,6 +243,33 @@ final class MapMetalRenderer {
     private let pillTextPipe: MTLRenderPipelineState
     private let blurDownPipe: MTLRenderPipelineState
     private let blurUpPipe: MTLRenderPipelineState
+    // 2d · stage 4 · 4.0 — the rings: `over` (selection, focus) draw above the orbs and under the titles, `under` (4.1: halos,
+    // the landing ripple) under the orbs: today's z (outline 1, title 2, halo −0.5, ripple −1). Set only when they change
+    // (a new buffer each time: frames in flight keep the old one); the GPU places each from its orb's instance.
+    private let ringsPipe: MTLRenderPipelineState
+    private(set) var ringsOver: [MMRing] = []
+    private(set) var ringsUnder: [MMRing] = []
+    private var ringsOverBuffer: MTLBuffer?
+    private var ringsUnderBuffer: MTLBuffer?
+    /// How many times a ring list was set (DEBUG rows: not once a frame).
+    private(set) var ringSets = 0
+    func setRings(over: [MMRing], under: [MMRing]) {
+        ringSets += 1
+        func buffer(_ a: [MMRing]) -> MTLBuffer? {
+            a.isEmpty ? nil : a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        }
+        if over != ringsOver || ringsOverBuffer == nil && !over.isEmpty { ringsOver = over; ringsOverBuffer = buffer(over) }
+        if under != ringsUnder || ringsUnderBuffer == nil && !under.isEmpty { ringsUnder = under; ringsUnderBuffer = buffer(under) }
+    }
+    /// The instance a library slot draws as (the rings' owner), nil when it has none.
+    func instance(ofSlot i: Int) -> Int? { i >= 0 && i < instanceOfSlot.count && instanceOfSlot[i] < instances.count ? instanceOfSlot[i] : nil }
+    private func encodeRings(_ enc: MTLRenderCommandEncoder, _ buf: MTLBuffer?, count: Int, orbs: MTLBuffer) {
+        guard let buf, count > 0 else { return }
+        enc.setRenderPipelineState(ringsPipe)
+        enc.setVertexBuffer(orbs, offset: 0, index: 1)
+        enc.setVertexBuffer(buf, offset: 0, index: 3)
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+    }
     static let pixelFormat: MTLPixelFormat = .bgra8Unorm
 
     /// The orbs, one instance each in draw order (the CPU's copy; `upload` copies it into the ring buffer the GPU reads).
@@ -333,7 +370,7 @@ final class MapMetalRenderer {
     init?() {
         guard let p = MapMetalPipelines.shared else { return nil }
         device = p.device; queue = p.queue; groundPipe = p.ground; orbPipe = p.orb; titlePipe = p.title
-        ringPipe = p.ring; pillPipe = p.pill; pillTextPipe = p.pillText; blurDownPipe = p.blurDown; blurUpPipe = p.blurUp
+        ringPipe = p.ring; ringsPipe = p.rings; pillPipe = p.pill; pillTextPipe = p.pillText; blurDownPipe = p.blurDown; blurUpPipe = p.blurUp
         fieldPipe = p.field
         dotPipe = p.dot; dotDepth = p.dotDepth
     }
@@ -758,10 +795,12 @@ final class MapMetalRenderer {
         enc.setFragmentTexture(dots, index: 1)                      // 3.7c — the dots' coverage
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         if let orbs, !instances.isEmpty {
+            encodeRings(enc, ringsUnderBuffer, count: ringsUnder.count, orbs: orbs)   // 4.1 — halos, ripples: under the orbs
             enc.setRenderPipelineState(orbPipe)
             enc.setVertexBuffer(orbs, offset: 0, index: 1)
             for t in 0..<3 { enc.setFragmentTexture(stillArrays[t] ?? stillStandIn, index: 1 + t) }   // 3.2 — the stills
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
+            encodeRings(enc, ringsOverBuffer, count: ringsOver.count, orbs: orbs)   // 4.0 — selection, focus: above the orbs
             if let gb = glyphBuffer, let atlas, !glyphs.isEmpty {   // 2.4 — the titles, above every orb
                 enc.setRenderPipelineState(titlePipe)
                 enc.setVertexBuffer(gb, offset: 0, index: 2)
@@ -928,6 +967,12 @@ final class MapMetalView: UIView {
     private(set) var restPaused = false
     /// The newcomer halos' fade (alpha per id; drawn in stage 4).
     private var haloAlpha: [String: CGFloat] = [:]
+    /// 2d · stage 4 · 4.0 — the orbs that wear a selection ring (the selection's, while its mode is on) and the focus ring
+    /// (search / a Librarian citation): ids, resolved to instances when the ring lists are built (only when one of these,
+    /// the instances, the appearance or the dark tuning changes; never once a frame).
+    private var selectionRingIDs: Set<String> = []
+    private var focusRingID: String?
+    private var ringsStale = false
     private static let haloFadeDuration: TimeInterval = 300
     /// 2.6 — the input window: 0.4 s after the last input the Map may rest.
     private static let idleDelay: TimeInterval = 0.4
@@ -1595,6 +1640,7 @@ final class MapMetalView: UIView {
             renderer.rebuild(model, drawOrder: controller.drawOrder, isLight: appearanceIsLight, fills: slotFills(controller),
                              inkGround: titleGroundFn())
             instancesChanged = true
+            ringsStale = true   // 4.0 — the instances (and so the rings' owners) may have moved; the colours follow the appearance
         } else {
             let d = model.takeDirty()
             if allChanged { allChanged = false; renderer.update(model, slots: 0..<model.library.count); instancesChanged = true }
@@ -1603,6 +1649,38 @@ final class MapMetalView: UIView {
                 instancesChanged = true
             }
         }
+        if ringsStale { ringsStale = false; buildRings() }
+    }
+
+    // MARK: 2d · stage 4 · 4.0 — the selection and focus rings (today's `applySelectionOutline` / `applyFocusOutline`)
+
+    /// Today's outline geometry and colours: radius = the orb's layout radius + 6 (selection) / + 6 (focus), stroke 3 / 4,
+    /// both in the orb's own space; Klein #1B59C2 / cyan #00BFFF in light, the dark tuning's `selectionRing` / `focusRing`
+    /// in dark (`mapTuning`: the baked values; TestFlight / DEBUG the tuner's).
+    private func buildRings() {
+        let light = appearanceIsLight
+        let tuning = light ? nil : MapMetalRenderer.darkTuning()
+        func rgba(_ c: UIColor) -> SIMD4<Float> {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            c.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return SIMD4(Float(r), Float(g), Float(b), Float(a))
+        }
+        let selColor = rgba(tuning?.selectionRing.uiColor ?? UIColor(red: 0x1B / 255.0, green: 0x59 / 255.0, blue: 0xC2 / 255.0, alpha: 1))
+        let focusColor = rgba(tuning?.focusRing.uiColor ?? UIColor(red: 0x00 / 255.0, green: 0xBF / 255.0, blue: 0xFF / 255.0, alpha: 1))
+        let lib = model.library
+        func ring(_ id: String, kind: Float, extra: CGFloat, width: Float, _ color: SIMD4<Float>) -> MMRing? {
+            guard let i = lib.index[id], let k = renderer.instance(ofSlot: i) else { return nil }
+            let r = Float(CGFloat(model.orbs.layoutRadius[i]) + extra)
+            return MMRing(p0: SIMD4(Float(k), kind, r, width), color: color)
+        }
+        var over: [MMRing] = []
+        over.reserveCapacity(selectionRingIDs.count + 1)
+        // In the library's order (a fixed order: the list is the same whatever order the set iterates in).
+        for id in lib.ids where selectionRingIDs.contains(id) {
+            if let r = ring(id, kind: 0, extra: 6, width: 3, selColor) { over.append(r) }
+        }
+        if let id = focusRingID, let r = ring(id, kind: 1, extra: 6, width: 4, focusColor) { over.append(r) }
+        renderer.setRings(over: over, under: renderer.ringsUnder)
     }
     /// Each library slot's Map colour (`bubbleColor`, as today's sprites are styled from it).
     private func slotFills(_ controller: MapController) -> [UIColor] {
@@ -1737,9 +1815,12 @@ extension MapMetalView: MapRendering {
         stillsNodesStale = true
         if GoodFlowMapOrbs.current != .flat { MapOrbStills.warmPipelines() }   // 3.2 — off-main, before a fill needs them
         if let id = model.hover.id { hoverChanged(to: id) }   // 2d · stage 2 fix-ups (review note 6): the ring and tag come back
+        refreshSelectionOutlines()   // 4.0 — as today's attach (the focus ring comes from CanvasView after a flip)
         wakeFromRest("attach")
     }
     func detach() {
+        selectionRingIDs = []; focusRingID = nil; ringsStale = false   // 4.0 — as today's sprites take their rings with them
+        renderer.setRings(over: [], under: [])
         stills?.purge(); stills = nil; renderer.clearStills()   // 3.2
         renderer.rebuild(MapModel(), drawOrder: [], isLight: appearanceIsLight)
         hoverRingOn = false; hoverTitle = nil; hoverRingRadius = 0
@@ -1781,14 +1862,29 @@ extension MapMetalView: MapRendering {
     func orbWillGlide(_ id: String) {}
     var drawnOrbCount: Int { renderer.instances.count }
 
-    // Selection rings and the focus outline are stage 4's (a tap in Select mode still toggles the selection).
-    func refreshSelectionOutlines() {}
-    func applySelectionOutline(nodeID: String, isSelected: Bool) { wakeFromRest("applySelectionOutline") }
-    func applyFocusOutline(nodeID: String?) {}
+    // 2d · stage 4 · 4.0 — the selection rings and the focus outline (today's scene's three calls, same triggers).
+    func refreshSelectionOutlines() {
+        wakeFromRest("refreshSelectionOutlines")
+        let want: Set<String> = (selection?.isActive ?? false) ? (selection?.selected ?? []) : []
+        if want != selectionRingIDs { selectionRingIDs = want; ringsStale = true }
+    }
+    func applySelectionOutline(nodeID: String, isSelected: Bool) {
+        wakeFromRest("applySelectionOutline")
+        guard isSelected != selectionRingIDs.contains(nodeID) else { return }
+        if isSelected { selectionRingIDs.insert(nodeID) } else { selectionRingIDs.remove(nodeID) }
+        ringsStale = true
+    }
+    func applyFocusOutline(nodeID: String?) {
+        wakeFromRest("applyFocusOutline")
+        guard nodeID != focusRingID else { return }
+        focusRingID = nodeID
+        ringsStale = true
+    }
     func reloadOrbTitles() { stylesStale = true; wakeFromRest("titles") }
 
     func wakeFromRest(_ reason: String, soft: Bool) {
         if !soft { restWakePending = true }
+        if reason == "defaults", focusRingID != nil || !selectionRingIDs.isEmpty { ringsStale = true }   // 4.0 — the tuner's ring colours
         if Self.inputReasons.contains(reason) { lastInputTime = CACurrentMediaTime() }   // 2.6 — touch down, hover change
         guard let link, window != nil, !sceneHidden else { return }
         if link.isPaused { link.isPaused = false; Perf.probe(.wake, MapProbeWake.code(reason)) }
@@ -1853,6 +1949,32 @@ extension MapMetalView: MapDebugHooks {
         }
         return (c, hoverRingRadius, label, CGFloat(model.orbs.onScreenDiameter[i] ?? 0))
     }
+    /// 2d · stage 4 · 4.0 — the ring instances as drawn: each on its orb's uploaded instance (the shader's arithmetic).
+    func debugRings() -> [MapRingReading] {
+        let cam = max(model.camera.scale, 0.0001)
+        let names = ["selection", "focus", "halo", "ripple"]
+        var out: [MapRingReading] = []
+        for g in renderer.ringsUnder + renderer.ringsOver {
+            let kind = names[min(max(Int(g.p0.y), 0), names.count - 1)]
+            let k = Int(g.p0.x)
+            if k >= 0 {
+                guard k < renderer.instances.count else { continue }
+                let slot = Int(renderer.instances[k].p2.w)
+                guard let o = renderer.drawn(slot: slot) ?? renderer.drawnCPU(slot: slot), slot < model.library.count else { continue }
+                let s = CGFloat(o.p0.w) / cam
+                out.append(MapRingReading(kind: kind, id: model.library.ids[slot],
+                                          centre: model.camera.worldToView(CGPoint(x: CGFloat(o.p0.x), y: CGFloat(o.p0.y))),
+                                          radius: CGFloat(g.p0.z) * s, width: CGFloat(g.p0.w) * s,
+                                          rgba: SIMD4(g.color.x, g.color.y, g.color.z, g.color.w * o.p2.x)))
+            } else {
+                out.append(MapRingReading(kind: kind, id: nil, centre: model.camera.worldToView(CGPoint(x: CGFloat(g.w.x), y: CGFloat(g.w.y))),
+                                          radius: CGFloat(g.p0.z) / cam, width: CGFloat(g.p0.w) / cam, rgba: g.color))
+            }
+        }
+        return out
+    }
+    /// 4.0 — how many times the ring lists were set (the ⌘A row: not once a frame).
+    var debugRingSets: Int { renderer.ringSets }
     func debugOrbCircle(_ id: String) -> (CGPoint, CGFloat)? {
         guard let p = debugOrbViewPoint(id), let i = model.library.index[id], let d = model.orbs.onScreenDiameter[i]
         else { return nil }

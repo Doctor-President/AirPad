@@ -853,4 +853,199 @@ enum MapNewMapSelfTest {
         return out
     }
 }
+
+// MARK: - 2d · stage 4 · 4.0 — the rings on both Maps
+
+@MainActor
+enum MapRingsSelfTest {
+    private static func f(_ v: CGFloat) -> String { String(format: "%.3f", Double(v)) }
+
+    /// A still's pixel at a view point (straight RGB 0…255), whatever the image's byte layout.
+    private static func sampler(_ img: CGImage?, scale: CGFloat) -> (CGPoint) -> SIMD3<Float>? {
+        guard let img else { return { _ in nil } }
+        let w = img.width, h = img.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return { _ in nil } }
+        return { p in
+            let x = Int((p.x * scale).rounded(.down)), y = Int((p.y * scale).rounded(.down))
+            guard x >= 0, y >= 0, x < w, y < h else { return nil }
+            let o = (y * w + x) * 4
+            return SIMD3(Float(px[o]), Float(px[o + 1]), Float(px[o + 2]))
+        }
+    }
+
+    /// `-MapRingsSelfTest` (with `-OpenMap -MapRenderer today`; Mac and iPhone), on the harness clock. Three orbs selected
+    /// and a fourth focused (`router.focusedHighlightNodeID`, CanvasView's own path) at the harness's zoom framing; today's
+    /// rings read from its SKShapeNodes (node chain), then a live flip to New (CanvasView re-applies the focus and the
+    /// selection, as on a real flip) and New's ring instances; in light and in dark:
+    ///  - per ring, New vs Today: centre and radius ≤ 0.5 pt, width ≤ 0.1 pt, colour equal (≤ 1/255);
+    ///  - the pixels: each ring's four compass points in an offscreen still of each Map, Today vs New (≥ 3 of 4 within
+    ///    40/255), the shader's output, not the CPU's arithmetic;
+    ///  - controls: Today's list holds the 3 + 1 (the reading sees rings); with the selection and focus cleared New draws
+    ///    none and its pixels at the same points are not the ring's colour;
+    ///  - ⌘A-sized: every orb selected → one ring per orb, and the ring lists are not set again while the camera pans
+    ///    (no per-frame rebuild; the frame's CPU time with and without, INFO).
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        guard let scene0 = MapHost.debugCurrent as? CorpusPhysicsScene, let c = scene0.controller, !c.model.library.isEmpty else {
+            return "[MapRingsSelfTest] FAIL — not on today's Map (launch with -MapRenderer today)"
+        }
+        guard let sel = c.selection, let router = AppRouter.shared else { return "[MapRingsSelfTest] FAIL — no selection / router" }
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return "[MapRingsSelfTest] FAIL — no Metal" }
+        let skr = SKRenderer(device: device)
+        guard let fr = MapProofHarness.framings(scene0).first(where: { $0.name == "zoom" }) else { return "[MapRingsSelfTest] FAIL — no framing" }
+        let startDark = !scene0.appearanceIsLight
+        // The four orbs nearest the view's centre at the zoom framing (inset 60 pt), by distance then id.
+        scene0.proofBegin(); scene0.proofSetCamera(fr.position, scale: fr.scale); _ = MapProofHarness.stepToRest(scene0)
+        let size = scene0.hookSize, mid = CGPoint(x: size.width / 2, y: size.height / 2)
+        let near = c.model.library.ids.compactMap { id -> (String, CGFloat)? in
+            guard let p = scene0.debugOrbViewPoint(id), p.x > 60, p.y > 60, p.x < size.width - 60, p.y < size.height - 60 else { return nil }
+            return (id, hypot(p.x - mid.x, p.y - mid.y))
+        }.sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0 < $1.0 }
+        scene0.proofEnd()
+        guard near.count >= 4 else { return "[MapRingsSelfTest] FAIL — \(near.count) orbs on screen" }
+        let picked = Set(near.prefix(3).map(\.0)), focus = near[3].0
+        lines.append("INFO selected \(picked.sorted().map { String($0.prefix(8)) }) · focus \(focus.prefix(8)) · zoom scale \(f(fr.scale)) · view \(size)")
+        sel.enter(scope: .corpus); sel.set(picked); c.refreshSelectionOutlines()
+        router.focusedHighlightNodeID = focus
+        await sleep(0.6)
+
+        func capture(_ h: any MapDebugHooks, still: (any MapDebugHooks) -> CGImage?) -> ([MapRingReading], CGImage?) {
+            h.proofBegin(); h.proofSetCamera(fr.position, scale: fr.scale); _ = MapProofHarness.stepToRest(h)
+            let r = h.debugRings(), img = still(h)
+            h.proofEnd()
+            return (r, img)
+        }
+        let px: CGFloat = 2
+        func todayStill(_ h: any MapDebugHooks) -> CGImage? {
+            guard let sc = h as? CorpusPhysicsScene else { return nil }
+            return sc.proofRender(scale: px, clear: MapProofHarness.groundRGB(dark: !sc.appearanceIsLight), renderer: skr, device: device, queue: queue)
+        }
+        func newStill(_ h: any MapDebugHooks) -> CGImage? {
+            guard let v = h as? MapMetalView else { return nil }
+            return v.proofRender(scale: px, clear: MapProofHarness.groundRGB(dark: !v.appearanceIsLight))
+        }
+        func key(_ r: MapRingReading) -> String { r.kind + ":" + (r.id ?? "-") }
+        func points(_ r: MapRingReading) -> [CGPoint] {
+            [CGPoint(x: r.centre.x + r.radius, y: r.centre.y), CGPoint(x: r.centre.x - r.radius, y: r.centre.y),
+             CGPoint(x: r.centre.x, y: r.centre.y + r.radius), CGPoint(x: r.centre.x, y: r.centre.y - r.radius)]
+        }
+        // Today, light then dark (the appearance as launched first).
+        var today: [Bool: ([MapRingReading], CGImage?)] = [:]
+        for dark in [startDark, !startDark] {
+            await MapProofHarness.setAppearance(scene0, dark: dark); await sleep(0.4)
+            today[dark] = capture(scene0, still: todayStill)
+            if scene0.appearanceIsLight == dark { lines.append("INVALID Today did not switch to \(dark ? "dark" : "light")") }
+        }
+        for dark in [false, true] {
+            let t = today[dark]?.0 ?? []
+            let nSel = t.filter { $0.kind == "selection" }.count, nFoc = t.filter { $0.kind == "focus" }.count
+            row("control (\(dark ? "dark" : "light")): today's list holds the 3 selection rings + 1 focus ring",
+                nSel == 3 && nFoc == 1 && Set(t.filter { $0.kind == "selection" }.compactMap(\.id)) == picked,
+                "\(nSel) selection · \(nFoc) focus · \(t.count) rings")
+        }
+        // The live flip to New (CanvasView's onChange re-applies the focus and the selection on the new renderer). The switch
+        // persists its choice: the stored value is put back when the test ends (a later run without -MapRenderer must not
+        // find New).
+        let storedChoice = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[MapRendererChoice.key]
+        defer {
+            c.switchRenderer(to: .today)
+            MapRendererSwitch.shared.set(.today)
+            if let storedChoice { UserDefaults.standard.set(storedChoice, forKey: MapRendererChoice.key) }
+            else { UserDefaults.standard.removeObject(forKey: MapRendererChoice.key) }
+        }
+        c.switchRenderer(to: .new)
+        MapRendererSwitch.shared.set(.new)
+        for _ in 0..<40 where !(MapHost.debugCurrent is MapMetalView) { await sleep(0.25) }
+        await sleep(1.0)
+        guard let v = c.metalView, MapHost.debugCurrent === v else { return MapNewMapSelfTest.head("MapRingsSelfTest", lines + ["FAIL no new Map after the flip"]) }
+        var new: [Bool: ([MapRingReading], CGImage?)] = [:]
+        for dark in [!startDark, startDark] {
+            await MapProofHarness.setAppearance(v, dark: dark); await sleep(0.4)
+            new[dark] = capture(v, still: newStill)
+            if v.appearanceIsLight == dark { lines.append("INVALID New did not switch to \(dark ? "dark" : "light")") }
+        }
+        // The two appearances' stills differ (the appearance really changed under both captures).
+        let lightPx = sampler(new[false]?.1, scale: px)(CGPoint(x: 8, y: 8)), darkPx = sampler(new[true]?.1, scale: px)(CGPoint(x: 8, y: 8))
+        lines.append("INFO New's ground at (8, 8): light \(lightPx.map { "\($0)" } ?? "-") · dark \(darkPx.map { "\($0)" } ?? "-")")
+        // The kinds New draws (4.0: selection, focus; 4.1 adds the halos and the ripple).
+        let kinds: Set<String> = ["selection", "focus"]
+        for dark in [false, true] {
+            let name = dark ? "dark" : "light"
+            let t = (today[dark]?.0 ?? []).filter { kinds.contains($0.kind) }, n = (new[dark]?.0 ?? []).filter { kinds.contains($0.kind) }
+            var dc: CGFloat = 0, dr: CGFloat = 0, dw: CGFloat = 0, dcol: Float = 0, missing = 0
+            for a in t {
+                guard let b = n.first(where: { key($0) == key(a) }) else { missing += 1; continue }
+                dc = max(dc, hypot(a.centre.x - b.centre.x, a.centre.y - b.centre.y))
+                dr = max(dr, abs(a.radius - b.radius)); dw = max(dw, abs(a.width - b.width))
+                let d = abs(a.rgba - b.rgba); dcol = max(dcol, max(max(d.x, d.y), max(d.z, d.w)))
+            }
+            row("\(name): New's rings = Today's, \(kinds.sorted().joined(separator: " + ")) (centre, radius ≤ 0.5 pt, width ≤ 0.1 pt, colour ≤ 1/255)",
+                !t.isEmpty && n.count == t.count && missing == 0 && dc <= 0.5 && dr <= 0.5 && dw <= 0.1 && dcol <= 1.0 / 255 + 1e-6,
+                "today \(t.count) · new \(n.count) · missing \(missing) · max Δ centre \(f(dc)) radius \(f(dr)) width \(f(dw)) colour \(String(format: "%.4f", dcol))"
+                + (t.first.map { " · e.g. \($0.kind) r \(f($0.radius)) w \(f($0.width)) rgba \(String(format: "%.3f,%.3f,%.3f,%.3f", $0.rgba.x, $0.rgba.y, $0.rgba.z, $0.rgba.w))" } ?? ""))
+            // The pixels: each ring's compass points, Today's still vs New's (the GPU's output).
+            let st = sampler(today[dark]?.1, scale: px), sn = sampler(new[dark]?.1, scale: px)
+            var ringsOK = 0, worst: Float = 0, onColour = 0
+            for a in t {
+                var good = 0
+                for p in points(a) {
+                    guard let x = st(p), let y = sn(p) else { continue }
+                    let d = abs(x - y), m = max(d.x, max(d.y, d.z)); worst = max(worst, m)
+                    if m <= 40 { good += 1 }
+                    let ring = SIMD3(a.rgba.x, a.rgba.y, a.rgba.z) * 255, e = abs(y - ring)
+                    if max(e.x, max(e.y, e.z)) <= 40 { onColour += 1 }
+                }
+                if good >= 3 { ringsOK += 1 }
+            }
+            row("\(name): the rings' pixels, Today's still vs New's (≥ 3 of 4 compass points within 40/255)", !t.isEmpty && ringsOK == t.count,
+                "\(ringsOK)/\(t.count) rings · worst point Δ \(Int(worst)) · New's points on the ring's colour \(onColour)/\(t.count * 4)")
+        }
+        // ⌘A-sized: every orb selected (New, the appearance as launched).
+        let all = Set(c.model.library.ids)
+        sel.set(all); c.refreshSelectionOutlines()
+        v.proofBegin(); v.proofSetCamera(fr.position, scale: fr.scale)
+        for _ in 0..<4 { v.proofStep(dt: MapProofHarness.dt) }
+        let sets0 = v.debugRingSets
+        let nAll = v.debugRings().filter { $0.kind == "selection" }.count
+        func timedPan(_ n: Int) -> Double {
+            let t0 = CACurrentMediaTime()
+            for _ in 0..<n { v.proofPan(by: CGPoint(x: 3, y: 1)); v.proofStep(dt: MapProofHarness.dt) }
+            return (CACurrentMediaTime() - t0) * 1000 / Double(n)
+        }
+        let msAll = timedPan(120)
+        let sets1 = v.debugRingSets
+        row("⌘A-sized: one ring per orb, the lists not set again while the camera pans (120 frames)",
+            nAll == all.count && sets1 == sets0, "\(nAll) rings for \(all.count) orbs · ring-list sets \(sets0) → \(sets1)")
+        // Controls: nothing selected or focused → New draws no ring, and its pixels at the rings' points are not the ring's.
+        sel.exit(); c.refreshSelectionOutlines()
+        router.focusedHighlightNodeID = nil
+        await sleep(0.4)
+        v.proofSetCamera(fr.position, scale: fr.scale)
+        for _ in 0..<4 { v.proofStep(dt: MapProofHarness.dt) }
+        let msNone = timedPan(120)
+        v.proofEnd()
+        lines.append("INFO frame CPU on the harness clock (frame + upload, Debug): all \(all.count) selected \(String(format: "%.3f", msAll)) ms · none \(String(format: "%.3f", msNone)) ms")
+        let (empty, bare) = capture(v, still: newStill)
+        let dark = startDark
+        let t = (today[dark]?.0 ?? []).filter { kinds.contains($0.kind) }
+        let sb = sampler(bare, scale: px)
+        var onRing = 0, n = 0
+        for a in t { for p in points(a) { guard let y = sb(p) else { continue }; n += 1
+            let e = abs(y - SIMD3(a.rgba.x, a.rgba.y, a.rgba.z) * 255); if max(e.x, max(e.y, e.z)) <= 40 { onRing += 1 } } }
+        row("control: selection exited and focus cleared → New draws no ring, its pixels there are not the rings' colour",
+            empty.filter { kinds.contains($0.kind) && $0.kind != "halo" }.isEmpty && n > 0 && onRing <= n / 4, "\(empty.count) rings · \(onRing)/\(n) points on a ring's colour")
+        await MapProofHarness.setAppearance(v, dark: startDark)
+        return MapNewMapSelfTest.head("MapRingsSelfTest", lines)
+    }
+}
 #endif

@@ -61,6 +61,22 @@ protocol MapDebugHooks: AnyObject {
     var proofHaloIDs: [String] { get }
     var proofHomes: [String: CGPoint] { get }
     var proofTitledIDs: Set<String> { get }
+
+    /// 2d · stage 4 · 4.0 — every ring the Map draws (selection, focus, halo, ripple), in view points, read-only: Today
+    /// from its SKShapeNodes through their node transforms (scale and alpha cascaded from the orb sprite), New from its
+    /// ring instances on the orbs as uploaded. Rows of `-MapRingsSelfTest`.
+    func debugRings() -> [MapRingReading]
+}
+
+/// 2d · stage 4 · 4.0 — one ring as drawn: kind (selection | focus | halo | ripple), its orb (nil: a world ring), centre,
+/// radius and stroke width (view pt), straight rgba with the alpha it is drawn at.
+struct MapRingReading {
+    var kind: String
+    var id: String?
+    var centre: CGPoint
+    var radius: CGFloat
+    var width: CGFloat
+    var rgba: SIMD4<Float>
 }
 
 extension MapDebugHooks {

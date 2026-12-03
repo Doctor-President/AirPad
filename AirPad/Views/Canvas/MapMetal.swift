@@ -1011,12 +1011,20 @@ final class MapMetalView: UIView {
     func setSceneHidden(_ hidden: Bool) {
         guard hidden != sceneHidden else { return }
         sceneHidden = hidden
-        if hidden { link?.isPaused = true } else { wakeFromRest("foreground") }
+        if hidden {
+            link?.isPaused = true
+            #if DEBUG || DEVSWITCHES
+            MapFastCores.disarm("hidden")
+            #endif
+        } else { wakeFromRest("foreground") }
     }
 
     /// Stop the link (the flip tears the view down; the run loop would otherwise keep it).
     func tearDown() {
         link?.invalidate(); link = nil
+        #if DEBUG || DEVSWITCHES
+        MapFastCores.disarm("teardown")
+        #endif
         stills?.purge(); stills = nil   // 3.2
         for o in observers { NotificationCenter.default.removeObserver(o) }
         observers = []
@@ -1033,6 +1041,9 @@ final class MapMetalView: UIView {
         // target in the run loop per close); the next window makes a new one.
         guard let w = window else {
             link?.invalidate(); link = nil
+            #if DEBUG || DEVSWITCHES
+            MapFastCores.disarm("window")
+            #endif
             // Off the window it draws nothing: at rest, and the overlays' timelines pause (today's `viewLeftWindow`).
             // Without this a view that left while awake (a wake just before) read "not at rest" forever.
             restPaused = true
@@ -1082,10 +1093,17 @@ final class MapMetalView: UIView {
         #if DEBUG
         if MapProofClock.owns || benchSize != nil { return }   // the proof harness / the bench step the Map themselves
         #endif
+        #if DEBUG || DEVSWITCHES
+        MapFastCores.arm(l)   // the fast-core try: no-op unless -MapFastCores rt|wg
+        MapFastCores.frameStart(l)
+        #endif
         let now = CACurrentMediaTime()
         ticks &+= 1
         frame(now: now)
         draw()
+        #if DEBUG || DEVSWITCHES
+        MapFastCores.frameEnd()
+        #endif
         let ms = (CACurrentMediaTime() - now) * 1000
         Perf.probe(.newMapFrame, ms)
         Perf.mapFrame(updateMs: ms)
@@ -1095,6 +1113,7 @@ final class MapMetalView: UIView {
             sizeMarkTime = now
             let b = metalLayer.bounds.size, d = metalLayer.drawableSize
             Perf.mark("metal layers new map: \(Int(MapProbeID.of(metalLayer))) depth 0 bounds \(b.width)×\(b.height) drawable \(Int(d.width))×\(Int(d.height))")
+            if MapFastCores.mode != nil { Perf.mark("fastcores armed ticks \(MapFastCores.armedTicks) · readback \(MapFastCores.readback())") }
         }
         #endif
         if !drewFirst { drewFirst = true; onFirstRender?() }
@@ -1582,6 +1601,9 @@ final class MapMetalView: UIView {
         frameAsked = false
         guard reason == nil else { return }
         link?.isPaused = true
+        #if DEBUG || DEVSWITCHES
+        MapFastCores.disarm("rest")
+        #endif
         restPaused = true
         if canvasState?.mapAtRest == false { canvasState?.mapAtRest = true }   // the SwiftUI overlays' timelines pause too
         Perf.probe(.pause, 0)
@@ -1745,6 +1767,9 @@ extension MapMetalView: MapRendering {
         hoverRingOn = false; hoverTitle = nil; hoverRingRadius = 0
         if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }
         link?.isPaused = true
+        #if DEBUG || DEVSWITCHES
+        MapFastCores.disarm("detach")
+        #endif
         // 2d · stage 2 fix-ups (review should-fix 2) — a detached view writes nothing shared (`layoutSubviews` writes the
         // camera's view size, `decideRest` / a wake `mapAtRest`): a throwaway model, no bridge.
         canvasState = nil
@@ -1944,6 +1969,9 @@ extension MapMetalView: MapDebugHooks {
         controller?.pointerHover(at: nil)
         MapProofClock.owns = true
         link?.isPaused = true
+        #if DEBUG || DEVSWITCHES
+        MapFastCores.disarm("proof")
+        #endif
         model.camera.coastVelocity = .zero
         model.camera.pending = MapPendingCamera()
         model.camera.springDueAfterPending = false
@@ -2158,6 +2186,127 @@ extension MapMetalView: MapDebugHooks {
             else { return nil }
             return ctx.makeImage()
         }
+    }
+}
+#endif
+
+#if DEBUG || DEVSWITCHES
+// 2d · fast-core try (amend c; design `sweep-2d/fastcore-try.md`): `-MapFastCores rt` tells the kernel the new Map's
+// frame period as a Mach time constraint on the main thread while the Map is awake (armed on the first tick of an awake
+// span, dropped back to the standard policy at rest / hidden / off the window / teardown); `-MapFastCores wg` adds an
+// audio interval workgroup (dlsym'd `AudioWorkIntervalCreate`, off-label) with a start + deadline per tick
+// (`-MapFastCoresDeadlineMs <ms>`: start + ms instead of the next vsync). Absent (or any other value) = today's path:
+// every call returns at its first guard. Each arm / disarm writes a `Perf.mark` with the kernel's readback (a run whose
+// marks never show "rt … mode RR" is thrown away, not read as "no effect"). DEBUG also NSLogs them (headless checks).
+@MainActor enum MapFastCores {
+    static let mode: String? = { let m = UserDefaults.standard.string(forKey: "MapFastCores"); return m == "rt" || m == "wg" ? m : nil }()
+    static let deadlineMs: Double = Double(UserDefaults.standard.string(forKey: "MapFastCoresDeadlineMs") ?? "") ?? 0
+    private static let tb: mach_timebase_info_data_t = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return t }()
+    /// Seconds → mach absolute units (CACurrentMediaTime is mach time in seconds).
+    static func abs(_ s: Double) -> UInt64 { UInt64(max(s, 0) * 1e9 * Double(tb.denom) / Double(tb.numer)) }
+    static func ms(_ a: UInt32) -> String { String(format: "%.3f", Double(a) * Double(tb.numer) / Double(tb.denom) / 1e6) }
+    private static var armedPeriod: UInt32 = 0
+    private(set) static var armedTicks = 0
+    private static var thread: thread_act_t { pthread_mach_thread_np(pthread_self()) }
+
+    /// The tick's first call: cheap when already armed at this period.
+    static func arm(_ l: CADisplayLink) {
+        guard mode != nil else { return }
+        armedTicks &+= 1
+        arm(period: l.targetTimestamp - l.timestamp, why: "tick")
+    }
+    static func arm(period s: Double, why: String) {
+        guard mode != nil, s > 1.0 / 250, s < 1.0 / 25 else { return }
+        let p = UInt32(abs(s)); guard p != armedPeriod else { return }
+        var pol = thread_time_constraint_policy_data_t(period: p, computation: UInt32(abs(0.002)), constraint: p, preemptible: 1)
+        let n = mach_msg_type_number_t(MemoryLayout<thread_time_constraint_policy_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &pol) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) {
+            thread_policy_set(thread, thread_policy_flavor_t(THREAD_TIME_CONSTRAINT_POLICY), $0, n) } }
+        armedPeriod = kr == KERN_SUCCESS ? p : 0
+        var wgNote = ""
+        if mode == "wg", kr == KERN_SUCCESS, WG.token == nil { wgNote = " · wg " + WG.join() }
+        say("fastcores arm \(mode!) \(why) kr \(kr) period \(ms(p)) ms · readback \(readback())\(wgNote)")
+    }
+    /// WG only: the interval's start + deadline (the next vsync, or start + `-MapFastCoresDeadlineMs`).
+    static func frameStart(_ l: CADisplayLink) {
+        guard WG.token != nil else { return }
+        let now = mach_absolute_time()
+        WG.start(now, deadlineMs > 0 ? now + abs(deadlineMs / 1000) : abs(l.targetTimestamp))
+    }
+    static func frameEnd() { if WG.token != nil { WG.finish() } }
+    static func disarm(_ why: String) {
+        guard armedPeriod != 0 else { return }
+        let wgNote = WG.token != nil ? " · wg " + WG.leave() : ""   // leave BEFORE dropping RT
+        var std = thread_standard_policy_data_t()
+        let kr = withUnsafeMutablePointer(to: &std) { $0.withMemoryRebound(to: integer_t.self, capacity: 1) {
+            thread_policy_set(thread, thread_policy_flavor_t(THREAD_STANDARD_POLICY), $0, 0) } }
+        armedPeriod = 0
+        say("fastcores disarm \(why) kr \(kr) · readback \(readback())\(wgNote)")
+    }
+    /// The kernel's view: the time constraint (`get_default` true = not RT), the scheduling mode (RR = real-time,
+    /// TS = timeshare: an RT request the kernel demoted or refused reads "rt … mode TS"), the current priority, the QoS.
+    static func readback() -> String {
+        var pol = thread_time_constraint_policy_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout<thread_time_constraint_policy_data_t>.size / MemoryLayout<integer_t>.size)
+        var def: boolean_t = 0
+        let kr = withUnsafeMutablePointer(to: &pol) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) {
+            thread_policy_get(thread, thread_policy_flavor_t(THREAD_TIME_CONSTRAINT_POLICY), $0, &n, &def) } }
+        let tc = kr != KERN_SUCCESS ? "get kr \(kr)"
+            : def != 0 ? "not rt" : "rt \(ms(pol.period))/\(ms(pol.computation))/\(ms(pol.constraint)) pre \(pol.preemptible)"
+        var info = thread_extended_info_data_t()
+        var ni = mach_msg_type_number_t(MemoryLayout<thread_extended_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let ki = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(ni)) {
+            thread_info(thread, thread_flavor_t(THREAD_EXTENDED_INFO), $0, &ni) } }
+        let sched = ki != KERN_SUCCESS ? "info kr \(ki)"
+            : "mode \(info.pth_policy == POLICY_TIMESHARE ? "TS" : info.pth_policy == POLICY_RR ? "RR" : info.pth_policy == POLICY_FIFO ? "FIFO" : "\(info.pth_policy)") pri \(info.pth_curpri)/\(info.pth_priority)"
+        return "\(tc) · \(sched) · qos 0x\(String(qos_class_self().rawValue, radix: 16))"
+    }
+    static func say(_ s: String) {
+        Perf.mark(s)
+        #if DEBUG
+        NSLog("[MapFastCores] %@", s)
+        #endif
+    }
+
+    /// Route WG: public C symbols only, all looked up at run time (`AudioWorkIntervalCreate` is Swift-unavailable).
+    private enum WG {
+        typealias Create = @convention(c) (UnsafePointer<CChar>, UInt32, UnsafeMutablePointer<Int32>?) -> OpaquePointer?
+        typealias Join = @convention(c) (OpaquePointer, UnsafeMutableRawPointer) -> Int32
+        typealias Leave = @convention(c) (OpaquePointer, UnsafeMutableRawPointer) -> Void
+        typealias Start = @convention(c) (OpaquePointer, UInt64, UInt64, OpaquePointer?) -> Int32
+        typealias Finish = @convention(c) (OpaquePointer, OpaquePointer?) -> Int32
+        static var wg: OpaquePointer?
+        static var token: UnsafeMutableRawPointer?
+        static var startErr = 0, finishErr = 0
+        static func sym<T>(_ name: String, _: T.Type) -> T? {
+            _ = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY)
+            guard let p = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }   // RTLD_DEFAULT
+            return unsafeBitCast(p, to: T.self)
+        }
+        static func join() -> String {
+            if wg == nil {
+                guard let create = sym("AudioWorkIntervalCreate", Create.self) else { return "no AudioWorkIntervalCreate" }
+                var st: Int32 = 0
+                wg = "airpad.map.frame".withCString { create($0, 32 /* OS_CLOCK_MACH_ABSOLUTE_TIME */, &st) }
+                if wg == nil { return "create failed \(st)" }
+            }
+            guard let wg, let join = sym("os_workgroup_join", Join.self) else { return "no os_workgroup_join" }
+            let t = UnsafeMutableRawPointer.allocate(byteCount: 64, alignment: 8)   // os_workgroup_join_token_s (40 B)
+            t.initializeMemory(as: UInt8.self, repeating: 0, count: 64)
+            let e = join(wg, t)
+            if e == 0 { token = t; return "joined" }
+            t.deallocate(); return "join err \(e)"
+        }
+        static func leave() -> String {
+            guard let wg, let t = token, let leave = sym("os_workgroup_leave", Leave.self) else { return "-" }
+            leave(wg, t); t.deallocate(); token = nil
+            let s = "left (start errs \(startErr), finish errs \(finishErr))"; startErr = 0; finishErr = 0
+            return s
+        }
+        static let startFn = sym("os_workgroup_interval_start", Start.self)
+        static let finishFn = sym("os_workgroup_interval_finish", Finish.self)
+        static func start(_ s: UInt64, _ d: UInt64) { if let wg, let f = startFn, f(wg, s, d, nil) != 0 { startErr += 1 } }
+        static func finish() { if let wg, let f = finishFn, f(wg, nil) != 0 { finishErr += 1 } }
     }
 }
 #endif

@@ -582,6 +582,9 @@ enum MapNewMapSelfTest {
         let rounds = 2
         // 3.7a — `-NewMapBenchPaced 120`: one tick per 1 / 120 s (else back to back, as before)
         var pacer = BenchPacer.fromDefaults("NewMapBenchPaced")
+        // 2d · fast-core try — `-MapFastCores rt|wg` with a paced bench: the main thread armed at the pace's period for
+        // the whole bench (the headless check that the kernel takes the policy; the bench's CPU rows read it)
+        if pacer.hz > 0 { MapFastCores.arm(period: 1 / pacer.hz, why: "bench") }
         // The Map at T's size (the frame phases see it), the link held off.
         v.benchSize = pt
         m.camera.viewSize = SIMD2(pt.width, pt.height)
@@ -767,6 +770,8 @@ enum MapNewMapSelfTest {
         r.benchBlur = nil
         lines.append(String(format: "INFO renderer memory (instance ring, title glyphs, atlases, blur chain) %.1f MB",
                             Double(r.memoryBytes) / 1_048_576))
+        if MapFastCores.mode != nil { lines.append("INFO fastcores \(MapFastCores.mode!) · readback at the end \(MapFastCores.readback())") }
+        MapFastCores.disarm("bench")
         v.benchSize = nil
         v.setNeedsLayout()
         v.wakeFromRest("bench")

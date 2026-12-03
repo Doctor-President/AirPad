@@ -37,8 +37,12 @@ run() {   # run <name> <done-pattern> <file in Caches> <args…>
 # spaces). 3.6 — fill GPU = the buffer's own (what it adds after its frame's end), frame + fill = the tick's span (frame start
 # → the later end); E / F also print the buffer's raw span; P = the fill probe (draw / blit / control, per tier).
 GROUND_LIGHT=$(python3 -c 'import json,base64;d=dict(custom=False,color="111115",gradient=False,color2="1D1D26",angle=90,dot="FFFFFF",dotOpacity=0.809,dotEdited=False);l=dict(custom=True,color="FFEEED",gradient=True,color2="E4EEF8",angle=60,dot="3B362F",dotOpacity=0.805,dotEdited=False);print(base64.b64encode(json.dumps(dict(dark=d,light=l)).encode()).decode())')
-NEWB=(-MapRenderer new -NewMapBench -MapHeatSim normal -map.gravityWells.v1 YES -ProUnlocked YES -MapGroundDebug $GROUND_LIGHT ${=NEWBENCH_ARGS:-})
+# 2d · stage 3 · 3.7a — PACED=120: both benches tick once per 1/120 s (-NewMapBenchPaced / -MapGPUBenchPaced) instead of back
+# to back, so the GPU sits in the performance state it picks on screen; the New bench adds case Z (a 4-byte blit: the
+# timing's control). TODAY_WIN (default 1200x800) sizes the Today control's window (its SKView's pixel size is the bench's).
+PACE_NEW=(); PACE_TODAY=(); [[ -n ${PACED:-} ]] && { PACE_NEW=(-NewMapBenchPaced $PACED); PACE_TODAY=(-MapGPUBenchPaced $PACED) }
+NEWB=(-MapRenderer new -NewMapBench $PACE_NEW -MapHeatSim normal -map.gravityWells.v1 YES -ProUnlocked YES -MapGroundDebug $GROUND_LIGHT ${=NEWBENCH_ARGS:-})
 run new210    "\[NEWMAPBENCH\] done" newmapbench.txt $NEWB
 run new5235   "\[NEWMAPBENCH\] done" newmapbench.txt $NEWB -MapSyntheticEntries 5235
-run today210  "\[MAPBENCH\] r2 all"  mapgpubench.txt -MapRenderer today -MapGPUBench -MapGPUBenchCases all -MapGPUBenchFrames 600 -MapGPUBenchDelay 12
-run today5235 "\[MAPBENCH\] r2 all"  mapgpubench.txt -MapRenderer today -MapGPUBench -MapGPUBenchCases all -MapGPUBenchFrames 600 -MapGPUBenchDelay 20 -MapSyntheticEntries 5235
+run today210  "\[MAPBENCH\] r2 all"  mapgpubench.txt $PACE_TODAY -MacWindowSize ${TODAY_WIN:-1200x800} -MapRenderer today -MapGPUBench -MapGPUBenchCases all -MapGPUBenchFrames 600 -MapGPUBenchDelay 12
+run today5235 "\[MAPBENCH\] r2 all"  mapgpubench.txt $PACE_TODAY -MacWindowSize ${TODAY_WIN:-1200x800} -MapRenderer today -MapGPUBench -MapGPUBenchCases all -MapGPUBenchFrames 600 -MapGPUBenchDelay 20 -MapSyntheticEntries 5235

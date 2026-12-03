@@ -6426,10 +6426,14 @@ extension CorpusPhysicsScene {
         let startCase = groundCase
         let warm = 40, measure = Int(UserDefaults.standard.string(forKey: "MapGPUBenchFrames") ?? "") ?? 240
         var t = CACurrentMediaTime()
+        // 2d · stage 3 · 3.7a — `-MapGPUBenchPaced 120`: one frame per 1 / 120 s (else back to back); GPU = the buffer's own
+        var pacer = BenchPacer.fromDefaults("MapGPUBenchPaced")
+        var prevEnd: CFTimeInterval = 0
         var lines: [String] = []
         let titles = nodeTitleLodFade.values.filter { $0 > 0 }.count
         lines.append(String(format: "MAPBENCH %dx%d px  orbs %d  titles-visible %d  camScale %.3f  light %@  device %@",
                             W, H, nodeSprites.count, titles, Double(model.camera.scale), currentIsLight ? "Y" : "n", dev.name))
+        lines.append("INFO timing: \(pacer.label)")
         lines.append("case             GPU-ts med | encode ms med | commit→done ms med  p10   p90 | update CPU ms | warp CPU ms | warpMode")
         func pct(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? 0 : a.sorted()[min(a.count - 1, Int(Double(a.count) * q))] }
         let rounds = Int(UserDefaults.standard.string(forKey: "MapGPUBenchRounds") ?? "") ?? 2
@@ -6446,6 +6450,7 @@ extension CorpusPhysicsScene {
                 for i in 0..<(warm + measure) {
                     t += 1.0 / 120
                     benchWarpCPU = 0
+                    pacer.wait()
                     let c0 = CACurrentMediaTime()
                     r.update(atTime: t)
                     let c1 = CACurrentMediaTime()
@@ -6454,8 +6459,10 @@ extension CorpusPhysicsScene {
                     let c1b = CACurrentMediaTime()
                     cb.commit(); cb.waitUntilCompleted()
                     let c2 = CACurrentMediaTime()
+                    let own = BenchPacer.ownMs(cb, after: prevEnd)
+                    prevEnd = cb.gpuEndTime
                     if i >= warm {
-                        gpu.append((cb.gpuEndTime - cb.gpuStartTime) * 1000); enc.append((c1b - c1) * 1000)
+                        gpu.append(own); enc.append((c1b - c1) * 1000)
                         wall.append((c2 - c1b) * 1000); upd.append((c1 - c0) * 1000); warp.append(benchWarpCPU * 1000)
                         modes.insert(lastWarpMode)
                     }
@@ -6475,6 +6482,7 @@ extension CorpusPhysicsScene {
                 }
             }
         }
+        if pacer.hz > 0 { lines.append("INFO paced frames that started late: \(pacer.late)") }
         groundCase = startCase; Self.dotsLegacyDebug = false
         benchRunning = false
         view.isPaused = false

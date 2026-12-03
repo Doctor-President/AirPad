@@ -15,6 +15,36 @@ import Metal
 //   -NewMapBench         (2.6, with -MapRenderer new) offscreen at T's 1439 × 1027 pt × 2, the 12 pt circle + a zoom sweep
 //                        2.0 → 0.55 → 2.0, 600 frames × 2 rounds per case (blur on; blur off with framebufferOnly on / off).
 
+/// 2d · stage 3 · 3.7a — paces a bench at a display rate: each tick starts at the previous tick's start + 1 / hz (not back
+/// to back), so the GPU sits in the performance state it picks on screen at 120 Hz (an offscreen bench driven back to back
+/// keeps it at a high clock and read the 1439 frame ~3× short). hz 0 = back to back (the old benches). A tick that starts
+/// late (the last one ran past its slot) starts at once and is counted.
+struct BenchPacer {
+    let hz: Double
+    private var next = 0.0
+    private(set) var late = 0
+    init(hz: Double) { self.hz = max(hz, 0) }
+    /// `-<key> <hz>` (e.g. `-NewMapBenchPaced 120`); absent = back to back.
+    static func fromDefaults(_ key: String) -> BenchPacer { BenchPacer(hz: Double(UserDefaults.standard.string(forKey: key) ?? "") ?? 0) }
+    var label: String { hz > 0 ? String(format: "paced %.0f Hz (each tick at the last start + %.3f ms)", hz, 1000 / hz) : "back to back" }
+    /// Block until this tick's start (sleep, then spin the last half millisecond).
+    mutating func wait() {
+        guard hz > 0 else { return }
+        let now = CACurrentMediaTime()
+        if next == 0 || now >= next { if next != 0 && now > next + 0.0005 { late += 1 }; next = now }
+        else {
+            if next - now > 0.0007 { Thread.sleep(forTimeInterval: next - now - 0.0005) }
+            while CACurrentMediaTime() < next {}
+        }
+        next += 1 / hz
+    }
+    /// A buffer's own GPU time: from the later of its start and the previous buffer's end (a buffer the GPU picks up
+    /// while the one before it still runs would count the wait as its cost: memory `metal-gpu-timing-traps`).
+    static func ownMs(_ cb: MTLCommandBuffer, after prevEnd: CFTimeInterval) -> Double {
+        (cb.gpuEndTime - max(cb.gpuStartTime, prevEnd)) * 1000
+    }
+}
+
 @MainActor
 enum MapNewMapSelfTest {
     /// The gap rows are measured on every frame while a self-test asks (else only with the recorder on).
@@ -406,6 +436,8 @@ enum MapNewMapSelfTest {
         guard let readT = target(readable: true), let fbT = target(readable: false) else { return "[NEWMAPBENCH] FAIL — no texture" }
         let frames = Int(UserDefaults.standard.string(forKey: "NewMapBenchFrames") ?? "") ?? 600
         let rounds = 2
+        // 3.7a — `-NewMapBenchPaced 120`: one tick per 1 / 120 s (else back to back, as before)
+        var pacer = BenchPacer.fromDefaults("NewMapBenchPaced")
         // The Map at T's size (the frame phases see it), the link held off.
         v.benchSize = pt
         m.camera.viewSize = SIMD2(pt.width, pt.height)
@@ -426,6 +458,7 @@ enum MapNewMapSelfTest {
                             W, H, m.library.count, r.glyphs.count, m.library.labels.count, v.appearanceIsLight ? "Y" : "n", r.device.name, frames, rounds))
         lines.append(String(format: "INFO sync (launch: model sync + instances + title glyphs) %.1f ms · rebuild (instances + glyphs) %.1f ms",
                             v.lastSyncMs, rebuildMs))
+        lines.append("INFO timing: \(pacer.label); frame GPU = its own (end − the later of its start and the previous buffer's end)")
         func pct(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? 0 : a.sorted()[min(a.count - 1, Int(Double(a.count) * q))] }
         // 2d · stage 3 · 3.1 — the cases (design §4b): A = Flat + the wells + the full ground, dark; B = A in light with a
         // Pro gradient ground (launch with `-ProUnlocked YES -MapGroundDebug <a light gradient>`). Both with the pills' blur
@@ -436,8 +469,9 @@ enum MapNewMapSelfTest {
         // D = "All Good Flow" (every orb on screen reveals), the upper bound. Each fill round starts from an empty pool, so
         // its stills are filled during the measured sweep. E / F = C / D with the GPU budget lifted (the per-tick cap alone,
         // as `-MapRevealSelfTest` (5)): what the fills cost when they run under input. `-NewMapBenchCases "A B C D E F"` picks.
+        // 3.7a — Z = the control: a tick with only a 4-byte blit (what the timing reads for a buffer with next to no work).
         struct Case { let name: String; let blur: Bool; let readable: Bool; var dark: Bool? = nil; var orbs: GoodFlowMapOrbs = .flat; var lift = false }
-        let pick = Set((UserDefaults.standard.string(forKey: "NewMapBenchCases") ?? "A B C D E F").split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init))
+        let pick = Set((UserDefaults.standard.string(forKey: "NewMapBenchCases") ?? "A B C D E F Z").split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init))
         let cases = UserDefaults.standard.bool(forKey: "NewMapBenchStage2")
             ? [Case(name: "blur on (fbOnly off)", blur: true, readable: true),
                Case(name: "blur off, fbOnly on", blur: false, readable: false),
@@ -447,7 +481,8 @@ enum MapNewMapSelfTest {
                Case(name: "C dark, Reveal + fills", blur: true, readable: true, dark: true, orbs: .reveal),
                Case(name: "D dark, All Good Flow", blur: true, readable: true, dark: true, orbs: .all),
                Case(name: "E = C, budget lifted", blur: true, readable: true, dark: true, orbs: .reveal, lift: true),
-               Case(name: "F = D, budget lifted", blur: true, readable: true, dark: true, orbs: .all, lift: true)]
+               Case(name: "F = D, budget lifted", blur: true, readable: true, dark: true, orbs: .all, lift: true),
+               Case(name: "Z control: 4-byte blit", blur: true, readable: true)]
                 .filter { pick.contains(String($0.name.prefix(1))) }
         let orbsBefore = GoodFlowMapSettings.shared.orbs
         let orbsStored = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[GoodFlowMapSettings.K.orbs]
@@ -461,6 +496,8 @@ enum MapNewMapSelfTest {
                                    + " | frame + fill (tick span: frame start → the later end) p50  p95  max | ticks frame + fill > 4.0 | stills | fills/s (120 Hz) | pool MB end"
                                    + " | revealed max · shown max | per still by tier 128 / 256 / 512: p50 p95 (n) | pacing cost by tier at end"]
         var t = CACurrentMediaTime()
+        var prevEnd: CFTimeInterval = 0   // 3.7a — the last committed buffer's GPU end
+        let tiny = r.device.makeBuffer(length: 64, options: .storageModePrivate)
         // Round 0 warms the CPU and GPU clocks (the first ~2,000 frames ran up to 3× slower: discarded, not printed).
         for round in 0...rounds {
             for cs in cases {
@@ -491,6 +528,15 @@ enum MapNewMapSelfTest {
                     m.camera.position = CGPoint(x: centre.x + CGFloat(12 * s * cos(ph)), y: centre.y + CGFloat(12 * s * sin(ph)))
                     t += 1.0 / 120
                     if cs.orbs != .flat { c.inputSinceLastFrame = true }   // 3.5 — a sweep under input: the paced fills
+                    pacer.wait()   // 3.7a
+                    if cs.name.hasPrefix("Z") {   // 3.7a — the control tick
+                        guard let cb = r.queue.makeCommandBuffer(), let tiny, let bl = cb.makeBlitCommandEncoder() else { continue }
+                        bl.fill(buffer: tiny, range: 0..<4, value: UInt8(i & 0xFF)); bl.endEncoding()
+                        cb.commit(); cb.waitUntilCompleted()
+                        if i >= 30 { gpu.append(BenchPacer.ownMs(cb, after: prevEnd)); cpu.append(0) }
+                        prevEnd = cb.gpuEndTime
+                        continue
+                    }
                     let c0 = CACurrentMediaTime()
                     let builds0 = v.fieldBuilds
                     v.frame(now: t)
@@ -503,13 +549,15 @@ enum MapNewMapSelfTest {
                     let fill = cs.orbs != .flat ? v.debugBenchFills(lastFrameGPUms: lastGPU, frame: cb) : nil   // as draw(): after the frame's
                     let c1 = CACurrentMediaTime()
                     cb.waitUntilCompleted()
-                    let frameMs = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+                    let frameMs = BenchPacer.ownMs(cb, after: prevEnd)   // 3.7a (was gpuEnd − gpuStart: the same when nothing ran before)
+                    prevEnd = cb.gpuEndTime
                     lastGPU = frameMs
                     var tickFill = 0.0, tickSpan0 = frameMs
                     if let fill {
                         fill.cb.waitUntilCompleted()
                         tickFill = MapOrbStills.ownGPUms(fill.cb, after: cb)   // 3.6 — what the fill adds after its frame
                         tickSpan0 = (max(fill.cb.gpuEndTime, cb.gpuEndTime) - cb.gpuStartTime) * 1000
+                        prevEnd = max(prevEnd, fill.cb.gpuEndTime)
                         v.stills?.land(fill.batch, gpuMs: tickFill)   // landed now (its completion then finds nothing in flight)
                     }
                     if i >= 30, cs.orbs != .flat {
@@ -561,6 +609,7 @@ enum MapNewMapSelfTest {
             }
         }
         lines += fillLines
+        if pacer.hz > 0 { lines.append("INFO paced ticks that started late (the last ran past its slot): \(pacer.late)") }
         if pick.contains("P") { lines += fillProbe(v, tex: readT, pxPerPt: k, t: &t) }
         v.debugFillBudgetMs = nil
         // the choice back as it was (the isolated copy's stored value too)

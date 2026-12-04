@@ -188,6 +188,32 @@ struct MMGlyph {
     var g3: SIMD4<Float>          // owner instance, point size, distance range (texels), atlas size (px per em)
 }
 
+/// 2d · stage 5 · 5.7d (review S2) — Riso's / Wash's variant pipelines by key: written from Metal's completion queues, read
+/// on main (a lock). A key is made, building, or failed (kept: never built again).
+final class MapGroundLookStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var made: [Int: MTLRenderPipelineState] = [:]
+    private var building: Set<Int> = [], failed: Set<Int> = []
+    private var made_ = 0
+    var builds: Int { lock.withLock { made_ } }
+    var pending: Int { lock.withLock { building.count } }
+    var failures: Int { lock.withLock { failed.count } }
+    func ready(_ k: Int) -> MTLRenderPipelineState? { lock.withLock { made[k] } }
+    /// true: start building `k` (not made, not building, never failed).
+    func begin(_ k: Int) -> Bool {
+        lock.withLock {
+            guard made[k] == nil, !building.contains(k), !failed.contains(k) else { return false }
+            building.insert(k); return true
+        }
+    }
+    func done(_ k: Int, _ p: MTLRenderPipelineState) { lock.withLock { building.remove(k); made[k] = p; made_ += 1 } }
+    func fail(_ k: Int) { lock.withLock { building.remove(k); failed.insert(k) } }
+}
+extension Notification.Name {
+    /// 5.7d — a Riso / Wash variant pipeline landed (the Map wakes to draw it).
+    static let mapGroundLookReady = Notification.Name("mapGroundLookReady")
+}
+
 /// 2d · stage 2 fix-ups (review should-fix 1) — the device, queue, library and the 8 pipeline states, built ONCE per
 /// process and shared by every `MapMetalRenderer` (SwiftUI evaluates `CanvasView`'s `@State` initial value on every
 /// `CanvasChrome` body, so a renderer is made and thrown away often: it must cost nothing). nil = no Metal device or a
@@ -221,34 +247,58 @@ final class MapMetalPipelines {
         return t
     }()
     /// 2d · stage 5 · 5.4 — Riso (`mm_riso_f`) and Wash (`mm_wash_f`) by ground variant (function constants 0–2 = field, sheen,
-    /// gradient: `MapLookInputs.groundVariant`), made on first use and kept (at most 6 a look; a failure → nil → that frame
-    /// draws the orbs' own pipeline, Flat). `lookPipelineBuilds`: how many were made (a row reads it).
+    /// gradient: `MapLookInputs.groundVariant`), kept once made (6 a look: the sheen needs the field). 5.7d (review S2): built
+    /// off the main thread — all six of a look when that look is picked (`warmGroundLook`, from `noteLook`), through Metal's
+    /// async compiles — never inside a frame; a frame whose variant is not ready yet draws the orbs' own pipeline (Flat), as
+    /// on a failure, and the Map wakes when one lands (`.mapGroundLookReady`). A failure is kept: never compiled again.
+    /// `lookPipelineBuilds`: how many were made (a row reads it).
     private let lib: MTLLibrary
-    private var groundLook: [Int: MTLRenderPipelineState] = [:]
-    private(set) var lookPipelineBuilds = 0
+    private let groundLook = MapGroundLookStore()
+    var lookPipelineBuilds: Int { groundLook.builds }
+    /// 5.7d — the variants that occur (`MapLookInputs.groundVariant`: bits 1 field, 2 sheen (only with the field), 4 gradient).
+    static let groundVariants = [0, 1, 3, 4, 5, 7]
     func groundLookPipeline(wash: Bool, variant v: Int) -> MTLRenderPipelineState? {
         let key = (wash ? 8 : 0) | v
-        if let p = groundLook[key] { return p }
+        if let p = groundLook.ready(key) { return p }
+        buildGroundLook(key)   // not warmed (a variant outside the six): asked now, ready on a later frame
+        return nil
+    }
+    /// 5.7d — every variant of Riso (`wash` false) or Wash, built in the background (made, building or failed: skipped).
+    func warmGroundLook(wash: Bool) { for v in Self.groundVariants { buildGroundLook((wash ? 8 : 0) | v) } }
+    private func buildGroundLook(_ key: Int) {
+        guard groundLook.begin(key) else { return }
+        let store = groundLook, device = device, format = MapMetalRenderer.pixelFormat
+        func landed() { DispatchQueue.main.async { NotificationCenter.default.post(name: .mapGroundLookReady, object: nil) } }
+        guard let vf = lib.makeFunction(name: "mm_look_v") else { store.fail(key); return }
         let cv = MTLFunctionConstantValues()
-        var f = v & 1 != 0, sh = v & 2 != 0, g = v & 4 != 0
+        var f = key & 1 != 0, sh = key & 2 != 0, g = key & 4 != 0
         cv.setConstantValue(&f, type: .bool, index: 0)
         cv.setConstantValue(&sh, type: .bool, index: 1)
         cv.setConstantValue(&g, type: .bool, index: 2)
-        guard let vf = lib.makeFunction(name: "mm_look_v"),
-              let ff = try? lib.makeFunction(name: wash ? "mm_wash_f" : "mm_riso_f", constantValues: cv) else { return nil }
-        let d = MTLRenderPipelineDescriptor()
-        d.vertexFunction = vf; d.fragmentFunction = ff
-        d.colorAttachments[0].pixelFormat = MapMetalRenderer.pixelFormat
-        if let c = d.colorAttachments[0] {   // premultiplied over (today's sprites: SKBlendMode.alpha)
-            c.isBlendingEnabled = true
-            c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one
-            c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        lib.makeFunction(name: key & 8 != 0 ? "mm_wash_f" : "mm_riso_f", constantValues: cv) { ff, _ in
+            guard let ff else { store.fail(key); landed(); return }
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = vf; d.fragmentFunction = ff
+            d.colorAttachments[0].pixelFormat = format
+            if let c = d.colorAttachments[0] {   // premultiplied over (today's sprites: SKBlendMode.alpha)
+                c.isBlendingEnabled = true
+                c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one
+                c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
+            device.makeRenderPipelineState(descriptor: d) { p, _ in
+                if let p { store.done(key, p) } else { store.fail(key) }
+                landed()
+            }
         }
-        guard let p = try? device.makeRenderPipelineState(descriptor: d) else { return nil }
-        groundLook[key] = p
-        lookPipelineBuilds += 1
-        return p
     }
+    #if DEBUG
+    /// 5.7d — the proof's renders wait for the builds in flight (≤ 10 s), so a still never draws the not-ready fallback.
+    func debugWaitGroundLook() {
+        let t0 = CACurrentMediaTime()
+        while groundLook.pending > 0 && CACurrentMediaTime() - t0 < 10 { Thread.sleep(forTimeInterval: 0.002) }
+    }
+    var debugGroundLookFailed: Int { groundLook.failures }
+    #endif
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let q = device.makeCommandQueue(),
               let lib = device.makeDefaultLibrary() else { return nil }
@@ -1245,6 +1295,7 @@ final class MapMetalView: UIView {
             (UserDefaults.didChangeNotification, "defaults"), (.mapHeatGuardChanged, "heat"), (.mapGroundChanged, "ground"),
             (UIApplication.willEnterForegroundNotification, "foreground"), (UIApplication.didBecomeActiveNotification, "active"),
             (.NSProcessInfoPowerStateDidChange, "power"), (UIAccessibility.reduceMotionStatusDidChangeNotification, "reduceMotion"),
+            (.mapGroundLookReady, "pipeline"),   // 5.7d — a look's variant landed: draw it
         ]
         for (name, reason) in wakes {
             observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -1950,6 +2001,8 @@ final class MapMetalView: UIView {
         if s != lookState {
             lookState = s
             stylesStale = true   // the titles re-ink for the look (renderer.inkLook), the rings follow Outline
+            // 5.7d (review S2) — Riso / Wash picked: their ground variants built now, off the main thread
+            if s.look == .riso || (s.look == .aura && s.light) { MapMetalPipelines.shared?.warmGroundLook(wash: s.look == .aura) }
         }
     }
     /// u_gl_look's value at today's shader init (Outline reads col 0 only; Glass sets all four).
@@ -2973,6 +3026,7 @@ extension MapMetalView: MapDebugHooks {
     func proofRender(scale: CGFloat, clear: (Double, Double, Double), hidingTitleOf hidden: String? = nil,
                      hidingOrbOf hiddenOrb: String? = nil) -> CGImage? {
         debugFillStillsNow()   // 3.2 — "Orbs" ≠ Flat: every wanted still filled first (unpaced; the harness's stills)
+        MapMetalPipelines.shared?.debugWaitGroundLook()   // 5.7d — Riso's / Wash's variants built (the stills never draw the fallback)
         upload()
         // 4.4 — `-MapCardMorphSelfTest`'s title read: one orb's title faded to 0 in this render only (the uploaded copy)
         if let hidden, let i = model.library.index[hidden], let k = renderer.instance(ofSlot: i), let b = renderer.uploaded {

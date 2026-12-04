@@ -6,6 +6,8 @@ import UIKit
 /// AppKit side in-process (the NSWindow's accessibility children, down to the Map), to learn what Mac Catalyst passes to
 /// macOS accessibility: the elements, their frames (and which getter it reads), the heading trait, the custom actions,
 /// the custom rotor. Design `sweep-2d/stage6-design.md` §2f, §8.
+/// Since 6.0 the view's `accessibilityElements` / (6.1) `accessibilityCustomRotors` getters are the tree's, so the stub's
+/// setters no longer take: the spike is a record (answer in `stage6-log.md`); `MapA11yAppKit` stays for row 12.
 /// 2d · stage 6 — what macOS accessibility is handed for a UIKit view, read in-process from the AppKit side (the app's
 /// NSWindow's accessibility children, walked down to the element whose identifier is given). No trust needed (the app
 /// reads its own objects); the outside walk through the AX API is window H's (`axmap.swift`).

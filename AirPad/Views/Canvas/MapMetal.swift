@@ -1372,6 +1372,9 @@ final class MapMetalView: UIView {
     private(set) var axGeneration = 0
     override var isAccessibilityElement: Bool { get { false } set {} }
     override var accessibilityElements: [Any]? { get { axTree.elements(for: self) } set {} }
+    /// 6.1 — the "Regions" rotor (made once).
+    private lazy var axRotors = [axTree.regionsRotor()]
+    override var accessibilityCustomRotors: [UIAccessibilityCustomRotor]? { get { axRotors } set {} }
     required init?(coder: NSCoder) { nil }
 
     // 2d · stage 2 fix-ups (review note 8) — what today's scene wakes for (`installRestObservers`): the defaults (the

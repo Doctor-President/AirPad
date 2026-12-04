@@ -219,7 +219,8 @@ enum MapA11ySelfTest {
             }
         }
 
-        // ---- (11) the "Regions" rotor: 6.1
+        // ---- (11) the "Regions" rotor (6.1)
+        await rotorRows(v, row: row, info: info)
 
         // ---- (8) rest and the polling client (the live link: valid only when the pan's control ticks)
         await restRows(v, c, row: row, info: info)
@@ -315,7 +316,10 @@ enum MapA11ySelfTest {
     // MARK: (12) the AppKit side (the bridge's output, in-process)
     static func appKitRows(_ v: MapMetalView, row: (String, Bool, String) -> Void, info: (String) -> Void) {
         let r = MapA11yAppKit.read(identifier: "mapMetal")
-        guard let map = r.map else { info("(12) AppKit side: the Map not found (\(r.visited) nodes walked)"); return }
+        guard let map = r.map else {
+            info("(12) AppKit side: not readable in-process (\(r.visited) nodes walked: Catalyst hands UIKit's tree only to an outside AX client, the 6.0 spike) — the Map's children, roles, the heading trait and the \"Regions\" rotor wait for window H's outside walk")
+            return
+        }
         let ui = (v.accessibilityElements ?? []).count
         row("(12) AppKit side: the Map's children = the UIKit elements", r.children.count == ui, "AppKit \(r.children.count) · UIKit \(ui)")
         let roles = Dictionary(grouping: r.children, by: \.role).mapValues(\.count)

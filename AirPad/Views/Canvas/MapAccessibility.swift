@@ -306,3 +306,23 @@ final class MapAXTree {
         return true
     }
 }
+
+// MARK: 2d · stage 6 · 6.1 — the "Regions" rotor (design §2b)
+
+extension MapAXTree {
+    /// Steps between the region headings in the tree's order: from the current element (a heading or an orb), next = the
+    /// first heading after it, previous = the last heading before it (for an orb: its own region's heading); nil at the
+    /// ends. No current element: next = the first heading, previous = the last.
+    func regionsRotor() -> UIAccessibilityCustomRotor {
+        UIAccessibilityCustomRotor(name: "Regions") { [weak self] p in
+            guard let self, let v = self.view else { return nil }
+            let els = self.elements(for: v)
+            let cur = p.currentItem.targetElement as AnyObject?
+            let i = els.firstIndex { ($0 as AnyObject) === cur }
+            let heads = els.indices.filter { els[$0] is MapAXRegion }
+            let j: Int? = p.searchDirection == .next ? heads.first { $0 > (i ?? -1) } : heads.last { $0 < (i ?? els.count) }
+            guard let j, let e = els[j] as? MapAXRegion else { return nil }
+            return UIAccessibilityCustomRotorItemResult(targetElement: e, targetRange: nil)
+        }
+    }
+}

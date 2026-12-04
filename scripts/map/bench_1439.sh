@@ -1,5 +1,5 @@
 #!/bin/zsh
-# bench_1439.sh <today's Map Perf app> [<trial / new Map Perf app>] — 2d: the Maps at T's size (Map 1439 × 1028), one command.
+# bench_1439.sh <today's Map Perf app> [<trial / new Map Perf app>] — 2d (5.6: LOOK=<look> [STRENGTH=0|1|2], below): the Maps at T's size (Map 1439 × 1028), one command.
 # The map-port plan §6 reading ("Both Maps at 1439 pt"), first run at stage 0; again at the end of stages 3, 5 and 8.
 #   SK app    = build1.sh Perf <tag> on ws-mac           (today's SpriteKit Map)
 #   new app   = build1.sh Perf <tag> on the new-Map branch, opened with $NEW_ARGS (default "-LivingTrial map", the 2b trial)
@@ -38,10 +38,16 @@ C=~/Library/Containers/com.doctorpresident.airpad.macA/Data
 log() { echo "$(date '+%F %T') $*" | tee -a $OUT/progress.log }
 # each Map's app and launch arguments (stage 3: three Maps from one build)
 map_app() { [[ $1 == sk ]] && echo $SK || echo $NEW }
+# 2d stage 5 (5.6) — LOOK=<look> (flat glass outline aura gradient riso; Wash = aura with the copy in light appearance):
+#   sk and new in that Map look, Pro on, at STRENGTH (0 Subtle · 1 Medium, the default · 2 Strong); `new` then defaults to
+#   "Orbs" Flat (with "Orbs" ≠ Flat the new Map draws Flat: §2e). newflat stays the Flat control (no look args).
+#   e.g. LOOK=riso MAPS="sk new newflat" zsh scripts/map/bench_1439.sh build/runs/2d-s5-perf/AirPadMacA.app
+look_args() { [[ -n ${LOOK:-} ]] && echo " -ProUnlocked YES -mapLook.v1 $LOOK -mapLook.strength.v1 {$LOOK=${STRENGTH:-1};}" }
 map_args() {
   case $1 in
-    sk)      echo ${SK_ARGS--MapRenderer today -goodflow.map.orbs flat} ;;
-    new)     echo ${NEW_ARGS:--MapRenderer new -goodflow.map.orbs reveal} ;;
+    sk)      echo "${SK_ARGS--MapRenderer today -goodflow.map.orbs flat}$(look_args)" ;;
+    new)     if [[ -n ${LOOK:-} ]]; then echo "${NEW_ARGS:--MapRenderer new -goodflow.map.orbs flat}$(look_args)"
+             else echo ${NEW_ARGS:--MapRenderer new -goodflow.map.orbs reveal}; fi ;;
     newflat) echo ${NEWFLAT_ARGS:--MapRenderer new -goodflow.map.orbs flat} ;;
     trial)   echo ${NEW_ARGS:--LivingTrial map} ;;
     *)       echo "unknown map $1" >&2; return 1 ;;

@@ -622,20 +622,37 @@ enum MapNewMapSelfTest {
         // 3.7a — Z = the control: a tick with only a 4-byte blit (what the timing reads for a buffer with next to no work).
         // 2d · stage 4 · 4.5 — S = A with every orb selected (one ring each), 20 newcomer halos fading and one landing ripple
         // always playing (a new one started when the last ends): the rings' cost against A.
-        struct Case { let name: String; let blur: Bool; let readable: Bool; var dark: Bool? = nil; var orbs: GoodFlowMapOrbs = .flat; var lift = false; var rings = false }
+        // 2d · stage 5 · 5.6 — L = A in each Map look at Medium (Wash = Aura on the light Map), launch with `-ProUnlocked YES`;
+        // `-NewMapBenchLStrong <look>` adds that look at Strong (the heaviest's). The pick and the strengths are put back.
+        struct Case { let name: String; let blur: Bool; let readable: Bool; var dark: Bool? = nil; var orbs: GoodFlowMapOrbs = .flat; var lift = false; var rings = false
+                      var look: MapOrbLook? = nil; var strength: LookStrength = .medium }
+        var lookCases: [Case] = [(MapOrbLook.flat, true), (.glass, true), (.outline, true), (.aura, true), (.gradient, true), (.riso, true),
+                                 (.aura, false), (.riso, false)].map { l, dark in
+            Case(name: "L \(dark ? "" : "light ")\(!dark && l == .aura ? "wash" : l.rawValue)", blur: true, readable: true, dark: dark, look: l)
+        }
+        if let s = UserDefaults.standard.string(forKey: "NewMapBenchLStrong"), let l = s == "wash" ? .aura : MapOrbLook(rawValue: s) {
+            lookCases.append(Case(name: "L \(s) Strong", blur: true, readable: true, dark: s != "wash", look: l, strength: .strong))
+            // `-NewMapBenchLPair YES`: only that look, Medium then Strong (the heaviest's strength row)
+            if UserDefaults.standard.bool(forKey: "NewMapBenchLPair") {
+                lookCases = lookCases.filter { $0.look == l && $0.dark == (s != "wash") }
+            }
+        }
+        let pickedBefore = MapLookChoice.picked
+        let storedDomain = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
+        let strengthsBefore = MapOrbLook.allCases.map { ($0, MapLookStrength.picked($0)) }
         let pick = Set((UserDefaults.standard.string(forKey: "NewMapBenchCases") ?? "A B C D E F Z S").split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init))
         let cases = UserDefaults.standard.bool(forKey: "NewMapBenchStage2")
             ? [Case(name: "blur on (fbOnly off)", blur: true, readable: true),
                Case(name: "blur off, fbOnly on", blur: false, readable: false),
                Case(name: "blur off, fbOnly off", blur: false, readable: true)]
-            : [Case(name: "A dark, wells + ground", blur: true, readable: true, dark: true),
+            : ([Case(name: "A dark, wells + ground", blur: true, readable: true, dark: true),
                Case(name: "B light, Pro gradient", blur: true, readable: true, dark: false),
                Case(name: "C dark, Reveal + fills", blur: true, readable: true, dark: true, orbs: .reveal),
                Case(name: "D dark, All Good Flow", blur: true, readable: true, dark: true, orbs: .all),
                Case(name: "E = C, budget lifted", blur: true, readable: true, dark: true, orbs: .reveal, lift: true),
                Case(name: "F = D, budget lifted", blur: true, readable: true, dark: true, orbs: .all, lift: true),
                Case(name: "Z control: 4-byte blit", blur: true, readable: true),
-               Case(name: "S = A + all sel, 20 halos, ripple", blur: true, readable: true, dark: true, rings: true)]
+               Case(name: "S = A + all sel, 20 halos, ripple", blur: true, readable: true, dark: true, rings: true)] + lookCases)
                 .filter { pick.contains(String($0.name.prefix(1))) }
         let orbsBefore = GoodFlowMapSettings.shared.orbs
         let orbsStored = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[GoodFlowMapSettings.K.orbs]
@@ -659,6 +676,9 @@ enum MapNewMapSelfTest {
                     v.benchSize = pt; m.camera.viewSize = SIMD2(pt.width, pt.height)
                 }
                 r.benchBlur = cs.blur
+                // 5.6 — case L: the look (Flat for every other case, as before: the launch's pick otherwise)
+                if let l = cs.look { MapLookChoice.picked = l; if MapLookStrength.has(l) { MapLookStrength.set(cs.strength, for: l) } }
+                else if !lookCases.isEmpty, pick.contains("L") { MapLookChoice.picked = pickedBefore }
                 let tex = cs.readable ? readT : fbT
                 var cpu: [Double] = [], gpu: [Double] = [], field: [Double] = [], pack: [Double] = []
                 var pillFrames = 0, titles = 0, wellsFrames = 0
@@ -790,6 +810,12 @@ enum MapNewMapSelfTest {
         if pacer.hz > 0 { lines.append("INFO paced ticks that started late (the last ran past its slot): \(pacer.late)") }
         if pick.contains("P") { lines += fillProbe(v, tex: readT, pxPerPt: k, t: &t) }
         v.debugFillBudgetMs = nil
+        // 5.6 — the look and the strengths back as they were
+        MapLookChoice.picked = pickedBefore
+        for (l, st) in strengthsBefore where MapLookStrength.has(l) { MapLookStrength.set(st, for: l) }
+        for k in [MapLookChoice.storageKey, MapLookStrength.storageKey] {   // the stored values as they were (not the arguments')
+            if let v = storedDomain[k] { UserDefaults.standard.set(v, forKey: k) } else { UserDefaults.standard.removeObject(forKey: k) }
+        }
         // the choice back as it was (the isolated copy's stored value too)
         if GoodFlowMapSettings.shared.orbs != orbsBefore { GoodFlowMapSettings.shared.orbs = orbsBefore }
         if orbsStored == nil { UserDefaults.standard.removeObject(forKey: GoodFlowMapSettings.K.orbs) }

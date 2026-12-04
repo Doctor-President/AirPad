@@ -433,6 +433,22 @@ final class MapMetalRenderer {
     private(set) var ringsUnder: [MMRing] = []
     private var ringsOverBuffer: MTLBuffer?
     private var ringsUnderBuffer: MTLBuffer?
+    /// 2d · stage 6 · 6.3 — Reduce Transparency / Increase Contrast as the view resolved them (MapA11yLook.swift): solid
+    /// pills (no blur pass), and under Increase Contrast the `contrast` list (Outline's stroke on every orb, kind 4: its width
+    /// in screen points), drawn above the orbs and under the over list and the titles. Set only on a sync, a look or
+    /// appearance change, or the toggle.
+    var a11y = MapA11yLook.off
+    private(set) var ringsContrast: [MMRing] = []
+    private var ringsContrastBuffer: MTLBuffer?
+    func setRingsContrast(_ c: [MMRing]) {
+        guard c != ringsContrast || ringsContrastBuffer == nil && !c.isEmpty else { return }
+        ringsContrast = c; ringsContrastBuffer = ringBuffer(c)
+    }
+    #if DEBUG
+    /// 6.3 — the pills' blur passes encoded (rows: none under a solid pill), and the last encoded frame's uniforms.
+    private(set) var debugBlurPasses = 0
+    private(set) var debugLastFrame: MMFrame?
+    #endif
     /// How many times the over list (selection, focus) was built anew (DEBUG rows: not once a frame). 4.1: the under list
     /// (halos, ripples) changes while one fades or plays, as today's nodes do every frame; it is not counted.
     private(set) var ringSets = 0
@@ -983,8 +999,10 @@ final class MapMetalRenderer {
             let w = t.width + RegionLabelPillMetrics.hPad * 2
             let outline = look.outline ?? MapMetalRenderer.rgb(l.colorHex)
             let k = Float(pills.count)
+            // 6.3 — p1.z = 1: a solid pill (opaque, no blur); Increase Contrast: the outline at full opacity
             pills.append(MMPill(p0: SIMD4(Float(l.screenPosition.x), Float(l.screenPosition.y), Float(w / 2), Float(h / 2)),
-                                p1: SIMD4(textA, matA, 0, 0), stroke: SIMD4(outline, Float(look.outlineOpacity))))
+                                p1: SIMD4(textA, matA, a11y.solidPills ? 1 : 0, 0),
+                                stroke: SIMD4(outline, a11y.contrast ? 1 : Float(look.outlineOpacity))))
             for q in t.quads {
                 pillGlyphs.append(MMGlyph(plane: SIMD4(Float(q.plane.minX), Float(q.plane.minY), Float(q.plane.width), Float(q.plane.height)),
                                           uv: SIMD4(Float(q.uv.minX), Float(q.uv.minY), Float(q.uv.width), Float(q.uv.height)),
@@ -1045,6 +1063,14 @@ final class MapMetalRenderer {
         F.pillMisc = SIMD4(0, 1, Float(look.outlineWidth), 0)
         return F
     }
+    /// 2d · stage 6 · 6.3 — a solid pill's uniforms (Reduce Transparency / Increase Contrast): the app's solid fill, opaque,
+    /// the dark tuner's tint off, the text light 232A2E / dark white at 1.0. Off: nothing changes.
+    static func applyA11y(_ F: inout MMFrame, _ a: MapA11yLook, isLight: Bool) {
+        guard a.solidPills else { return }
+        F.pillMat = SIMD4(rgb(MapA11yLook.solidPillHex(dark: !isLight)), 1)
+        F.pillTune.w = 0
+        F.pillInk = MapA11yLook.solidInk(dark: !isLight)
+    }
     /// 2.5 — the hover ring in this frame's uniforms: centre in view pt, radius pt (nil = none).
     static func setRing(_ F: inout MMFrame, centre: CGPoint?, radius: CGFloat) {
         guard let c = centre, radius > 0 else { F.ring = SIMD4(0, 0, 0, 0); return }
@@ -1074,6 +1100,9 @@ final class MapMetalRenderer {
     /// Encode the Map into `texture` (cleared to the ground; the ground pass covers it).
     func encode(into texture: MTLTexture, commandBuffer cb: MTLCommandBuffer, frame: MMFrame, orbs: MTLBuffer?) {
         var F = frame
+        #if DEBUG
+        debugLastFrame = frame   // 6.3 — the rows read the pills' uniforms as encoded
+        #endif
         encodeField(cb)   // 3.1b — the frame's field first (same command buffer: the ground's sample is ordered after it)
         // 3.7c — the dots, then the ground reads their coverage (no coverage target: nothing drawn this frame)
         guard let dots = encodeDots(cb, width: texture.width, height: texture.height, frame: F) else { return }
@@ -1115,6 +1144,7 @@ final class MapMetalRenderer {
             for t in 0..<3 { enc.setFragmentTexture(stillArrays[t] ?? stillStandIn, index: 1 + t) }   // 3.2 — the stills
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
             }
+            encodeRings(enc, ringsContrastBuffer, count: ringsContrast.count, orbs: orbs)   // 6.3 — Increase Contrast's stroke: under the over list
             encodeRings(enc, ringsOverBuffer, count: ringsOver.count, orbs: orbs)   // 4.0 — selection, focus: above the orbs
             if !Self.debugBare, let gb = glyphBuffer, let atlas, !glyphs.isEmpty {   // 2.4 — the titles, above every orb
                 enc.setRenderPipelineState(titlePipe)
@@ -1135,7 +1165,10 @@ final class MapMetalRenderer {
         // 2.5 — the pills: with the blur, end the pass, blur a half-size copy of it, draw them over it in a second pass
         // (the target must be readable: a drawable with framebufferOnly off, or a shader-readable texture).
         let readable = !texture.isFramebufferOnly && texture.usage.contains(.shaderRead)
-        if pillBlur, readable, makeBlurTextures(for: texture) {
+        if pillBlur, !a11y.solidPills, readable, makeBlurTextures(for: texture) {   // 6.3 — a solid pill has no blur pass
+            #if DEBUG
+            debugBlurPasses += 1
+            #endif
             enc.endEncoding()
             let chain: [(MTLTexture, MTLTexture, Bool)] = [(texture, blurTex[0], true), (blurTex[0], blurTex[1], true),
                                                            (blurTex[1], blurTex[2], true), (blurTex[2], blurTex[3], false),
@@ -1303,6 +1336,9 @@ final class MapMetalView: UIView {
     /// it does not fight the router's focus; MapKeyboard.swift).
     private(set) var cursorRingID: String?
     private var ringsStale = false
+    /// 2d · stage 6 · 6.3 — Reduce Transparency / Increase Contrast as read (MapA11yLook.swift), and the contrast list to build.
+    private(set) var a11yLook = MapA11yLook.off
+    private var contrastStale = false
     private static let haloFadeDuration: TimeInterval = 300
     /// 2.6 — the input window: 0.4 s after the last input the Map may rest.
     private static let idleDelay: TimeInterval = 0.4
@@ -1413,6 +1449,57 @@ final class MapMetalView: UIView {
         traitRegistration = registerForTraitChanges([UITraitDisplayScale.self]) { (v: MapMetalView, _: UITraitCollection) in
             v.displayScaleChanged()
         }
+        // 2d · stage 6 · 6.3 — Reduce Transparency / Increase Contrast (the two notifications and the contrast trait)
+        for name in [UIAccessibility.reduceTransparencyStatusDidChangeNotification, UIAccessibility.darkerSystemColorsStatusDidChangeNotification] {
+            observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshA11yLook() }
+            })
+        }
+        a11yTraitRegistration = registerForTraitChanges([UITraitAccessibilityContrast.self]) { (v: MapMetalView, _: UITraitCollection) in
+            v.refreshA11yLook()
+        }
+        refreshA11yLook()
+    }
+    private var a11yTraitRegistration: (any UITraitChangeRegistration)?
+    #if DEBUG
+    /// 6.3 — `-MapA11yRT` / `-MapA11yIC` (YES / NO) override the system's read; the rows set it at run time.
+    private static var a11yOverride: (rt: Bool?, ic: Bool?) = {
+        let d = UserDefaults.standard
+        return (d.object(forKey: "MapA11yRT").map { _ in d.bool(forKey: "MapA11yRT") }, d.object(forKey: "MapA11yIC").map { _ in d.bool(forKey: "MapA11yIC") })
+    }()
+    func debugSetA11y(rt: Bool?, ic: Bool?) { Self.a11yOverride = (rt, ic); refreshA11yLook() }
+    #endif
+    /// 6.3 — read Reduce Transparency and Increase Contrast; a change restyles the pills and the strokes and wakes the Map once.
+    func refreshA11yLook() {
+        var rt = UIAccessibility.isReduceTransparencyEnabled
+        var ic = UIAccessibility.isDarkerSystemColorsEnabled || traitCollection.accessibilityContrast == .high
+        #if DEBUG
+        if let o = Self.a11yOverride.rt { rt = o }
+        if let o = Self.a11yOverride.ic { ic = o }
+        #endif
+        let look = MapA11yLook.resolve(reduceTransparency: rt, increaseContrast: ic)
+        guard look != a11yLook else { return }
+        a11yLook = look
+        renderer.a11y = look
+        contrastStale = true
+        wakeFromRest("a11y")
+    }
+    /// 6.3 — Increase Contrast's stroke on every orb (Outline's: Medium's width in screen points and opacity, its colour rule,
+    /// the title ink where it measures under 3:1 against the ground). Not under Outline itself (its rings are the stroke).
+    private func buildContrastRings() {
+        guard a11yLook.contrast, drawnLook != .outline else { renderer.setRingsContrast([]); return }
+        let dark = !appearanceIsLight
+        let ground = MapMetalRenderer.groundLook(isLight: !dark).ground
+        let w = MapA11yLook.strokeWidth, o = MapA11yLook.strokeOpacity(dark: dark)
+        var out: [MMRing] = []
+        out.reserveCapacity(renderer.instances.count)
+        for (k, orb) in renderer.instances.enumerated() {
+            let slot = Int(orb.p2.w)
+            guard slot >= 0, slot < model.library.count else { continue }
+            let s = MapA11yLook.stroke(fill: SIMD3(orb.fill.x, orb.fill.y, orb.fill.z), dark: dark, ground: ground)
+            out.append(MMRing(p0: SIMD4(Float(k), 4, Float(model.orbs.layoutRadius[slot]), w), color: SIMD4(s.rgb, o)))
+        }
+        renderer.setRingsContrast(out)
     }
     private func displayScaleChanged() {
         guard let w = window, metalLayer.contentsScale != w.traitCollection.displayScale else { return }
@@ -2382,6 +2469,7 @@ final class MapMetalView: UIView {
             setLookOrbs(study)
             instancesChanged = true
             ringsStale = true   // 4.0 — the instances (and so the rings' owners) may have moved; the colours follow the appearance
+            contrastStale = true   // 6.3 — and Increase Contrast's strokes (a sync, a look or appearance change)
         } else {
             let d = model.takeDirty()
             if allChanged { allChanged = false; renderer.update(model, slots: 0..<model.library.count); instancesChanged = true }
@@ -2391,6 +2479,7 @@ final class MapMetalView: UIView {
             }
         }
         if ringsStale { ringsStale = false; buildRings() }
+        if contrastStale { contrastStale = false; buildContrastRings() }   // 6.3
         stepUnderRings()
     }
 
@@ -2579,6 +2668,7 @@ final class MapMetalView: UIView {
         }
         #endif
         renderer.setPills(model.config.publishPills ? nil : model.labels.drawn, isLight: appearanceIsLight)
+        MapMetalRenderer.applyA11y(&F, a11yLook, isLight: appearanceIsLight)   // 2d · stage 6 · 6.3
         applyLook(&F)   // 2d · stage 5 · 5.2
         measureOverlayGaps()
         return F
@@ -2814,9 +2904,9 @@ extension MapMetalView: MapDebugHooks {
     /// 2d · stage 4 · 4.0 — the ring instances as drawn: each on its orb's uploaded instance (the shader's arithmetic).
     func debugRings() -> [MapRingReading] {
         let cam = max(model.camera.scale, 0.0001)
-        let names = ["selection", "focus", "halo", "ripple"]
+        let names = ["selection", "focus", "halo", "ripple", "contrast"]
         var out: [MapRingReading] = []
-        for g in renderer.ringsUnder + renderer.ringsOver {
+        for g in renderer.ringsUnder + renderer.ringsContrast + renderer.ringsOver {
             let kind = names[min(max(Int(g.p0.y), 0), names.count - 1)]
             let k = Int(g.p0.x)
             if k >= 0 {
@@ -2824,9 +2914,11 @@ extension MapMetalView: MapDebugHooks {
                 let slot = Int(renderer.instances[k].p2.w)
                 guard let o = renderer.drawn(slot: slot) ?? renderer.drawnCPU(slot: slot), slot < model.library.count else { continue }
                 let s = CGFloat(o.p0.w) / cam
+                let screenW = g.p0.y > 3.5   // 6.3 — the contrast stroke: width in screen pt, inside the edge (the shader's)
                 out.append(MapRingReading(kind: kind, id: model.library.ids[slot],
                                           centre: model.camera.worldToView(CGPoint(x: CGFloat(o.p0.x), y: CGFloat(o.p0.y))),
-                                          radius: CGFloat(g.p0.z) * s, width: CGFloat(g.p0.w) * s,
+                                          radius: screenW ? CGFloat(g.p0.z) * s - CGFloat(g.p0.w) / 2 : CGFloat(g.p0.z) * s,
+                                          width: screenW ? CGFloat(g.p0.w) : CGFloat(g.p0.w) * s,
                                           rgba: SIMD4(g.color.x, g.color.y, g.color.z, g.color.w * o.p2.x)))
             } else {
                 out.append(MapRingReading(kind: kind, id: nil, centre: model.camera.worldToView(CGPoint(x: CGFloat(g.w.x), y: CGFloat(g.w.y))),

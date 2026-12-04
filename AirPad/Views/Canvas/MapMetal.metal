@@ -688,6 +688,7 @@ vertex MMRingIOut mm_rings_v(uint vid [[vertex_id]], uint iid [[instance_id]], c
         c = toView(g.w.xy, F);
     }
     float r = g.p0.z * s, hw = 0.5 * g.p0.w * s;
+    if (g.p0.y > 3.5) { hw = 0.5 * g.p0.w; r -= hw; }   // 2d · stage 6 · 6.3 — the contrast stroke: width in screen pt, inside the edge
     float ext = r + hw + 2.0;
     float2 lp = kCorner[vid] * ext;
     MMRingIOut out;
@@ -735,6 +736,7 @@ struct MMPillOut {
     float2 hs;
     float4 stroke;
     float mat;
+    float solid;     // 2d · stage 6 · 6.3 — an opaque pill (Reduce Transparency / Increase Contrast)
 };
 vertex MMPillOut mm_pill_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
                            const device MMPill *pills [[buffer(1)]]) {
@@ -743,7 +745,7 @@ vertex MMPillOut mm_pill_v(uint vid [[vertex_id]], uint iid [[instance_id]], con
     float2 lp = kCorner[vid] * (hs + 8.0);                    // room for the shadow (radius 4, y + 1) and the outline
     MMPillOut o;
     o.pos = l.p1.y > 0.001 ? toClip(l.p0.xy + lp, F) : float4(-2.0, -2.0, 0.0, 1.0);
-    o.lp = lp; o.hs = hs; o.stroke = l.stroke; o.mat = l.p1.y;
+    o.lp = lp; o.hs = hs; o.stroke = l.stroke; o.mat = l.p1.y; o.solid = l.p1.z;
     return o;
 }
 static float mmCapsule(float2 lp, float2 hs) {
@@ -767,7 +769,7 @@ fragment float4 mm_pill_f(MMPillOut in [[stage_in]], constant MMFrame &F [[buffe
     }
     float3 fill = mix(under, F.pillMat.rgb, F.pillMisc.w > 0.5 ? F.pillMat.a : 1.0);
     fill = mix(fill, F.pillTune.rgb, F.pillTune.a);
-    float flatA = F.pillMisc.w > 0.5 ? 1.0 : 0.62;
+    float flatA = F.pillMisc.w > 0.5 ? 1.0 : (in.solid > 0.5 ? 1.0 : 0.62);   // 6.3 — the solid pill: opaque
     float4 c = float4(fill * inside * flatA, inside * flatA);
     c = c + float4(0.0, 0.0, 0.0, sh) * (1.0 - c.a);
     float hw = F.pillMisc.z * 0.5;                            // the outline, centred on the edge

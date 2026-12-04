@@ -217,7 +217,7 @@ final class MapMetalPipelines {
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: n, height: n, mipmapped: false)
         d.usage = [.shaderRead]
         guard let t = device.makeTexture(descriptor: d) else { return nil }
-        StudyNoise.bytes.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: n * 4) }
+        StudyNoise.makeBytes().withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: n * 4) }
         return t
     }()
     /// 2d · stage 5 · 5.4 — Riso (`mm_riso_f`) and Wash (`mm_wash_f`) by ground variant (function constants 0–2 = field, sheen,

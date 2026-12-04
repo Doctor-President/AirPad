@@ -1929,10 +1929,12 @@ final class MapMetalView: UIView {
                     if self.debugGPU.count > 1200 { self.debugGPU = self.debugGPU.filter { $0.key > seq - 600 } }
                 }
             }
+            #if !targetEnvironment(simulator)
             drawable.addPresentedHandler { [weak self] d in
                 let t = d.presentedTime
                 DispatchQueue.main.async { self?.debugGPU[seq, default: (0, 0)].presented = t }
             }
+            #endif
         }
         #endif
         cb.present(drawable)

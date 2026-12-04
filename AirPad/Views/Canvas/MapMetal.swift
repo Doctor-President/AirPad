@@ -2030,12 +2030,23 @@ final class MapMetalView: UIView {
                                             gradientDir: g.gradient?.dir ?? .zero, warpMode: wellsUniforms.mode)
         let k = (v.field ? 1 : 0) | (v.sheen ? 2 : 0) | (v.gradient ? 4 : 0)
         if lookGroundNoted >= 0, k != lookGroundNoted {
-            stylesStale = true; syncInstances()
+            reinkForGroundVariant()   // 5.7e (review S3) — was a full restyle (85–105 ms a crossing at 5,235)
             #if DEBUG
             debugLookGroundRestyles += 1
             #endif
         }
         lookGroundNoted = k
+    }
+    /// 5.7e (review S3) — a ground-variant change re-inks every title where it sits now (today's title-ink key carries the
+    /// variant), without the restyle: only the variant changed, so the families, the fills, the instances and the look's ink
+    /// inputs stand, and the one input that moves with the orbs is a Pro gradient's ground under each title (`titleGroundFn`).
+    /// Each title re-inked in place (`reinkTitle`: `buildTitles`' own pick, from the fills and families the last restyle
+    /// kept). No gradient: every ink is what the last restyle made, so there is nothing to redo.
+    private func reinkForGroundVariant() {
+        guard let groundAt = titleGroundFn() else { return }
+        let lib = model.library
+        for i in 0..<lib.count where renderer.hasTitle(slot: i) { renderer.reinkTitle(lib, slot: i, ground: groundAt(i)) }
+        renderer.flushGlyphs()
     }
     private func applyLook(_ F: inout MMFrame) {
         renderer.lookKind = 0

@@ -1,5 +1,6 @@
 #if DEBUG
 import UIKit
+import Metal
 
 /// 2d · stage 5 · 5.5 — `-MapLookFallbackSelfTest` (with `-OpenMap -UITestLibraryFresh -ProUnlocked YES`; `-MapRenderer today`
 /// or `new`; Mac and iPhone Simulator; design `sweep-2d/stage5-design.md` §2e, §2f, 5.5). The fallbacks (P16) on both Maps,
@@ -155,6 +156,108 @@ enum MapLookFallbackSelfTest {
             row("(D) Today, drift on: 30 at rest", on.todayFPS == 30 && on.todayDrift, "asks \(on.todayFPS) · drift \(on.todayDrift)")
             row("(D) control: drift off again → 8", off2.todayFPS == 8 && !off2.todayDrift, "asks \(off2.todayFPS) · drift \(off2.todayDrift)")
         }
+    }
+
+    // MARK: 2d · stage 5 · 5.7g — the first pick of a Riso / Wash look shows on the next frame
+
+    /// `-MapLookPickSelfTest` (with `-OpenMap -UITestLibraryFresh -MapRenderer new -ProUnlocked YES -appearance.override
+    /// light`; Mac + iPhone Simulator; a FRESH launch: the test must be the process's first Wash pick). Window G (real
+    /// clicks): New's first pick of Wash showed 1.07 s late, the second at once. The Map is stepped as the link runs it
+    /// (`debugTick`: the frame on the harness clock, its command buffer into an offscreen texture), one tick every 1/120 s
+    /// of wall time, so Metal's completions land between ticks as they would live. Each tick reads what the encode drew
+    /// (`debugDrewLook`: the look's own pipeline, or the orbs' pipeline as its not-ready fallback) and its CPU.
+    ///   (1) the first Glass → study-look pick (light: Wash; `-appearance.override dark`: Aura): the look's pipeline drawn
+    ///       within 2 frames of the pick, no fallback frame, the pick frame's CPU ≤ 150 ms (Debug; the restyle is ~50 ms of
+    ///       it; Today compiles its shader in that frame: window G read +49 ms press → change), and the noise texture not
+    ///       made on main (5.7g's cause: made lazily inside the pick frame's encode, 1,069 ms unoptimised);
+    ///   (2) control: the same look again in the same launch: on the first frame;
+    ///   (3) the first Riso pick (the other appearance): the same as (1);
+    ///   (4) every Riso / Wash variant of the looks picked still built in the background (six a look; no failure).
+    static func runPick() async -> String {
+        guard let v = MapHost.debugCurrent as? MapMetalView, let P = MapMetalPipelines.shared, !v.model.library.isEmpty else {
+            return "[MapLookPickSelfTest] FAIL — not on the new Map (launch with -MapRenderer new)"
+        }
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        let pickedBefore = MapLookChoice.picked
+        let stored = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
+        defer {
+            MapLookChoice.picked = pickedBefore
+            if let x = stored[MapLookChoice.storageKey] { UserDefaults.standard.set(x, forKey: MapLookChoice.storageKey) }
+            else { UserDefaults.standard.removeObject(forKey: MapLookChoice.storageKey) }
+        }
+        let builds0 = P.lookPipelineBuilds
+        lines.append("INFO pipelines built before the test: \(builds0) (a fresh launch: 0) · pick \(pickedBefore.rawValue) · light \(v.appearanceIsLight)")
+        let r = v.renderer
+        let w = max(Int(v.bounds.width * 2), 64), h = max(Int(v.bounds.height * 2), 64)
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapMetalRenderer.pixelFormat, width: w, height: h, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+        guard let tex = r.device.makeTexture(descriptor: d) else { return "[MapLookPickSelfTest] FAIL — no texture" }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        struct Tick { var ms: Double; var cpu: Double; var drew: Int }
+        /// Pick `look`, then tick for `seconds` (1/120 s of wall time apart): each tick's time since the pick, CPU, drawn.
+        func pick(_ look: MapOrbLook, seconds: Double = 1.5) async -> [Tick] {
+            let t0 = CACurrentMediaTime()
+            MapLookChoice.picked = look   // as the picker's click: the stored key, the Map's wake
+            var out: [Tick] = []
+            while CACurrentMediaTime() - t0 < seconds {
+                let c0 = CACurrentMediaTime()
+                v.debugTick(dt: 1.0 / 120, into: tex)
+                let c1 = CACurrentMediaTime()
+                out.append(Tick(ms: (c1 - t0) * 1000, cpu: (c1 - c0) * 1000, drew: r.debugDrewLook))
+                await sleep(max(0, 1.0 / 120 - (CACurrentMediaTime() - c0)))
+            }
+            return out
+        }
+        func describe(_ t: [Tick], kind: Int) -> (first: Int?, fallbacks: Int, text: String) {
+            let first = t.firstIndex { $0.drew == kind }
+            let fb = t.prefix(first ?? t.count).filter { $0.drew == -kind }.count
+            let text = String(format: "first frame with the look's pipeline: %@ · fallback frames before it %d · pick frame CPU %.1f ms · max CPU %.1f ms · ticks %d",
+                              first.map { String(format: "#%d at %.0f ms", $0 + 1, t[$0].ms) } ?? "none in \(t.count)", fb,
+                              t.first?.cpu ?? -1, t.map(\.cpu).max() ?? -1, t.count)
+            return (first, fb, text)
+        }
+        if UserDefaults.standard.bool(forKey: "MapLookPickTouchNoise") {   // the observation: the noise texture made first, timed
+            let n0 = CACurrentMediaTime(); let made = P.noiseForPick() != nil
+            lines.append(String(format: "INFO noise texture touched before the pick: %.1f ms (made %@)", (CACurrentMediaTime() - n0) * 1000, made ? "yes" : "no"))
+        }
+        v.proofBegin()
+        // (1) the launch's appearance: Glass, then the first study look (light: Wash; dark: Aura)
+        let light = v.appearanceIsLight, firstName = light ? "Wash" : "Aura", firstKind = light ? 4 : 1
+        let onMain0 = P.debugNoiseMadeOnMain
+        _ = await pick(.glass, seconds: 0.3)
+        let a = await pick(.aura)
+        let da = describe(a, kind: firstKind)
+        let onMain = P.debugNoiseMadeOnMain - onMain0
+        row("(1) the first \(firstName) pick draws \(firstName) within 2 frames, no fallback frame, pick frame ≤ 150 ms, the noise not made on main",
+            (da.first ?? 99) <= 1 && da.fallbacks == 0 && (a.first?.cpu ?? 999) <= 150 && onMain == 0, da.text + " · noise made on main \(onMain)")
+        lines.append("INFO (1) per tick (ms since pick / CPU / drew): " + a.prefix(12).map { String(format: "%.0f/%.1f/%d", $0.ms, $0.cpu, $0.drew) }.joined(separator: " "))
+        // (2) control: the second pick in the same launch
+        _ = await pick(.glass, seconds: 0.3)
+        let b = await pick(.aura, seconds: 0.5)
+        let db = describe(b, kind: firstKind)
+        row("(2) control: \(firstName) again in the same launch, on the first frame", db.first == 0 && db.fallbacks == 0, db.text)
+        // (3) the first Riso pick (the other appearance)
+        await MapProofHarness.setAppearance(v, dark: light)
+        _ = await pick(.glass, seconds: 0.3)
+        let c = await pick(.riso)
+        let dc = describe(c, kind: 3)
+        row("(3) the first Riso pick draws Riso within 2 frames, no fallback frame, pick frame ≤ 150 ms",
+            (dc.first ?? 99) <= 1 && dc.fallbacks == 0 && (c.first?.cpu ?? 999) <= 150, dc.text)
+        v.proofEnd()
+        // (4) the rest built in the background
+        for _ in 0..<50 where P.debugGroundLookTimes().contains(where: { $0.landed == nil }) && P.debugGroundLookFailed == 0 { await sleep(0.1) }
+        let times = P.debugGroundLookTimes()
+        let landed = times.filter { $0.landed != nil }.count
+        let want = light ? 12 : 6   // light: Wash's six + Riso's six (dark); dark: Riso's six (light Riso and Wash never picked)
+        row("(4) every variant of the looks picked built in the background (\(want)), none failed",
+            landed == want && times.count == want && P.debugGroundLookFailed == 0,
+            "landed \(landed) / asked \(times.count) · failed \(P.debugGroundLookFailed)")
+        lines.append("INFO variants (key: asked → landed ms after the first ask): " + times.map { t in
+            String(format: "%d: %.0f → %@", t.key, (t.begun - (times.map(\.begun).min() ?? t.begun)) * 1000,
+                   t.landed.map { String(format: "%.0f", ($0 - (times.map(\.begun).min() ?? t.begun)) * 1000) } ?? "-") }.joined(separator: " · "))
+        await MapProofHarness.setAppearance(v, dark: !light)
+        return MapNewMapSelfTest.head("MapLookPickSelfTest", lines)
     }
 }
 #endif

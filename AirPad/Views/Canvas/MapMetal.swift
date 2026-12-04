@@ -203,11 +203,77 @@ final class MapGroundLookStore: @unchecked Sendable {
     func begin(_ k: Int) -> Bool {
         lock.withLock {
             guard made[k] == nil, !building.contains(k), !failed.contains(k) else { return false }
-            building.insert(k); return true
+            building.insert(k)
+            #if DEBUG
+            begunAt[k] = CACurrentMediaTime()
+            #endif
+            return true
         }
     }
-    func done(_ k: Int, _ p: MTLRenderPipelineState) { lock.withLock { building.remove(k); made[k] = p; made_ += 1 } }
+    func done(_ k: Int, _ p: MTLRenderPipelineState) {
+        lock.withLock {
+            building.remove(k); made[k] = p; made_ += 1
+            #if DEBUG
+            landedAt[k] = CACurrentMediaTime()
+            #endif
+        }
+    }
+    #if DEBUG
+    /// 5.7g — when each key was asked for and when it landed (media time).
+    private var begunAt: [Int: Double] = [:], landedAt: [Int: Double] = [:]
+    func debugTimes() -> [(key: Int, begun: Double, landed: Double?)] {
+        lock.withLock { begunAt.keys.sorted().map { ($0, begunAt[$0]!, landedAt[$0]) } }
+    }
+    #endif
     func fail(_ k: Int) { lock.withLock { building.remove(k); failed.insert(k) } }
+}
+/// 2d · stage 5 · 5.7g — the study looks' noise texture (`StudyNoise`'s 1025² RGBA8), made off the main thread. Window G:
+/// New's first Wash pick showed 1.07 s late; observed (`-MapLookPickSelfTest`): the pick frame made this texture on main,
+/// lazily inside its encode (1,069 ms unoptimised, 32 ms optimised; the variant pipelines landed within 2 ms of the ask).
+final class MapNoiseStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tex: MTLTexture?
+    private var started = false
+    private let done = DispatchGroup()
+    var ready: MTLTexture? { lock.withLock { tex } }
+    #if DEBUG
+    private(set) var madeOnMain = 0   // 5.7g — the row's counter: a frame or a pick that had to make it on main
+    private(set) var buildMs = 0.0
+    #endif
+    /// Start the build on a utility queue (once per process).
+    func warm(device: MTLDevice) {
+        let go: Bool = lock.withLock { if started { return false }; started = true; done.enter(); return true }
+        guard go else { return }
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let t = Self.make(device)
+            lock.withLock { tex = t }
+            done.leave()
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .mapGroundLookReady, object: nil) }
+        }
+    }
+    /// The texture now: an in-flight build is waited for (its remainder); never started → made here (on the caller's thread).
+    func now(device: MTLDevice) -> MTLTexture? {
+        if let t = ready { return t }
+        let mine: Bool = lock.withLock { if started { return false }; started = true; return true }
+        if mine {
+            #if DEBUG
+            madeOnMain += 1
+            #endif
+            let t = Self.make(device)
+            lock.withLock { tex = t }
+            return t
+        }
+        done.wait()
+        return ready
+    }
+    private static func make(_ device: MTLDevice) -> MTLTexture? {
+        let n = StudyNoise.cells + 1
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: n, height: n, mipmapped: false)
+        d.usage = [.shaderRead]
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        StudyNoise.makeBytes().withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: n * 4) }
+        return t
+    }
 }
 extension Notification.Name {
     /// 5.7d — a Riso / Wash variant pipeline landed (the Map wakes to draw it).
@@ -237,15 +303,15 @@ final class MapMetalPipelines {
     let dotDepth: MTLDepthStencilState
     /// 2d · stage 5 · 5.3 — Aura and study-2 (Gradient; Riso 5.4): one quad per orb at the look's extent.
     let aura, study2: MTLRenderPipelineState
-    /// 5.3 — `StudyNoise`'s bytes as a texture (the same 1025² RGBA8, linear), made on the first study look.
-    lazy var noise: MTLTexture? = {
-        let n = StudyNoise.cells + 1
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: n, height: n, mipmapped: false)
-        d.usage = [.shaderRead]
-        guard let t = device.makeTexture(descriptor: d) else { return nil }
-        StudyNoise.makeBytes().withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: n * 4) }
-        return t
-    }()
+    /// 5.3 — `StudyNoise`'s bytes as a texture (the same 1025² RGBA8, linear), for the study looks. 5.7g: made off the main
+    /// thread (`MapNoiseStore`): warmed when the New Map joins a window with Pro unlocked (a study look can be picked) or a
+    /// study look becomes the drawn look; the pick waits only for what is left of that build (`noiseForPick`), so the pick's
+    /// first frame draws the look. The encode only reads it (nil: not made yet → the orbs' pipeline, as a missing variant).
+    private let noiseStore = MapNoiseStore()
+    var noise: MTLTexture? { noiseStore.ready }
+    func warmNoise() { noiseStore.warm(device: device) }
+    /// 5.7g — at a study look's pick (a settings click, not a gesture): the texture, waiting for the in-flight build.
+    @discardableResult func noiseForPick() -> MTLTexture? { noiseStore.now(device: device) }
     /// 2d · stage 5 · 5.4 — Riso (`mm_riso_f`) and Wash (`mm_wash_f`) by ground variant (function constants 0–2 = field, sheen,
     /// gradient: `MapLookInputs.groundVariant`), kept once made (6 a look: the sheen needs the field). 5.7d (review S2): built
     /// off the main thread — all six of a look when that look is picked (`warmGroundLook`, from `noteLook`), through Metal's
@@ -297,7 +363,11 @@ final class MapMetalPipelines {
         let t0 = CACurrentMediaTime()
         while groundLook.pending > 0 && CACurrentMediaTime() - t0 < 10 { Thread.sleep(forTimeInterval: 0.002) }
     }
+    /// 5.7g — the row's counter: how many times the noise was made on main (a pick that found no build started).
+    var debugNoiseMadeOnMain: Int { noiseStore.madeOnMain }
     var debugGroundLookFailed: Int { groundLook.failures }
+    /// 5.7g — each variant's ask → land times (`-MapLookPickSelfTest`).
+    func debugGroundLookTimes() -> [(key: Int, begun: Double, landed: Double?)] { groundLook.debugTimes() }
     #endif
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let q = device.makeCommandQueue(),
@@ -434,6 +504,11 @@ final class MapMetalRenderer {
     /// 5.3 — the study look drawn instead of the orb pipeline: 0 none (Flat / Glass / Outline), 1 Aura, 2 study-2 (Gradient);
     /// 5.4: 3 Riso, 4 Wash (the light Map's Aura).
     var lookKind = 0
+    #if DEBUG
+    /// 2d · stage 5 · 5.7g — what the last encode drew for the orbs: `lookKind` (the look's own pipeline), 0 (the orbs'
+    /// pipeline, no study look), −`lookKind` (the orbs' pipeline as the look's not-ready fallback).
+    var debugDrewLook = 0
+    #endif
     /// 5.4 — Riso's / Wash's ground variant this frame (bits: 1 field, 2 sheen, 4 gradient; `MapLookInputs.groundVariant`).
     var lookGround = 0
     var lookU = MMLookU()
@@ -1020,6 +1095,9 @@ final class MapMetalRenderer {
                let lp = lookKind == 1 ? P.aura : lookKind == 2 ? P.study2
                    : P.groundLookPipeline(wash: lookKind == 4, variant: lookGround) {   // 5.3 — a study look: its quads instead of the orbs'
                 enc.setRenderPipelineState(lp)
+                #if DEBUG
+                debugDrewLook = lookKind   // 5.7g — this frame drew the look's own pipeline
+                #endif
                 if lookKind >= 3 { enc.setFragmentTexture(field ?? neutralField, index: 1) }   // 5.4 — Riso / Wash rebuild the ground
                 enc.setVertexBuffer(orbs, offset: 0, index: 1)
                 enc.setVertexBuffer(lb, offset: 0, index: 3)
@@ -1029,6 +1107,9 @@ final class MapMetalRenderer {
                 enc.setFragmentTexture(noise, index: 0)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
             } else {
+            #if DEBUG
+            debugDrewLook = -lookKind   // 5.7g — the orbs' pipeline (0: no study look; < 0: the look's fallback)
+            #endif
             enc.setRenderPipelineState(orbPipe)
             enc.setVertexBuffer(orbs, offset: 0, index: 1)
             for t in 0..<3 { enc.setFragmentTexture(stillArrays[t] ?? stillStandIn, index: 1 + t) }   // 3.2 — the stills
@@ -1375,6 +1456,8 @@ final class MapMetalView: UIView {
         }
         metalLayer.contentsScale = w.traitCollection.displayScale
         installObservers()
+        // 2d · stage 5 · 5.7g — a study look can be picked: its noise texture made now, off the main thread
+        if ProEntitlement.isPro { MapMetalPipelines.shared?.warmNoise() }
         if link == nil {
             let l = CADisplayLink(target: linkTarget, selector: #selector(MapMetalLinkTarget.step(_:)))
             linkRate = 0
@@ -2003,6 +2086,8 @@ final class MapMetalView: UIView {
             stylesStale = true   // the titles re-ink for the look (renderer.inkLook), the rings follow Outline
             // 5.7d (review S2) — Riso / Wash picked: their ground variants built now, off the main thread
             if s.look == .riso || (s.look == .aura && s.light) { MapMetalPipelines.shared?.warmGroundLook(wash: s.look == .aura) }
+            // 5.7g — a study look picked: its noise texture (warmed at attach with Pro: normally ready; else the build's rest)
+            if Self.studyLooks.contains(s.look) { MapMetalPipelines.shared?.noiseForPick() }
         }
     }
     /// u_gl_look's value at today's shader init (Outline reads col 0 only; Glass sets all four).

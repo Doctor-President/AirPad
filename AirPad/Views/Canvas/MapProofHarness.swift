@@ -88,6 +88,12 @@ enum MapProofHarness {
     /// inputs as drawn (`lookinputs.jsonl`: Float32 bit patterns; Today read back from its SKShader uniforms and sprite
     /// attributes, the new Map from its frame and instances) and Today checks its pushes against `MapLookInputs`.
     static let inputsDump = ProcessInfo.processInfo.arguments.contains("-MapLookInputsSelfTest")
+    /// 2d · stage 5 · 5.2b — `-MapLookStillsWarm` (the gate's captures only; the 56 goldens are taken without it): the first
+    /// cell is run once through every framing and thrown away, so every reference arrives from the same path. Without it
+    /// the first dark overview arrives from the launch camera and every later one from a zoom framing; today's dark ground
+    /// at the overview keeps the wells' field of the last frame a title was still fading (`updateGridWarp` returns before
+    /// rebuilding when no weight is left), so the first still's ripple differs from every later one's (G 1.4–1.5).
+    static let warmFirst = ProcessInfo.processInfo.arguments.contains("-MapLookStillsWarm")
 
     /// Entry point (ContentView): wait for the Map, then run what was asked.
     static func runIfAsked() {
@@ -250,7 +256,9 @@ enum MapProofHarness {
         let hadGround = UserDefaults.standard.object(forKey: MapGround.storageKey) != nil
         var onPro = false
         var inputLines: [String] = [], inputRows: [String] = []
-        for cell in cellList {
+        let seq = (warmFirst ? Array(cellList.prefix(1)) : []) + cellList   // 5.2b — the throwaway first cell
+        for (ci, cell) in seq.enumerated() {
+            let discard = warmFirst && ci == 0
             let pro = cell.name.contains("-pro2-")
             if pro != onPro {   // 5.1 — the Pro gradient for the pro2 cells (both sides), the stored ground otherwise
                 onPro = pro
@@ -276,6 +284,7 @@ enum MapProofHarness {
                 let img = (scene as? CorpusPhysicsScene)?.proofRender(scale: scale, clear: clear, renderer: renderer,
                                                                       device: device, queue: queue)
                     ?? (scene as? MapMetalView)?.proofRender(scale: scale, clear: clear)
+                if discard { log("warm still \(file) frames=\(k) (thrown away)"); continue }
                 guard let img, let png = UIImage(cgImage: img).pngData() else { log("FAIL — render \(file)"); continue }
                 try? png.write(to: out.appendingPathComponent(file))
                 let frame = scene.proofFrame()

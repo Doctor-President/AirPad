@@ -13,6 +13,11 @@ region pills masked (today's stills have no SwiftUI pills):
   per (ground: default | pro2, appearance, framing): O mean ≤ max(1.0, 2 × Flat's O mean); O share > 8 ≤ max(0.5 %, 2 × Flat's); G mean ≤ Flat's G + 0.5.
 --bar: gate every non-Flat still against the frozen bar (Flat stills are gated too: they set it). A flagged still gets a
   sheet (today | new | |Δ| × 8, and the three worst orbs) under --sheets.
+--dd (5.2b, the lead's ruling): a second column that cancels the ground: per Map, the look minus its own Flat (same ground,
+  appearance and framing), then New's minus today's: dd = |(new look − new Flat) − (today look − today Flat)|, max over RGB,
+  on the same O / G masks. Its bar is not fitted to the looks: the strictest O bar already frozen on that platform's light or
+  zoom cells (min O mean, min O >8). A flagged look PASSES (dd) when dd passes AND its G equals Flat's G on the same mask
+  (|ΔG| ≤ 0.01). The plain column stays as it is; the verdict is plain PASS, or dd PASS + G = Flat's.
 --inputs: also compare the two Maps' `lookinputs.jsonl` (-MapLookInputsSelfTest) key by key, Float32 bits: keys on both
   must be byte-identical; keys only on today's side are counted as "n/a on New".
 Exit 0 when every gated row passes.
@@ -27,6 +32,7 @@ ap.add_argument("--label", default="")
 ap.add_argument("--freeze"); ap.add_argument("--bar")
 ap.add_argument("--sheets"); ap.add_argument("--json")
 ap.add_argument("--inputs", action="store_true")
+ap.add_argument("--dd", action="store_true", help="5.2b: the ground-cancelling column (see above)")
 ap.add_argument("--extent", type=float, default=None, help="override the O mask's extent (orb radii)")
 ap.add_argument("--pill-pad", type=float, default=0.0,
                 help="INFO only (5.2 diagnosis): grow each pill's mask box by this many pt (the frozen bar is pad 0)")
@@ -126,7 +132,7 @@ for f in sorted(N):
     worst.sort(reverse=True)
     r["worst"] = [(w[1], round(w[0], 2)) for w in worst[:3]]
     res[f] = r
-    r["_d"] = d; r["_ia"] = ia; r["_ib"] = ib; r["_worst"] = worst[:3]
+    r["_d"] = d; r["_ia"] = ia; r["_ib"] = ib; r["_worst"] = worst[:3]; r["_Om"] = Om; r["_Gm"] = Gm
 
 # freeze the bar from the Flat stills
 if a.freeze:
@@ -142,6 +148,35 @@ if a.freeze:
     rows.append(("bar", "INFO", f"frozen from {len(bar)} Flat stills → {a.freeze}"))
 
 bar = json.load(open(a.bar)) if a.bar else None
+# 5.2b — the dd column's bar: the strictest O bar frozen on this platform's light or zoom cells (not fitted to the looks)
+ddbar = None
+if bar and a.dd:
+    lz = [v for kk, v in bar.items() if not kk.endswith("dark-overview")]
+    ddbar = dict(o_mean_max=min(v["o_mean_max"] for v in lz), o_share8_max=min(v["o_share8_max"] for v in lz))
+    rows.append(("dd bar", "INFO", f"O mean ≤ {ddbar['o_mean_max']:.3f} · O >8 ≤ {ddbar['o_share8_max']:.3f} % (strictest light/zoom O bar)"))
+
+
+def flat_of(f):
+    parts = f[:-4].split("-")   # dark[-pro2]-<look>[-<strength>]-<framing>
+    head = parts[:2] if parts[1] == "pro2" else parts[:1]
+    return "-".join(head + ["flat", parts[-1]]) + ".png"
+
+
+def dd_row(f, r):
+    ff = flat_of(f)
+    if ff not in res or ff == f:
+        return None
+    rf = res[ff]
+    nf = np.asarray(Image.open(os.path.join(a.new, ff)).convert("RGB")).astype(np.int16)
+    tf = np.asarray(Image.open(os.path.join(a.today, ff)).convert("RGB")).astype(np.int16)
+    dd = np.abs((r["_ib"] - nf) - (r["_ia"] - tf)).max(axis=2)
+    Om, Gm = r["_Om"], r["_Gm"]
+    od = dd[Om]
+    g_flat_same_mask = float(rf["_d"][Gm].mean()) if Gm.any() else 0.0
+    return dict(dd_o_mean=float(od.mean()) if od.size else 0.0, dd_o_share8=float((od > 8).mean() * 100) if od.size else 0.0,
+                dd_g_mean=float(dd[Gm].mean()) if Gm.any() else 0.0, g_flat=g_flat_same_mask)
+
+
 for f, r in sorted(res.items()):
     key = f"{'pro2-' if '-pro2-' in f else ''}{'dark' if r['dark'] else 'light'}-{r['framing']}"   # the pro2 cells: their own Flat floor
     txt = (f"O mean {r['o_mean']:.3f} · O >8 {r['o_share8']:.3f} % · O p99.9 {r['o_p999']:.0f} · G mean {r['g_mean']:.3f}"
@@ -153,6 +188,22 @@ for f, r in sorted(res.items()):
         if r["o_share8"] > b["o_share8_max"]: fails.append(f"O >8 > {b['o_share8_max']:.3f} %")
         if r["g_mean"] > b["g_mean_max"]: fails.append(f"G mean > {b['g_mean_max']:.3f}")
         st = "FAIL" if fails else "PASS"
+        ddok = False
+        if ddbar and r["look"] != "flat":
+            q = dd_row(f, r)
+            if q:
+                r.update(q)
+                ddf = []
+                if q["dd_o_mean"] > ddbar["o_mean_max"]: ddf.append(f"dd O mean > {ddbar['o_mean_max']:.3f}")
+                if q["dd_o_share8"] > ddbar["o_share8_max"]: ddf.append(f"dd O >8 > {ddbar['o_share8_max']:.3f} %")
+                geq = abs(r["g_mean"] - q["g_flat"]) <= 0.01
+                if not geq: ddf.append(f"G {r['g_mean']:.3f} ≠ Flat's {q['g_flat']:.3f}")
+                ddok = not ddf
+                r["dd_pass"] = ddok
+                txt += (f" | dd O mean {q['dd_o_mean']:.3f} · dd O >8 {q['dd_o_share8']:.3f} % · dd G {q['dd_g_mean']:.3f}"
+                        f" · Flat G (same mask) {q['g_flat']:.3f} → dd {'PASS' if ddok else 'FAIL: ' + '; '.join(ddf)}")
+        if fails and ddok:
+            st = "PASS*"; txt += " — plain FLAG (" + "; ".join(fails) + ") cancelled by dd"; fails = []
         if fails:
             ok = False; txt += " — FLAG: " + "; ".join(fails)
             if a.sheets:

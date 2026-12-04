@@ -1736,6 +1736,8 @@ final class MapMetalView: UIView {
     private(set) var fieldBuilds = 0
     #if DEBUG
     private(set) var debugLastPacked = MapWellsField.Packed()
+    static let keepUndrawnField = ProcessInfo.processInfo.arguments.contains("-NewMapKeepUndrawnField")   // 5.2b
+    private var fieldQueuedOnce = false
     private(set) var debugLastLight = false
     #endif
 
@@ -1765,7 +1767,16 @@ final class MapMetalView: UIView {
         let wp = MapWellsField.pack(model: model, viewW: w, viewH: h, isLight: isLight, reachUnits: reach,
                                     present: nil, count: model.library.count)
         lastPackMs = (CACurrentMediaTime() - t0) * 1000
+        #if DEBUG
+        // 2d · stage 5 · 5.2b — `-NewMapKeepUndrawnField` (a diagnostic, never on by default): today's rule in
+        // `updateGridWarp`, which returns before rebuilding when no weight is left (`!wp.drawn`, e.g. zoomed out with every
+        // title faded), so the dark ripple keeps the field of the last frame a title was still fading. New rebuilds it
+        // (every weight 0 → no ripple). For the gate's control and T's ruling; New's default is unchanged.
+        if Self.keepUndrawnField && !wp.drawn && fieldQueuedOnce { } else { renderer.queueField(wp, isLight: isLight) }
+        fieldQueuedOnce = true
+        #else
         renderer.queueField(wp, isLight: isLight)   // 3.1b — the bytes on the GPU (MapMetal.metal `mm_field_f`), at the next encode
+        #endif
         wellsUniforms = wp.drawn && gi.wellsActive
             ? MapWellsUniforms(mode: 3, strength: Float(wp.strengthEff), sign: Float(CorpusPhysicsScene.GridWarpTuning.sign),
                                massRange: Float(wp.massRange))
@@ -2628,8 +2639,12 @@ extension MapMetalView: MapDebugHooks {
     static let supportedLooks: Set<MapOrbLook> = [.flat, .glass, .outline]
     #if DEBUG
     /// 2d · stage 5 · 5.1 — `-MapLookGateFault <k>`: a deliberate one-term error for the gate's positive control (the
-    /// orbs' saturation × (1 + k) in both branches of `mm_orb_f`). Never on in a proof.
-    static let gateFault = Float(UserDefaults.standard.string(forKey: "MapLookGateFault") ?? "") ?? 0
+    /// orbs' saturation × (1 + k) in both branches of `mm_orb_f`). Never on in a proof. 5.2b — a negative k is written
+    /// `neg0.1` (a value with a leading "−" is read as a flag by the argument domain).
+    static let gateFault: Float = {
+        let s = UserDefaults.standard.string(forKey: "MapLookGateFault") ?? ""
+        return s.hasPrefix("neg") ? -(Float(s.dropFirst(3)) ?? 0) : Float(s) ?? 0
+    }()
     #endif
     #if DEBUG
     /// 2d · stage 5 · 5.1 — `-MapLookInputsSelfTest`: the look's inputs as the new Map draws them (its frame and instances),

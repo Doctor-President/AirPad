@@ -565,6 +565,12 @@ extension MapController: MapInputTarget {
     /// 2d · stage 4 · 4.2 — moved out of `touchesEnded` unchanged, so the self-test clicks through the same path.
     func tapped(at scenePoint: CGPoint, isDoubleTap: Bool, modifiers: UIKeyModifierFlags) {
         let hit = model.hitTest(world: scenePoint)   // 2d · 1.8 — the model's hit-test
+        tappedOrb(hit, isDoubleTap: isDoubleTap, modifiers: modifiers)
+    }
+
+    /// 2d · stage 6 · 6.0 — the tap's rules for a known orb (nil: empty ground), split out of `tapped(at:)` unchanged, so
+    /// VoiceOver's activate and the custom actions click THAT orb (an overlapping neighbour can never win a hit-test).
+    func tappedOrb(_ hit: String?, isDoubleTap: Bool, modifiers: UIKeyModifierFlags) {
         #if targetEnvironment(macCatalyst)
         if model.config.cardsSelection, selectClick(on: hit, modifiers: modifiers) { return }
         #endif

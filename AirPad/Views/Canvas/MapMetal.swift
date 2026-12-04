@@ -1291,6 +1291,8 @@ final class MapMetalView: UIView {
     #if DEBUG
     /// 4.1 — the wake reasons (DEBUG rows).
     fileprivate var debugWakes: [String] = []
+    /// 2d · stage 6 · 6.0 — every wake (row 8).
+    private(set) var debugWakeCount = 0
     #endif
     /// 2d · stage 4 · 4.0 — the orbs that wear a selection ring (the selection's, while its mode is on) and the focus ring
     /// (search / a Librarian citation): ids, resolved to instances when the ring lists are built (only when one of these,
@@ -1358,7 +1360,18 @@ final class MapMetalView: UIView {
         // The colour space stays untagged (as SKView's: the trial's d66b024f fix).
         linkTarget.view = self
         accessibilityIdentifier = "mapMetal"
+        // 2d · stage 6 · 6.0 — an accessibility container (its children: `axTree`, built only when a client asks)
+        accessibilityLabel = "Map"
+        accessibilityContainerType = .semanticGroup
     }
+
+    // MARK: 2d · stage 6 · 6.0 — the accessibility tree (MapAccessibility.swift)
+    /// The orbs' and regions' elements (lazy, live frames, reused by id; design `sweep-2d/stage6-design.md` §2a).
+    private(set) lazy var axTree = MapAXTree(view: self)
+    /// Bumped on every sync: the tree's region map is made again for a new library.
+    private(set) var axGeneration = 0
+    override var isAccessibilityElement: Bool { get { false } set {} }
+    override var accessibilityElements: [Any]? { get { axTree.elements(for: self) } set {} }
     required init?(coder: NSCoder) { nil }
 
     // 2d · stage 2 fix-ups (review note 8) — what today's scene wakes for (`installRestObservers`): the defaults (the
@@ -2646,6 +2659,7 @@ extension MapMetalView: MapRendering {
         CorpusPhysicsScene.syntheticLibrary(&nodes, &layoutPositions, &nodeRadii)
         #endif
         let t0 = CACurrentMediaTime()   // row 39: the sync and the buffers (not the DEBUG tiling above)
+        axGeneration &+= 1   // 6.0 — the accessibility tree's region map follows the library
         _ = controller.sync(nodes, layoutPositions: layoutPositions, tagColors: tagColors, newNodeID: newNodeID,
                             uberNodeClusters: uberNodeClusters, expandingFrom: expandingFrom,
                             neighborhoodCache: neighborhoodCache, nodeRadii: nodeRadii, territoryColors: territoryColors,
@@ -2686,6 +2700,7 @@ extension MapMetalView: MapRendering {
     func wakeFromRest(_ reason: String, soft: Bool) {
         restHaloTimer?.invalidate(); restHaloTimer = nil   // 4.1 — any wake ends the rest's halo step (the next rest re-arms it)
         #if DEBUG
+        debugWakeCount &+= 1   // 6.0 — row 8: an accessibility client wakes nothing
         debugWakes.append(reason); if debugWakes.count > 256 { debugWakes.removeFirst(128) }
         if Self.debugTickLogOn { debugWakeLog.append((CACurrentMediaTime(), reason, link?.isPaused ?? true)) }
         #endif

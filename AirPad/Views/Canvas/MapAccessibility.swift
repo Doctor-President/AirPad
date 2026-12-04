@@ -1,0 +1,308 @@
+import UIKit
+
+// 2d · stage 6 · 6.0 — the New Map's accessibility tree (design `sweep-2d/stage6-design.md` §2a–2c). The Metal view is a
+// container of one element per visible orb and one heading per region that has a kept orb. Elements are kept by id and
+// reused across rebuilds (VoiceOver holds on to the element object); their frames are computed live from the model and
+// the camera whenever they are read, so only the membership is rebuilt. The membership is built only when an
+// accessibility client asks (the view's `accessibilityElements` getter), and while the Map moves at most every 0.5 s:
+// with no client nothing here runs, and nothing here wakes the Map or runs per frame. New only: today's Map keeps
+// SpriteKit's own tree (`node:<id>`). Order: regions nearest the view's centre first, each heading followed by its orbs
+// nearest the centre first; orbs with no region last; ties to the lower library slot. At most 512 orb elements (the
+// nearest the centre).
+
+/// One planned element: a region heading (its label index) or an orb (its library slot).
+enum MapAXItem: Equatable {
+    case region(String)
+    case orb(Int)
+}
+
+extension MapModel {
+    /// 6.0 — the accessibility order (pure; the tree's membership): the visible orbs (drawn: alpha > 0, the disc meets
+    /// the view), the `cap` nearest the view's centre kept, grouped by region (each region's heading first), regions and
+    /// orbs by distance from the centre, the orbs with no region last. `regionOf` = library slot → the label's index.
+    func accessibilityPlan(viewSize: CGSize, cap: Int, regionOf: [Int: Int]) -> [MapAXItem] {
+        let bounds = CGRect(origin: .zero, size: viewSize)
+        let mid = CGPoint(x: bounds.midX, y: bounds.midY)
+        var vis: [(slot: Int, d: CGFloat, box: CGRect)] = []
+        for i in 0..<library.count {
+            guard let disc = drawnDisc(slot: i) else { continue }
+            let nx = min(max(disc.centre.x, bounds.minX), bounds.maxX), ny = min(max(disc.centre.y, bounds.minY), bounds.maxY)
+            guard hypot(disc.centre.x - nx, disc.centre.y - ny) <= disc.radius else { continue }
+            let box = CGRect(x: disc.centre.x - disc.radius, y: disc.centre.y - disc.radius, width: 2 * disc.radius, height: 2 * disc.radius)
+            vis.append((i, hypot(disc.centre.x - mid.x, disc.centre.y - mid.y), box))
+        }
+        vis.sort { $0.d != $1.d ? $0.d < $1.d : $0.slot < $1.slot }
+        if vis.count > cap { vis.removeLast(vis.count - cap) }
+        var byRegion: [Int: [(slot: Int, d: CGFloat, box: CGRect)]] = [:], loose: [(slot: Int, d: CGFloat, box: CGRect)] = []
+        for v in vis { if let r = regionOf[v.slot] { byRegion[r, default: []].append(v) } else { loose.append(v) } }
+        let regions = library.labels
+        var heads: [(r: Int, d: CGFloat)] = []
+        for (r, members) in byRegion {
+            let f = accessibilityRegionFrame(key: regions[r].key, members: members.map(\.slot), viewSize: viewSize)
+            heads.append((r, hypot(f.midX - mid.x, f.midY - mid.y)))
+        }
+        heads.sort { $0.d != $1.d ? $0.d < $1.d : $0.r < $1.r }
+        var out: [MapAXItem] = []
+        for h in heads {
+            out.append(.region(regions[h.r].key))
+            out += byRegion[h.r]!.map { .orb($0.slot) }   // already by distance, then slot
+        }
+        out += loose.map { .orb($0.slot) }
+        return out
+    }
+
+    /// 6.0 — a region heading's frame in view points: its drawn pill's box when the pill is drawn (alpha > 0), else the
+    /// union of its members' drawn discs' boxes, clipped to the view (`.zero` when nothing of it is on the view).
+    func accessibilityRegionFrame(key: String, members: [Int], viewSize: CGSize) -> CGRect {
+        let bounds = CGRect(origin: .zero, size: viewSize)
+        if let p = labels.drawn.first(where: { $0.key == key }), p.lodAlpha * p.declutterAlpha > 0 {
+            return RegionLabelPillMetrics.box(charCount: p.name.count, center: p.screenPosition).intersection(bounds).nonNullOrZero
+        }
+        var u = CGRect.null
+        for i in members {
+            guard let d = drawnDisc(slot: i) else { continue }
+            u = u.union(CGRect(x: d.centre.x - d.radius, y: d.centre.y - d.radius, width: 2 * d.radius, height: 2 * d.radius))
+        }
+        return u.intersection(bounds).nonNullOrZero
+    }
+    /// 6.0 — an orb's frame in view points: its drawn disc's bounding square, clipped to the view (`.zero`: hidden / off).
+    func accessibilityOrbFrame(slot i: Int, viewSize: CGSize) -> CGRect {
+        guard let d = drawnDisc(slot: i) else { return .zero }
+        return CGRect(x: d.centre.x - d.radius, y: d.centre.y - d.radius, width: 2 * d.radius, height: 2 * d.radius)
+            .intersection(CGRect(origin: .zero, size: viewSize)).nonNullOrZero
+    }
+}
+
+private extension CGRect {
+    var nonNullOrZero: CGRect { isNull || isEmpty ? .zero : self }
+}
+
+/// An orb's element (Cards' pattern: what the Map draws and nothing more).
+final class MapAXOrb: UIAccessibilityElement {
+    let id: String
+    fileprivate(set) var slot: Int
+    fileprivate weak var tree: MapAXTree?
+    init(id: String, slot: Int, tree: MapAXTree, container: UIView) {
+        self.id = id; self.slot = slot; self.tree = tree
+        super.init(accessibilityContainer: container)
+        accessibilityIdentifier = "mapOrb-\(id)"
+    }
+    override var accessibilityFrameInContainerSpace: CGRect {
+        get { tree?.orbFrame(self) ?? .zero }
+        set {}
+    }
+    override var accessibilityFrame: CGRect {
+        get {
+            guard let v = tree?.view else { return .zero }
+            return UIAccessibility.convertToScreenCoordinates(accessibilityFrameInContainerSpace, in: v)
+        }
+        set {}
+    }
+    override var accessibilityTraits: UIAccessibilityTraits {
+        get { tree?.isSelected(id) == true ? [.button, .selected] : .button }
+        set {}
+    }
+    override func accessibilityActivate() -> Bool { tree?.activate(id) ?? false }
+}
+
+/// A region's heading (no activation: a pill does nothing on click today).
+final class MapAXRegion: UIAccessibilityElement {
+    let key: String
+    fileprivate(set) var members: [Int] = []
+    fileprivate weak var tree: MapAXTree?
+    init(key: String, tree: MapAXTree, container: UIView) {
+        self.key = key; self.tree = tree
+        super.init(accessibilityContainer: container)
+        accessibilityIdentifier = "mapRegion-\(key)"
+        accessibilityTraits = .header
+    }
+    override var accessibilityFrameInContainerSpace: CGRect {
+        get { tree?.regionFrame(self) ?? .zero }
+        set {}
+    }
+    override var accessibilityFrame: CGRect {
+        get {
+            guard let v = tree?.view else { return .zero }
+            return UIAccessibility.convertToScreenCoordinates(accessibilityFrameInContainerSpace, in: v)
+        }
+        set {}
+    }
+}
+
+/// The tree the New Map's view owns.
+@MainActor
+final class MapAXTree {
+    static let cap = 512
+    /// While the Map moves, the membership is rebuilt at most this often (s); at rest, on the next ask after a change.
+    static let movingInterval: CFTimeInterval = 0.5
+    fileprivate weak var view: MapMetalView?
+    private var orbEls: [String: MapAXOrb] = [:]
+    private var regionEls: [String: MapAXRegion] = [:]
+    private(set) var elements: [UIAccessibilityElement] = []
+    /// The headings in the tree's order (the "Regions" rotor, 6.1).
+    private(set) var headings: [MapAXRegion] = []
+    private var lastKey: Key?
+    private var lastBuild: CFTimeInterval = -.infinity
+    /// Slot → label index, for the library it was made from.
+    private var regionOf: [Int: Int] = [:]
+    private var regionOfGeneration = (-1, -1)
+    private static func regionsSignature(_ lib: MapLibrary) -> Int {
+        lib.labels.reduce(lib.labels.count &* 1_000_003) { $0 &+ $1.memberIDs.count &* 31 &+ $1.key.hashValue }
+    }
+    /// How many times the membership was built, and the last build's time (ms); how many times a client asked.
+    private(set) var builds = 0
+    private(set) var lastBuildMs = 0.0
+    private(set) var asks = 0
+    #if DEBUG
+    /// The probe element (`-MapA11yProbe YES`): its value is the order as JSON, for an outside walk.
+    static let probeOn = UserDefaults.standard.bool(forKey: "MapA11yProbe")
+    private var probe: UIAccessibilityElement?
+    #endif
+
+    struct Key: Equatable {
+        var cam: SIMD3<Double>
+        var generation: Int
+        /// The library's labels as set apart from a sync (`setTerritoryLabels`): their count and members.
+        var regions: Int
+        var labels: [String]
+        var size: CGSize
+        var card: String?
+        var selecting: Bool
+    }
+
+    init(view: MapMetalView) { self.view = view }
+
+    private func key(_ v: MapMetalView) -> Key {
+        let m = v.model
+        return Key(cam: SIMD3(Double(m.camera.position.x), Double(m.camera.position.y), Double(m.camera.scale)),
+                   generation: v.axGeneration, regions: Self.regionsSignature(m.library),
+                   labels: m.labels.drawn.filter { $0.lodAlpha * $0.declutterAlpha > 0 }.map(\.key),
+                   size: v.viewSize, card: v.canvasState?.cardedNodeID, selecting: v.selection?.isActive ?? false)
+    }
+
+    /// The container's children (the view's `accessibilityElements` getter): the last list, rebuilt first when its key
+    /// changed and the Map is at rest or the last build is ≥ 0.5 s old.
+    func elements(for v: MapMetalView) -> [Any] {
+        asks += 1
+        let k = key(v)
+        if k != lastKey, lastKey == nil || v.restPaused || CACurrentMediaTime() - lastBuild >= Self.movingInterval {
+            rebuild(v, key: k)
+        }
+        return elements
+    }
+
+    private func rebuild(_ v: MapMetalView, key k: Key) {
+        let t0 = CACurrentMediaTime()
+        let m = v.model, lib = m.library
+        if regionOfGeneration != (v.axGeneration, k.regions) {
+            regionOf = [:]
+            for (r, label) in lib.labels.enumerated() {
+                for id in label.memberIDs { if let i = lib.index[id], regionOf[i] == nil { regionOf[i] = r } }
+            }
+            regionOfGeneration = (v.axGeneration, k.regions)
+        }
+        let plan = m.accessibilityPlan(viewSize: v.viewSize, cap: Self.cap, regionOf: regionOf)
+        let before = elements.map(ObjectIdentifier.init)
+        var out: [UIAccessibilityElement] = [], heads: [MapAXRegion] = []
+        var seenOrbs = Set<String>(), seenRegions = Set<String>()
+        var current: MapAXRegion?
+        for item in plan {
+            switch item {
+            case .region(let key):
+                let e = regionEls[key] ?? MapAXRegion(key: key, tree: self, container: v)
+                regionEls[key] = e
+                if let r = lib.labels.firstIndex(where: { $0.key == key }) {
+                    let label = lib.labels[r]
+                    e.accessibilityLabel = label.name
+                    let n = label.memberIDs.filter { lib.index[$0] != nil }.count
+                    e.accessibilityValue = n == 1 ? "1 entry" : "\(n) entries"
+                }
+                e.members = []
+                current = e; heads.append(e); seenRegions.insert(key); out.append(e)
+            case .orb(let slot):
+                let id = lib.ids[slot]
+                let e = orbEls[id] ?? MapAXOrb(id: id, slot: slot, tree: self, container: v)
+                orbEls[id] = e
+                e.slot = slot
+                e.accessibilityLabel = lib.displayTitle[slot]
+                let r = regionOf[slot]
+                e.accessibilityValue = r.map { lib.labels[$0].name }
+                if let r, let c = current, lib.labels[r].key == c.key { c.members.append(slot) }
+                e.accessibilityCustomActions = actions(for: id)
+                seenOrbs.insert(id); out.append(e)
+            }
+        }
+        orbEls = orbEls.filter { seenOrbs.contains($0.key) }
+        regionEls = regionEls.filter { seenRegions.contains($0.key) }
+        #if DEBUG
+        if Self.probeOn {
+            let p = probe ?? UIAccessibilityElement(accessibilityContainer: v)
+            p.accessibilityIdentifier = "mapA11yProbe"; p.accessibilityLabel = "probe"
+            p.accessibilityFrameInContainerSpace = CGRect(x: 0, y: 0, width: 1, height: 1)
+            let ids: [String] = out.compactMap { ($0 as? MapAXOrb).map { "o:" + $0.id } ?? ($0 as? MapAXRegion).map { "r:" + $0.key } }
+            p.accessibilityValue = (try? JSONSerialization.data(withJSONObject: ids)).flatMap { String(data: $0, encoding: .utf8) }
+            probe = p; out.append(p)
+        }
+        #endif
+        elements = out; headings = heads
+        lastKey = k; lastBuild = CACurrentMediaTime()
+        builds += 1
+        lastBuildMs = (lastBuild - t0) * 1000
+        if UIAccessibility.isVoiceOverRunning, out.map(ObjectIdentifier.init) != before {
+            UIAccessibility.post(notification: .layoutChanged, argument: nil)
+        }
+    }
+
+    #if DEBUG
+    /// The rows' rebuild on demand (rows 7, 9): the key forgotten, built now.
+    func debugForceRebuild(_ v: MapMetalView) { lastKey = nil; _ = elements(for: v) }
+    #endif
+
+    // Live frames (view points; the elements convert to the screen).
+    fileprivate func orbFrame(_ e: MapAXOrb) -> CGRect {
+        guard let v = view else { return .zero }
+        let lib = v.model.library
+        guard let i = lib.index[e.id] else { return .zero }
+        return v.model.accessibilityOrbFrame(slot: i, viewSize: v.viewSize)
+    }
+    fileprivate func regionFrame(_ e: MapAXRegion) -> CGRect {
+        guard let v = view else { return .zero }
+        let lib = v.model.library
+        let slots = e.members.compactMap { $0 < lib.count ? $0 : nil }
+        return v.model.accessibilityRegionFrame(key: e.key, members: slots, viewSize: v.viewSize)
+    }
+    fileprivate func isSelected(_ id: String) -> Bool {
+        guard let s = view?.selection, s.isActive else { return false }
+        return s.isSelected(id)
+    }
+    /// Activate = a click on that orb (`tappedOrb`: toggles in the mode, opens the card otherwise).
+    fileprivate func activate(_ id: String) -> Bool {
+        guard let c = view?.controller, c.model.library.index[id] != nil else { return false }
+        c.tappedOrb(id, isDoubleTap: false, modifiers: [])
+        return true
+    }
+    private func actions(for id: String) -> [UIAccessibilityCustomAction] {
+        var out = [UIAccessibilityCustomAction(name: "Open") { [weak self] _ in self?.open(id) ?? false }]
+        if view?.model.config.cardsSelection == true || view?.selection?.isActive == true {
+            out.append(UIAccessibilityCustomAction(name: isSelected(id) ? "Deselect" : "Select") { [weak self] _ in self?.toggleSelect(id) ?? false })
+        }
+        return out
+    }
+    /// "Open": the card on this orb, leaving the Select mode (Cards: "↩ opens it and leaves the mode").
+    fileprivate func open(_ id: String) -> Bool {
+        guard let v = view, let c = v.controller, c.model.library.index[id] != nil else { return false }
+        if let s = v.selection, s.isActive { s.exit() }
+        c.tappedOrb(id, isDoubleTap: false, modifiers: [])
+        return true
+    }
+    /// "Select" / "Deselect": toggles this orb, entering the mode (Space's rule, ruling 5).
+    fileprivate func toggleSelect(_ id: String) -> Bool {
+        guard let v = view, let c = v.controller, c.model.library.index[id] != nil else { return false }
+        #if targetEnvironment(macCatalyst)
+        if v.model.config.cardsSelection { c.selectToggle(id, via: "ax"); return true }
+        #endif
+        guard let s = v.selection, s.isActive else { return false }
+        c.tappedOrb(id, isDoubleTap: false, modifiers: [])
+        return true
+    }
+}

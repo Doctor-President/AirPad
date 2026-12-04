@@ -1137,8 +1137,29 @@ final class MapMetalView: UIView {
 
     // MARK: life
 
+    #if targetEnvironment(macCatalyst)
+    /// 2d · stage 4 · 4.6d — when the view last gave up the keys (a pushed entry takes it out of the window and UIKit
+    /// resigns it on the way, before `willMove(toWindow:)` and before the entry watch reads it), and a return from an
+    /// entry that found it out of the window: take them when it is back.
+    private(set) var keysLostAt: CFTimeInterval = -1_000
+    var takeKeysOnWindow = false
+    override func resignFirstResponder() -> Bool {
+        let wasFirst = isFirstResponder
+        let r = super.resignFirstResponder()
+        if wasFirst, r { keysLostAt = CACurrentMediaTime() }
+        return r
+    }
+    /// The view held the keys just now (it has them, or lost them in the last 0.5 s: the entry opening took them).
+    var heldKeysJustNow: Bool { isFirstResponder || CACurrentMediaTime() - keysLostAt < 0.5 }
+    #endif
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        #if targetEnvironment(macCatalyst)
+        if window != nil {
+            if takeKeysOnWindow { takeKeysOnWindow = false; DispatchQueue.main.async { MapKeys.take(fromField: false) } }
+        }
+        #endif
         // 2d · stage 2 fix-ups (review note 5) — off the window the link goes (Map → List → Map left a paused link and its
         // target in the run loop per close); the next window makes a new one.
         guard let w = window else {
@@ -2091,7 +2112,7 @@ extension MapMetalView: MapRendering {
         if let id = model.hover.id { hoverChanged(to: id) }   // 2d · stage 2 fix-ups (review note 6): the ring and tag come back
         refreshSelectionOutlines()   // 4.0 — as today's attach (the focus ring comes from CanvasView after a flip)
         #if targetEnvironment(macCatalyst)
-        if controller.model.config.cardsSelection { MapKeys.current = self; controller.observeSelectMode() }   // 4.2
+        if controller.model.config.cardsSelection { MapKeys.current = self; controller.observeSelectMode(); controller.observeDetail() }   // 4.2, 4.6d
         #endif
         wakeFromRest("attach")
     }

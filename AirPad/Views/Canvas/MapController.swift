@@ -36,6 +36,9 @@ final class MapController {
     /// 2d · stage 4 · 4.2 — Cards' selection model on the Map: the anchor, the range base, the box base (MapSelect.swift;
     /// `Config.cardsSelection` only).
     var select = MapSelectGesture()
+    /// 2d · stage 4 · 4.6d — the entry-over-the-Map watch (MapSelect.swift `observeDetail`; `Config.cardsSelection` only):
+    /// observing, and whether the Map's view held the keys when an entry opened over it (they come back on return).
+    var detailWatch = (observing: false, keysBeforeOpen: false, open: false)
 
     // 2d · 2.2 — the last sync's inputs (MapSync.swift; were the scene's).
     /// The layout's places (SwiftUI convention, y-down).
@@ -67,7 +70,13 @@ final class MapController {
     }
     /// 2d · stage 3 · 3.2 — the library store (the new Map's Good Flow stills read an entry's region slot from it, as the
     /// cards do: `GoodFlowRegion.slot`).
-    weak var store: CorpusStore?
+    weak var store: CorpusStore? {
+        didSet {
+            #if targetEnvironment(macCatalyst)
+            observeDetail()   // 2d · stage 4 · 4.6d (Config.cardsSelection only: returns otherwise)
+            #endif
+        }
+    }
 
     init() {
         mount(MapRendererChoice.current)

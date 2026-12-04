@@ -58,6 +58,44 @@ extension MapController {
         }
     }
 
+    /// 2d · stage 4 · 4.6d — Cards' entry rules on the Map (`refreshPlace`, MacEntryCollection.swift): an entry opened over
+    /// the Map by ANY path (the card's body, the entry menu's Open, the Librarian…) ends the Select mode (row 22), and the
+    /// Map's view gives up the keys it held; back from the entry it takes them again (a field holding them keeps them).
+    /// `store.isInDetailView`, observed (re-armed after each change; read on the next runloop, after the change).
+    func observeDetail() {
+        guard model.config.cardsSelection, let store, !detailWatch.observing else { return }
+        detailWatch.observing = true
+        withObservationTracking { _ = store.isInDetailView } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.detailWatch.observing = false
+                self.detailChanged()
+                self.observeDetail()
+            }
+        }
+    }
+    func detailChanged() {
+        guard model.config.cardsSelection, let store else { return }
+        let open = store.isInDetailView
+        #if DEBUG
+        if MacSelLog.on { NSLog("[MapDetailWatch] open %d (was %d) · view %d window %d keys %d heldJustNow %d · keysBefore %d", open ? 1 : 0, detailWatch.open ? 1 : 0, metalView != nil ? 1 : 0, metalView?.window != nil ? 1 : 0, metalView?.isFirstResponder == true ? 1 : 0, metalView?.heldKeysJustNow == true ? 1 : 0, detailWatch.keysBeforeOpen ? 1 : 0) }
+        #endif
+        guard open != detailWatch.open else { return }
+        detailWatch.open = open
+        if open {
+            if let selection, selection.isActive { MacSelLog.mark("open"); selection.exit() }
+            if let v = metalView, v.heldKeysJustNow {
+                detailWatch.keysBeforeOpen = true
+                if v.isFirstResponder { v.resignFirstResponder() }
+            }
+        } else if detailWatch.keysBeforeOpen {
+            detailWatch.keysBeforeOpen = false
+            // The view may come back to the window after this runloop (the pop's transition): it takes them then.
+            if metalView?.window != nil { DispatchQueue.main.async { MapKeys.take(fromField: false) } }
+            else { metalView?.takeKeysOnWindow = true }
+        }
+    }
+
     /// The mode on here, if it isn't (⌘ / ⇧-click, ⌘A, a box enter it): the place's scope, as Cards'.
     @discardableResult
     private func enterSelectMode(via: String) -> Bool {
@@ -493,6 +531,30 @@ extension MapController {
         await sleep(1.2)
         row("22 · open an entry in the mode: the mode ends", !selection.isActive && selection.count == 0 && lastVia() == "open",
             "mode \(selection.isActive) · \(selection.count) · detail \(store.isInDetailView) · via \(lastVia())")
+        // 4.6d — the keys go with the entry and come back with the Map (Cards' `keysBeforeOpen`): row 22's entry is open.
+        let keysOpen = MapKeys.current?.isFirstResponder ?? false
+        router.perform(.back)
+        for _ in 0..<20 where store.isInDetailView || !(MapKeys.current?.isFirstResponder ?? false) { await sleep(0.2) }
+        await sleep(0.3)
+        let keysBack = MapKeys.current?.isFirstResponder ?? false
+        row("22k · back from the entry: the Map takes the keys again (none while the entry was open)",
+            !keysOpen && keysBack && !store.isInDetailView, "keys while open \(keysOpen) · after Back \(keysBack) · detail \(store.isInDetailView)")
+        // 4.6d — row 22 by the entry menu's Open (window F 2-x): an unselected orb's menu › Open, in the mode.
+        await click(B, .command)
+        let modeBefore = selection.isActive
+        let G = near.first { !selection.isSelected($0) } ?? near[6]
+        let titlesG = h.debugContextMenuTitles(at: vp(G))
+        router.requestEntryAction(.open, G)   // the entry menu's Open (EntryContextMenu: `router.requestEntryAction(.open, id)`)
+        for _ in 0..<20 where !store.isInDetailView || selection.isActive { await sleep(0.2) }
+        await sleep(0.3)
+        row("22b · the entry menu's Open on an orb in the mode: the entry opens, the mode ends", modeBefore && titlesG.contains("Open")
+            && store.isInDetailView && router.openEntryID == G && !selection.isActive && lastVia() == "open",
+            "mode before \(modeBefore) · menu \(titlesG.contains("Open")) · detail \(store.isInDetailView) · mode \(selection.isActive) · via \(lastVia())")
+        router.perform(.back)
+        for _ in 0..<20 where store.isInDetailView || !(MapKeys.current?.isFirstResponder ?? false) { await sleep(0.2) }
+        await sleep(0.3)
+        row("22b · and back: the Map has the keys", !store.isInDetailView && (MapKeys.current?.isFirstResponder ?? false),
+            "detail \(store.isInDetailView) · keys \(MapKeys.current?.isFirstResponder ?? false)")
         let marks = MacSelLog.lines.filter { $0.hasPrefix("sel ") }
         lines.append("INFO MacSelLog: \(marks.count) selection lines; last \(marks.last ?? "-")")
         return MapNewMapSelfTest.head("MapSelectionSelfTest", lines)

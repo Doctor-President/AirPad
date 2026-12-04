@@ -262,15 +262,37 @@ final class MapMetalRenderer {
     /// How many times the over list (selection, focus) was built anew (DEBUG rows: not once a frame). 4.1: the under list
     /// (halos, ripples) changes while one fades or plays, as today's nodes do every frame; it is not counted.
     private(set) var ringSets = 0
-    func setRings(over: [MMRing], under: [MMRing]) {
-        func buffer(_ a: [MMRing]) -> MTLBuffer? {
-            a.isEmpty ? nil : a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
-        }
-        if over != ringsOver || ringsOverBuffer == nil && !over.isEmpty { ringsOver = over; ringsOverBuffer = buffer(over); ringSets += 1 }
-        if under != ringsUnder || ringsUnderBuffer == nil && !under.isEmpty { ringsUnder = under; ringsUnderBuffer = buffer(under) }
+    private func ringBuffer(_ a: [MMRing]) -> MTLBuffer? {
+        a.isEmpty ? nil : a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
     }
+    /// The over list (selection, focus): set only when it changes (a new buffer: frames in flight keep the old one).
+    func setRingsOver(_ over: [MMRing]) {
+        if over != ringsOver || ringsOverBuffer == nil && !over.isEmpty { ringsOver = over; ringsOverBuffer = ringBuffer(over); ringSets += 1 }
+    }
+    /// 2d · stage 4 · 4.6b (review S1) — the under list (halos, ripples) alone: never compares the over list (O(selected),
+    /// 5,235 after ⌘A). A list that fits `setVertexBytes` (≤ 4 KB, 85 rings) is encoded from the array itself, so a
+    /// playing ripple allocates no buffer a frame; a longer one gets a buffer.
+    func setRingsUnder(_ under: [MMRing]) {
+        guard under != ringsUnder else { return }
+        ringsUnder = under
+        ringsUnderBuffer = under.count * MemoryLayout<MMRing>.stride > Self.ringBytesLimit ? ringBuffer(under) : nil
+        ringUnderSets += 1
+    }
+    static let ringBytesLimit = 4096
+    /// How many times the under list was set (DEBUG rows: a fading halo sets it about once per 2 s, not once a frame).
+    private(set) var ringUnderSets = 0
+    func setRings(over: [MMRing], under: [MMRing]) { setRingsOver(over); setRingsUnder(under) }
     /// The instance a library slot draws as (the rings' owner), nil when it has none.
     func instance(ofSlot i: Int) -> Int? { i >= 0 && i < instanceOfSlot.count && instanceOfSlot[i] < instances.count ? instanceOfSlot[i] : nil }
+    /// 4.6b — the under list from its buffer, or (≤ 4 KB) from the array's bytes.
+    private func encodeRingsUnder(_ enc: MTLRenderCommandEncoder, orbs: MTLBuffer) {
+        guard !ringsUnder.isEmpty else { return }
+        if ringsUnderBuffer != nil { encodeRings(enc, ringsUnderBuffer, count: ringsUnder.count, orbs: orbs); return }
+        enc.setRenderPipelineState(ringsPipe)
+        enc.setVertexBuffer(orbs, offset: 0, index: 1)
+        ringsUnder.withUnsafeBytes { enc.setVertexBytes($0.baseAddress!, length: $0.count, index: 3) }
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: ringsUnder.count)
+    }
     private func encodeRings(_ enc: MTLRenderCommandEncoder, _ buf: MTLBuffer?, count: Int, orbs: MTLBuffer) {
         guard let buf, count > 0 else { return }
         enc.setRenderPipelineState(ringsPipe)
@@ -815,7 +837,7 @@ final class MapMetalRenderer {
         enc.setFragmentTexture(dots, index: 1)                      // 3.7c — the dots' coverage
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         if let orbs, !instances.isEmpty {
-            encodeRings(enc, ringsUnderBuffer, count: ringsUnder.count, orbs: orbs)   // 4.1 — halos, ripples: under the orbs
+            encodeRingsUnder(enc, orbs: orbs)   // 4.1 — halos, ripples: under the orbs
             enc.setRenderPipelineState(orbPipe)
             enc.setVertexBuffer(orbs, offset: 0, index: 1)
             for t in 0..<3 { enc.setFragmentTexture(stillArrays[t] ?? stillStandIn, index: 1 + t) }   // 3.2 — the stills
@@ -1831,15 +1853,18 @@ final class MapMetalView: UIView {
         let lib = model.library
         var under: [MMRing] = []
         for id in haloAlpha.keys.sorted() {
-            guard let a = haloAlpha[id], a > 0, let i = lib.index[id], let k = renderer.instance(ofSlot: i) else { continue }
-            under.append(MMRing(p0: SIMD4(Float(k), 2, Float(lib.radius[i] + 12), 2), color: SIMD4(1, 1, 1, Float(a))))
+            // 4.6b (review S1) — the alpha on the 8-bit target's own steps (1/255): 0.5 over 300 s moves one step about
+            // every 2.3 s, so a fading halo sets the list then, not every awake frame (within half an 8-bit step of the exact alpha).
+            guard let a = haloAlpha[id], case let q = (Float(a) * 255).rounded() / 255, q > 0,
+                  let i = lib.index[id], let k = renderer.instance(ofSlot: i) else { continue }
+            under.append(MMRing(p0: SIMD4(Float(k), 2, Float(lib.radius[i] + 12), 2), color: SIMD4(1, 1, 1, q)))
         }
         for r in model.ripples {
             let t = min(max((r.t0.map { lastUpdateTime - $0 } ?? 0) / MapModel.rippleDuration, 0), 1)
             under.append(MMRing(p0: SIMD4(-1, 3, Float((r.radius + 50) * t), 2), color: SIMD4(1, 1, 1, Float(0.45 * (1 - t))),
                                 w: SIMD4(Float(r.centre.x), Float(r.centre.y), 0, 0)))
         }
-        if under != renderer.ringsUnder { renderer.setRings(over: renderer.ringsOver, under: under) }
+        renderer.setRingsUnder(under)   // 4.6b — compares the under list only (≤ a few dozen rings)
     }
 
     // MARK: 2d · stage 4 · 4.0 — the selection and focus rings (today's `applySelectionOutline` / `applyFocusOutline`)
@@ -1870,7 +1895,7 @@ final class MapMetalView: UIView {
             if let r = ring(id, kind: 0, extra: 6, width: 3, selColor) { over.append(r) }
         }
         if let id = focusRingID, let r = ring(id, kind: 1, extra: 6, width: 4, focusColor) { over.append(r) }
-        renderer.setRings(over: over, under: renderer.ringsUnder)
+        renderer.setRingsOver(over)
     }
     /// Each library slot's Map colour (`bubbleColor`, as today's sprites are styled from it).
     private func slotFills(_ controller: MapController) -> [UIColor] {

@@ -1044,6 +1044,18 @@ enum MapRingsSelfTest {
             if v.appearanceIsLight == dark { lines.append("INVALID New did not switch to \(dark ? "dark" : "light")") }
         }
         let newHR = haloAndRipple(v)
+        // 4.6b (review S1) — a fading halo over 2 s of frames on New: the under list set about once (the alpha on 1/255
+        // steps), the over list (selection, focus) not at all; was every frame.
+        do {
+            v.proofBegin(); v.proofSetCamera(fr.position, scale: fr.scale); _ = MapProofHarness.stepToRest(v)
+            let halos = v.model.haloIDs.count, u0 = v.renderer.ringUnderSets, o0 = v.renderer.ringSets
+            let frames = Int((2.0 / MapProofHarness.dt).rounded())
+            for _ in 0..<frames { v.proofStep(dt: MapProofHarness.dt) }
+            let u = v.renderer.ringUnderSets - u0, o = v.renderer.ringSets - o0
+            v.proofEnd()
+            row("4.6b · a fading halo, 2 s of frames: the under list set ≤ 2 times, the over list 0", halos > 0 && u <= 2 && o == 0,
+                "halos \(halos) · \(frames) frames · under sets \(u) · over sets \(o)")
+        }
         if added == nil { lines.append("INVALID could not make the added entry") }
         let rAdded = added?.radii[newID] ?? 0
         for k in rippleSteps {

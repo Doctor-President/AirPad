@@ -7248,6 +7248,11 @@ extension CorpusPhysicsScene {
         _ = washOn
         return (look.rawValue + (washOn ? "+wash" : ""), out)
     }
+    /// 2d · stage 5 · 5.5 — `-MapLookFallbackSelfTest`: the panning rate (`activeFPSNow`), the rate asked now
+    /// (`desiredMapFPS`), the Aura drift switch as Today reads it, and `lodAllOrbs` (read only).
+    var debugFallback: (activeFPS: Int, desiredFPS: Int, driftOn: Bool, lodAll: Bool) {
+        (activeFPSNow, desiredMapFPS, auraDriftOn, lodAllOrbs)
+    }
     /// 5.2 — the orbs whose Outline ring is doubled (a_geom.x, as `syncOutlineEmphasis` set it).
     func debugOutlineEmphasis() -> [String: Float] {
         var out: [String: Float] = [:]

@@ -1170,6 +1170,28 @@ final class MapMetalView: UIView {
     private static let haloFadeDuration: TimeInterval = 300
     /// 2.6 — the input window: 0.4 s after the last input the Map may rest.
     private static let idleDelay: TimeInterval = 0.4
+    /// 2d · stage 5 · 5.5 — the fallbacks' frame rate (P16, design §2f): while awake 60 under Low Power or thermal ≥ serious
+    /// (today's `proActiveMapFPS`; `MapHeatGuard.stressed`), else 120; the Aura drift (a tuner-only switch) alone keeps the
+    /// Map awake at 30 (today's `tiltMapFPS`: "the Aura drift → at least 30 fps"). Set on the link only when it changes.
+    /// `MapAdaptiveRate` (120 ↔ 60 by the frames' own timing) is the phone's: stage 7.
+    private(set) var linkRate: Float = 0
+    var activeRate: Float {
+        var rate: Float = MapHeatGuard.shared.stressed ? 60 : 120
+        #if DEBUG
+        if UserDefaults.standard.integer(forKey: "MapRendererRate") == 60 { rate = 60 }   // the clean-60 control
+        #endif
+        return rate
+    }
+    private func applyLinkRate() {
+        guard let l = link else { return }
+        let rate: Float = driftOn && restReason == "drift" ? 30 : activeRate
+        guard rate != linkRate else { return }
+        linkRate = rate
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
+    }
+    /// 5.5 — the Aura drift shows (dark Aura with the tuner's drift on): u_time runs and the Map stays awake at 30.
+    var driftOn: Bool { lookState.map { $0.look == .aura && !$0.light } == true && lookTuning.aura.drift }
+    private let driftOrigin = CACurrentMediaTime()
 
     // Hover (the scene's ring node and tag, without the node: the ring is drawn in stage 2.5)
     private var hoverRingOn = false
@@ -1304,13 +1326,10 @@ final class MapMetalView: UIView {
         installObservers()
         if link == nil {
             let l = CADisplayLink(target: linkTarget, selector: #selector(MapMetalLinkTarget.step(_:)))
-            var rate: Float = 120
-            #if DEBUG
-            if UserDefaults.standard.integer(forKey: "MapRendererRate") == 60 { rate = 60 }   // the clean-60 control
-            #endif
-            l.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
-            l.add(to: .main, forMode: .common)
+            linkRate = 0
             link = l
+            applyLinkRate()   // 2d · stage 5 · 5.5 — 120, or 60 under Low Power / heat
+            l.add(to: .main, forMode: .common)
         }
         if pointerInput == nil, let controller { pointerInput = MapPointerInput(target: controller, view: self) }
         #if DEBUG
@@ -1378,6 +1397,7 @@ final class MapMetalView: UIView {
         }
         #endif
         if !drewFirst { drewFirst = true; onFirstRender?() }
+        applyLinkRate()   // 5.5
         decideRest(now: now)
         #if DEBUG
         if Self.debugTickLogOn || Self.morphTicksOn {
@@ -1906,6 +1926,9 @@ final class MapMetalView: UIView {
             // 5.4 — Wash (Aura on the light Map) is drawn as `.aura` with `light` (the look draw picks Wash's shader)
             if MapLookInputs.washOn(m, light: light) { look = Self.drawsWash && Self.supportedLooks.contains(.aura) ? .aura : .flat }
             else if !Self.supportedLooks.contains(look) { look = .flat }
+            // 5.5 — Good Flow × a Pro look (testing builds only; design §2e): with "Orbs" ≠ Flat the orbs draw Flat (the
+            // reveal blend lives only in the Flat path); App Store builds compile "Orbs" to Flat.
+            if GoodFlowMapOrbs.current != .flat { look = .flat }
         }
         let s = LookState(look: look, strength: MapLookStrength.effective(m.orbLook), light: light)
         lookTuning = m
@@ -1966,7 +1989,8 @@ final class MapMetalView: UIView {
                 renderer.lookGround = (v.field ? 1 : 0) | (v.sheen ? 2 : 0) | (v.gradient ? 4 : 0)
             }
             renderer.lookU = MMLookU(m0: u.columns.0, m1: u.columns.1, m2: u.columns.2, m3: u.columns.3,
-                                     x: SIMD4(0, Self.lookFragFlip, Self.lookNoiseFlip, 0))
+                                     x: SIMD4(driftOn ? Float(CACurrentMediaTime() - driftOrigin) : 0,   // 5.5 — u_time: the drift
+                                              Self.lookFragFlip, Self.lookNoiseFlip, 0))
         }
         let g: SIMD3<Float> = light ? CorpusPhysicsScene.lightGroundRGB : m.ground.simd   // today's orb u_ground_color
         F.look = SIMD4(MapLookInputs.orbMode(s.look), g.x, g.y, g.z)
@@ -2103,6 +2127,7 @@ final class MapMetalView: UIView {
         if let st = stills, !stillWants.isEmpty || st.inFlightCount > 0 { return "fill" }   // 3.2 — bounded: wants have room
         if stillsFadingCount > 0 { return "still" }   // 3.3 — a still's 0.2 s land fade (bounded)
         if frameAsked { return "frame" }
+        if driftOn { return "drift" }   // 5.5 — today's Aura drift (tuner only): ≥ 30 a second
         return nil
     }
     private func decideRest(now: TimeInterval) {
@@ -2804,6 +2829,10 @@ extension MapMetalView: MapDebugHooks {
         // 5.3 — the study attributes' uploads so far (count, bytes): a steady frame adds none, a style change one
         return ",\"renderer\":\"metal\",\"tg\":\(tg),\"lookSets\":[\(renderer.lookSets),\(renderer.lookBytes)],\"dr\":[" + rows.joined(separator: ",") + "]"
     }
+    #if DEBUG
+    /// 2d · stage 5 · 5.5 — the study looks' u_time as last pushed (`-MapLookFallbackSelfTest` drift rows).
+    var debugLookTime: Float { renderer.lookU.x.x }
+    #endif
     /// 2d · stage 5 · 5.1 — the looks the new Map draws (the stills and the gate skip the rest). Grows per step.
     static let supportedLooks: Set<MapOrbLook> = [.flat, .glass, .outline, .aura, .gradient, .riso]   // 5.3 + Aura, Gradient; 5.4 + Riso
     /// 5.3 — Aura on the light Map draws as Wash: 5.4 draws it (`noteLook`).

@@ -1460,6 +1460,8 @@ final class MapMetalView: UIView {
     /// fade (the busy reason "still" while > 0); the orbs in the want gates (S ÷ 1.15, R × 1.15).
     private(set) var revealedCount = 0
     private(set) var stillsShownCount = 0
+    /// 4.6f — the opening card's orb and the reveal it was drawn with on the frame before its card (`stepStills`).
+    private var cardRevealHeld: (id: String, reveal: Float)?
     private(set) var stillsFadingCount = 0
     private(set) var wantGateCount = 0
     /// 3.3 — the heat fallback this frame (nil = none).
@@ -1476,6 +1478,17 @@ final class MapMetalView: UIView {
         stillWants.removeAll(keepingCapacity: true)
         revealedCount = 0; stillsShownCount = 0; stillsFadingCount = 0; wantGateCount = 0
         let n = model.library.count
+        // 4.6f — the opening card's orb keeps the reveal it was drawn with before its card (read from last frame's column,
+        // before it is cleared): the card's damp shrinks the orb (`growOrbs`, progress 0.3–0.6) and a glide moves the camera,
+        // and the live reveal would drop the picture (or raise it) before the bubble's copy shows. Held while that card is
+        // the current one (`cardedNodeID`); the close and every other orb read the live reveal.
+        if let id = canvasState?.cardedNodeID, model.card.activeID == id {
+            if cardRevealHeld?.id != id, let i = model.library.index[id] {
+                cardRevealHeld = (id, i < revealColumn.count ? revealColumn[i] : 0)
+            }
+        } else if cardRevealHeld != nil {
+            cardRevealHeld = nil
+        }
         if revealColumn.count != n { revealColumn = [Float](repeating: 0, count: n) }
         else { for i in revealColumn.indices where revealColumn[i] != 0 { revealColumn[i] = 0 } }
         guard mode != .flat else {
@@ -1518,6 +1531,7 @@ final class MapMetalView: UIView {
         let diam = o.onScreenDiameter
         // 4.4 — the presented card's orb keeps its still while the card fades it out (the bubble draws the picture)
         let cardSlot = model.card.activeID.flatMap { lib.index[$0] } ?? -1
+        let held = cardRevealHeld.flatMap { h in lib.index[h.id].map { (slot: $0, reveal: h.reveal) } }   // 4.6f
         var wants: [(slot: Int, tier: Int, shown: Int, dist: CGFloat)] = []
         for i in 0..<lib.count {
             guard fallback == nil, i < diam.count, let D = diam[i], D > 0, o.alpha[i] > 0 || i == cardSlot else { renderer.setStill(slot: i, nil); continue }
@@ -1527,7 +1541,9 @@ final class MapMetalView: UIView {
             #else
             let forced: Float? = nil
             #endif
-            if let forced { reveal = forced; wanted = true } else if mode == .all { reveal = 1; wanted = true } else {
+            if let forced { reveal = forced; wanted = true } else if mode == .all { reveal = 1; wanted = true } else if let held, held.slot == i {
+                reveal = held.reveal; wanted = true   // 4.6f — the opening card's orb: its reveal at the click (its still kept)
+            } else {
                 let home = lib.home[i]
                 let d = hypot(Double(home.x) - Double(gc.position.x), Double(home.y) - Double(gc.position.y)) / gScale
                 reveal = Float(MapReveal.amount(onScreen: D, homeDistScreen: d, dials))

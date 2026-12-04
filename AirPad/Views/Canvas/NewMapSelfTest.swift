@@ -1525,6 +1525,241 @@ enum MapCardMorphSelfTest {
     }
 }
 
+// MARK: - 2d · stage 4 · 4.6f — the bubble's open on the LIVE reveal (no `debugRevealOverride`)
+
+@MainActor
+enum MapBubbleLiveSelfTest {
+    /// Inside `frac` × the current disc of `a` (centre `ca`, radius `ra`, view pt) against `b` sampled at the same place
+    /// relative to its own disc (`cb`, `rb`): the orb as drawn moved and resized with the camera / the card's damp is still
+    /// the same picture. Max channel Δ (0…255), pixels > 8, pixels read.
+    static func scaledDelta(_ a: CGImage?, _ ca: CGPoint, _ ra: CGFloat, _ b: CGImage?, _ cb: CGPoint, _ rb: CGFloat,
+                            frac: CGFloat, k: CGFloat, blur: Bool = false) -> (mean: Double, max: Int, n: Int, of: Int)? {
+        guard let A = MapCardMorphSelfTest.rgbx(a), let B = MapCardMorphSelfTest.rgbx(b), A.w == B.w, A.h == B.h, ra > 0, rb > 0
+        else { return nil }
+        let r = ra * frac
+        var sum = 0.0, mx = 0, n = 0, of = 0
+        let x0 = max(0, Int((ca.x - r) * k)), x1 = min(A.w - 1, Int((ca.x + r) * k))
+        let y0 = max(0, Int((ca.y - r) * k)), y1 = min(A.h - 1, Int((ca.y + r) * k))
+        guard x0 <= x1, y0 <= y1 else { return nil }
+        for y in y0...y1 { for x in x0...x1 {
+            let dx = (CGFloat(x) + 0.5) / k - ca.x, dy = (CGFloat(y) + 0.5) / k - ca.y
+            guard dx * dx + dy * dy <= r * r else { continue }
+            // b sampled bilinearly at the same place in its own disc (a fractional shift is not a difference); `blur`: both
+            // read as a 3 × 3 px mean (the look's grain is hashed per SCREEN pixel, so a moved orb's grain differs pixel
+            // by pixel while its picture does not: MapMetal.metal `mmHash(in.pos.xy)`)
+            let taps: [(Int, Int)] = blur ? [(-1, -1), (0, -1), (1, -1), (-1, 0), (0, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] : [(0, 0)]
+            var inside = true
+            var av = [CGFloat](repeating: 0, count: 3), bv = [CGFloat](repeating: 0, count: 3)
+            for (ox, oy) in taps {
+                let axp = min(max(x + ox, 0), A.w - 1), ayp = min(max(y + oy, 0), A.h - 1)
+                let o = (ayp * A.w + axp) * 4
+                for ch in 0..<3 { av[ch] += CGFloat(A.px[o + ch]) }
+                let ddx = (CGFloat(axp) + 0.5) / k - ca.x, ddy = (CGFloat(ayp) + 0.5) / k - ca.y
+                let fx = (cb.x + ddx / ra * rb) * k - 0.5, fy = (cb.y + ddy / ra * rb) * k - 0.5
+                let bx = Int(fx.rounded(.down)), by = Int(fy.rounded(.down))
+                guard bx >= 0, by >= 0, bx + 1 < B.w, by + 1 < B.h else { inside = false; break }
+                let tx = fx - CGFloat(bx), ty = fy - CGFloat(by)
+                for ch in 0..<3 {
+                    let q00 = (by * B.w + bx) * 4 + ch, q10 = q00 + 4, q01 = q00 + B.w * 4, q11 = q01 + 4
+                    let top = CGFloat(B.px[q00]) * (1 - tx) + CGFloat(B.px[q10]) * tx
+                    let bot = CGFloat(B.px[q01]) * (1 - tx) + CGFloat(B.px[q11]) * tx
+                    bv[ch] += top * (1 - ty) + bot * ty
+                }
+            }
+            guard inside else { continue }
+            let nt = CGFloat(taps.count)
+            let d = (0..<3).map { abs(Int((av[$0] / nt).rounded()) - Int((bv[$0] / nt).rounded())) }.max() ?? 0
+            sum += Double(d); mx = max(mx, d); of += 1; if d > 8 { n += 1 }
+        } }
+        return (sum / Double(max(of, 1)), mx, n, of)
+    }
+
+    /// `-MapBubbleLiveSelfTest` (with `-OpenMap -MapRenderer new`; Mac and iPhone), on the harness clock, "Orbs" = Reveal
+    /// with the reveal as the Map computes it (no override): an orb whose reveal is partial is hovered, pressed and clicked
+    /// through the Map's own tap path (`tapped`: the async `cardedNodeID` write, as a real click), then every frame to
+    /// morph 0.2 is logged (progress, morph, the orb's drawn size, its reveal column, its instance's landed / reveal / fill
+    /// as uploaded, `bubbleHides`, the copy's alpha / reveal / centre / width) and rendered (orbs only: `debugBare`, the
+    /// orb's Map title hidden). Rows: (1) until the copy starts to grow (morph 0), inside 0.75 r the pixels ≈ the orb as
+    /// drawn just before the click (max channel Δ ≤ 8 on ≥ 99 %; the disc read relative to its centre and radius, so the
+    /// camera's glide and the card's damp move / resize it); (2) to morph 0.2 the orb-or-copy keeps the pre-click blend
+    /// (reveal, landed) and the copy's alpha is 1 − morph; (3) control: the same frame with the bubble code off is not the
+    /// orb as drawn (the pixels see a pale orb). A centred orb (no glide) and, when there is one, an off-centre one.
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func f(_ v: CGFloat) -> String { String(format: "%.3f", Double(v)) }
+        guard let v = MapHost.debugCurrent as? MapMetalView, let c = v.controller, !v.model.library.isEmpty, let cs = v.canvasState else {
+            return "[MapBubbleLiveSelfTest] FAIL — not on the new Map (launch with -MapRenderer new)"
+        }
+        let k: CGFloat = 2
+        let ground = MapProofHarness.groundRGB(dark: !v.appearanceIsLight)
+        let set = GoodFlowMapSettings.shared, orbsBefore = set.orbs
+        let orbsStored = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[GoodFlowMapSettings.K.orbs]
+        defer {
+            MapMetalRenderer.debugBare = false; MapMetalView.debugNoBubble = false
+            if set.orbs != orbsBefore { set.orbs = orbsBefore }
+            if orbsStored == nil { UserDefaults.standard.removeObject(forKey: GoodFlowMapSettings.K.orbs) }
+        }
+        if set.orbs != .reveal { set.orbs = .reveal }
+        let lib = v.model.library
+        let n = CGFloat(max(lib.count, 1))
+        let mid = CGPoint(x: (0..<lib.count).map { CGFloat(lib.home[$0].x) }.reduce(0, +) / n,
+                          y: (0..<lib.count).map { CGFloat(lib.home[$0].y) }.reduce(0, +) / n)
+        let size = v.bounds.size, vc = CGPoint(x: size.width / 2, y: size.height / 2)
+        lines.append("INFO view \(Int(size.width)) × \(Int(size.height)) · dials S \(MapReveal.dials.startsAt) R \(MapReveal.dials.ring) k \(MapReveal.dials.soft) · Config cardsSelection \(v.model.config.cardsSelection) pinCardedOrb \(v.model.config.pinCardedOrb)")
+
+        /// Settle a framing and fill the stills (landed 1).
+        func settle(_ pos: CGPoint, _ scale: CGFloat) {
+            v.proofBegin(); v.proofSetCamera(pos, scale: scale)
+            for _ in 0..<60 { v.proofStep(dt: MapProofHarness.dt) }
+            v.debugFillStillsNow()
+            for _ in 0..<40 { v.proofStep(dt: MapProofHarness.dt) }
+        }
+        /// The orbs on screen (inside 85 % of the view) with a partial reveal and a landed still: (slot, reveal, view dist).
+        func partial() -> [(slot: Int, r: Float, dist: CGFloat)] {
+            var out: [(Int, Float, CGFloat)] = []
+            for i in 0..<lib.count where i < v.revealColumn.count {
+                let r = v.revealColumn[i]
+                guard r >= 0.25, r <= 0.75, let o = v.renderer.drawnCPU(slot: i), o.p5.z >= 1, v.model.orbs.alpha[i] >= 1,
+                      let p = v.debugOrbViewPoint(lib.ids[i]) else { continue }
+                guard abs(p.x - vc.x) < size.width * 0.425, abs(p.y - vc.y) < size.height * 0.425 else { continue }
+                out.append((i, r, hypot(p.x - vc.x, p.y - vc.y)))
+            }
+            return out.sorted { $0.2 < $1.2 }
+        }
+        // The framings: the layout's centre at a few scales; the first with a partial orb near the centre.
+        // The framings: the layout's centre at a few scales. Centred (no glide): an orb re-framed on its own home whose
+        // reveal is still partial there (by its drawn size: zoomed out, as the real check's ⌘− ⌘−); off-centre (the card
+        // glides the camera): the first partial orb ≥ 180 pt from the view's centre.
+        var centred: (name: String, pos: CGPoint, scale: CGFloat, slot: Int)?
+        var offCentre: (name: String, pos: CGPoint, scale: CGFloat, slot: Int)?
+        for s: CGFloat in [1.0, 1.4, 1.8, 2.25, 2.7, 3.2] where centred == nil || offCentre == nil {
+            settle(mid, s)
+            let cand = partial()
+            if offCentre == nil, let b = cand.first(where: { $0.dist > 180 }) { offCentre = ("off-centre", mid, s, b.slot) }
+            guard centred == nil else { continue }
+            // the orbs nearest the layout's centre, each re-framed on its own home (at the view's centre the ring is 1
+            // and the reveal is its drawn size alone)
+            let near = (0..<lib.count).sorted {
+                hypot(CGFloat(lib.home[$0].x) - mid.x, CGFloat(lib.home[$0].y) - mid.y) < hypot(CGFloat(lib.home[$1].x) - mid.x, CGFloat(lib.home[$1].y) - mid.y)
+            }
+            for a in near.prefix(16) where centred == nil {
+                let home = CGPoint(x: CGFloat(lib.home[a].x), y: CGFloat(lib.home[a].y))
+                settle(home, s)
+                if a < v.revealColumn.count, v.revealColumn[a] >= 0.15, v.revealColumn[a] <= 0.85,
+                   (v.renderer.drawnCPU(slot: a)?.p5.z ?? 0) >= 1, v.model.orbs.alpha[a] >= 1 { centred = ("centred", home, s, a) }
+            }
+        }
+        let picks = [centred, offCentre].compactMap { $0 }
+        if centred == nil { lines.append("INFO no centred orb with a partial reveal at these scales") }
+        guard !picks.isEmpty else {
+            v.proofEnd()
+            return MapNewMapSelfTest.head("MapBubbleLiveSelfTest", lines + ["INVALID no orb with a partial reveal at any framing"])
+        }
+        for pk in picks {
+            let x = lib.ids[pk.slot], i = pk.slot
+            MapMetalRenderer.debugBare = false
+            settle(pk.pos, pk.scale)
+            guard let p = v.debugOrbViewPoint(x) else { continue }
+            // The real click's shape: the pointer onto the orb (hover, 0.8 s), the press (touch input, 80 ms), the lift.
+            v.proofHover(at: p)
+            for _ in 0..<96 { v.proofStep(dt: MapProofHarness.dt) }
+            c.noteMapInput(.touch)
+            for _ in 0..<10 { v.proofStep(dt: MapProofHarness.dt) }
+            MapMetalRenderer.debugBare = true
+            let pre = v.proofRender(scale: k, clear: ground, hidingTitleOf: x)
+            let preDisc = v.debugOrbCircle(x) ?? (.zero, 0)
+            let pre5 = v.renderer.drawnCPU(slot: i)?.p5 ?? .zero
+            let preCam = v.model.camera.position
+            lines.append(String(format: "INFO %@ orb %@ · scale %.3f · at (%.1f, %.1f) r %.2f pt · reveal %.3f landed %.3f · hover %@",
+                                pk.name, String(x.prefix(8)), Double(pk.scale), preDisc.0.x, preDisc.0.y, preDisc.1, pre5.w, pre5.z,
+                                v.model.hover.id == x ? "on it" : (v.model.hover.id.map { String($0.prefix(8)) } ?? "none")))
+            c.tapped(at: v.model.camera.viewToWorld(p), isDoubleTap: false, modifiers: [])
+            try? await Task.sleep(nanoseconds: 30_000_000)   // the tap's async `cardedNodeID` write
+            lines.append("INFO \(pk.name) after the click: cardedNodeID \(cs.cardedNodeID == x ? "= orb" : (cs.cardedNodeID ?? "nil"))")
+            var barFrames = 0, barFail = 0, worst = "", holdFail = 0, holdFrames = 0, ctl: (mean: Double, max: Int, n: Int, of: Int)?
+            var lastM0Frame = -1, barWorst = 0.0
+            for fr in 0..<150 {
+                v.proofStep(dt: MapProofHarness.dt)
+                let m = cs.focalMorph, prog = cs.focalScaleProgress
+                let o = v.renderer.drawnCPU(slot: i)
+                let up = v.renderer.drawn(slot: i)
+                let b = v.renderer.bubble
+                let D = v.model.orbs.onScreenDiameter[i] ?? 0
+                let col = i < v.revealColumn.count ? v.revealColumn[i] : -1
+                let img = v.proofRender(scale: k, clear: ground, hidingTitleOf: x)
+                // the disc now: the copy's (centre, width) when it draws, else the orb's own
+                var cNow = v.debugOrbCircle(x) ?? (.zero, 0)
+                if let b { cNow = (v.model.camera.worldToView(CGPoint(x: CGFloat(b.p0.x), y: CGFloat(b.p0.y))), CGFloat(b.p0.z * b.p0.w) / v.model.camera.scale) }
+                let d1 = scaledDelta(img, cNow.0, cNow.1, pre, preDisc.0, preDisc.1, frac: 0.75, k: k)
+                let db = scaledDelta(img, cNow.0, cNow.1, pre, preDisc.0, preDisc.1, frac: 0.75, k: k, blur: true)
+                // the bar's read: per pixel when the orb stays where it was; when the camera glides, the 3 × 3 mean (grain)
+                let glides = hypot(v.model.camera.position.x - preCam.x, v.model.camera.position.y - preCam.y) > 0.01
+                let d = glides ? db : d1
+                let pct = d.map { Double($0.n) / Double(max($0.of, 1)) } ?? 1
+                lines.append(String(format: "FRAME %@ %3d prog %.3f morph %.3f carded %d active %d · D %.2f col %.3f · orb landed %.3f reveal %.3f alpha %.3f fill-up %.2g · hides %@ · copy %@ · cam (%.1f, %.1f) · Δ0.75r max %d, %.2f%% > 8 (mean %.2f, %d px) · 3×3 max %d, %.2f%%",
+                                    pk.name, fr, prog, m, cs.cardedNodeID == x ? 1 : 0, v.model.card.activeID == x ? 1 : 0, D, col,
+                                    o?.p5.z ?? -1, o?.p5.w ?? -1, v.model.orbs.alpha[i], up?.p2.x ?? -1,
+                                    v.renderer.bubbleHides.map { "\($0)" } ?? "nil",
+                                    b.map { String(format: "alpha %.3f reveal %.3f landed %.3f at (%.1f, %.1f) w %.2f", $0.p2.x, $0.p5.w, $0.p5.z, cNow.0.x, cNow.0.y, cNow.1 * 2) } ?? "none",
+                                    v.model.camera.position.x - preCam.x, v.model.camera.position.y - preCam.y,
+                                    d1?.max ?? -1, d1.map { Double($0.n) / Double(max($0.of, 1)) * 100 } ?? -1, d1?.mean ?? -1, d1?.of ?? 0,
+                                    db?.max ?? -1, db.map { Double($0.n) / Double(max($0.of, 1)) * 100 } ?? -1))
+                if fr == 0 && glides { lines.append("INFO \(pk.name): the camera glides; the bar reads the 3 × 3 mean (the grain is per screen pixel)") }
+                if m <= 0 {   // (1) until the copy starts to grow
+                    barFrames += 1; lastM0Frame = fr
+                    if pct > 0.01 || d == nil { barFail += 1; if worst.isEmpty { worst = String(format: "frame %d prog %.3f: max %d, %.2f%% > 8%@", fr, prog, d?.max ?? -1, pct * 100, glides ? " (3 × 3)" : "") } }
+                    barWorst = max(barWorst, pct)
+                }
+                if m <= 0.2 {   // (2) the pre-click blend held by the orb or the copy
+                    holdFrames += 1
+                    let shown: SIMD4<Float>? = b != nil ? b!.p5 : ((up?.p2.x ?? 0) > 0.01 ? o?.p5 : nil)
+                    let wantAlpha: Float = Float(1 - m)
+                    let ok = shown.map { abs($0.w - pre5.w) < 1e-4 && abs($0.z - pre5.z) < 1e-4 } == true
+                        && (b == nil ? v.model.card.activeID != x || prog <= 0 : abs(b!.p2.x - wantAlpha) < 1e-5)
+                    if !ok { holdFail += 1 }
+                }
+                if m > 0.2 { break }
+            }
+            // (3) control at the last morph-0 frame's state is gone; take it now: the bubble code off on the current frame
+            // vs with — no: re-run the click to the last morph-0 frame and render it with the bubble code off.
+            if lastM0Frame >= 0 {
+                cs.cardedNodeID = nil
+                for _ in 0..<150 { v.proofStep(dt: MapProofHarness.dt) }
+                MapMetalRenderer.debugBare = false
+                settle(pk.pos, pk.scale)
+                v.proofHover(at: p)
+                for _ in 0..<96 { v.proofStep(dt: MapProofHarness.dt) }
+                c.noteMapInput(.touch)
+                for _ in 0..<10 { v.proofStep(dt: MapProofHarness.dt) }
+                MapMetalRenderer.debugBare = true
+                c.tapped(at: v.model.camera.viewToWorld(p), isDoubleTap: false, modifiers: [])
+                try? await Task.sleep(nanoseconds: 30_000_000)
+                for _ in 0...lastM0Frame { v.proofStep(dt: MapProofHarness.dt) }
+                MapMetalView.debugNoBubble = true; v.debugStepBubbleOnly()
+                let off = v.proofRender(scale: k, clear: ground, hidingTitleOf: x)
+                MapMetalView.debugNoBubble = false; v.debugStepBubbleOnly()
+                let cNow = v.debugOrbCircle(x) ?? (.zero, 0)
+                ctl = scaledDelta(off, cNow.0, cNow.1, pre, preDisc.0, preDisc.1, frac: 0.75, k: k,
+                                  blur: hypot(v.model.camera.position.x - preCam.x, v.model.camera.position.y - preCam.y) > 0.01)
+            }
+            row("(1) \(pk.name): click → morph 0 (the copy not grown yet), inside 0.75 r = the orb as drawn before the click (Δ ≤ 8 on ≥ 99 %, every frame)",
+                barFrames > 0 && barFail == 0, "\(barFrames) frames, \(barFail) over · worst \(String(format: "%.2f", barWorst * 100)) % > 8\(worst.isEmpty ? "" : " · first: " + worst)")
+            row("(2) \(pk.name): click → morph 0.2, the orb-or-copy keeps the pre-click blend (reveal \(String(format: "%.3f", pre5.w)), landed \(String(format: "%.3f", pre5.z))); the copy's alpha 1 − morph",
+                holdFrames > 0 && holdFail == 0, "\(holdFrames) frames, \(holdFail) not")
+            row("(3) \(pk.name) control: the last morph-0 frame with the bubble code off is not the orb as drawn (the read sees a pale orb)",
+                ctl.map { Double($0.n) / Double(max($0.of, 1)) > 0.01 } == true,
+                ctl.map { String(format: "max %d, %d of %d px > 8 (mean %.2f)", $0.max, $0.n, $0.of, $0.mean) } ?? "no morph-0 frame")
+            MapMetalRenderer.debugBare = false
+            cs.cardedNodeID = nil
+            v.proofHover(at: nil)
+            for _ in 0..<150 { v.proofStep(dt: MapProofHarness.dt) }
+            v.proofEnd()
+        }
+        return MapNewMapSelfTest.head("MapBubbleLiveSelfTest", lines)
+    }
+}
+
 // MARK: - 2d · stage 4 · 4.5 — the haptics, Today vs New
 
 @MainActor

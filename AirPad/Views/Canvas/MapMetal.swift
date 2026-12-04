@@ -2833,23 +2833,6 @@ extension MapMetalView: MapDebugHooks {
     /// 2d · stage 5 · 5.5 — the study looks' u_time as last pushed (`-MapLookFallbackSelfTest` drift rows).
     var debugLookTime: Float { renderer.lookU.x.x }
     #endif
-    /// 2d · stage 5 · 5.1 — the looks the new Map draws (the stills and the gate skip the rest). Grows per step.
-    static let supportedLooks: Set<MapOrbLook> = [.flat, .glass, .outline, .aura, .gradient, .riso]   // 5.3 + Aura, Gradient; 5.4 + Riso
-    /// 5.3 — Aura on the light Map draws as Wash: 5.4 draws it (`noteLook`).
-    static let drawsWash = true
-    /// 5.4 — the looks drawn by their own quads (`mm_look_v`): Aura (Wash on the light Map), Gradient, Riso.
-    static let studyLooks: Set<MapOrbLook> = [.aura, .gradient, .riso]
-    #if DEBUG
-    /// 2d · stage 5 · 5.3 — the frag-coord / noise-row probes (A/B on the real cells, Mac): SpriteKit's gl_FragCoord in
-    /// today's offscreen stills is Metal's own (top-left, pixel centres): with it the grain matches (Aura / Gradient O mean
-    /// 0.15–0.17); `-MapLookFragFlip 1` = y up from the bottom (the design's guess) reads 1.2–2.6. The noise rows: StudyNoise's
-    /// row j = the texture's row j; `-MapLookNoiseFlip 1` = the other order reads 16–20 (the positive control).
-    static let lookFragFlip: Float = UserDefaults.standard.string(forKey: "MapLookFragFlip") == "1" ? 1 : 0
-    static let lookNoiseFlip: Float = UserDefaults.standard.string(forKey: "MapLookNoiseFlip") == "1" ? 1 : 0
-    #else
-    static let lookFragFlip: Float = 0
-    static let lookNoiseFlip: Float = 0
-    #endif
     #if DEBUG
     /// 2d · stage 5 · 5.1 — `-MapLookGateFault <k>`: a deliberate one-term error for the gate's positive control (the
     /// orbs' saturation × (1 + k) in both branches of `mm_orb_f`). Never on in a proof. 5.2b — a negative k is written
@@ -3011,3 +2994,25 @@ enum MapBandLook {
     }
 }
 #endif
+
+// 2d · stage 5 · 5.6 — the look switches every build reads (`noteLook`, `applyLook`, the harness): moved out of the DEBUG-only
+// `MapDebugHooks` extension, where they sat since 5.1 / 5.3 and broke the Release and Perf builds (found by 5.6's Release check).
+extension MapMetalView {
+    /// 2d · stage 5 · 5.1 — the looks the new Map draws (the stills and the gate skip the rest). Grows per step.
+    static let supportedLooks: Set<MapOrbLook> = [.flat, .glass, .outline, .aura, .gradient, .riso]   // 5.3 + Aura, Gradient; 5.4 + Riso
+    /// 5.3 — Aura on the light Map draws as Wash: 5.4 draws it (`noteLook`).
+    static let drawsWash = true
+    /// 5.4 — the looks drawn by their own quads (`mm_look_v`): Aura (Wash on the light Map), Gradient, Riso.
+    static let studyLooks: Set<MapOrbLook> = [.aura, .gradient, .riso]
+    #if DEBUG
+    /// 2d · stage 5 · 5.3 — the frag-coord / noise-row probes (A/B on the real cells, Mac): SpriteKit's gl_FragCoord in
+    /// today's offscreen stills is Metal's own (top-left, pixel centres): with it the grain matches (Aura / Gradient O mean
+    /// 0.15–0.17); `-MapLookFragFlip 1` = y up from the bottom (the design's guess) reads 1.2–2.6. The noise rows: StudyNoise's
+    /// row j = the texture's row j; `-MapLookNoiseFlip 1` = the other order reads 16–20 (the positive control).
+    static let lookFragFlip: Float = UserDefaults.standard.string(forKey: "MapLookFragFlip") == "1" ? 1 : 0
+    static let lookNoiseFlip: Float = UserDefaults.standard.string(forKey: "MapLookNoiseFlip") == "1" ? 1 : 0
+    #else
+    static let lookFragFlip: Float = 0
+    static let lookNoiseFlip: Float = 0
+    #endif
+}

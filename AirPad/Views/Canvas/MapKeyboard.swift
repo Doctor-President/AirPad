@@ -119,11 +119,20 @@ extension MapController {
     /// The cursor's library slot (nil: none, or its orb left the library in a sync).
     var keyCursorSlot: Int? { keyCursor.id.flatMap { model.library.index[$0] } }
 
-    /// A drawn orb whose disc meets the view.
-    private func keyOnView(_ i: Int, _ size: CGSize) -> Bool {
+    /// A drawn orb whose disc meets the view. 6.6 — while the cursor's follow glide runs, also where that glide will put it
+    /// (`afterGlide`): a held arrow (key repeat ~85 ms) presses again before the 0.25 s glide has brought the orb it chose
+    /// onto the view, and that orb must still count as the cursor's (window H: the walk fell back to the centre's orb).
+    private func keyOnView(_ i: Int, _ size: CGSize, afterGlide: Bool = false) -> Bool {
         guard let d = model.drawnDisc(slot: i) else { return false }
-        let dx = max(-d.centre.x, 0, d.centre.x - size.width), dy = max(-d.centre.y, 0, d.centre.y - size.height)
-        return dx * dx + dy * dy <= d.radius * d.radius
+        func meets(_ c: CGPoint) -> Bool {
+            let dx = max(-c.x, 0, c.x - size.width), dy = max(-c.y, 0, c.y - size.height)
+            return dx * dx + dy * dy <= d.radius * d.radius
+        }
+        if meets(d.centre) { return true }
+        guard afterGlide, let to = model.camera.tweens.first(where: { $0.key == Self.keyCursorGlideKey })?.toCentre else { return false }
+        // the same disc through the glide's end camera (same zoom): view = (world − centre) / scale, y flipped
+        let z = Double(max(model.camera.scale, 0.0001)), c = model.camera.position
+        return meets(CGPoint(x: d.centre.x - CGFloat((to.x - Double(c.x)) / z), y: d.centre.y + CGFloat((to.y - Double(c.y)) / z)))
     }
 
     /// A click moved the cursor (`selectClick`): onto the clicked orb, hidden (as Cards' anchor); a click on empty ground
@@ -144,7 +153,7 @@ extension MapController {
         guard model.config.cardsSelection, let v = metalView, !model.library.isEmpty else { return }
         let lib = model.library, size = v.viewSize
         var from: Int?
-        if let i = keyCursorSlot, keyOnView(i, size) || lib.ids[i] == canvasState?.cardedNodeID { from = i }
+        if let i = keyCursorSlot, keyOnView(i, size, afterGlide: true) || lib.ids[i] == canvasState?.cardedNodeID { from = i }
         let to: Int
         if let from {
             to = model.nearestOrb(from: from, direction: arrow) ?? from

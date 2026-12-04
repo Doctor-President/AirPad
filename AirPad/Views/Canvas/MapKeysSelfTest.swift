@@ -278,6 +278,9 @@ enum MapKeysSelfTest {
         for _ in 0..<30 where store.isInDetailView || !v.isFirstResponder { await sleep(0.2) }
         await sleep(0.5)
         row("K7b · back from the entry: the Map holds the keys again", !store.isInDetailView && v.isFirstResponder, "detail \(store.isInDetailView) · keys \(v.isFirstResponder)")
+        // 6.6 (window H finding 2) — back from the entry no card is open: Return's entry path clears the card as the card's own
+        // tap does (`MapFocalOverlay`'s onTapGesture, shared with Today: `pendingNavigationNodeID` then `cardedNodeID = nil`)
+        info("K7b · after back: card \(short(c.canvasState?.cardedNodeID)) (Today's card tap clears it the same way) · cursor \(short(c.keyCursor.id))")
 
         // K8 — Space → the mode on + selected; Space → deselected (the mode stays)
         await reset()
@@ -404,6 +407,53 @@ enum MapKeysSelfTest {
             c.click(atView: emptyPoint() ?? E, modifiers: []); await sleep(0.3)   // the ground now (the camera has moved since K1)
             row("K13 · a click on an orb moves the cursor there, hidden (no ring); a click on empty ground forgets it", movedHidden && c.keyCursor.id == nil,
                 "after the orb click \(movedHidden) · after the empty click \(short(c.keyCursor.id))")
+        }
+        // K14 — 6.6: a held → (key repeat ~85 ms) through the key handler with the follow glide live: the walk only goes
+        // right (each press's orb lies to the right of the last on the world's x), visits no orb twice, and never falls back
+        // to "the orb nearest the centre" while a cursor exists. Logged per press: the cursor's orb, its disc and its on-view
+        // test (this file's own `onView`), whether the follow glide was in flight, and where it went. The frames come from the
+        // display link when it ticks; when it does not (display asleep) the test calls the view's own frame at 120 Hz.
+        await reset()
+        h.proofBegin(); h.proofSetCamera(fr.position, scale: fr.scale); _ = MapProofHarness.stepToRest(h); h.proofEnd()
+        await sleep(0.5)
+        do {
+            let t0 = v.ticks; c.renderer?.wakeFromRest("k14"); await sleep(0.1)
+            let linkLive = v.ticks > t0
+            func advance(_ seconds: Double) async {
+                if linkLive { await sleep(seconds); return }
+                let n = Int((seconds * 120).rounded())
+                for _ in 0..<n { v.frame(now: CACurrentMediaTime()); await sleep(1.0 / 120) }
+            }
+            c.keyCursor = MapKeyCursor(); v.setKeyCursorRing(nil)
+            v.mapKeyRight(); await advance(0.085)
+            var visited: [Int] = cursorSlot().map { [$0] } ?? []
+            var log: [String] = [], back = 0, revisit = 0, offView = 0, fellBack = 0
+            for p in 1...40 {
+                guard let s = cursorSlot() else { log.append("#\(p) no cursor"); break }
+                let d = m.drawnDisc(slot: s)
+                let ov = onView(s), glide = m.camera.hasTween(MapController.keyCursorGlideKey)
+                let nc = nearestCentre()
+                let xs = m.orbs.placePoint(s).x
+                v.mapKeyRight()
+                let t = cursorSlot() ?? -1
+                if !ov { offView += 1 }
+                if t != s {
+                    let xt = t >= 0 ? m.orbs.placePoint(t).x : xs
+                    if xt <= xs { back += 1 }
+                    if visited.contains(t) { revisit += 1 }
+                    if t == nc, !ov { fellBack += 1 }
+                    visited.append(t)
+                    log.append(String(format: "#%d %d→%d onView %@ glide %@ disc (%.0f,%.0f) r %.0f%@", p, s, t, ov ? "Y" : "N", glide ? "Y" : "n",
+                                      d?.centre.x ?? -1, d?.centre.y ?? -1, d?.radius ?? -1, xt <= xs ? " BACK" : ""))
+                }
+                await advance(0.085)
+            }
+            info("K14 · link \(linkLive ? "live" : "not ticking: frames called at 120 Hz") · walk \(visited.map(String.init).joined(separator: " → "))")
+            for l in log where l.contains("onView N") || l.contains("BACK") { info("K14 · " + l) }
+            row("K14 · a held → at ~85 ms with the follow glide live: only rightward, no orb twice, never back to the centre's orb while a cursor exists",
+                back == 0 && revisit == 0 && fellBack == 0 && visited.count >= 6,
+                "\(visited.count) orbs · back \(back) · revisits \(revisit) · fell back to the centre's orb \(fellBack) · presses with the cursor's orb off the view \(offView)")
+            await settleGlide()
         }
         await reset()
         let marks = MacSelLog.lines.filter { $0.hasPrefix("cursor ") }

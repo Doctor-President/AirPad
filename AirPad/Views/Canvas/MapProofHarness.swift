@@ -301,6 +301,7 @@ enum MapProofHarness {
             // 5.1 — flushed before "done": the runner ends the app right after it (the iPhone Simulator lost the removal
             // once and the next launch drew its default cells on the Pro ground)
             UserDefaults.standard.synchronize()
+            await settle(2)   // 5.2 — and time for the asynchronous flush to cfprefsd before "done" (the runners also clear the key)
         }
         if inputsDump {
             try? (inputLines.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("lookinputs.jsonl"), atomically: true, encoding: .utf8)

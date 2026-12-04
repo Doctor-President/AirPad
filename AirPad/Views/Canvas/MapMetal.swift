@@ -48,6 +48,10 @@ struct MMFrame {
     var band = SIMD4<Float>()     // x0, y0, x1, y1 (view pt)
     var bandFill = SIMD4<Float>() // straight rgba
     var bandEdge = SIMD4<Float>() // straight rgba (1 pt inside the rectangle)
+    // 2d · stage 5 · 5.2 — the look (today's orbSpriteShader `u_fr_on`, `u_ground_color`, `u_gl_look`, `u_gl_arc`)
+    var look = SIMD4<Float>()     // mode (0 Flat · 2 Glass · 3 Outline), Glass's ground rgb
+    var gl0 = SIMD4<Float>(), gl1 = SIMD4<Float>(), gl2 = SIMD4<Float>(), gl3 = SIMD4<Float>()   // u_gl_look's columns
+    var ga0 = SIMD4<Float>(), ga1 = SIMD4<Float>(), ga2 = SIMD4<Float>(), ga3 = SIMD4<Float>()   // u_gl_arc's columns
 }
 
 /// 2d · stage 3 · 3.1 — what the new Map's ground draws this frame, read once per frame from the sources today's scene
@@ -577,6 +581,23 @@ final class MapMetalRenderer {
     /// A title layout's cache key (2d · stage 2 fix-ups: no string built per orb).
     private struct TitleKey: Hashable { let atlas: String; let radius: Double; let text: String }
 
+    /// 2d · stage 5 · 5.2 — the look the titles are inked for (`MapTitleInk.drawnTitleLook` of the drawn look; Flat = 2.4's
+    /// `flatInk` path, unchanged) and that look's tuning (`MapLookInputs.tuning`). Set by the view before a rebuild.
+    var inkLook: MapTitleInk.TitleLook = .flat
+    var inkTuning = MapDarkTuning.today
+    /// A title's ink in `inkLook` (today's `titleInkPick` for Glass / Outline: the look's twin under the title box over the
+    /// ground, then `TitleInkRule.pick`; the study looks' family / seed are not read by these two).
+    private func inkFor(fill: UIColor, isMeta: Bool, light: Bool, inkBox: [Float], flatTuning: MapDarkTuning,
+                        ground: SIMD3<Float>) -> SIMD3<Float> {
+        guard inkLook != .flat else {
+            return MapTitleLayout.flatInk(fill: fill, isMeta: isMeta, light: light, inkBox: inkBox, tuning: flatTuning, ground: ground)
+        }
+        let box = TitleInkRule.box(halfWidth: inkBox[0], halfHeight: inkBox[1])
+        let samples = MapTitleInk.titleSamples(inkLook, light: light, fill: fill, alpha: isMeta ? 0.55 : 1, family: 0, seed: 0,
+                                               m: inkTuning, ground: ground, box: box)
+        return TitleInkRule.pick(samples: samples, inks: MapTitleInk.titleInks(inkLook, light: light, m: inkTuning)).ink
+    }
+
     private func buildTitles(_ lib: MapLibrary, order: [Int], isLight: Bool, fills: [UIColor]?,
                              inkGround: ((Int) -> SIMD3<Float>)?) {
         var out: [MMGlyph] = []
@@ -585,7 +606,8 @@ final class MapMetalRenderer {
         var face: MSDFFont?
         let atlasName = MapOrbFont.current.atlasName   // review note 7: one defaults read per rebuild, not per orb
         // 3.1 — `inkGround`: a Pro gradient's ground at each orb's place on screen (nil: one ground for every title)
-        let tuning = Self.darkTuning(), plainGround = CorpusPhysicsScene.titleGround(tuning, light: isLight)   // and the ink's
+        let tuning = Self.darkTuning()
+        let plainGround = CorpusPhysicsScene.titleGround(inkLook == .flat ? tuning : inkTuning, light: isLight)   // and the ink's
         for (k, i) in order.enumerated() {
             let text = lib.displayTitle[i]
             guard !text.isEmpty else { continue }
@@ -601,8 +623,8 @@ final class MapMetalRenderer {
             guard !quads.isEmpty else { continue }
             let f = lib.baseFill[i]
             let fill = fills.map { $0[i] } ?? UIColor(red: CGFloat(f.x), green: CGFloat(f.y), blue: CGFloat(f.z), alpha: 1)
-            let ink = MapTitleLayout.flatInk(fill: fill, isMeta: lib.isMeta[i], light: isLight, inkBox: t.inkBox,
-                                             tuning: tuning, ground: inkGround?(i) ?? plainGround)
+            let ink = inkFor(fill: fill, isMeta: lib.isMeta[i], light: isLight, inkBox: t.inkBox,
+                             flatTuning: tuning, ground: inkGround?(i) ?? plainGround)
             ranges[k] = out.count..<(out.count + quads.count); boxes[k] = t.inkBox
             let g3 = SIMD4<Float>(Float(k), Float(t.pointSize), Float(t.font.distanceRange), Float(t.font.atlasSize))
             for q in quads {
@@ -637,8 +659,8 @@ final class MapMetalRenderer {
         guard k < glyphRange.count, !glyphRange[k].isEmpty else { return }
         let f = lib.baseFill[i]
         let fill = titleFills.map { $0[i] } ?? UIColor(red: CGFloat(f.x), green: CGFloat(f.y), blue: CGFloat(f.z), alpha: 1)
-        let ink = SIMD4(MapTitleLayout.flatInk(fill: fill, isMeta: lib.isMeta[i], light: titlesLight, inkBox: titleInkBox[k],
-                                               tuning: Self.darkTuning(), ground: ground), 1)
+        let ink = SIMD4(inkFor(fill: fill, isMeta: lib.isMeta[i], light: titlesLight, inkBox: titleInkBox[k],
+                               flatTuning: Self.darkTuning(), ground: ground), 1)
         for g in glyphRange[k] where glyphs[g].ink != ink { glyphs[g].ink = ink; glyphsDirty = true }
     }
     /// After re-inks: the glyphs into a new buffer (frames in flight keep the old one).
@@ -689,6 +711,13 @@ final class MapMetalRenderer {
         }
         uploaded = b
         return b
+    }
+    /// 2d · stage 5 · 5.2 — Outline: these instances' own rings double (today's `syncOutlineEmphasis`, a_geom.x = 2).
+    func setOutlineEmphasis(_ ks: Set<Int>) {
+        for k in instances.indices {
+            let e: Float = ks.contains(k) ? 1 : 0
+            if instances[k].p4.z != e { instances[k].p4.z = e }
+        }
     }
     /// The CPU's copy of slot `i` (what this frame's upload gives the GPU).
     func drawnCPU(slot i: Int) -> MMOrb? { i < instanceOfSlot.count && instanceOfSlot[i] < instances.count ? instances[instanceOfSlot[i]] : nil }
@@ -1370,6 +1399,7 @@ final class MapMetalView: UIView {
         #endif
         if model.hover.id != nil { updateHoverOverlay() }
         let groundEdit = noteGroundForInk()
+        noteLook()   // 2d · stage 5 · 5.2
         syncInstances()
         drainGroundInk(queueAll: groundEdit)
         stepWells()   // 2d · stage 3 · 3.1 — after the frame's grow, push-apart and settle: no one-frame lag
@@ -1756,6 +1786,57 @@ final class MapMetalView: UIView {
     private var lastGroundInkCam = CGPoint.zero
     private var groundInkQueue: [Int] = []
     private static let groundInkPerFrame = 12
+    // 2d · stage 5 · 5.2 — the drawn look (MapLookInputs, the one source both Maps read), noted once a frame before the sync:
+    // a change of look, strength or appearance restyles (the titles re-ink for the look; the rings follow Outline).
+    private struct LookState: Equatable { var look: MapOrbLook; var strength: LookStrength; var light: Bool }
+    private var lookState: LookState?
+    private var lookTuning = MapDarkTuning.today
+    /// The look this frame draws: a look the new Map does not draw yet (and Wash) → Flat.
+    var drawnLook: MapOrbLook { lookState?.look ?? .flat }
+    private func noteLook() {
+        let light = appearanceIsLight
+        var look: MapOrbLook = .flat
+        var m = lookTuning
+        if MapLookChoice.effective != .flat {
+            m = MapLookInputs.tuning()
+            look = MapLookInputs.drawn(m, light: light)
+            if !Self.supportedLooks.contains(look) || MapLookInputs.washOn(m, light: light) { look = .flat }
+        }
+        let s = LookState(look: look, strength: MapLookStrength.effective(m.orbLook), light: light)
+        lookTuning = m
+        if s != lookState {
+            lookState = s
+            stylesStale = true   // the titles re-ink for the look (renderer.inkLook), the rings follow Outline
+        }
+    }
+    /// u_gl_look's value at today's shader init (Outline reads col 0 only; Glass sets all four).
+    private static let glLookInit = simd_float4x4(columns: (SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(1, 0, 0, 0),
+                                                            SIMD4<Float>(0.2, 0, -0.16, 0.19), SIMD4<Float>(1, 1, 1, 0)))
+    /// Glass's light with the tilt at zero (today's `syncGlassOrbs`: hc = (−0.16, 0.19) + offset, ad = normalize(4·off.x, 1 + 4·off.y));
+    /// the Mac has no tilt; the phone's tilt feel is stage 7.
+    private static let glassHC = SIMD2<Float>(-0.16, 0.19)
+    private static let glassAD = simd_normalize(SIMD2<Float>(0, 1))
+    /// This frame's look uniforms (Flat: nothing to set: mode 0, the orb opacity as 2.4).
+    private func applyLook(_ F: inout MMFrame) {
+        guard let s = lookState, s.look != .flat else { return }
+        let m = lookTuning, light = s.light
+        let g: SIMD3<Float> = light ? CorpusPhysicsScene.lightGroundRGB : m.ground.simd   // today's orb u_ground_color
+        F.look = SIMD4(MapLookInputs.orbMode(s.look), g.x, g.y, g.z)
+        if light { F.cam.z = MapLookInputs.lightOrbOpacity(s.look) }
+        var lk = MapLookInputs.lookCols01(Self.glLookInit, look: s.look, m: m, light: light)
+        if s.look == .glass {
+            let gv = m.glassFor(light: light)
+            lk = MapLookInputs.glassHighlight(lk, gv: gv, hc: Self.glassHC)
+            let lens = gv.lens > 0 ? MapLookInputs.lensLattice(magnification: gv.lensMagnification, cameraScale: F.cam.x,
+                                                                period1: F.grid.x, ratio: F.grid.y, dotOpacity: F.ground.w,
+                                                                dotRadiusPt: F.dot.w, dotRGB: SIMD3(F.dot.x, F.dot.y, F.dot.z))
+                : (SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0))
+            let arc = MapLookInputs.glassArc(gv, ad: Self.glassAD, lens: lens)
+            F.ga0 = arc.columns.0; F.ga1 = arc.columns.1; F.ga2 = arc.columns.2; F.ga3 = arc.columns.3
+        }
+        F.gl0 = lk.columns.0; F.gl1 = lk.columns.1; F.gl2 = lk.columns.2; F.gl3 = lk.columns.3
+    }
+
     /// Before the instances sync: true when the Pro ground changed (the sync's rebuild re-inks every title).
     private func noteGroundForInk() -> Bool {
         let ov = MapGround.override(light: appearanceIsLight)
@@ -1791,7 +1872,7 @@ final class MapMetalView: UIView {
             let half = CGSize(width: mapSize.width / 2 * model.camera.scale, height: mapSize.height / 2 * model.camera.scale)
             groundInkQueue = lib.ids.indices.compactMap { i -> (Int, CGFloat)? in
                 guard renderer.hasTitle(slot: i),
-                      CorpusPhysicsScene.titleInkReadsGround(.flat, light: light, isMeta: lib.isMeta[i]) else { return nil }
+                      CorpusPhysicsScene.titleInkReadsGround(renderer.inkLook, light: light, isMeta: lib.isMeta[i]) else { return nil }
                 let p = model.orbs.placePoint(i)
                 let dx = abs(p.x - cam.x), dy = abs(p.y - cam.y)
                 guard dx < half.width * 1.15, dy < half.height * 1.15 else { return nil }
@@ -1902,6 +1983,9 @@ final class MapMetalView: UIView {
         if stylesStale, let controller {
             stylesStale = false; allChanged = false
             _ = model.takeDirty()
+            // 5.2 — the titles' ink follows the drawn look (Flat: 2.4's path)
+            renderer.inkLook = drawnLook == .flat ? .flat : MapTitleInk.drawnTitleLook(lookTuning.orbLook, light: appearanceIsLight)
+            renderer.inkTuning = lookTuning
             renderer.rebuild(model, drawOrder: controller.drawOrder, isLight: appearanceIsLight, fills: slotFills(controller),
                              inkGround: titleGroundFn())
             instancesChanged = true
@@ -1962,6 +2046,18 @@ final class MapMetalView: UIView {
             let r = Float(CGFloat(model.orbs.layoutRadius[i]) + extra)
             return MMRing(p0: SIMD4(Float(k), kind, r, width), color: color)
         }
+        // 2d · stage 5 · 5.2 — Outline (today's `syncOutlineEmphasis`): the selected / focused orbs' own rings double and the
+        // separate rings hide (halos and the ripple stay: the under list).
+        if drawnLook == .outline {
+            var ks = Set<Int>()
+            for id in lib.ids where selectionRingIDs.contains(id) || id == focusRingID {
+                if let i = lib.index[id], let k = renderer.instance(ofSlot: i) { ks.insert(k) }
+            }
+            renderer.setOutlineEmphasis(ks)
+            renderer.setRingsOver([])
+            return
+        }
+        renderer.setOutlineEmphasis([])
         var over: [MMRing] = []
         over.reserveCapacity(selectionRingIDs.count + 1)
         // In the library's order (a fixed order: the list is the same whatever order the set iterates in).
@@ -2062,6 +2158,7 @@ final class MapMetalView: UIView {
         }
         #endif
         renderer.setPills(model.config.publishPills ? nil : model.labels.drawn, isLight: appearanceIsLight)
+        applyLook(&F)   // 2d · stage 5 · 5.2
         measureOverlayGaps()
         return F
     }
@@ -2528,7 +2625,7 @@ extension MapMetalView: MapDebugHooks {
         return ",\"renderer\":\"metal\",\"tg\":\(tg),\"dr\":[" + rows.joined(separator: ",") + "]"
     }
     /// 2d · stage 5 · 5.1 — the looks the new Map draws (the stills and the gate skip the rest). Grows per step.
-    static let supportedLooks: Set<MapOrbLook> = [.flat]
+    static let supportedLooks: Set<MapOrbLook> = [.flat, .glass, .outline]
     #if DEBUG
     /// 2d · stage 5 · 5.1 — `-MapLookGateFault <k>`: a deliberate one-term error for the gate's positive control (the
     /// orbs' saturation × (1 + k) in both branches of `mm_orb_f`). Never on in a proof.
@@ -2540,13 +2637,20 @@ extension MapMetalView: MapDebugHooks {
     func debugLookInputs() -> (drawn: String, values: [(String, [Float])]) {
         let F = benchUniforms(pxPerPt: contentScaleFactor)
         let light = F.cam.w > 0.5
-        var out: [(String, [Float])] = [("orb.u_fr_on", [0])]   // 5.1: Flat only
+        var out: [(String, [Float])] = [("orb.u_fr_on", [F.look.x])]
+        func cols(_ c: [SIMD4<Float>]) -> [Float] { c.flatMap { [$0.x, $0.y, $0.z, $0.w] } }
+        if F.look.x == 2 {   // 5.2 — Glass
+            out.append(("orb.u_gl_look", cols([F.gl0, F.gl1, F.gl2, F.gl3])))
+            out.append(("orb.u_gl_arc", cols([F.ga0, F.ga1, F.ga2, F.ga3])))
+        } else if F.look.x == 3 {
+            out.append(("orb.u_gl_look.c0", cols([F.gl0])))
+        }
         if light { out.append(("orb.u_orb_opacity", [F.cam.z])) }
         let lib = model.library
         for i in lib.ids.indices.sorted(by: { lib.ids[$0] < lib.ids[$1] }) {
             if let v = renderer.debugInk(slot: i) { out.append(("ink/\(lib.ids[i])", [v.x, v.y, v.z, v.w])) }
         }
-        return ("flat", out)
+        return (drawnLook.rawValue, out)
     }
     #endif
     var proofHaloIDs: [String] { model.haloIDs }

@@ -1014,7 +1014,25 @@ enum MapRingsSelfTest {
             today[dark] = capture(scene0, still: todayStill)
             if scene0.appearanceIsLight == dark { lines.append("INVALID Today did not switch to \(dark ? "dark" : "light")") }
         }
-        let todayHR = haloAndRipple(scene0)
+        // 2d · stage 5 · 5.2 — Outline (launch with -ProUnlocked YES): the selected / focused orbs' own rings double (today's
+        // `syncOutlineEmphasis`: a_geom.x = 2) and the separate rings hide; New flags the same instances, draws no over ring.
+        let lookBefore = MapLookChoice.picked
+        let ringIDs = picked.union([focus])
+        func outlineCapture(_ h: any MapDebugHooks, still: (any MapDebugHooks) -> CGImage?) -> ([MapRingReading], CGImage?, [String: Float]) {
+            MapLookChoice.picked = .outline
+            let (r, img) = capture(h, still: still)
+            var e: [String: Float] = [:]
+            if let sc = h as? CorpusPhysicsScene { e = sc.debugOutlineEmphasis() }
+            if let mv = h as? MapMetalView {
+                for (i, id) in mv.model.library.ids.enumerated() { if let g = mv.renderer.drawnCPU(slot: i), g.p4.z != 0 { e[id] = 2 } }
+            }
+            MapLookChoice.picked = lookBefore
+            h.proofBegin(); for _ in 0..<4 { h.proofStep(dt: MapProofHarness.dt) }; h.proofEnd()
+            return (r, img, e)
+        }
+        let todayOL = ProEntitlement.isPro ? Optional(outlineCapture(scene0, still: todayStill)) : nil
+        let todayOLDark = !scene0.appearanceIsLight
+        let todayHR = haloAndRipple(scene0)   // 5.2: after the Outline capture (both Maps capture Outline in the rings' state)
         for dark in [false, true] {
             let t = today[dark]?.0 ?? []
             let nSel = t.filter { $0.kind == "selection" }.count, nFoc = t.filter { $0.kind == "focus" }.count
@@ -1043,7 +1061,55 @@ enum MapRingsSelfTest {
             new[dark] = capture(v, still: newStill)
             if v.appearanceIsLight == dark { lines.append("INVALID New did not switch to \(dark ? "dark" : "light")") }
         }
+        // 5.2 — Outline on New, in the appearance today's Outline capture was taken in (before the halo / ripple run, as Today's)
+        var newOL: ([MapRingReading], CGImage?, [String: Float])?
+        if todayOL != nil {
+            await MapProofHarness.setAppearance(v, dark: todayOLDark); await sleep(0.4)
+            newOL = outlineCapture(v, still: newStill)
+            await MapProofHarness.setAppearance(v, dark: startDark); await sleep(0.4)
+        }
         let newHR = haloAndRipple(v)
+        if let a = todayOL, let b = newOL {
+            let tE = Set(a.2.filter { $0.value > 1.5 }.keys), nE = Set(b.2.keys)
+            let nOver = b.0.filter { $0.kind == "selection" || $0.kind == "focus" }.count
+            row("5.2 Outline (\(todayOLDark ? "dark" : "light")): Today doubles the selected + focused orbs' rings (a_geom.x 2); New flags the same instances and draws no selection / focus ring",
+                tE == ringIDs && nE == ringIDs && nOver == 0,
+                "today \(tE.count) · new \(nE.count) flagged (want \(ringIDs.count)) · new over rings \(nOver)")
+            // The pixels over each of the four orbs (a square of the selection ring's radius): Today's Outline still vs New's,
+            // and the control: Today's Outline vs Today's Flat over the same squares (the reading sees the look).
+            let sa = sampler(a.1, scale: px), sb = sampler(b.1, scale: px), sf = sampler(today[todayOLDark]?.1, scale: px)
+            let rr = (today[todayOLDark]?.0 ?? []).filter { ($0.kind == "selection" || $0.kind == "focus") && ringIDs.contains($0.id ?? "") }
+            var worst: Float = 0, ctl: Float = .infinity
+            // the two Outline stills + Today's Flat, for the log's sheet (tmp/mapproof/rings-outline/)
+            let od = MapProofHarness.dir("rings-outline")
+            for (n, img) in [("today-outline", a.1), ("new-outline", b.1), ("today-flat", today[todayOLDark]?.1)] {
+                if let img, let png = UIImage(cgImage: img).pngData() { try? png.write(to: od.appendingPathComponent("\(n).png")) }
+            }
+            var perOrb: [String] = []
+            for r in rr {
+                var sum: Float = 0, sumC: Float = 0, n: Float = 0
+                var y = r.centre.y - r.radius
+                while y <= r.centre.y + r.radius {
+                    var x = r.centre.x - r.radius
+                    while x <= r.centre.x + r.radius {
+                        let q = CGPoint(x: x, y: y)
+                        if let p1 = sa(q), let p2 = sb(q), let p3 = sf(q) {
+                            let d = abs(p1 - p2), dc = abs(p1 - p3)
+                            sum += max(d.x, max(d.y, d.z)); sumC += max(dc.x, max(dc.y, dc.z)); n += 1
+                        }
+                        x += 0.5
+                    }
+                    y += 0.5
+                }
+                if n > 0 { worst = max(worst, sum / n); ctl = min(ctl, sumC / n)
+                    perOrb.append("\((r.id ?? "-").prefix(8)) \(r.kind) c \(f(r.centre.x)),\(f(r.centre.y)) r \(f(r.radius)) Δ \(String(format: "%.2f", sum / n))") }
+            }
+            row("5.2 Outline: the four emphasised orbs' pixels, Today's still vs New's (mean |Δ| ≤ 2/255 per orb square); control: Today's Outline vs its Flat > 2",
+                rr.count == ringIDs.count && worst <= 2 && ctl > 2,
+                "\(rr.count) orbs · worst mean Δ \(String(format: "%.2f", worst)) · control min \(String(format: "%.2f", ctl)) · \(perOrb.joined(separator: " · "))")
+        } else {
+            lines.append("INFO 5.2 Outline rows skipped (no Pro: launch with -ProUnlocked YES)")
+        }
         // 4.6b (review S1) — a fading halo over 2 s of frames on New: the under list set about once (the alpha on 1/255
         // steps), the over list (selection, focus) not at all; was every frame.
         do {

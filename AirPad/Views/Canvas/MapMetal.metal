@@ -43,6 +43,16 @@ struct MMFrame {
     float4 band;     // x0, y0, x1, y1
     float4 bandFill; // straight rgba
     float4 bandEdge; // straight rgba, 1 pt inside the rectangle
+    // 2d · stage 5 · 5.2 — the look (today's orbSpriteShader `u_fr_on`, `u_ground_color`, `u_gl_look`, `u_gl_arc`; MapLookInputs)
+    float4 look;     // mode (0 Flat · 2 Glass · 3 Outline), the orbs' ground rgb (Glass's `u_ground_color`)
+    float4 gl0;      // u_gl_look col 0 (Glass: caustic, size, colour, tint · Outline: ring pt, ring opacity, fill opacity, 0)
+    float4 gl1;      // u_gl_look col 1 (Glass: lift, edge, inner shadow, dispersion)
+    float4 gl2;      // u_gl_look col 2 (Glass: highlight size, intensity, centre xy)
+    float4 gl3;      // u_gl_look col 3 (Glass: window, size, sharpness, lens)
+    float4 ga0;      // u_gl_arc col 0 (top, bottom, half span, thickness)
+    float4 ga1;      // u_gl_arc col 1 (softness, light dir xy, dim)
+    float4 ga2;      // u_gl_arc col 2 (lens: magnification, spacing pt, dot radius pt, opacity)
+    float4 ga3;      // u_gl_arc col 3 (lens: dot rgb, the coarser level's opacity)
 };
 
 struct MMOrb {
@@ -50,7 +60,7 @@ struct MMOrb {
     float4 fill;     // straight rgba (a = the meta orb's 0.55)
     float4 p2;       // alpha (the card's fade), defocus, title fade, slot
     float4 stroke;   // straight rgba (dark: white 0.12 / meta purple 0.7; light: alpha 0)
-    float4 p4;       // stroke width (uv of the diameter), 0, 0, 0
+    float4 p4;       // stroke width (uv of the diameter), glyph count, Outline emphasis (5.2: 1 = the ring doubles), 0
     float4 p5;       // 3.2 — the still: tier (0 | 1 | 2), slice, landed (3.3: the land fade 0…1), reveal (0…1); landed × reveal = 0: Flat only
     float4 p6;       // 3.2 — the titles' ink over the still (3.3: TitleInkRule on its mean under the title), the entry's patina
 };
@@ -256,6 +266,7 @@ struct MMOrbOut {
     float slice [[flat]];
     float patina [[flat]];
     float ptUV [[flat]];     // 3.3 — one pt in uv of the diameter (the region ring's width)
+    float emph [[flat]];     // 5.2 — Outline: the selected / focused orb's ring doubles (today's a_geom.x = 2)
 };
 vertex MMOrbOut mm_orb_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
                          const device MMOrb *orbs [[buffer(1)]]) {
@@ -277,6 +288,7 @@ vertex MMOrbOut mm_orb_v(uint vid [[vertex_id]], uint iid [[instance_id]], const
     out.fill = o.fill; out.stroke = o.stroke; out.sw = o.p4.x; out.defocus = o.p2.y; out.alpha = o.p2.x;
     out.still = still; out.tier = o.p5.x; out.slice = o.p5.y; out.patina = o.p6.w;
     out.ptUV = 1.0 / max(2.0 * r, 0.5);
+    out.emph = o.p4.z;
     return out;
 }
 
@@ -328,9 +340,155 @@ static float mmHash(float2 p) {   // GoodFlow.metal's ihash (the look's grain), 
     uint n = (q.x ^ q.y) * 1597334673u;
     return float(n) * (1.0 / 4294967295.0);
 }
+// 2d · stage 5 · 5.2 — Glass and Outline: today's `orbSpriteShader` u_fr_on 2 and 3 branches line for line, in their own
+// function so Flat (`mm_orb_f` below, the hot path) is the 5.1 text unchanged. Same set-up as Flat; the light branch is Flat's
+// (baseCol = its colour before the clamp); the dark branch stops after the sat / val / focus band (today: Outline's colour,
+// Glass's baseCol). A Good Flow still on the orb draws Flat (5.5: the plain orbs wear Flat under "Orbs" ≠ Flat).
+static float4 mmOrbLook(MMOrbOut in, constant MMFrame &F) {
+    float2 p = in.p;
+    float d = length(p);
+    float R = 0.5;
+    float aa = in.aa, sw = in.sw;
+    float disc = 1.0 - smoothstep(R - aa, R, d);
+    float ring = clamp(smoothstep(R - sw - aa, R - sw, d) - smoothstep(R - aa, R, d), 0.0, 1.0);
+    float3 fillRGB = in.fill.rgb;
+    float D = in.defocus;
+    float mode = F.look.x;          // today's u_fr_on: 2 Glass, 3 Outline
+    float3 baseCol = fillRGB;
+    if (F.cam.w > 0.5) {
+        float3 hsv = rgb2hsv(fillRGB);
+        hsv.x = fract(hsv.x + F.lt0.x);
+        hsv.y = clamp(hsv.y * F.lt0.y, 0.0, 1.0);
+        hsv.z = mix(hsv.z, 1.0, F.lt0.z);
+        float3 col = hsv2rgb(hsv);
+        col = palette(col, F.lt1.xyz);
+        col = mix(col, F.lt2.rgb, clamp(F.lt0.w * D, 0.0, 1.0));
+        fillRGB = clamp(col, 0.0, 1.0);
+        baseCol = col;
+    } else {
+        float3 hsv = rgb2hsv(fillRGB);
+        hsv.y = clamp(hsv.y * F.dk0.x, 0.0, 1.0);
+        hsv.z = clamp(hsv.z * F.dk0.y, 0.0, 1.0);
+        hsv.y = clamp(hsv.y * (1.0 - F.dk2.w * D), 0.0, 1.0);
+        hsv.z = clamp(hsv.z * (1.0 - F.dk2.z * D), 0.0, 1.0);
+        float3 col = hsv2rgb(hsv);
+        baseCol = col;
+        if (mode > 2.5) fillRGB = clamp(col, 0.0, 1.0);   // OUTLINE: the ring + faint fill below, in this colour
+    }
+    float glOn = 0.0; float3 glC = float3(0.0); float glT = 1.0;
+    if (mode > 1.5 && mode < 2.5) {
+        // 2d · stage 5 · 5.2 — GLASS, today's `orbSpriteShader` u_fr_on 2 branch line for line (live-40 … 52): the ground
+        // shows through the body (transmittance glT), tint, frosted lift, the lens dots, inner shadow, highlight + glint,
+        // the thin edge, the rim arcs, caustic, window. lk = F.gl0–3 (`u_gl_look`), A = F.ga0–3 (`u_gl_arc`), the ground =
+        // F.look.yzw (`u_ground_color`), D = the defocus, F.dk2.z = `u_defocus_val`.
+        float3 col = baseCol;
+        float4 lk_a = F.gl0; float4 lk_b = F.gl1; float4 lk_c = F.gl2;
+        float rr = clamp(d / R, 0.0, 1.0);
+        float pl = length(p);
+        float2 dir = pl > 0.0001 ? p / pl : float2(0.0, 1.0);
+        float gDim = 1.0 - F.dk2.z * D;
+        float4 A0 = F.ga0; float4 A1 = F.ga1;
+        float tw = lk_a.w * gDim * mix(0.4, 1.0, rr * rr);
+        glT = (1.0 - A1.w) * (1.0 - tw) * (1.0 - lk_b.x);
+        glC = (col * tw) * (1.0 - lk_b.x) + float3(lk_b.x);
+        float4 lk_d = F.gl3;
+        if (lk_d.w > 0.0) {
+            float4 A2 = F.ga2; float4 A3 = F.ga3;
+            float lM = max(A2.x, 1.0);
+            float rs = rr / lM + (1.25 - 1.0 / lM) * rr * rr * rr;
+            float2 sq = dir * (rs * R) / max(aa, 0.000001);
+            float2 qf = sq / max(A2.y, 0.5);
+            float2 qc = qf / 5.0;
+            float fwf = max(fwidth(qf.x), fwidth(qf.y));
+            float fwc = fwf / 5.0;
+            float dF = length(fract(qf + 0.5) - 0.5) * A2.y;
+            float dC = length(fract(qc + 0.5) - 0.5) * A2.y * 5.0;
+            float fpt = max(fwf * A2.y, 0.0001);
+            float cF = (1.0 - smoothstep(A2.z - fpt, A2.z + fpt, dF)) * A2.w * (1.0 - smoothstep(0.35, 0.6, fwf));
+            float cC = (1.0 - smoothstep(A2.z - fpt, A2.z + fpt, dC)) * A3.w * (1.0 - smoothstep(0.35, 0.6, fwc));
+            float dA = clamp(max(cF, cC), 0.0, 1.0);
+            glC += lk_d.w * F.look.yzw * glT;
+            glT *= 1.0 - lk_d.w;
+            float kD = lk_d.w * dA;
+            glC = glC * (1.0 - kD) + mix(A3.rgb, col, 0.5 * tw) * kD;
+            glT *= 1.0 - kD;
+        }
+        float2 hc = lk_c.zw;
+        float2 ld = normalize(hc + float2(0.0001));
+        float ldd = dot(dir, ld);
+        float lit = ldd * 0.5 + 0.5;
+        float aaR = 2.0 * aa;
+        float shK = 1.0 - lk_b.z * smoothstep(0.6, 0.97, rr) * mix(1.0, 0.35, lit);
+        glC *= shK; glT *= shK;
+        float3 gc = float3(0.0);
+        float hs = smoothstep(lk_c.x, 0.0, distance(p, hc));
+        gc += float3(lk_c.y * hs * hs * gDim);
+        float rimBand = smoothstep(0.9 - 4.0 * aaR, 1.0 - 2.0 * aaR, rr);
+        float glint = pow(max(ldd, 0.0), 6.0) + 0.35 * pow(max(-ldd, 0.0), 6.0);
+        gc += float3(lk_c.y * 1.3 * rimBand * glint * gDim);
+        float ew = 1.0 - 2.5 * aaR;
+        float sh = lk_b.w * 3.0 * aaR;
+        float3 eL = float3(smoothstep(ew - aaR + sh, ew + sh, rr),
+                           smoothstep(ew - aaR, ew, rr),
+                           smoothstep(ew - aaR - sh, ew - sh, rr));
+        gc += lk_b.y * mix(0.5, 1.0, lit) * gDim * eL * mix(col, float3(1.0), 0.7);
+        float ca = clamp(dot(dir, A1.yz), -1.0, 1.0);
+        float tTop = acos(ca);
+        float tBot = 3.14159265 - tTop;
+        float hSpan = max(A0.z, 0.01);
+        float a0e = hSpan * (1.0 - clamp(A1.x, 0.0, 1.0));
+        float angTop = 1.0 - smoothstep(a0e, hSpan + 0.0001, tTop);
+        float angBot = 1.0 - smoothstep(a0e, hSpan + 0.0001, tBot);
+        float th = max(A0.w, 2.0 * aaR);
+        float3 rad = float3(smoothstep(1.0 - th + sh, 1.0 - aaR + sh, rr),
+                            smoothstep(1.0 - th, 1.0 - aaR, rr),
+                            smoothstep(1.0 - th - sh, 1.0 - aaR - sh, rr));
+        rad = rad * rad;
+        gc += gDim * rad * (A0.x * angTop * mix(col, float3(1.0), 0.8) + A0.y * angBot * mix(col, float3(1.0), 0.45));
+        if (lk_a.x > 0.0) {
+            float2 qn = p / R;
+            float cw = max(lk_a.y, 0.02);
+            float cSoft = 0.06 + 0.45 * cw;
+            float cOut = 1.0 - smoothstep(0.97 - cSoft, 0.97, length(qn));
+            float cIn = 1.0 - smoothstep(0.97 - cSoft, 0.97, length(qn - ld * cw));
+            float cres = clamp(cOut - cIn, 0.0, 1.0);
+            gc += mix(col, float3(1.0), lk_a.z) * (cres * lk_a.x * gDim);
+        }
+        if (lk_d.x > 0.0) {
+            float wsz = max(lk_d.y, 0.02);
+            float2 wq = abs((p - hc) / R) - float2(wsz, wsz * 0.72) + wsz * 0.3;   // sdRoundBox((p − hc) / R, (wsz, 0.72 wsz), 0.3 wsz)
+            float sdw = min(max(wq.x, wq.y), 0.0) + length(max(wq, 0.0)) - wsz * 0.3;
+            float wEdge = mix(0.02 + 0.15 * wsz, 1.2 * aa / R, clamp(lk_d.z, 0.0, 1.0));
+            gc += float3(lk_d.x * (1.0 - smoothstep(-wEdge, wEdge, sdw)) * gDim);
+        }
+        glC += gc;
+        glOn = 1.0;
+    }
+    float fa = disc * in.fill.a;
+    float sa = ring * in.stroke.a;
+    float outA = sa + fa * (1.0 - sa);
+    float3 outRGB = in.stroke.rgb * sa + fillRGB * fa * (1.0 - sa);
+    if (glOn > 0.5) {   // Glass: the background shows through (transmittance glT)
+        outA = sa + disc * (1.0 - glT) * (1.0 - sa);
+        outRGB = in.stroke.rgb * sa + clamp(glC, 0.0, 1.0) * disc * (1.0 - sa);
+    }
+    if (mode > 2.5) {
+        // OUTLINE (both grounds): a ring of F.gl0.x pt on screen (aa = 1 pt in uv), doubled on the emphasised orb, at
+        // F.gl0.y opacity over a fill of the same colour at F.gl0.z; the light Map's ring is the territory colour itself.
+        float4 lk_a = F.gl0;
+        float olW = lk_a.x * aa * (in.emph > 0.5 ? 2.0 : 1.0);
+        float olRing = clamp(smoothstep(R - olW - aa, R - olW, d) - smoothstep(R - aa, R, d), 0.0, 1.0);
+        float rA = olRing * lk_a.y;
+        outA = (rA + disc * lk_a.z * (1.0 - rA)) * in.fill.a;
+        float3 olC = F.cam.w > 0.5 ? in.fill.rgb : fillRGB;
+        outRGB = olC * outA;
+    }
+    return float4(outRGB, outA) * F.cam.z * in.alpha;   // × the light Map's per-look opacity (1 for both) × the card's fade
+}
 fragment float4 mm_orb_f(MMOrbOut in [[stage_in]], constant MMFrame &F [[buffer(0)]],
                          texture2d_array<float> st0 [[texture(1)]], texture2d_array<float> st1 [[texture(2)]],
                          texture2d_array<float> st2 [[texture(3)]]) {
+    if (F.look.x > 1.5 && in.still <= 0.0) return mmOrbLook(in, F);   // 5.2 — Glass / Outline (Flat below is 5.1's text)
     float2 p = in.p;
     float d = length(p);              // sdRoundBox(p, 0.5, 0.5) + 0.5 with the corner radius held at 0.5 = a circle
     float R = 0.5;

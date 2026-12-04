@@ -7244,6 +7244,14 @@ extension CorpusPhysicsScene {
         _ = washOn
         return (look.rawValue + (washOn ? "+wash" : ""), out)
     }
+    /// 5.2 — the orbs whose Outline ring is doubled (a_geom.x, as `syncOutlineEmphasis` set it).
+    func debugOutlineEmphasis() -> [String: Float] {
+        var out: [String: Float] = [:]
+        for (id, n) in nodeSprites {
+            if let g = (n as? SKSpriteNode)?.value(forAttributeNamed: "a_geom")?.vectorFloat2Value, g.x > 1.5 { out[id] = g.x }
+        }
+        return out
+    }
     /// What `MapLookInputs` gives for the same state (the check: Today pushes exactly these). `strength` overrides the
     /// look's strength (the positive control: another strength must NOT match the read-back).
     func debugLookInputsExpected(strength: LookStrength? = nil) -> [(String, [Float])] {

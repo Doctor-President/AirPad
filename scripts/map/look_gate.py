@@ -28,6 +28,8 @@ ap.add_argument("--freeze"); ap.add_argument("--bar")
 ap.add_argument("--sheets"); ap.add_argument("--json")
 ap.add_argument("--inputs", action="store_true")
 ap.add_argument("--extent", type=float, default=None, help="override the O mask's extent (orb radii)")
+ap.add_argument("--pill-pad", type=float, default=0.0,
+                help="INFO only (5.2 diagnosis): grow each pill's mask box by this many pt (the frozen bar is pad 0)")
 a = ap.parse_args()
 lab = f"[{a.label}] " if a.label else ""
 
@@ -91,7 +93,7 @@ def masks(rec, ext):
         if al <= 0.02:
             continue
         name = key.split(":", 1)[-1]
-        hw = (6.5 * len(name) + 22) * k; hh = 18 * k
+        hw = (6.5 * len(name) + 22 + a.pill_pad) * k; hh = (18 + a.pill_pad) * k
         P[max(int(y * k - hh), 0):int(y * k + hh), max(int(x * k - hw), 0):int(x * k + hw)] = True
     return O, P, orbs
 

@@ -796,19 +796,9 @@ final class CorpusPhysicsScene: SKScene {
     /// through here, so the title ink, Wash, the ground's grain and the Glass tilt follow.
     /// pro-build — EVERY build: the baked values (T's final, `MapDarkTuning.today`; TestFlight / DEBUG: the tuner's when it is
     /// live), wearing the user's Map look (`MapLookChoice.effective`: a Pro look only with Pro; Flat otherwise).
+    /// 2d · 5.0: the body is `MapLookInputs.tuning()` (shared with the new Map); the `[STRENGTH]` log stays here.
     private var mapTuning: MapDarkTuning? {
-        #if DEBUG || TESTFLIGHT
-        var m = AppearanceTuning.mapDark ?? MapDarkTuning.today
-        #else
-        var m = MapDarkTuning.today
-        #endif
-        m.orbLook = MapLookChoice.effective
-        if MapHeatGuard.shared.critical { m.orbLook = .flat }
-        // 1.1-B — the Pro-edited dark ground + dots (a gradient's middle stands in where one colour is needed).
-        if let o = MapGround.override(light: false) {
-            m.ground = TunerHSL(hex: Self.hex6(o.meanRGB)); m.dot = TunerHSL(hex: o.dotShown); m.dotOpacity = o.dotOpacity
-        }
-        m.applyStrength(MapLookStrength.effective(m.orbLook))   // 1.1-B — the Pro look's Subtle / Medium / Strong
+        let m = MapLookInputs.tuning()
         #if DEBUG
         let sk = "\(m.orbLook.rawValue)/\(MapLookStrength.effective(m.orbLook).label)"
         if sk != Self.lastStrengthLog {
@@ -891,37 +881,20 @@ final class CorpusPhysicsScene: SKScene {
     private func applyMapLook(_ md: MapDarkTuning?) {
         func orb(_ n: String) -> SKUniform? { orbSpriteShader.uniforms.first { $0.name == n } }
         let m = md ?? .today
-        let look: MapOrbLook = (currentIsLight && !m.orbLook.bothGrounds && !(m.orbLook.drawsWashOnLight && Self.auraOnLightDebug))
-            ? .flat : m.orbLook
-        let mode: Float = look == .fresnel ? 1 : look == .glass ? 2 : look == .outline ? 3 : 0
+        let look = MapLookInputs.drawn(m, light: currentIsLight)   // 2d · 5.0 — the drawn look, shared
+        let mode = MapLookInputs.orbMode(look)
         if orb("u_fr_on")?.floatValue != mode { orb("u_fr_on")?.floatValue = mode }
         if let u = orb("u_gl_look") {
-            var lk = u.matrixFloat4x4Value
-            switch look {
-            case .fresnel:
-                let f = m.fresnel
-                lk.columns.0 = vector_float4(Float(f.bodyTint), Float(f.bodyDarkness), Float(f.rimBrightness), Float(f.rimWidth))
-                lk.columns.1 = vector_float4(Float(f.rimPower), Float(f.rimIntensity), Float(f.innerGlow), Float(f.highlight))
-            case .glass:   // cols 2 (highlight) + the arcs are syncGlassOrbs'
-                let g = m.glassFor(light: currentIsLight)   // live-50c: each Map's own values
-                lk.columns.0 = vector_float4(Float(g.caustic), Float(g.causticSize), Float(g.causticColour), Float(g.tint))   // live-52
-                lk.columns.1 = vector_float4(Float(g.brightness), Float(g.edge), Float(g.innerShadow), Float(g.dispersion))
-            case .outline:
-                let o = m.outline
-                lk.columns.0 = vector_float4(Float(o.ringWidth), Float(currentIsLight ? o.ringOpacityLight : o.ringOpacityDark),
-                                             Float(o.fillOpacity), 0)
-            case .flat, .aura, .eclipse, .riso, .gradient: break
-            }
+            let lk = MapLookInputs.lookCols01(u.matrixFloat4x4Value, look: look, m: m, light: currentIsLight)
             if lk != u.matrixFloat4x4Value { u.matrixFloat4x4Value = lk }
         }
-        // The light Map draws its orbs at 70% (Brief AW); the Outline's own opacities replace that.
-        // live-50b: Glass carries its own transmittance on the light Map too → full opacity, as on dark.
-        if currentIsLight { orb("u_orb_opacity")?.floatValue = (look == .outline || look == .glass) ? 1 : MapCompTuning.orbOpacity }
+        // The light Map draws its orbs at 70% (Brief AW); the Outline's and Glass's own opacities replace that.
+        if currentIsLight { orb("u_orb_opacity")?.floatValue = MapLookInputs.lightOrbOpacity(look) }
         // live-46 / 47 — the Pro looks (Aura, Eclipse) on the light Map are Wash (unstyle the other look first: both own the
         // sprites).
-        let washOn = currentIsLight && m.orbLook.drawsWashOnLight && !Self.auraOnLightDebug
+        let washOn = MapLookInputs.washOn(m, light: currentIsLight)
         let studyLight = look == .aura || look == .eclipse
-        let s2 = study2Kind(m)   // live-49 — Light Glass (Glass on the light Map), Riso, Gradient
+        let s2 = MapLookInputs.study2Kind(m, light: currentIsLight)   // live-49 — Light Glass (Glass on the light Map), Riso, Gradient
         proLookShowing = washOn || s2 != nil || look == .glass || look == .aura || look == .eclipse || look == .fresnel   // live-48
         lodAllOrbs = MapHeatGuard.shared.stressed
         // Each shader owns the sprites it styles: unstyle the others first.
@@ -1000,20 +973,14 @@ final class CorpusPhysicsScene: SKScene {
             drawnGlassHC = hc; drawnGlassAD = ad
             glassTiltMoved = true
         }
-        if let u = o("u_gl_look") {
-            var look = u.matrixFloat4x4Value
-            let gv = m.glassFor(light: currentIsLight)   // live-50c
-            look.columns.2 = vector_float4(Float(gv.highlightSize), Float(gv.highlightIntensity), drawnGlassHC.x, drawnGlassHC.y)
-            look.columns.3 = vector_float4(Float(gv.window), Float(gv.windowSize), Float(gv.windowSharpness), Float(gv.lens))   // live-52
+        if let u = o("u_gl_look") {   // 2d · 5.0 — the numbers are MapLookInputs'
+            let look = MapLookInputs.glassHighlight(u.matrixFloat4x4Value, gv: m.glassFor(light: currentIsLight), hc: drawnGlassHC)   // live-50c
             if look != u.matrixFloat4x4Value { u.matrixFloat4x4Value = look }
         }
         if let u = o("u_gl_arc") {
             let g = m.glassFor(light: currentIsLight)   // live-50c
-            let (lensA, lensB) = g.lens > 0 ? lensLattice(magnification: g.lensMagnification) : (vector_float4(0, 0, 0, 0), vector_float4(0, 0, 0, 0))
-            let arc = simd_float4x4(columns: (
-                vector_float4(Float(g.topArc), Float(g.bottomArc), Float(g.arcSpan * .pi / 360), Float(g.arcThickness)),
-                vector_float4(Float(g.arcSoftness), drawnGlassAD.x, drawnGlassAD.y, Float(g.dim)),
-                lensA, lensB))
+            let lens = g.lens > 0 ? lensLattice(magnification: g.lensMagnification) : (vector_float4(0, 0, 0, 0), vector_float4(0, 0, 0, 0))
+            let arc = MapLookInputs.glassArc(g, ad: drawnGlassAD, lens: lens)
             if arc != u.matrixFloat4x4Value { u.matrixFloat4x4Value = arc }
         }
     }
@@ -1022,15 +989,12 @@ final class CorpusPhysicsScene: SKScene {
     /// over its three nested levels, the two most visible ones. Changes only with the zoom.
     private func lensLattice(magnification: Double) -> (vector_float4, vector_float4) {
         func gu(_ n: String) -> SKUniform? { gridNode?.fillShader?.uniforms.first { $0.name == n } }
-        let cs = max(gu("u_camera_scale")?.floatValue ?? 1, 0.0001)
-        let p1 = gu("u_period1")?.floatValue ?? 50, ratio = gu("u_ratio")?.floatValue ?? 5
-        let base = gu("u_dot_opacity")?.floatValue ?? 0.5, rPt = gu("u_dot_base_px")?.floatValue ?? 1.5
-        let rgb = gu("u_dot_color")?.vectorFloat3Value ?? vector_float3(1, 1, 1)
-        func op(_ period: Float) -> Float { max(0, min(1, 1 - abs(log2(period / cs / 60)) * 0.3)) }
-        let levels = [p1 / ratio, p1, p1 * ratio]
-        let fine = op(levels[0]) >= op(levels[2]) ? 0 : 1   // the finer of the two most visible levels
-        return (vector_float4(Float(magnification), levels[fine] / cs, rPt, op(levels[fine]) * base),
-                vector_float4(rgb.x, rgb.y, rgb.z, op(levels[fine + 1]) * base))
+        // 2d · 5.0 — the lattice is MapLookInputs' (the new Map passes the same numbers from its frame)
+        return MapLookInputs.lensLattice(magnification: magnification, cameraScale: gu("u_camera_scale")?.floatValue ?? 1,
+                                         period1: gu("u_period1")?.floatValue ?? 50, ratio: gu("u_ratio")?.floatValue ?? 5,
+                                         dotOpacity: gu("u_dot_opacity")?.floatValue ?? 0.5,
+                                         dotRadiusPt: gu("u_dot_base_px")?.floatValue ?? 1.5,
+                                         dotRGB: gu("u_dot_color")?.vectorFloat3Value ?? vector_float3(1, 1, 1))
     }
     private var smoothedGlassTilt = SIMD2<Float>(0, 0)   // live-41 — the drifting light
     private var drawnGlassHC = SIMD2<Float>(-0.16, 0.19)  // live-43 — what the shader was last given
@@ -3665,11 +3629,7 @@ final class CorpusPhysicsScene: SKScene {
     /// Whether `titleSamples` reads the ground for this look (keep in step with it): Aura, Eclipse and Gradient sample the
     /// orb alone; the dark Flat orb only mixes the ground in at a meta orb's 0.55 alpha.
     static func titleInkReadsGround(_ look: TitleLook, light: Bool, isMeta: Bool) -> Bool {
-        switch look {
-        case .aura, .eclipse, .gradient, .lightGlass: return false
-        case .flat: return light || isMeta
-        case .fresnel, .glass, .wash, .outline, .riso: return true
-        }
+        MapTitleInk.titleInkReadsGround(look, light: light, isMeta: isMeta)
     }
 
     // MARK: - Sprite orb substrate (the sole unfocused-orb render path)
@@ -4039,7 +3999,7 @@ final class CorpusPhysicsScene: SKScene {
     }()
 
     /// hex → straight rgb `vector_float3` (0…1), for shader uniforms. Falls back to mid-grey.
-    private static func rgb3(_ hex: String) -> vector_float3 {
+    static func rgb3(_ hex: String) -> vector_float3 {
         guard let c = UIColor(hex: hex) else { return vector_float3(0.5, 0.5, 0.5) }
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         c.getRed(&r, green: &g, blue: &b, alpha: &a)
@@ -4196,13 +4156,10 @@ final class CorpusPhysicsScene: SKScene {
         auraDriftOn = v.drift
         auraIsEclipse = eclipse
         let ext = v.spriteExtent
-        let ground: vector_float3 = currentIsLight ? Self.lightGroundRGB : TunerHSL(hex: m.fieldHex).simd
-        let u = simd_float4x4(columns: (
-            vector_float4(Float(v.spread), Float(v.warp), Float(v.softness), Float(v.haloReach)),
-            vector_float4(Float(v.rim), Float(v.fringe), Float(v.grain), eclipse ? 1 : 0),
-            vector_float4(lodAllOrbs ? 1 : 0, Float(glyphContentScale), v.drift ? 1 : 0,
-                          Float(eclipse ? Self.lodRadiusPt : Self.auraLodRadiusPt)),
-            vector_float4(ground.x, ground.y, ground.z, eclipse ? m.eclipse.arcScale : 1)))   // live-51: col 3.w = Eclipse's arc
+        let ground = MapLookInputs.studyGround(m, light: currentIsLight)
+        let u = MapLookInputs.auraU(v, eclipse: eclipse, eclipseArc: m.eclipse.arcScale, lodAll: lodAllOrbs,
+                                    contentScale: glyphContentScale,
+                                    lodRadiusPt: eclipse ? Self.lodRadiusPt : Self.auraLodRadiusPt, ground: ground)   // 2d · 5.0
         if let uu = auraShader.uniforms.first, uu.matrixFloat4x4Value != u { uu.matrixFloat4x4Value = u }
         let key = "\(eclipse)|\(ext)|\(nodeSprites.count)"
         guard key != auraStyleKey else { return }
@@ -4245,22 +4202,11 @@ final class CorpusPhysicsScene: SKScene {
     /// hue distance); an orb outside every territory takes the family nearest its own Map colour's hue. A territory's hue
     /// = the OKLCH hue of its colour. DEBUG logs `[STUDYPAL]` (territory slots + hues + family names only).
     private func buildStudyFamilies(byID: [String: Node]) {
-        var terrHue: [Int: Double] = [:]
-        var nodeTerr: [String: Int] = [:]
-        for id in nodeSprites.keys {
-            guard let slot = territorySlots[id], let node = byID[id] else { continue }
-            nodeTerr[id] = slot
-            if terrHue[slot] == nil { terrHue[slot] = (Self.oklch(bubbleColor(for: node)).h + 360).truncatingRemainder(dividingBy: 360) }
-        }
-        let fam = OrbStudyPalettes.assign(territoryHues: terrHue)
-        var out: [String: Int] = [:]
-        var loose = 0
-        for id in nodeSprites.keys {
-            if let f = nodeTerr[id].flatMap({ fam[$0] }) { out[id] = f; continue }
-            loose += 1
-            let h = byID[id].map { (Self.oklch(bubbleColor(for: $0)).h + 360).truncatingRemainder(dividingBy: 360) } ?? 0
-            out[id] = OrbStudyPalettes.nearest(hue: h)
-        }
+        // 2d · 5.0 — the assignment is MapLookInputs.families (the new Map passes its model's slots and colours)
+        let (out, terrHue, fam, loose) = MapLookInputs.families(
+            ids: Array(nodeSprites.keys),
+            slot: { id in byID[id] == nil ? nil : self.territorySlots[id] },
+            hue: { id in byID[id].map { (Self.oklch(self.bubbleColor(for: $0)).h + 360).truncatingRemainder(dividingBy: 360) } })
         studyFamilyOf = out
         #if DEBUG
         if let (id, f) = swatchFamily { studyFamilyOf[id] = f }   // pro-build `-MapSwatch`: the swatch orb's fixed family
@@ -4279,11 +4225,7 @@ final class CorpusPhysicsScene: SKScene {
     /// An orb's study stops a, b, c + rim; `sorted` (Eclipse) orders a, b, c by luma, dark → light, as the study does.
     private func studyStops(nodeID: String, sorted: Bool)
         -> (a: SIMD3<Float>, b: SIMD3<Float>, c: SIMD3<Float>, r: SIMD3<Float>, seed: Float) {
-        let seed = Float(stableHash(nodeID) % 10_000) / 10_000
-        let f = OrbStudyPalettes.families[studyFamilyOf[nodeID] ?? 0]
-        var st = [f.a, f.b, f.c]
-        if sorted { st.sort { OrbStudyPalettes.lum($0) < OrbStudyPalettes.lum($1) } }
-        return (st[0], st[1], st[2], f.r, seed)
+        MapLookInputs.stops(family: studyFamilyOf[nodeID] ?? 0, seed: MapLookInputs.seed(nodeID), sorted: sorted)   // 2d · 5.0
     }
 
     // MARK: - live-46 Wash (the light Map's half of the Pro "Aura" look; TestFlight tuner only)
@@ -4409,12 +4351,8 @@ final class CorpusPhysicsScene: SKScene {
         let legacy = false
         #endif
         washVariant = legacy ? nil : groundRebuildVariant()
-        let lg = Self.lightGroundRGB
-        let u = simd_float4x4(columns: (
-            vector_float4(Float(w.spread), Float(w.warp), Float(w.softness), Float(w.bleed)),
-            vector_float4(Float(w.pooling), Float(w.misregistration), Float(w.paper), 0),
-            vector_float4(lodAllOrbs ? 1 : 0, Float(glyphContentScale), 0, Float(Self.lodRadiusPt)),
-            vector_float4(lg.x, lg.y, lg.z, 0)))   // 1.0r S1e: col 3 = the ground (`bg` of the shared ground code)
+        let u = MapLookInputs.washU(w, lodAll: lodAllOrbs, contentScale: glyphContentScale, lodRadiusPt: Self.lodRadiusPt,
+                                    ground: Self.lightGroundRGB)   // 2d · 5.0; 1.0r S1e: col 3 = the ground
         if let uu = washShader.uniforms.first, uu.matrixFloat4x4Value != u { uu.matrixFloat4x4Value = u }
         let ext = w.spriteExtent
         let vk = washVariant.map { "g\($0.field ? 1 : 0)\($0.sheen ? 1 : 0)\($0.gradient ? 1 : 0)" } ?? "legacy"
@@ -4601,7 +4539,7 @@ final class CorpusPhysicsScene: SKScene {
         ]
         shader.uniforms = [SKUniform(name: "u_s2", matrixFloat4x4: matrix_identity_float4x4),
                            SKUniform(name: "u_noise", texture: StudyNoise.texture),
-                           SKUniform(name: "u_s2b", matrixFloat4x4: Self.lightGlassExtras(LightGlassLook(), tilt: .zero))]   // live-50
+                           SKUniform(name: "u_s2b", matrixFloat4x4: MapLookInputs.lightGlassExtras(LightGlassLook(), tilt: .zero))]   // live-50
         if v.risoGround { shader.uniforms += Self.groundRebuildUniforms(v.ground) }   // 1.0r S1c — Riso's copy of the grid's ground
         return shader
     }
@@ -4733,17 +4671,11 @@ final class CorpusPhysicsScene: SKScene {
             let g = groundRebuildVariant()
             study2Variant = Study2Variant(risoGround: true, field: g.field, sheen: g.sheen, gradient: g.gradient)
         } else { study2Variant = Study2Variant() }
-        let ground: vector_float3 = currentIsLight ? Self.lightGroundRGB : TunerHSL(hex: m.fieldHex).simd
-        let mode: Float = kind == .lightGlass ? 3 : kind == .riso ? 5 : 6
-        let u = simd_float4x4(columns: (
-            vector_float4(Float(v.spread), Float(v.warp), Float(v.softness), Float(v.haloReach)),
-            vector_float4(Float(v.rim), Float(v.fringe), Float(v.grain), mode),
-            vector_float4(lodAllOrbs ? 1 : 0, Float(glyphContentScale), currentIsLight ? 0 : 1,
-                          Float(kind == .lightGlass ? Self.lodRadiusPt : 0)),
-            vector_float4(ground.x, ground.y, ground.z, 0)))
+        let u = MapLookInputs.study2U(v, kind: kind, lodAll: lodAllOrbs, contentScale: glyphContentScale, light: currentIsLight,
+                                      lodRadiusPt: Self.lodRadiusPt, ground: MapLookInputs.studyGround(m, light: currentIsLight))   // 2d · 5.0
         if let uu = study2Shader.uniforms.first, uu.matrixFloat4x4Value != u { uu.matrixFloat4x4Value = u }
         if kind == .lightGlass, let ub = study2Shader.uniforms.first(where: { $0.name == "u_s2b" }) {   // live-50
-            let b = Self.lightGlassExtras(m.lightGlass, tilt: drawnLightGlassOff)
+            let b = MapLookInputs.lightGlassExtras(m.lightGlass, tilt: drawnLightGlassOff)
             if ub.matrixFloat4x4Value != b { ub.matrixFloat4x4Value = b }
         }
         let ext = v.spriteExtent
@@ -4784,25 +4716,14 @@ final class CorpusPhysicsScene: SKScene {
     /// amount, so its largest change is (1 − the ground's darkest channel) × amount (#FFEEED: 1.08 / 255; #111115: 14 / 255).
     private func groundRebuildVariant() -> GroundVariant {
         guard let gu = groundGridUniforms() else { return GroundVariant() }
-        let ripple = (gu["u_ripple_amt"]?.floatValue ?? 0) > 0
-        let sh = gu["u_sh"]?.vectorFloat4Value ?? .zero
-        var lo = (gu["u_ground_color"]?.vectorFloat3Value ?? .one).min()
-        let gradient = simd_length_squared(gu["u_grad_dir"]?.vectorFloat2Value ?? .zero) > 0
-        if gradient { lo = min(lo, (gu["u_ground2"]?.vectorFloat3Value ?? .one).min()) }
-        let sheen = sh.x > 0 && (gu["u_warp_mode"]?.floatValue ?? 0) > 2.5 && (1 - lo) * sh.x * 255 > 1.5
-        return GroundVariant(field: ripple || sheen, sheen: sheen, gradient: gradient)
+        // 2d · 5.0 — the rule is MapLookInputs.groundVariant (the grid's values in)
+        return MapLookInputs.groundVariant(rippleAmount: gu["u_ripple_amt"]?.floatValue ?? 0, sh: gu["u_sh"]?.vectorFloat4Value ?? .zero,
+                                           ground: gu["u_ground_color"]?.vectorFloat3Value ?? .one,
+                                           ground2: gu["u_ground2"]?.vectorFloat3Value ?? .one,
+                                           gradientDir: gu["u_grad_dir"]?.vectorFloat2Value ?? .zero,
+                                           warpMode: gu["u_warp_mode"]?.floatValue ?? 0)
     }
 
-    /// live-50 — Light Glass's dark-Glass controls for u_s2b. `tilt` = the drawn light offset (orb radii; zero = the study's
-    /// light from straight above and its glint at (−0.38, 0.52)).
-    static func lightGlassExtras(_ g: LightGlassLook, tilt: SIMD2<Float>) -> simd_float4x4 {
-        let ld = simd_normalize(SIMD2<Float>(tilt.x * 4, 1 + tilt.y * 4))
-        return simd_float4x4(columns: (
-            vector_float4(Float(g.topArc), Float(g.bottomArc), Float(g.arcSpan * .pi / 360), Float(g.arcThickness)),
-            vector_float4(Float(g.arcSoftness), ld.x, ld.y, Float(g.dispersion)),
-            vector_float4(Float(1 / max(g.highlightSize * g.highlightSize, 0.0001)), Float(g.innerShadow), tilt.x, tilt.y),
-            vector_float4(0, 0, 0, 0)))
-    }
     /// 1.0r S1c / S1e — per frame while Riso or light Wash shows, after every grid uniform of the frame is set: copy the
     /// grid's ground inputs (colour / gradient, sheen, ripple, the warp field) into that look's shader, which rebuilds the
     /// ground without its dots (`groundRebuildGLSL`) and lays the ink over it. u_s2g = (ground rgb, ripple amt), (ground 2 rgb, mass range), (gradient dir, viewport),
@@ -4869,15 +4790,6 @@ final class CorpusPhysicsScene: SKScene {
         if sp.blendMode != .alpha { sp.blendMode = .alpha }
     }
 
-    /// Which v7 look the orbs wear now (nil = none): Glass on the light Map = Light Glass; Riso / Gradient on both.
-    private func study2Kind(_ m: MapDarkTuning) -> Study2Kind? {
-        switch m.orbLook {
-        case .glass: return currentIsLight && Self.studyLightGlassDebug ? .lightGlass : nil   // live-50b: Glass is ONE model on both Maps
-        case .riso: return .riso
-        case .gradient: return .gradient
-        default: return nil
-        }
-    }
 
     /// live-45 / 47 — the mean luma under an orb's title (the study's luma over `TitleInkTwin.studySamples`, the 7 × 5
     /// sampled twin of Aura / Wash). Since 1.1-A (4) only the old rule (`legacyTitleInk`, the audits) reads it.
@@ -5408,21 +5320,10 @@ final class CorpusPhysicsScene: SKScene {
 
     // MARK: - 1.1-A (4) title ink — ONE rule for every look × palette × Map
 
-    /// The look as DRAWN under a title on a Map (applyMapLook's choice: the light Map draws Flat for Fresnel and Wash for
-    /// Aura / Eclipse; Light Glass only under the DEBUG `-MapStudyLightGlass` A/B).
-    enum TitleLook: String, CaseIterable { case flat, fresnel, glass, aura, eclipse, wash, outline, riso, gradient, lightGlass }
-    static func drawnTitleLook(_ look: MapOrbLook, light: Bool) -> TitleLook {
-        switch look {
-        case .flat: return .flat
-        case .fresnel: return light ? .flat : .fresnel
-        case .glass: return light && studyLightGlassDebug ? .lightGlass : .glass
-        case .aura: return light && !auraOnLightDebug ? .wash : .aura
-        case .eclipse: return light && !auraOnLightDebug ? .wash : .eclipse
-        case .outline: return .outline
-        case .riso: return .riso
-        case .gradient: return .gradient
-        }
-    }
+    /// 2d · 5.0 — `TitleLook`, `drawnTitleLook`, `titleGround`, `titleInks`, `titleSamples`, `titleInkReadsGround` live in
+    /// `MapTitleInk` (shared with the new Map); these names forward.
+    typealias TitleLook = MapTitleInk.TitleLook
+    static func drawnTitleLook(_ look: MapOrbLook, light: Bool) -> TitleLook { MapTitleInk.drawnTitleLook(look, light: light) }
 
     /// The ground under the titles — an explicit INPUT to the ink rule (1.1-B's custom backgrounds plug in here): the light
     /// Map's #FFEEED; on the dark Map the field the grid draws next to an orb (the ground with the ambient ripple at zero,
@@ -5431,11 +5332,7 @@ final class CorpusPhysicsScene: SKScene {
     /// from the screen's centre, y up — the study's `groundAt`), or the gradient's middle when the place isn't known.
     static func titleGround(_ m: MapDarkTuning, light: Bool, offset: SIMD2<Float>? = nil,
                             viewport: SIMD2<Float> = SIMD2(440, 956)) -> SIMD3<Float> {
-        if let g = MapGround.override(light: light) {
-            let c = offset.map { g.ground(atOffset: $0, viewport: viewport) } ?? g.meanRGB
-            return light ? c : c * Float(1 - m.ambientAmount)   // dark: the field next to an orb (= m.fieldHex's mix)
-        }
-        return light ? rgb3(MapCompTuning.lightGroundHex) : TunerHSL(hex: m.fieldHex).simd
+        MapTitleInk.titleGround(m, light: light, offset: offset, viewport: viewport)
     }
     static func hex6(_ c: SIMD3<Float>) -> String {
         String(format: "%02X%02X%02X", Int((min(max(c.x, 0), 1) * 255).rounded()), Int((min(max(c.y, 0), 1) * 255).rounded()),
@@ -5453,49 +5350,18 @@ final class CorpusPhysicsScene: SKScene {
     /// Each look's two candidate inks — the colours each look already used: the study's #F4F2F8 / #1B1A20 (Aura, Eclipse,
     /// Wash, Riso, Gradient), Flat / Outline's warm off-white / near-black, Fresnel / Glass's label colour vs near-black.
     static func titleInks(_ look: TitleLook, light: Bool, m: MapDarkTuning) -> TitleInkRule.Inks {
-        switch look {
-        case .flat, .outline: return TitleInkRule.legibleInks
-        case .fresnel: return .init(light: m.fresnel.label.simd, dark: TitleInkRule.legibleInks.dark)
-        case .glass: return .init(light: m.glassFor(light: light).label.simd, dark: TitleInkRule.legibleInks.dark)
-        case .aura, .eclipse, .wash, .riso, .gradient: return TitleInkRule.studyInks
-        case .lightGlass: let l = m.lightGlass.label.simd; return .init(light: l, dark: l)   // DEBUG A/B: its label colour, fixed
-        }
+        MapTitleInk.titleInks(look, light: light, m: m)
     }
 
     /// What `look` draws under an orb's title on a Map (sRGB samples over `TitleInkRule.titleBox`): `fill` = the orb's Map
     /// colour (its territory slot's), `alpha` = its fill alpha (0.55 for a meta orb), `family` / `seed` = its study palette.
     func titleSamples(_ look: TitleLook, light: Bool, fill: UIColor, alpha: Float, family: Int, seed: Float,
                       m: MapDarkTuning, ground g: SIMD3<Float>, box: [SIMD2<Float>] = TitleInkRule.titleBox) -> [SIMD3<Float>] {
-        func c3(_ c: UIColor) -> SIMD3<Float> { let v = Self.rgbaVec(c); return SIMD3(v.x, v.y, v.z) }
-        let f = OrbStudyPalettes.families[min(max(family, 0), OrbStudyPalettes.families.count - 1)]
-        func stops(sorted: Bool) -> TitleInkTwin.Stops {
-            var st = [f.a, f.b, f.c]
-            if sorted { st.sort { OrbStudyPalettes.lum($0) < OrbStudyPalettes.lum($1) } }
-            return .init(a: st[0], b: st[1], c: st[2], r: f.r, seed: seed)
-        }
-        // the colour the orb shader starts from: dark = the sat/val boost; light = the AE translate + OKLCH palette
-        let orbCol = light ? c3(MapCompTuning.lightOrbColor(fill)) : c3(applyDarkOrbBoost(fill))
-        switch look {
-        case .flat:
-            if light { return TitleInkTwin.flatLight(orb: orbCol, opacity: MapCompTuning.orbOpacity * alpha, ground: g) }
-            let s = TitleInkTwin.flatDark(fill: orbCol, glow: m.orbGlow.simd, glowOpacity: Float(m.orbGlowOpacity),
-                                          glowSize: MapCompTuning.glowSizeRel, box: box)
-            return alpha >= 1 ? s : s.map { $0 * alpha + g * (1 - alpha) }
-        case .outline:   // the light Map's ring + fill are the territory colour itself
-            return TitleInkTwin.outline(fill: light ? c3(fill) : orbCol, fillOpacity: Float(m.outline.fillOpacity) * alpha, ground: g)
-        case .fresnel: return TitleInkTwin.fresnel(col: orbCol, ground: g, m.fresnel, box: box)
-        case .glass: return TitleInkTwin.glass(col: orbCol, ground: g, m.glassFor(light: light), box: box)
-        case .aura: return TitleInkTwin.studySamples(stops(sorted: false), spread: m.aura.spread, warp: m.aura.warp, rim: m.aura.rim, box: box)
-        case .wash: return TitleInkTwin.studySamples(stops(sorted: false), spread: m.wash.spread, warp: m.wash.warp, rim: 0, washGround: g, box: box)
-        case .eclipse: return TitleInkTwin.eclipse(stops(sorted: true), m.eclipse, box: box)
-        case .riso: return TitleInkTwin.riso(stops(sorted: true), m.riso, dark: !light, ground: g, box: box)
-        case .gradient: return TitleInkTwin.gradient(stops(sorted: true), m.gradient, box: box)
-        case .lightGlass: return []
-        }
+        MapTitleInk.titleSamples(look, light: light, fill: fill, alpha: alpha, family: family, seed: seed, m: m, ground: g, box: box)
     }
 
     /// An orb's study seed (the shaders' a_au_a.w; = studyStops').
-    private func studySeed(_ nodeID: String) -> Float { Float(stableHash(nodeID) % 10_000) / 10_000 }
+    private func studySeed(_ nodeID: String) -> Float { MapLookInputs.seed(nodeID) }
 
     /// The orb's study family — its territory's (buildStudyFamilies), else the family nearest its own Map colour's hue.
     private func studyFamily(_ nodeID: String, fill: UIColor) -> Int {

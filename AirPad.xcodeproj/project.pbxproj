@@ -543,6 +543,7 @@
 		F36D3D6F006907CAEB183890 /* WebEvidencePure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B587CEAA00DEAB9CA11100E /* WebEvidencePure.swift */; };
 		F37D50BEE893123479290739 /* SolarFlareTuning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33AB8A695AFDD807BC72EBE9 /* SolarFlareTuning.swift */; };
 		F39A0B2613577ADDA29F4230 /* HDBSCANTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31AC6EC9380F63E183E91CFC /* HDBSCANTree.swift */; };
+		F4705910382F6E65C2393355 /* MapLookInputs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B0CF01B79B484BE600C9E61 /* MapLookInputs.swift */; };
 		F59A93CA70C8FE71BC12E118 /* NodeItemType.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ED3DACE683F20031A4F5E03 /* NodeItemType.swift */; };
 		F671947F3F80C8CFBABEF4A4 /* NewMapSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EA632D8E043B99658A1079F /* NewMapSelfTest.swift */; };
 		F6CAEE543F6F38B6B7198993 /* FieldPairsGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 217AB37B8F4C87CAF915AFD6 /* FieldPairsGrid.swift */; };
@@ -697,6 +698,7 @@
 		296A6F341B3C366497500A55 /* LibrarianFloatingPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarianFloatingPanel.swift; sourceTree = "<group>"; };
 		2A1EEB4C2D26F752F843736C /* DocumentHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentHandoff.swift; sourceTree = "<group>"; };
 		2B07B6921A9D5459F484188F /* CustomServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomServerTests.swift; sourceTree = "<group>"; };
+		2B0CF01B79B484BE600C9E61 /* MapLookInputs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapLookInputs.swift; sourceTree = "<group>"; };
 		2C18730E4FB8233EBBEBAAD7 /* ThreadSuggestionCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadSuggestionCard.swift; sourceTree = "<group>"; };
 		2C50052E35D01E7BA42393F1 /* AppleDeclineChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleDeclineChat.swift; sourceTree = "<group>"; };
 		2D22141DDFC181FE31634680 /* CaretMeasure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaretMeasure.swift; sourceTree = "<group>"; };
@@ -1225,6 +1227,7 @@
 				5B1208DC8B669B1DC31B464C /* MapGoodFlowTuner.swift */,
 				6915E76A22D9337FC27C0447 /* MapInput.swift */,
 				ED15C691B3F98B0D96B05496 /* MapLaunchFrameLog.swift */,
+				2B0CF01B79B484BE600C9E61 /* MapLookInputs.swift */,
 				D678F017464AFFF3BD65064D /* MapMetal.metal */,
 				07691D0CC8EA4BA641F5B766 /* MapMetal.swift */,
 				D4B8DB8C12A968A46E78E157 /* MapModel.swift */,
@@ -2608,6 +2611,7 @@
 				22C17A1613860534789F2A29 /* MapGoodFlowTuner.swift in Sources */,
 				640AB9B9252927781C1F5291 /* MapInput.swift in Sources */,
 				824B29BC3D593E9E1D016DB9 /* MapLaunchFrameLog.swift in Sources */,
+				F4705910382F6E65C2393355 /* MapLookInputs.swift in Sources */,
 				C8375DC2BEDA29FB96B05215 /* MapMetal.metal in Sources */,
 				38941831D94746EB3F90D9C5 /* MapMetal.swift in Sources */,
 				3C3B91B887F3D3990FFB9388 /* MapModel.swift in Sources */,

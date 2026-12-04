@@ -4,8 +4,9 @@ import UIKit
 // container of one element per visible orb and one heading per region that has a kept orb. Elements are kept by id and
 // reused across rebuilds (VoiceOver holds on to the element object); their frames are computed live from the model and
 // the camera whenever they are read, so only the membership is rebuilt. The membership is built only when an
-// accessibility client asks (the view's `accessibilityElements` getter), and while the Map moves at most every 0.5 s:
-// with no client nothing here runs, and nothing here wakes the Map or runs per frame. New only: today's Map keeps
+// accessibility client asks (the view's `accessibilityElements` getter), and while the Map moves at most once a second
+// (6.5), with one build when it comes to rest if a client was handed a stale list while it moved: with no client nothing
+// here runs, and nothing here wakes the Map or runs per frame. New only: today's Map keeps
 // SpriteKit's own tree (`node:<id>`). Order: regions nearest the view's centre first, each heading followed by its orbs
 // nearest the centre first; orbs with no region last; ties to the lower library slot. At most 512 orb elements (the
 // nearest the centre).
@@ -134,7 +135,8 @@ final class MapAXRegion: UIAccessibilityElement {
 final class MapAXTree {
     static let cap = 512
     /// While the Map moves, the membership is rebuilt at most this often (s); at rest, on the next ask after a change.
-    static let movingInterval: CFTimeInterval = 0.5
+    /// 6.5 — 1 s (was 0.5): bench X read a 5 Hz client adding +0.12–0.21 ms main p95 during a pan at 0.5 s.
+    static let movingInterval: CFTimeInterval = 1.0
     fileprivate weak var view: MapMetalView?
     private var orbEls: [String: MapAXOrb] = [:]
     private var regionEls: [String: MapAXRegion] = [:]
@@ -153,6 +155,10 @@ final class MapAXTree {
     private(set) var builds = 0
     private(set) var lastBuildMs = 0.0
     private(set) var asks = 0
+    /// 6.5 — a client was handed the last list although its key had changed (the Map moving): `mapCameToRest` builds once.
+    private(set) var staleServed = false
+    /// 6.5 — the builds made when the Map came to rest (the "final" build after motion).
+    private(set) var restBuilds = 0
     #if DEBUG
     /// The probe element (`-MapA11yProbe YES`): its value is the order as JSON, for an outside walk.
     static let probeOn = UserDefaults.standard.bool(forKey: "MapA11yProbe")
@@ -189,10 +195,25 @@ final class MapAXTree {
     func elements(for v: MapMetalView) -> [Any] {
         asks += 1
         let k = key(v)
-        if k != lastKey, lastKey == nil || v.restPaused || CACurrentMediaTime() - lastBuild >= Self.movingInterval {
-            rebuild(v, key: k)
+        if k != lastKey {
+            if lastKey == nil || v.restPaused || CACurrentMediaTime() - lastBuild >= Self.movingInterval {
+                rebuild(v, key: k)
+            } else {
+                staleServed = true
+            }
         }
         return elements
+    }
+
+    /// 6.5 — the Map came to rest (`decideRest`, once per rest; never per frame): if a client was handed a stale list while
+    /// it moved, build the final one now (VoiceOver hears `.layoutChanged` if it changed). No client: nothing.
+    func mapCameToRest(_ v: MapMetalView) {
+        guard staleServed else { return }
+        staleServed = false
+        let k = key(v)
+        guard k != lastKey else { return }
+        rebuild(v, key: k)
+        restBuilds += 1
     }
 
     private func rebuild(_ v: MapMetalView, key k: Key) {
@@ -256,6 +277,7 @@ final class MapAXTree {
         }
         #endif
         elements = out; headings = heads
+        staleServed = false
         lastKey = k; lastBuild = CACurrentMediaTime()
         builds += 1
         lastBuildMs = (lastBuild - t0) * 1000

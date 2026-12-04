@@ -13,7 +13,7 @@ import UIKit
 ///   (6) activate → the card on that orb; in the mode → toggled; "Open" → the card (the mode left); "Select" → selected
 ///   (7) a library over 512 (`-MapSyntheticEntries 5235`): ≤ 512 orbs, the nearest kept, the build's ms (p95 ≤ 3 on -O)
 ///   (8) rest: a client polling at 5 Hz for 10 s at rest wakes nothing (0 wakes, 0 ticks, 0 builds after the first);
-///       control: a pan → builds ≤ 1 a 0.5 s while it moves, then exactly 1 after rest; no client → 0 builds
+///       control: a pan → builds ≤ 1 a second while it moves (6.5), then exactly 1 after, at the rest; no client → 0 builds
 ///   (9) the same element object for an id across two rebuilds
 ///  (10) a pan moves a kept orb's frame with no rebuild (±0.5 pt of its disc)
 ///  (11) 6.1 — the "Regions" rotor: next from heading k → heading k+1; from an orb in region k → heading k+1; previous;
@@ -295,8 +295,9 @@ enum MapA11ySelfTest {
         for _ in 0..<50 { _ = v.accessibilityElements; (v.accessibilityElements ?? []).forEach { _ = ($0 as? UIAccessibilityElement)?.accessibilityFrame }; await sleep(0.2) }
         row("(8) a client polling at 5 Hz for 10 s at rest: 0 wakes, 0 link ticks, 0 builds", v.ticks == t1 && v.debugWakeCount == w1 && tree.builds == b1,
             "ticks +\(v.ticks - t1) · wakes +\(v.debugWakeCount - w1) \(v.debugTakeWakes()) · builds +\(tree.builds - b1) · rest \(v.restPaused)")
-        // control: a pan with the client polling: the link ticks; builds ≤ 1 per 0.5 s while moving; exactly 1 after rest
-        let t2 = v.ticks, b2 = tree.builds, s0 = CACurrentMediaTime()
+        // control: a pan with the client polling: the link ticks; builds ≤ 1 a second while moving (6.5; was 0.5 s); exactly 1
+        // after the motion, made when the Map comes to rest (6.5: the client was served a stale list) and none on the asks after
+        let t2 = v.ticks, b2 = tree.builds, s0 = CACurrentMediaTime(), r2 = tree.restBuilds
         c.pointerGestureBegan(.scroll)
         for k in 0..<90 {
             c.noteMapInput(.scroll); c.pointerPan(by: CGPoint(x: -2, y: 1))
@@ -305,14 +306,16 @@ enum MapA11ySelfTest {
         }
         c.pointerGestureEnded(.scroll, velocity: nil)
         let moving = CACurrentMediaTime() - s0, movingBuilds = tree.builds - b2, ticks = v.ticks - t2
+        let b3 = tree.builds, stale = tree.staleServed
         for _ in 0..<40 where !v.restPaused { await sleep(0.25) }
-        let b3 = tree.builds
+        let atRest = tree.builds - b3, restMade = tree.restBuilds - r2
         for _ in 0..<10 { _ = v.accessibilityElements; await sleep(0.2) }
         let valid = ticks > 0
         if !valid { info("INVALID-ROW (8) control: the link did not tick during the pan (display asleep?) — the tick rows read 0 by force; wakes and builds still count") }
-        row("(8) control: a pan with the client polling: builds ≤ 1 a 0.5 s while moving, then exactly 1 after rest",
-            Double(movingBuilds) <= ceil(moving / MapAXTree.movingInterval) + 1 && tree.builds - b3 == 1,
-            String(format: "moving %.1f s: ticks %d, builds %d · after rest: builds %d", moving, ticks, movingBuilds, tree.builds - b3))
+        row("(8) control: a pan with the client polling: builds ≤ 1 a second while moving, then exactly 1 after, made at the rest",
+            Double(movingBuilds) <= ceil(moving / MapAXTree.movingInterval) + 1 && tree.builds - b3 == 1 && (!stale || (restMade == 1 && atRest == 1)),
+            String(format: "moving %.1f s: ticks %d, builds %d · stale list served at the end %@ · at the rest: builds %d (rest builds %d) · after rest + 10 asks: builds %d",
+                   moving, ticks, movingBuilds, stale ? "yes" : "no", atRest, restMade, tree.builds - b3))
     }
 
     #if targetEnvironment(macCatalyst)

@@ -1406,7 +1406,9 @@ final class MapMetalView: UIView {
 
     // MARK: 2d · stage 6 · 6.0 — the accessibility tree (MapAccessibility.swift)
     /// The orbs' and regions' elements (lazy, live frames, reused by id; design `sweep-2d/stage6-design.md` §2a).
-    private(set) lazy var axTree = MapAXTree(view: self)
+    private(set) lazy var axTree: MapAXTree = { let t = MapAXTree(view: self); axTreeMade = t; return t }()
+    /// 6.5 — the tree once a client asked (rest reads this, never `axTree`, so no client means nothing is made).
+    private weak var axTreeMade: MapAXTree?
     /// Bumped on every sync: the tree's region map is made again for a new library.
     private(set) var axGeneration = 0
     override var isAccessibilityElement: Bool { get { false } set {} }
@@ -2440,6 +2442,7 @@ final class MapMetalView: UIView {
         restPaused = true
         if canvasState?.mapAtRest == false { canvasState?.mapAtRest = true }   // the SwiftUI overlays' timelines pause too
         Perf.probe(.pause, 0)
+        axTreeMade?.mapCameToRest(self)   // 6.5 — the final build after motion, only if a client was served a stale list
         // 4.1 — today's rule: while a halo fades the Map still rests, and one soft frame every 2 s steps it ("haloStep":
         // not input, no frame asked, so that frame rests again at once).
         if showsNewcomerHalos, model.hasHalos {

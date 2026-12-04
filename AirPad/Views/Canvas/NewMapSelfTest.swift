@@ -805,7 +805,7 @@ enum MapNewMapSelfTest {
                     if round > 0 { lines.append("   X: \(cs.name): contrast rings \(r.ringsContrast.count) · solid pills \(v.a11yLook.solidPills ? 1 : 0)") }
                     v.debugSetA11y(rt: nil, ic: nil)
                 }
-                if cs.ax, round > 0 { lines.append("   X: the client's tree builds in the sweep \(v.axTree.builds - axBuilds0) (≤ 1 a 0.5 s while moving)") }
+                if cs.ax, round > 0 { lines.append("   X: the client's tree builds in the sweep \(v.axTree.builds - axBuilds0) (≤ 1 a second while moving, 6.5) · at rest \(v.axTree.restBuilds)") }
                 if cs.rings, let sel = c.selection {   // 4.5 — back as it was
                     sel.exit(); c.refreshSelectionOutlines()
                     for id in benchHalos { m.clearHalo(id) }

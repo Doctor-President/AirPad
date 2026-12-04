@@ -420,6 +420,24 @@ extension MapController {
     /// `[]` clears them.
     func setTerritoryLabels(_ labels: [MapRegion]) {
         renderer?.wakeFromRest("setTerritoryLabels")   // R1
+        #if DEBUG
+        // 2d · stage 6 · 6.4 — `-MapSyntheticRegions YES` with `-MapSyntheticEntries <n>`: each tiled copy (`<id>-syn<c>`)
+        // gets its own copy of its source's region (key `<key>-syn<c>`, name `<name> <c + 1>`): headings and the rotor at scale.
+        var labels = labels
+        let target = UserDefaults.standard.integer(forKey: "MapSyntheticEntries")
+        if UserDefaults.standard.bool(forKey: "MapSyntheticRegions"), target > 0 {
+            let base = labels.reduce(0) { $0 + $1.memberIDs.count }
+            let copies = base > 0 ? Int((Double(target) / Double(base)).rounded(.up)) : 0
+            var more: [MapRegion] = []
+            for c in stride(from: 1, through: copies, by: 1) {
+                for l in labels {
+                    more.append(MapRegion(key: l.key + "-syn\(c)", name: l.name + " \(c + 1)", colorHex: l.colorHex,
+                                          memberIDs: l.memberIDs.map { $0 + "-syn\(c)" }))
+                }
+            }
+            labels += more
+        }
+        #endif
         model.setLabels(labels)   // 2d · 1.2
         model.resetLabelFades()   // C4: a rebuild / mode switch must not resurrect stale fade or incumbency (2d · 1.7)
     }

@@ -1,0 +1,39 @@
+# Sweep 2d · stage 6 · window H item 2 — the Mac keys on the NEW Map (MapKeyboard.swift), real keys through rperf on the
+# isolated Debug copy (-MapRenderer new -MapA11yProbe YES -MacSelLog YES -MapHookReader YES), Sample Library scratch, the
+# default window. Graded from app.log's MACSEL lines (`cursor idx=<slot> dir=<r|l|u|d> extend=<0|1>`, `open idx=<slot>
+# via=return to=<card|entry>`, `sel … via=<arrow|space|…>`) against the cone oracle on the hook dump (`MapKeysSelfTest.oracle`'s
+# rule: from the cursor's drawn place, tier 1 = the 90° cone, along + 2·perp; else the half-plane, along + 4·perp; ties to the
+# lower slot) and the hook dump's `carded`. k0's point is EMPTY GROUND in SCREEN points: rewrite it from a fresh hook dump
+# (the Sample layout is not deterministic). Keys: 123 ← 124 → 125 ↓ 126 ↑ 49 Space 36 ↩ 33 [ (⌘[ = Back).
+# Today control: the same steps with -MapRenderer today → no `cursor` lines, the arrows move nothing (camera unchanged).
+k0-ground       click 800,230
+rest            wait 800
+k1-right        key 124
+rest            wait 400
+k2-right        key 124
+rest            wait 400
+k3-down         key 125
+rest            wait 400
+k4-left         key 123
+rest            wait 400
+k5-up           key 126
+rest            wait 400
+k6-sright       shiftkey 124
+rest            wait 400
+k7-sright       shiftkey 124
+rest            wait 400
+k8-space        key 49
+rest            wait 400
+k9-space        key 49
+rest            wait 400
+k10-return      key 36
+rest            wait 1200
+k11-hop         key 124
+rest            wait 1200
+k12-return      key 36
+rest            wait 1800
+k13-back        cmdkey 33
+rest            wait 1800
+k14-esc         esc
+rest            wait 600
+k15-esc         esc

@@ -148,7 +148,10 @@ enum MapA11ySelfTest {
                 if optimised { row(line, p95 <= 3, "bar p95 ≤ 3") } else { info(line) }
             }
         }
-        if lib.count > MapAXTree.cap { return MapNewMapSelfTest.head("MapA11ySelfTest", lines) }   // the 5,235 launch: (7) only
+        if lib.count > MapAXTree.cap {   // the 5,235 launch: (7), and (11) the rotor when the copies carry regions
+            if lib.labels.count > 11 { await rotorRows(v, row: row, info: info) }   // 6.4 — `-MapSyntheticRegions YES`
+            return MapNewMapSelfTest.head("MapA11ySelfTest", lines)
+        }
 
         // ---- (5) labels, values, .selected (Mac: Cards' selection on the Map)
         let orbEls = lastEls.compactMap { $0 as? MapAXOrb }

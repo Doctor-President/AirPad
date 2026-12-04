@@ -157,6 +157,10 @@ final class MapAXTree {
     /// The probe element (`-MapA11yProbe YES`): its value is the order as JSON, for an outside walk.
     static let probeOn = UserDefaults.standard.bool(forKey: "MapA11yProbe")
     private var probe: UIAccessibilityElement?
+    /// 6.4 — `-MapA11yProbeFrames YES`: a second probe whose value is every element's live `accessibilityFrame` (screen
+    /// points, read when asked), for the Simulator's outside walk (`MapA11yUITests`).
+    static let probeFramesOn = UserDefaults.standard.bool(forKey: "MapA11yProbeFrames")
+    private var probeFrames: MapAXProbeFrames?
     #endif
 
     struct Key: Equatable {
@@ -243,6 +247,13 @@ final class MapAXTree {
             p.accessibilityValue = (try? JSONSerialization.data(withJSONObject: ids)).flatMap { String(data: $0, encoding: .utf8) }
             probe = p; out.append(p)
         }
+        if Self.probeFramesOn {
+            let p = probeFrames ?? MapAXProbeFrames(accessibilityContainer: v)
+            p.tree = self
+            p.accessibilityIdentifier = "mapA11yProbeFrames"; p.accessibilityLabel = "probe frames"
+            p.accessibilityFrameInContainerSpace = CGRect(x: 1, y: 0, width: 1, height: 1)
+            probeFrames = p; out.append(p)
+        }
         #endif
         elements = out; headings = heads
         lastKey = k; lastBuild = CACurrentMediaTime()
@@ -307,6 +318,24 @@ final class MapAXTree {
         return true
     }
 }
+
+#if DEBUG
+/// 6.4 — the frames probe: `{identifier: [x, y, w, h]}` of every orb and heading element, read live when asked.
+final class MapAXProbeFrames: UIAccessibilityElement {
+    weak var tree: MapAXTree?
+    override var accessibilityValue: String? {
+        get {
+            var d: [String: [Double]] = [:]
+            for e in tree?.elements ?? [] where e is MapAXOrb || e is MapAXRegion {
+                let f = e.accessibilityFrame
+                d[e.accessibilityIdentifier ?? ""] = [Double(f.minX), Double(f.minY), Double(f.width), Double(f.height)]
+            }
+            return (try? JSONSerialization.data(withJSONObject: d)).flatMap { String(data: $0, encoding: .utf8) }
+        }
+        set {}
+    }
+}
+#endif
 
 // MARK: 2d · stage 6 · 6.1 — the "Regions" rotor (design §2b)
 

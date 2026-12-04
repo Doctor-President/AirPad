@@ -625,7 +625,8 @@ enum MapNewMapSelfTest {
         // 2d · stage 5 · 5.6 — L = A in each Map look at Medium (Wash = Aura on the light Map), launch with `-ProUnlocked YES`;
         // `-NewMapBenchLStrong <look>` adds that look at Strong (the heaviest's). The pick and the strengths are put back.
         struct Case { let name: String; let blur: Bool; let readable: Bool; var dark: Bool? = nil; var orbs: GoodFlowMapOrbs = .flat; var lift = false; var rings = false
-                      var look: MapOrbLook? = nil; var strength: LookStrength = .medium }
+                      var look: MapOrbLook? = nil; var strength: LookStrength = .medium
+                      var a11y: (rt: Bool, ic: Bool)? = nil; var ax = false }   // 2d · stage 6 · 6.4 — case X
         var lookCases: [Case] = [(MapOrbLook.flat, true), (.glass, true), (.outline, true), (.aura, true), (.gradient, true), (.riso, true),
                                  (.aura, false), (.riso, false)].map { l, dark in
             Case(name: "L \(dark ? "" : "light ")\(!dark && l == .aura ? "wash" : l.rawValue)", blur: true, readable: true, dark: dark, look: l)
@@ -659,7 +660,12 @@ enum MapNewMapSelfTest {
                Case(name: "E = C, budget lifted", blur: true, readable: true, dark: true, orbs: .reveal, lift: true),
                Case(name: "F = D, budget lifted", blur: true, readable: true, dark: true, orbs: .all, lift: true),
                Case(name: "Z control: 4-byte blit", blur: true, readable: true),
-               Case(name: "S = A + all sel, 20 halos, ripple", blur: true, readable: true, dark: true, rings: true)] + lookCases)
+               Case(name: "S = A + all sel, 20 halos, ripple", blur: true, readable: true, dark: true, rings: true),
+               // 2d · stage 6 · 6.4 — X = A under Increase Contrast (solid pills + the stroke on every orb), under Reduce
+               // Transparency (solid pills, no blur pass), and with an accessibility client asking for the tree at 5 Hz
+               Case(name: "X IC", blur: true, readable: true, dark: true, a11y: (false, true)),
+               Case(name: "X RT", blur: true, readable: true, dark: true, a11y: (true, false)),
+               Case(name: "X AX client 5 Hz", blur: true, readable: true, dark: true, ax: true)] + lookCases)
                 .filter { pick.contains(String($0.name.prefix(1))) }
         let orbsBefore = GoodFlowMapSettings.shared.orbs
         let orbsStored = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[GoodFlowMapSettings.K.orbs]
@@ -711,6 +717,9 @@ enum MapNewMapSelfTest {
                     for id in benchHalos { m.bearHalo(id, now: t - 60) }
                 }
                 let ringSets0 = r.ringSets
+                if let a = cs.a11y { v.debugSetA11y(rt: a.rt, ic: a.ic) }   // 6.4 — case X
+                if cs.name.hasPrefix("X") { for id in m.haloIDs { m.clearHalo(id) } }   // 6.4 — X reads with no newcomer halo alive
+                let axBuilds0 = v.axTree.builds
                 var ringsMax = 0, underMax = 0, ripples = 0
                 var crossCPU: [Double] = [], buildCPU: [Double] = [], otherCPU: [Double] = [], firstFrameCPU = 0.0   // 5.7c
                 for i in 0..<(frames + 30) {
@@ -734,6 +743,9 @@ enum MapNewMapSelfTest {
                         continue
                     }
                     let c0 = CACurrentMediaTime()
+                    if cs.ax, i % 24 == 0 {   // 6.4 — the client's ask (5 Hz at 120): the tree and every frame, on the frame's CPU
+                        for e in v.accessibilityElements ?? [] { _ = (e as? UIAccessibilityElement)?.accessibilityFrame }
+                    }
                     let builds0 = v.fieldBuilds
                     let restyles0 = v.debugLookGroundRestyles, pipes0 = MapMetalPipelines.shared?.lookPipelineBuilds ?? 0   // 5.7c
                     v.frame(now: t)
@@ -789,6 +801,11 @@ enum MapNewMapSelfTest {
                     }
                 }
                 let ringSetsInSweep = r.ringSets - ringSets0
+                if cs.a11y != nil {   // 6.4 — back to the system's read
+                    if round > 0 { lines.append("   X: \(cs.name): contrast rings \(r.ringsContrast.count) · solid pills \(v.a11yLook.solidPills ? 1 : 0)") }
+                    v.debugSetA11y(rt: nil, ic: nil)
+                }
+                if cs.ax, round > 0 { lines.append("   X: the client's tree builds in the sweep \(v.axTree.builds - axBuilds0) (≤ 1 a 0.5 s while moving)") }
                 if cs.rings, let sel = c.selection {   // 4.5 — back as it was
                     sel.exit(); c.refreshSelectionOutlines()
                     for id in benchHalos { m.clearHalo(id) }

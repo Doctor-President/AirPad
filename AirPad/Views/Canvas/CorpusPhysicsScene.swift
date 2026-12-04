@@ -6911,7 +6911,13 @@ extension CorpusPhysicsScene {
 /// before this frame's step), from the frame the commit is seen until it settles, so its programmed length and its
 /// dropped frames can be told apart. One line per morph.
 @MainActor enum MorphLog {
-    static let on = ProcessInfo.processInfo.arguments.contains("-MacMorphLog")
+    static var on = ProcessInfo.processInfo.arguments.contains("-MacMorphLog")
+    #if DEBUG
+    /// 2d · stage 4 · 4.6a — `-MapMorphCadenceSelfTest` reads each finished morph here (target, the frames' dt in ms).
+    static var captured: [(target: Int, dts: [Double], settled: Bool)] = []
+    private static var dts: [Double] = []
+    private static var startMedia: Double = 0
+    #endif
     private static var lastTarget: CGFloat = 0
     private static var rows: [String] = []
     private static var last: CFTimeInterval = 0
@@ -6922,14 +6928,31 @@ extension CorpusPhysicsScene {
             if !rows.isEmpty { flush("cut") }
             lastTarget = target; last = now
             rows = ["start t=\(String(format: "%.0f", Date().timeIntervalSince1970 * 1000)) target=\(Int(target))"]
+            #if DEBUG
+            dts = []; startMedia = now
+            if MapMetalView.morphTicksOn { MapMetalView.installSpanObserver() }
+            #endif
         }
         guard !rows.isEmpty else { return }
         rows.append(String(format: "%.1f:%.3f", (now - last) * 1000, progress))
+        #if DEBUG
+        dts.append((now - last) * 1000)
+        #endif
         last = now
         if abs(target - progress) < 0.01 { flush("settled") }
     }
     private static func flush(_ why: String) {
         NSLog("[MorphLog] %@ %@ frames=%d", why, rows.joined(separator: " "), rows.count - 1)
+        #if DEBUG
+        captured.append((Int(lastTarget), dts, why == "settled")); dts = []
+        // 4.6a — on New, where each frame of this morph went (the real-event window's observation seam)
+        if let v = MapHost.debugCurrent as? MapMetalView, MapMetalView.morphTicksOn {
+            let t0 = startMedia - 0.006, t1 = CACurrentMediaTime()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {   // the last frames' GPU / presented handlers land first
+                NSLog("[MorphTicks] dt/cpu/wait/gpu/busy-outside/present-lag %@", v.debugMorphTicks(from: t0, to: t1))
+            }
+        }
+        #endif
         rows.removeAll()
     }
 }

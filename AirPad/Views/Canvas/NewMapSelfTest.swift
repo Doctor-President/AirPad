@@ -1545,4 +1545,152 @@ enum MapHapticsSelfTest {
         return MapNewMapSelfTest.head("MapHapticsSelfTest", lines)
     }
 }
+
+#if targetEnvironment(macCatalyst)
+/// 2d · stage 4 · 4.6a — `-MapMorphCadenceSelfTest` (Mac, with `-OpenMap -MapRenderer today`; needs the display awake):
+/// the card's morph on the LIVE display link (no harness clock), its card opened and closed programmatically (the tap's
+/// own write, `cardedNodeID`), N rounds on Today, a live flip, N rounds on New. Each Map's frames per open / close from
+/// `-MacMorphLog`'s capture; on New every link tick (CPU, drawable wait, the link's timestamps, rest) and the main run
+/// loop's busy spans, so a missing frame is told apart: main busy outside the tick, a drawable wait, or the link paused.
+@MainActor
+enum MapMorphCadenceSelfTest {
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        guard let scene0 = MapHost.debugCurrent as? CorpusPhysicsScene, let c = scene0.controller, !c.model.library.isEmpty,
+              let cs = scene0.canvasState else {
+            return "[MapMorphCadenceSelfTest] FAIL — not on today's Map (launch with -MapRenderer today)"
+        }
+        let rounds = max(2, UserDefaults.standard.integer(forKey: "MapMorphCadenceRounds"))
+        let via = UserDefaults.standard.string(forKey: "MapMorphCadenceVia") ?? "write"
+        let homes = scene0.proofHomes, titled = scene0.proofTitledIDs
+        let n = CGFloat(max(homes.count, 1))
+        let mid = CGPoint(x: homes.values.map(\.x).reduce(0, +) / n, y: homes.values.map(\.y).reduce(0, +) / n)
+        guard let x = titled.filter({ homes[$0] != nil }).sorted().min(by: {
+            hypot(homes[$0]!.x - mid.x, homes[$0]!.y - mid.y) < hypot(homes[$1]!.x - mid.x, homes[$1]!.y - mid.y) })
+        else { return "[MapMorphCadenceSelfTest] FAIL — no titled orb" }
+        lines.append("INFO orb \(x.prefix(8)) · rounds \(rounds) · screen max \(UIScreen.main.maximumFramesPerSecond) fps · orbs \(GoodFlowMapOrbs.current) · via \(via)")
+
+        // The main run loop's busy spans (after waiting → before waiting), while a Map's rounds run.
+        var spans: [(Double, Double)] = []
+        var wokeAt = 0.0
+        let obs = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, act in
+            let t = CACurrentMediaTime()
+            if act == .afterWaiting { wokeAt = t } else if wokeAt > 0 { spans.append((wokeAt, t)); wokeAt = 0 }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
+        defer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), obs, .commonModes); MapMetalView.debugTickLogOn = false; MorphLog.on = ProcessInfo.processInfo.arguments.contains("-MacMorphLog") }
+
+        struct Morph { var target: Int; var dts: [Double]; var settled: Bool }
+        func runRounds(_ name: String) async -> [Morph] {
+            MorphLog.on = true; MorphLog.captured = []
+            for _ in 0..<rounds {
+                // `-MapMorphCadenceVia click`: the click's own path (`tapped`: on New with Cards' selection model the Map's
+                // view takes the keys first, as a real click does); else the tap's write alone.
+                // The real click's shape (window F / `l2-morph`): the pointer comes onto the orb (a hover), the press wakes
+                // the Map (the touch input) ~80 ms before the lift commits; before the Esc the pointer leaves the Map.
+                if via == "click", let h = MapHost.debugCurrent, let p = h.debugOrbViewPoint(x) {
+                    c.pointerHover(at: p)
+                    await sleep(0.8)
+                    c.noteMapInput(.touch)
+                    await sleep(0.08)
+                    c.click(atView: p, modifiers: [])
+                } else {
+                    cs.cardedNodeID = x
+                }
+                await sleep(1.6)
+                if via == "click" { c.pointerHover(at: nil); await sleep(0.2) }
+                cs.cardedNodeID = nil
+                await sleep(1.4)
+            }
+            let m = MorphLog.captured.map { Morph(target: $0.target, dts: $0.dts, settled: $0.settled) }
+            MorphLog.captured = []
+            return m
+        }
+        func summary(_ ms: [Morph], target: Int) -> (frames: [Int], late: [Int], dur: [Double]) {
+            let sel = ms.filter { $0.target == target && $0.settled }
+            return (sel.map { $0.dts.count - 1 }, sel.map { $0.dts.dropFirst().filter { $0 > 12 }.count },
+                    sel.map { $0.dts.dropFirst().reduce(0, +) })
+        }
+        func fmt(_ s: (frames: [Int], late: [Int], dur: [Double])) -> String {
+            "frames \(s.frames) · > 12 ms \(s.late) · ms \(s.dur.map { String(format: "%.0f", $0) })"
+        }
+        func median(_ a: [Int]) -> Double { let s = a.sorted(); return s.isEmpty ? 0 : Double(s[s.count / 2]) }
+
+        await sleep(1.0)
+        spans = []
+        let todayM = await runRounds("today")
+        let todaySpans = spans
+        let tOpen = summary(todayM, target: 1), tClose = summary(todayM, target: 0)
+        lines.append("INFO Today open: \(fmt(tOpen))")
+        lines.append("INFO Today close: \(fmt(tClose))")
+
+        // The live flip to New (the stored choice put back at the end).
+        let storedChoice = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[MapRendererChoice.key]
+        defer {
+            c.switchRenderer(to: .today)
+            MapRendererSwitch.shared.set(.today)
+            if let storedChoice { UserDefaults.standard.set(storedChoice, forKey: MapRendererChoice.key) }
+            else { UserDefaults.standard.removeObject(forKey: MapRendererChoice.key) }
+        }
+        c.switchRenderer(to: .new)
+        MapRendererSwitch.shared.set(.new)
+        for _ in 0..<40 where !(MapHost.debugCurrent is MapMetalView) { await sleep(0.25) }
+        await sleep(1.5)
+        guard let v = c.metalView, MapHost.debugCurrent === v else { return MapNewMapSelfTest.head("MapMorphCadenceSelfTest", lines + ["FAIL no new Map after the flip"]) }
+        v.debugTickLog = []; v.debugWakeLog = []; spans = []
+        MapMetalView.debugTickLogOn = true
+        let t0 = CACurrentMediaTime()
+        let newM = await runRounds("new")
+        MapMetalView.debugTickLogOn = false
+        let nOpen = summary(newM, target: 1), nClose = summary(newM, target: 0)
+        lines.append("INFO New's view first responder after the rounds: \(v.isFirstResponder) · keysLive \(v.keysLive)")
+        lines.append("INFO New open: \(fmt(nOpen))")
+        lines.append("INFO New close: \(fmt(nClose))")
+
+        // Where New's long intervals go: for each tick after a > 12 ms interval, the previous tick's CPU and drawable
+        // wait, the main thread's busy time between the two ticks outside them, whether the link was paused.
+        let ticks = v.debugTickLog
+        var longN = 0, cpuSum = 0.0, waitSum = 0.0, outsideBusy = 0.0, pausedBefore = 0, skippedVsyncs = 0
+        var shortCpu = 0.0, shortN = 0
+        for i in 1..<max(ticks.count, 1) {
+            let a = ticks[i - 1], b = ticks[i]
+            let dt = (b.t - a.t) * 1000
+            if dt > 12, dt < 200 {
+                longN += 1; cpuSum += a.cpuMs; waitSum += a.waitMs
+                if a.paused { pausedBefore += 1 }
+                skippedVsyncs += max(0, Int(((b.linkTs - a.linkTs) * 1000 / 8.333).rounded()) - 1)
+                let aEnd = a.t + a.cpuMs / 1000
+                outsideBusy += spans.reduce(0.0) { acc, s in acc + max(0, min(s.1, b.t) - max(s.0, aEnd)) } * 1000
+            } else if dt <= 12 { shortCpu += a.cpuMs; shortN += 1 }
+        }
+        func avg(_ x: Double, _ k: Int) -> String { String(format: "%.2f", k > 0 ? x / Double(k) : 0) }
+        lines.append("INFO New ticks \(ticks.count) in \(String(format: "%.1f", CACurrentMediaTime() - t0)) s · intervals > 12 ms: \(longN), before them: tick CPU avg \(avg(cpuSum, longN)) ms (8 ms ticks: \(avg(shortCpu, shortN))), drawable wait avg \(avg(waitSum, longN)) ms, main busy outside the ticks avg \(avg(outsideBusy, longN)) ms, link paused \(pausedBefore), link vsyncs skipped \(skippedVsyncs)")
+        let wakes = Dictionary(grouping: v.debugWakeLog, by: { $0.reason }).map { "\($0.key) \($0.value.count) (\($0.value.filter { $0.wasPaused }.count) from rest)" }.sorted()
+        lines.append("INFO New wakes in the rounds: \(wakes.joined(separator: ", "))")
+        // The busy spans: Today vs New, per second of rounds (the main thread's load around the morph).
+        func busy(_ sp: [(Double, Double)]) -> String {
+            let tot = sp.reduce(0.0) { $0 + ($1.1 - $1.0) } * 1000
+            let long = sp.filter { ($0.1 - $0.0) * 1000 > 8 }.count
+            return String(format: "%.0f ms busy in %d spans, %d > 8 ms", tot, sp.count, long)
+        }
+        lines.append("INFO main run loop: Today \(busy(todaySpans)) · New \(busy(spans))")
+        // One open on New, tick by tick (the second round: the camera is already at the orb, as Today's).
+        if ProcessInfo.processInfo.arguments.contains("-MapMorphCadenceDump") {
+            for tk in ticks { lines.append(String(format: "TICK t=%.4f cpu=%.2f wait=%.2f linkTs=%.4f target=%.4f paused=%d", tk.t, tk.cpuMs, tk.waitMs, tk.linkTs, tk.target, tk.paused ? 1 : 0)) }
+            for s in spans where (s.1 - s.0) * 1000 > 2 { lines.append(String(format: "SPAN %.4f %.2f", s.0, (s.1 - s.0) * 1000)) }
+            for w in v.debugWakeLog { lines.append(String(format: "WAKE %.4f %@ %d", w.t, w.reason, w.wasPaused ? 1 : 0)) }
+        }
+        // The bar: New's frames per open / close within 5 % of Today's (medians over the rounds after the first).
+        let valid = !tOpen.frames.isEmpty && !nOpen.frames.isEmpty && median(tOpen.frames) > 20
+        if !valid { lines.append("INVALID Today's open read \(tOpen.frames) frames (a sleeping or covered display gives few) — rerun with the display awake") }
+        func later(_ a: [Int]) -> [Int] { a.count > 1 ? Array(a.dropFirst()) : a }
+        let to = median(later(tOpen.frames)), no = median(later(nOpen.frames)), tc = median(later(tClose.frames)), nc = median(later(nClose.frames))
+        row("open: New's frames within 5 % of Today's (median, rounds 2…)", no >= to * 0.95, "Today \(to) · New \(no)")
+        row("close: New's frames within 5 % of Today's (median, rounds 2…)", nc >= tc * 0.95, "Today \(tc) · New \(nc)")
+        return MapNewMapSelfTest.head("MapMorphCadenceSelfTest", lines)
+    }
+}
+#endif
 #endif

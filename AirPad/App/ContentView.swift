@@ -212,7 +212,7 @@ struct ContentView: View {
                 for (arg, wait) in [("-NewMapGapSelfTest", 4.0), ("-NewMapRestSelfTest", 4.0), ("-MapFlipSelfTest", 4.0), ("-NewMapBench", 6.0),
                                   ("-MapCardHoverSelfTest", 4.0), ("-MapWellsSelfTest", 4.0), ("-MapRevealSelfTest", 4.0),
                                   ("-NewMapGroundStills", 6.0), ("-MapRingsSelfTest", 4.0), ("-MapCardMorphSelfTest", 4.0),
-                                  ("-MapHapticsSelfTest", 4.0)]
+                                  ("-MapHapticsSelfTest", 4.0), ("-MapMorphCadenceSelfTest", 4.0)]
                     where ProcessInfo.processInfo.arguments.contains(arg) {
                     Task { @MainActor in
                         for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
@@ -227,6 +227,9 @@ struct ContentView: View {
                         case "-MapRingsSelfTest": NSLog("%@", await MapRingsSelfTest.run())   // 2d · stage 4 · 4.0
                         case "-MapCardMorphSelfTest": NSLog("%@", await MapCardMorphSelfTest.run())   // 2d · stage 4 · 4.4
                         case "-MapHapticsSelfTest": NSLog("%@", await MapHapticsSelfTest.run())   // 2d · stage 4 · 4.5
+                        #if targetEnvironment(macCatalyst)
+                        case "-MapMorphCadenceSelfTest": NSLog("%@", await MapMorphCadenceSelfTest.run())   // 2d · stage 4 · 4.6a
+                        #endif
                         case "-NewMapGroundStills":   // 2d · stage 3 · 3.7b — the ground cut's before / after
                             _ = await MapNewMapSelfTest.runGroundStills(name: UserDefaults.standard.string(forKey: "NewMapGroundStills") ?? "ground")
                         default: _ = await MapNewMapSelfTest.runBench()

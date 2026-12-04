@@ -1194,7 +1194,72 @@ final class MapMetalView: UIView {
         #endif
         if !drewFirst { drewFirst = true; onFirstRender?() }
         decideRest(now: now)
+        #if DEBUG
+        if Self.debugTickLogOn || Self.morphTicksOn {
+            debugTickLog.append(DebugTick(t: now, cpuMs: (CACurrentMediaTime() - now) * 1000, waitMs: debugLastWaitMs,
+                                          target: l.targetTimestamp, linkTs: l.timestamp, paused: link?.isPaused ?? true,
+                                          seq: debugTickSeq))
+            if !Self.debugTickLogOn, debugTickLog.count > 1200 { debugTickLog.removeFirst(600) }
+        }
+        #endif
     }
+    #if DEBUG
+    /// 2d · stage 4 · 4.6a — the live link's ticks (`-MapMorphCadenceSelfTest`): when each ran, its CPU, its drawable wait,
+    /// the link's own timestamps, and whether the tick paused the link (rest).
+    struct DebugTick { var t: Double; var cpuMs: Double; var waitMs: Double; var target: Double; var linkTs: Double; var paused: Bool
+                       var seq: Int = 0 }
+    static var debugTickLogOn = false
+    var debugTickLog: [DebugTick] = []
+    /// `-MacMorphLog` on New (a real-event window's observation seam): the ticks above kept in a ring, each frame's GPU
+    /// time and presented time (by the tick's seq), and the main run loop's busy spans; `[MorphTicks]` after each
+    /// `[MorphLog]` line says where every frame of that morph went.
+    static let morphTicksOn: Bool = {
+        #if targetEnvironment(macCatalyst)
+        return ProcessInfo.processInfo.arguments.contains("-MacMorphLog")
+        #else
+        return false
+        #endif
+    }()
+    private var debugTickSeq = 0
+    private(set) var debugGPU: [Int: (gpuMs: Double, presented: Double)] = [:]
+    static var debugSpans: [(Double, Double)] = []
+    private static var debugSpanObserver: CFRunLoopObserver?
+    static func installSpanObserver() {
+        guard debugSpanObserver == nil else { return }
+        var wokeAt = 0.0
+        let obs = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, act in
+            let t = CACurrentMediaTime()
+            if act == .afterWaiting { wokeAt = t } else if wokeAt > 0 {
+                MapMetalView.debugSpans.append((wokeAt, t)); wokeAt = 0
+                if MapMetalView.debugSpans.count > 8000 { MapMetalView.debugSpans.removeFirst(4000) }
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
+        debugSpanObserver = obs
+    }
+    /// One morph's frames (from `t0` to `t1`, media time), each "dt/cpu/wait/gpu/busy-outside/present-lag" in ms; `p-`
+    /// = not presented (yet). The tail: what the long intervals had before them.
+    func debugMorphTicks(from t0: Double, to t1: Double) -> String {
+        let ts = debugTickLog.filter { $0.t >= t0 - 0.0001 && $0.t <= t1 + 0.0001 }
+        guard ts.count > 1 else { return "no ticks (\(debugTickLog.count) kept)" }
+        var out: [String] = []
+        var longs = 0, longCpu = 0.0, longWait = 0.0, longBusy = 0.0, longGpu = 0.0
+        for i in 1..<ts.count {
+            let a = ts[i - 1], b = ts[i]
+            let dt = (b.t - a.t) * 1000
+            let aEnd = a.t + a.cpuMs / 1000
+            let busy = Self.debugSpans.reduce(0.0) { acc, s in acc + max(0, min(s.1, b.t) - max(s.0, aEnd)) } * 1000
+            let g = debugGPU[a.seq]
+            let lag = g.map { $0.presented > 0 ? String(format: "%.1f", ($0.presented - a.t) * 1000) : "-" } ?? "?"
+            out.append(String(format: "%.1f/%.1f/%.1f/%.1f/%.1f/%@", dt, a.cpuMs, a.waitMs, g?.gpuMs ?? -1, busy, lag))
+            if dt > 12 { longs += 1; longCpu += a.cpuMs; longWait += a.waitMs; longBusy += busy; longGpu += max(g?.gpuMs ?? 0, 0) }
+        }
+        let k = Double(max(longs, 1))
+        return out.joined(separator: " ") + String(format: " · %d > 12 ms: avg cpu %.1f wait %.1f gpu %.1f busy-outside %.1f", longs, longCpu / k, longWait / k, longGpu / k, longBusy / k)
+    }
+    var debugWakeLog: [(t: Double, reason: String, wasPaused: Bool)] = []
+    private var debugLastWaitMs: Double = 0
+    #endif
     #if DEBUG || DEVSWITCHES
     private var sizeMarkTime: CFTimeInterval = 0
     #endif
@@ -1831,6 +1896,9 @@ final class MapMetalView: UIView {
         let w0 = CACurrentMediaTime()
         guard let drawable = metalLayer.nextDrawable() else { cb.commit(); return }
         Perf.probe(.drawableWait, (CACurrentMediaTime() - w0) * 1000)   // 2.6 — row 19: the drawable is taken last
+        #if DEBUG
+        debugLastWaitMs = (CACurrentMediaTime() - w0) * 1000
+        #endif
         renderer.encode(into: drawable.texture, commandBuffer: cb, frame: F, orbs: orbs)
         #if targetEnvironment(simulator)
         presents &+= 1   // the Simulator has no presented handler: count the presents asked for
@@ -1846,6 +1914,24 @@ final class MapMetalView: UIView {
             cb.addCompletedHandler { cb in
                 let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
                 DispatchQueue.main.async { Perf.probe(.newMapGPU, ms) }
+            }
+        }
+        #endif
+        #if DEBUG
+        if Self.morphTicksOn {
+            debugTickSeq &+= 1
+            let seq = debugTickSeq
+            cb.addCompletedHandler { [weak self] cb in
+                let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.debugGPU[seq, default: (0, 0)].gpuMs = ms
+                    if self.debugGPU.count > 1200 { self.debugGPU = self.debugGPU.filter { $0.key > seq - 600 } }
+                }
+            }
+            drawable.addPresentedHandler { [weak self] d in
+                let t = d.presentedTime
+                DispatchQueue.main.async { self?.debugGPU[seq, default: (0, 0)].presented = t }
             }
         }
         #endif
@@ -2026,6 +2112,7 @@ extension MapMetalView: MapRendering {
         restHaloTimer?.invalidate(); restHaloTimer = nil   // 4.1 — any wake ends the rest's halo step (the next rest re-arms it)
         #if DEBUG
         debugWakes.append(reason); if debugWakes.count > 256 { debugWakes.removeFirst(128) }
+        if Self.debugTickLogOn { debugWakeLog.append((CACurrentMediaTime(), reason, link?.isPaused ?? true)) }
         #endif
         if !soft { restWakePending = true }
         if reason == "defaults", focusRingID != nil || !selectionRingIDs.isEmpty { ringsStale = true }   // 4.0 — the tuner's ring colours

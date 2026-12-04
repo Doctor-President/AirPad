@@ -170,6 +170,47 @@ fragment MMDotCov mm_dot_f(MMDotOut in [[stage_in]], constant MMFrame &F [[buffe
     return o;
 }
 
+// 2d · stage 5 · 5.4 — the ground without its dots for the looks that rebuild it under their bodies (Riso, Wash: today's
+// `groundRebuildGLSL`, `mmLookGround` below): mm_ground_f's own colour / gradient, sheen and ripple maths, line for line, in
+// three helpers. Design §2b asked for ONE copy (mm_ground_f calling them too); that factoring moved 2 of the 58 ground
+// stills by 1/255 at one pixel each on the Mac (three forms tried: the compiler schedules the inlined maths differently), so
+// by the stage's rule ("byte-identical or revert") mm_ground_f keeps its own text and these are its copy. KEEP THEM EQUAL:
+// a change to mm_ground_f's colour, gradient, sheen or ripple maths must be made here too.
+// The Pro-editable ground: one colour, or two stops across the screen along the direction.
+static float3 mmGroundColour(float2 screenOffset, float2 vp, constant MMFrame &F) {
+    float3 G = F.ground.rgb;
+    float2 gd = F.wells2.zw;
+    if (dot(gd, gd) > 0.0) {
+        float ext = abs(vp.x * gd.x) + abs(vp.y * gd.y);
+        G = mix(F.ground.rgb, F.ground2.rgb, clamp(0.5 + dot(screenOffset, gd) / ext, 0.0, 1.0));
+    }
+    return G;
+}
+// SHEEN — the wells' pull is the slope of the sheet: a soft specular hit where it faces the light, measured against
+// the flat sheet's own value, fading going down into the wells, screen-blended in the ground's own hue (mode 3 only).
+static float3 mmGroundSheen(float3 G, float4 Fd, constant MMFrame &F, float massRange) {
+    if (F.sheen.x > 0.0 && F.wells.x > 2.5) {
+        float2 shPull = (Fd.rg - float2(0.5)) * (2.0 * massRange);
+        float2 grad = -shPull * 0.35 * F.sheen.z;
+        float depth = clamp(length(shPull), 0.0, 1.0);
+        float3 N = normalize(float3(grad, 1.0));
+        float3 H = normalize(F.sheenL.xyz + float3(0.0, 0.0, 1.0));
+        float shp = exp2(mix(8.0, 2.5, F.sheen.y));
+        float flatSpec = pow(H.z, shp);
+        float spec = max(pow(max(dot(N, H), 0.0), shp) - flatSpec, 0.0) / max(1.0 - flatSpec, 0.001);
+        float mask = 1.0 - smoothstep(1.0 - F.sheenL.w, 1.0, depth);
+        float3 tint = G / max(max(G.r, G.g), max(G.b, 0.001));
+        float3 shCol = mix(float3(1.0), tint, F.sheen.w);
+        float shK = clamp(spec * mask * F.sheen.x, 0.0, 1.0);
+        G = float3(1.0) - (float3(1.0) - G) * (float3(1.0) - shCol * shK);
+    }
+    return G;
+}
+/// 5.4 — the dark mass-field ripple (B = the baked ripple value), Normal over what is under it.
+static float3 mmRipple(float3 under, float4 Fd, constant MMFrame &F) {
+    return mix(under, float3(Fd.b) * F.ripple.rgb, F.wells2.y);
+}
+
 fragment float4 mm_ground_f(MMGroundOut in [[stage_in]], constant MMFrame &F [[buffer(0)]],
                             texture2d<float> field [[texture(0)]], depth2d<float> dots [[texture(1)]]) {
     constexpr sampler fs(filter::linear, address::clamp_to_edge);
@@ -910,4 +951,124 @@ fragment float4 mm_study2_f(MMLookOut in [[stage_in]], constant MMFrame &F [[buf
     float a = mmStDisk(d, s);
     float4 outc = float4(clamp(body + float3(g) * grain * 0.06, 0.0, 1.0) * a, a);
     return outc * step(d, ext) * in.alpha;
+}
+
+// MARK: 2d · stage 5 · 5.4 — Riso (today's `makeStudy2Shader` mode 5 with `risoGroundGLSL`) and Wash (today's `makeWashShader`
+// with a `GroundVariant`), line for line. Both rebuild the ground WITHOUT its dots under the body (`mmLookGround`: mm_ground_f's
+// own maths through `mmGroundColour` + `mmGroundSheen`, + the ripple, + today's "dark, no ripple: bg") and go out premultiplied with alpha = the
+// cover, so over plain ground the alpha blend gives the look's colour for any cover and the dots under the body are gone.
+// The ground variants are function constants chosen by today's rule (`MapLookInputs.groundVariant`): the field is read when
+// the ripple or the sheen draws; the sheen is computed only when it can move a pixel by more than 1.5 / 255; the gradient
+// when the ground has one. Riso is its own function (today: the mode-5 branch of the study-2 shader; the Gradient pipeline,
+// mode 6, is 5.3's `mm_study2_f`, untouched). Today's unused locals in the riso path (z, nrm, nl, rPt, lod, g, aq) are left out.
+
+constant bool mmGF [[function_constant(0)]];   // the ground rebuild reads the field (ripple or sheen)
+constant bool mmGS [[function_constant(1)]];   // ... computes the sheen
+constant bool mmGG [[function_constant(2)]];   // ... the two-stop gradient
+
+/// The ground without its dots at this pixel (today's `groundRebuildGLSL`): `bg` = the look's dark-Map ground, drawn where
+/// the dark grid draws dots only (no ripple).
+static float3 mmLookGround(float4 pos, constant MMFrame &F, texture2d<float> field, float3 bg) {
+    constexpr sampler fs(filter::linear, address::clamp_to_edge);
+    float2 pt = pos.xy / F.cam.y;                                       // view pt (as mm_ground_f)
+    float2 vp = F.view.xy;
+    float2 screenOffset = float2(pt.x - vp.x * 0.5, vp.y * 0.5 - pt.y);
+    float2 tc = screenOffset / vp + 0.5;                                // the grid's v_tex_coord (today's `suv`)
+    float3 G = mmGG ? mmGroundColour(screenOffset, vp, F) : F.ground.rgb;
+    float4 Fd = mmGF ? field.sample(fs, tc) : float4(0.5);
+    if (mmGS) { G = mmGroundSheen(G, Fd, F, F.wells2.x); }
+    if (mmGF && F.wells2.y > 0.0) { G = mmRipple(G, Fd, F); }          // the dark ripple
+    else if (F.cam.w < 0.5) { G = bg; }                                 // dark, no ripple: the grid draws dots only
+    return G;
+}
+/// today's `s2Noise` / `waNoise`: one octave of value noise (4 hashes)
+static float mmStNoise(float2 p) {
+    float2 i = floor(p); float2 f = fract(p); float2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mmStHash(i), mmStHash(i + float2(1.0, 0.0)), u.x), mix(mmStHash(i + float2(0.0, 1.0)), mmStHash(i + float2(1.0, 1.0)), u.x), u.y);
+}
+
+fragment float4 mm_riso_f(MMLookOut in [[stage_in]], constant MMFrame &F [[buffer(0)]], constant MMLookU &U [[buffer(2)]],
+                          texture2d<float> field [[texture(1)]]) {
+    float4 P0 = U.m0; float4 P1 = U.m1; float4 P2 = U.m2; float4 P3 = U.m3;
+    float warp = P0.y; float s = P0.z; float reachK = P0.w; float spread = P0.x;
+    float rimK = P1.x; float fringe = P1.y; float grain = P1.z;
+    float scale = max(P2.y, 1.0); bool dark = P2.z > 0.5;
+    float3 bg = P3.rgb;
+    float ext = in.b.w;
+    float2 q = in.p * (2.0 * ext);   // orb radii, y up
+    float d = length(q);
+    float3 A = in.a.rgb; float3 B = in.b.rgb; float3 C = in.c.rgb;
+    float seed = in.a.w;
+    float2 pt = mmSKFragCoord(in.pos, U) / scale;      // on-screen points (the study's pt)
+    float ang = seed * 6.2831853; float2 dir = float2(cos(ang), sin(ang)); float2 per = float2(-dir.y, dir.x);
+    float tt = dot(q, dir) * 0.5 * spread + 0.5 + 0.22 * warp * sin(dot(q, per) * 2.2 + seed * 11.0);
+    float cut = smoothstep(0.5 - 0.04 - s * 2.0, 0.5 + 0.04 + s * 2.0, tt);
+    float2 off = float2(0.7, -0.6) * fringe * 0.04;
+    float c1 = mmStDisk(d, s); float c2 = mmStDisk(length(q + off), s) * cut * reachK;
+    float sp = mmStNoise(pt * 0.9 + float2(seed * 31.0));   // one octave (4 hashes): the study's own cells everywhere
+    float spk = 1.0 - grain * 0.5 * smoothstep(0.55, 0.85, sp);
+    c1 *= rimK * spk; c2 *= rimK * spk;
+    float3 i1 = B; float3 i2 = dark ? C : A;
+    float3 G = mmLookGround(in.pos, F, field, bg);
+    // full cover from the rim's mid-point in; the result over plain ground doesn't depend on the cover
+    float cover = min(1.0, 2.0 * max(mmStDisk(d, s), mmStDisk(length(q + off), s) * cut));
+    float4 outc;
+    if (dark) {   // screen
+        float3 sc = float3(1.0) - (float3(1.0) - i1 * c1) * (float3(1.0) - i2 * c2 * 0.85);
+        outc = float4(sc + G * (cover - sc), cover);
+    } else {      // multiply
+        float3 mul = (float3(1.0) - (float3(1.0) - i1) * c1 * 0.92) * (float3(1.0) - (float3(1.0) - i2) * c2 * 0.85);
+        cover = max(cover, 1.0 - min(mul.r, min(mul.g, mul.b)));   // keeps G·(mul − 1 + a) ≥ 0
+        outc = float4(G * (mul - float3(1.0) + cover), cover);
+    }
+    return outc * step(d, ext) * in.alpha;   // nothing beyond the study's bound; × the card's fade
+}
+
+fragment float4 mm_wash_f(MMLookOut in [[stage_in]], constant MMFrame &F [[buffer(0)]], constant MMLookU &U [[buffer(2)]],
+                          texture2d<float> noise [[texture(0)]], texture2d<float> field [[texture(1)]]) {
+    constexpr sampler ns(filter::linear, address::clamp_to_edge);
+    float4 P0 = U.m0; float4 P1 = U.m1; float4 P2 = U.m2;
+    float spread = P0.x; float warp = P0.y; float s = P0.z; float bleed = P0.w;
+    float pooling = P1.x; float misreg = P1.y; float paper = P1.z;
+    float scale = max(P2.y, 1.0);
+    float ext = in.b.w;
+    float2 q = in.p * (2.0 * ext);   // orb radii, y up
+    float d = length(q);
+    float rPt = 1.0 / (max(fwidth(in.p.x), 0.000001) * 2.0 * ext * scale);   // the orb's radius on screen, pt
+    // live-48 level of detail (as Aura): under ~28 pt radius no bleed and no granulation, faded over 6 pt.
+    float lod = P2.x > 0.5 ? 0.0 : (P2.w > 0.0 ? smoothstep(P2.w - 3.0, P2.w + 3.0, rPt) : 1.0);
+    float3 A = in.a.rgb; float3 B = in.b.rgb; float3 C = in.c.rgb;
+    float seed = in.a.w;
+
+    float2 w = q * 0.62 + float2(seed * 13.1, seed * 7.7);
+    float2 n = float2(mmStNV(noise.sample(ns, mmStUV(w, U))), mmStNV(noise.sample(ns, mmStUV(w * 1.15 + float2(5.2, 1.3), U)))) - float2(0.4);
+    float2 qw = q + warp * n * 1.8;
+    float ang = seed * 6.2831853;
+    float2 dir = float2(cos(ang), sin(ang));
+    float t = dot(qw, dir) * 0.5 * spread + 0.5;
+    t += 0.3 * warp * sin(dot(qw, float2(-dir.y, dir.x)) * 1.9 + seed * 11.0);
+
+    float3 pig = mix(mmStRamp(A, B, C, t), float3(1.0), 0.14);
+    float e = 0.0; float gran = 0.0;
+    if (lod > 0.0) {
+        // (cos, sin) of the angle = q / |q| (the study's atan → cos / sin, without the trig)
+        e = mmStNV(noise.sample(ns, mmStUV(q / max(d, 0.000001) * 2.2 + float2(seed * 9.0) + q * 0.8, U))) - 0.42;
+        gran = mmStNoise(q * rPt * 0.55 + float2(seed * 40.0)) - 0.5;
+    }
+    float rr = 1.0 + bleed * lod * 0.11 * e;
+    float dn = d / rr;
+    float2 off = float2(0.75, -0.55) * misreg * 0.035;
+    float3 cov = float3(mmStDisk(length(q + off) / rr, s), mmStDisk(dn, s), mmStDisk(length(q - off) / rr, s));
+    float pq = (dn - 0.975) / max(0.035, s * 0.9);
+    float pool = exp(-pq * pq) * pooling;
+    float bloom = 0.88 + 0.3 * n.x;
+    float dens = (0.6 * bloom + 0.5 * pool) * (1.0 - paper * 0.45 * gran * lod);
+    float3 absorb = clamp((float3(1.0) - pig) * dens, 0.0, 1.0);
+    float3 bg = U.m3.rgb;   // the dark-Map fallback of the shared ground (Wash draws on the light Map only)
+    float3 G = mmLookGround(in.pos, F, field, bg);
+    float3 mul = float3(1.0) - absorb * cov;   // the study's multiply, unchanged
+    // full cover from the rim's mid-point in; the result over plain ground doesn't depend on the cover
+    float cover = min(1.0, 2.0 * max(cov.r, max(cov.g, cov.b)));
+    cover = max(cover, 1.0 - min(mul.r, min(mul.g, mul.b)));   // keeps G·(mul − 1 + a) ≥ 0
+    return float4(G * (mul - float3(1.0) + cover), cover) * in.alpha;   // today: no bound step (the sprite is the extent); × the card's fade
 }

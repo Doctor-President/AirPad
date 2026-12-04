@@ -7226,6 +7226,10 @@ extension CorpusPhysicsScene {
         if !auraStyleKey.isEmpty, let x = auraShader.uniforms.first { out.append(("aura.u_au", mat(x.matrixFloat4x4Value))) }
         if !washStyleKey.isEmpty, let x = washShader.uniforms.first { out.append(("wash.u_wa", mat(x.matrixFloat4x4Value))) }
         if !study2StyleKey.isEmpty, let x = study2Shader.uniforms.first { out.append(("s2.u_s2", mat(x.matrixFloat4x4Value))) }
+        // 2d · stage 5 · 5.4 — the ground variant Riso / Wash draw with (read back: the shader in use's variant)
+        let gv: GroundVariant? = study2Variant.risoGround && study2StyleKey.hasPrefix("riso|") ? study2Variant.ground
+            : (!washStyleKey.isEmpty ? washVariant : nil)
+        if let gv { out.append(("look.groundVariant", [gv.field ? 1 : 0, gv.sheen ? 1 : 0, gv.gradient ? 1 : 0])) }
         for id in nodeSprites.keys.sorted() {
             guard let sp = nodeSprites[id] as? SKSpriteNode else { continue }
             let kind: Float = sp.shader === orbSpriteShader ? 0 : sp.shader === auraShader ? 1 : sp.shader === washShader ? 2

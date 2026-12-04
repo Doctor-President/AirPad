@@ -220,6 +220,35 @@ final class MapMetalPipelines {
         StudyNoise.bytes.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: n * 4) }
         return t
     }()
+    /// 2d · stage 5 · 5.4 — Riso (`mm_riso_f`) and Wash (`mm_wash_f`) by ground variant (function constants 0–2 = field, sheen,
+    /// gradient: `MapLookInputs.groundVariant`), made on first use and kept (at most 6 a look; a failure → nil → that frame
+    /// draws the orbs' own pipeline, Flat). `lookPipelineBuilds`: how many were made (a row reads it).
+    private let lib: MTLLibrary
+    private var groundLook: [Int: MTLRenderPipelineState] = [:]
+    private(set) var lookPipelineBuilds = 0
+    func groundLookPipeline(wash: Bool, variant v: Int) -> MTLRenderPipelineState? {
+        let key = (wash ? 8 : 0) | v
+        if let p = groundLook[key] { return p }
+        let cv = MTLFunctionConstantValues()
+        var f = v & 1 != 0, sh = v & 2 != 0, g = v & 4 != 0
+        cv.setConstantValue(&f, type: .bool, index: 0)
+        cv.setConstantValue(&sh, type: .bool, index: 1)
+        cv.setConstantValue(&g, type: .bool, index: 2)
+        guard let vf = lib.makeFunction(name: "mm_look_v"),
+              let ff = try? lib.makeFunction(name: wash ? "mm_wash_f" : "mm_riso_f", constantValues: cv) else { return nil }
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = vf; d.fragmentFunction = ff
+        d.colorAttachments[0].pixelFormat = MapMetalRenderer.pixelFormat
+        if let c = d.colorAttachments[0] {   // premultiplied over (today's sprites: SKBlendMode.alpha)
+            c.isBlendingEnabled = true
+            c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one
+            c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+        guard let p = try? device.makeRenderPipelineState(descriptor: d) else { return nil }
+        groundLook[key] = p
+        lookPipelineBuilds += 1
+        return p
+    }
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let q = device.makeCommandQueue(),
               let lib = device.makeDefaultLibrary() else { return nil }
@@ -252,7 +281,7 @@ final class MapMetalPipelines {
         ds.depthCompareFunction = .greater; ds.isDepthWriteEnabled = true
         guard dd.vertexFunction != nil, dd.fragmentFunction != nil, let dp = try? device.makeRenderPipelineState(descriptor: dd),
               let dss = device.makeDepthStencilState(descriptor: ds) else { return nil }
-        self.device = device; queue = q
+        self.device = device; queue = q; self.lib = lib
         ground = g; orb = o; title = t; ring = rg; rings = rs; band = bx; pill = pl; pillText = pt; blurDown = bd; blurUp = bu; field = fl
         dot = dp; dotDepth = dss
         aura = au; study2 = s2
@@ -352,8 +381,11 @@ final class MapMetalRenderer {
     private(set) var instances: [MMOrb] = []
     /// 2d · stage 5 · 5.3 — instance → library slot (the inverse of `instanceOfSlot`).
     private(set) var slotOfInstance: [Int] = []
-    /// 5.3 — the study look drawn instead of the orb pipeline: 0 none (Flat / Glass / Outline), 1 Aura, 2 study-2 (Gradient).
+    /// 5.3 — the study look drawn instead of the orb pipeline: 0 none (Flat / Glass / Outline), 1 Aura, 2 study-2 (Gradient);
+    /// 5.4: 3 Riso, 4 Wash (the light Map's Aura).
     var lookKind = 0
+    /// 5.4 — Riso's / Wash's ground variant this frame (bits: 1 field, 2 sheen, 4 gradient; `MapLookInputs.groundVariant`).
+    var lookGround = 0
     var lookU = MMLookU()
     /// 5.3 — the study attributes by instance, and their buffer (set only on a style change: a new buffer each time, so
     /// frames in flight keep the old one). `lookSets` / `lookBytes`: how many times and how many bytes (a steady frame: 0).
@@ -934,8 +966,11 @@ final class MapMetalRenderer {
         if let orbs, !instances.isEmpty {
             encodeRingsUnder(enc, orbs: orbs)   // 4.1 — halos, ripples: under the orbs
             if lookKind != 0, let lb = lookBuffer, lookOrbs.count == instances.count,
-               let P = MapMetalPipelines.shared, let noise = P.noise {   // 5.3 — a study look: its quads instead of the orbs'
-                enc.setRenderPipelineState(lookKind == 1 ? P.aura : P.study2)
+               let P = MapMetalPipelines.shared, let noise = P.noise,
+               let lp = lookKind == 1 ? P.aura : lookKind == 2 ? P.study2
+                   : P.groundLookPipeline(wash: lookKind == 4, variant: lookGround) {   // 5.3 — a study look: its quads instead of the orbs'
+                enc.setRenderPipelineState(lp)
+                if lookKind >= 3 { enc.setFragmentTexture(field ?? neutralField, index: 1) }   // 5.4 — Riso / Wash rebuild the ground
                 enc.setVertexBuffer(orbs, offset: 0, index: 1)
                 enc.setVertexBuffer(lb, offset: 0, index: 3)
                 var U = lookU
@@ -1459,6 +1494,7 @@ final class MapMetalView: UIView {
         syncInstances()
         drainGroundInk(queueAll: groundEdit)
         stepWells()   // 2d · stage 3 · 3.1 — after the frame's grow, push-apart and settle: no one-frame lag
+        noteLookGround()   // 2d · stage 5 · 5.4 — Riso / Wash: a ground-variant change re-inks the titles (today's ink key)
         // 3.2 — Good Flow's stills: what each orb shows and what to fill (the input state paces the fills)
         stillsInput = currentTime - stillsInputTime < Self.idleDelay || !controller.heldInputs.isEmpty
             || model.camera.coastVelocity != .zero || model.camera.pending.events > 0
@@ -1867,7 +1903,9 @@ final class MapMetalView: UIView {
         if MapLookChoice.effective != .flat {
             m = MapLookInputs.tuning()
             look = MapLookInputs.drawn(m, light: light)
-            if !Self.supportedLooks.contains(look) || MapLookInputs.washOn(m, light: light) { look = .flat }
+            // 5.4 — Wash (Aura on the light Map) is drawn as `.aura` with `light` (the look draw picks Wash's shader)
+            if MapLookInputs.washOn(m, light: light) { look = Self.drawsWash && Self.supportedLooks.contains(.aura) ? .aura : .flat }
+            else if !Self.supportedLooks.contains(look) { look = .flat }
         }
         let s = LookState(look: look, strength: MapLookStrength.effective(m.orbLook), light: light)
         lookTuning = m
@@ -1884,20 +1922,49 @@ final class MapMetalView: UIView {
     private static let glassHC = SIMD2<Float>(-0.16, 0.19)
     private static let glassAD = simd_normalize(SIMD2<Float>(0, 1))
     /// This frame's look uniforms (Flat: nothing to set: mode 0, the orb opacity as 2.4).
+    /// 5.4 — Riso's / Wash's ground variant as of this frame's wells (-1: neither shows). Today's title-ink key carries their
+    /// style key, and the style key the variant: a variant change (the wells' mode as the zoom crosses it) re-inks every
+    /// title where it sits now, in the same frame. The same here: after the frame's wells, a change restyles at once.
+    private var lookGroundNoted = -1
+    private func noteLookGround() {
+        guard let s = lookState, s.look == .riso || (s.look == .aura && s.light) else { lookGroundNoted = -1; return }
+        let g = groundInputs ?? MapGroundInputs.current(isLight: appearanceIsLight)
+        let sh: SIMD4<Float> = g.sheen ? SIMD4(MapSheen.amount, MapSheen.softness, MapSheen.relief, MapSheen.colour) : .zero
+        let v = MapLookInputs.groundVariant(rippleAmount: g.rippleAmount, sh: sh, ground: g.ground, ground2: g.gradient?.color2 ?? g.ground,
+                                            gradientDir: g.gradient?.dir ?? .zero, warpMode: wellsUniforms.mode)
+        let k = (v.field ? 1 : 0) | (v.sheen ? 2 : 0) | (v.gradient ? 4 : 0)
+        if lookGroundNoted >= 0, k != lookGroundNoted { stylesStale = true; syncInstances() }
+        lookGroundNoted = k
+    }
     private func applyLook(_ F: inout MMFrame) {
         renderer.lookKind = 0
         guard let s = lookState, s.look != .flat else { return }
         let m = lookTuning, light = s.light
         // 5.3 — Aura and Gradient: their own quads (u_au / u_s2 from MapLookInputs, as today's syncAura / syncStudy2)
-        if s.look == .aura || s.look == .gradient {
+        // 5.4 — + Riso (u_s2, mode 5) and Wash (Aura on the light Map: u_wa, as today's syncWash), with the ground variant
+        if Self.studyLooks.contains(s.look) {
             let ground = MapLookInputs.studyGround(m, light: light)
             let stressed = MapHeatGuard.shared.stressed
-            let u = s.look == .aura
-                ? MapLookInputs.auraU(m.aura, eclipse: false, eclipseArc: m.eclipse.arcScale, lodAll: stressed,
-                                      contentScale: contentScaleFactor, lodRadiusPt: CorpusPhysicsScene.auraLodRadiusPt, ground: ground)
-                : MapLookInputs.study2U(m.gradient, kind: .gradient, lodAll: stressed, contentScale: contentScaleFactor, light: light,
-                                        lodRadiusPt: CorpusPhysicsScene.lodRadiusPt, ground: ground)
-            renderer.lookKind = s.look == .aura ? 1 : 2
+            let wash = s.look == .aura && light
+            let u: simd_float4x4
+            if wash {
+                u = MapLookInputs.washU(m.wash, lodAll: stressed, contentScale: contentScaleFactor, lodRadiusPt: CorpusPhysicsScene.lodRadiusPt,
+                                        ground: CorpusPhysicsScene.lightGroundRGB)
+            } else if s.look == .aura {
+                u = MapLookInputs.auraU(m.aura, eclipse: false, eclipseArc: m.eclipse.arcScale, lodAll: stressed,
+                                        contentScale: contentScaleFactor, lodRadiusPt: CorpusPhysicsScene.auraLodRadiusPt, ground: ground)
+            } else {
+                u = MapLookInputs.study2U(s.look == .riso ? m.riso : m.gradient, kind: s.look == .riso ? .riso : .gradient,
+                                          lodAll: stressed, contentScale: contentScaleFactor, light: light,
+                                          lodRadiusPt: CorpusPhysicsScene.lodRadiusPt, ground: ground)
+            }
+            renderer.lookKind = wash ? 4 : s.look == .aura ? 1 : s.look == .gradient ? 2 : 3
+            if wash || s.look == .riso {   // today's `groundRebuildVariant`, from the grid's values = this frame's ground
+                let v = MapLookInputs.groundVariant(rippleAmount: F.wells2.y, sh: F.sheen, ground: SIMD3(F.ground.x, F.ground.y, F.ground.z),
+                                                    ground2: SIMD3(F.ground2.x, F.ground2.y, F.ground2.z),
+                                                    gradientDir: SIMD2(F.wells2.z, F.wells2.w), warpMode: F.wells.x)
+                renderer.lookGround = (v.field ? 1 : 0) | (v.sheen ? 2 : 0) | (v.gradient ? 4 : 0)
+            }
             renderer.lookU = MMLookU(m0: u.columns.0, m1: u.columns.1, m2: u.columns.2, m3: u.columns.3,
                                      x: SIMD4(0, Self.lookFragFlip, Self.lookNoiseFlip, 0))
         }
@@ -2068,7 +2135,7 @@ final class MapMetalView: UIView {
             renderer.inkLook = drawnLook == .flat ? .flat : MapTitleInk.drawnTitleLook(lookTuning.orbLook, light: appearanceIsLight)
             renderer.inkTuning = lookTuning
             let fills = slotFills(controller)
-            let study = drawnLook == .aura || drawnLook == .gradient
+            let study = Self.studyLooks.contains(drawnLook)
             renderer.lookFamilies = study ? studyFamilies(controller) : []   // 5.3 — before the titles (their ink reads them)
             renderer.rebuild(model, drawOrder: controller.drawOrder, isLight: appearanceIsLight, fills: fills,
                              inkGround: titleGroundFn())
@@ -2170,8 +2237,10 @@ final class MapMetalView: UIView {
     private func setLookOrbs(_ study: Bool) {
         guard study else { renderer.setLookOrbs([]); return }
         let m = lookTuning, lib = model.library
-        let aura = drawnLook == .aura
-        let ext = Float(aura ? m.aura.spriteExtent : m.gradient.spriteExtent)
+        let aura = drawnLook == .aura   // 5.4 — on the light Map: Wash (unsorted stops, as today's styleWashSprite)
+        let wash = aura && (lookState?.light ?? false)
+        let ext = Float(wash ? m.wash.spriteExtent : aura ? m.aura.spriteExtent
+                        : drawnLook == .riso ? m.riso.spriteExtent : m.gradient.spriteExtent)
         let fam = renderer.lookFamilies
         renderer.setLookOrbs(renderer.slotOfInstance.map { i in
             let st = MapLookInputs.stops(family: i < fam.count ? fam[i] : 0, seed: MapLookInputs.seed(lib.ids[i]), sorted: !aura)
@@ -2736,9 +2805,11 @@ extension MapMetalView: MapDebugHooks {
         return ",\"renderer\":\"metal\",\"tg\":\(tg),\"lookSets\":[\(renderer.lookSets),\(renderer.lookBytes)],\"dr\":[" + rows.joined(separator: ",") + "]"
     }
     /// 2d · stage 5 · 5.1 — the looks the new Map draws (the stills and the gate skip the rest). Grows per step.
-    static let supportedLooks: Set<MapOrbLook> = [.flat, .glass, .outline, .aura, .gradient]   // 5.3 + Aura, Gradient
-    /// 5.3 — Aura on the light Map draws as Wash: not yet (5.4); until then the new Map draws Flat there (`noteLook`).
-    static let drawsWash = false
+    static let supportedLooks: Set<MapOrbLook> = [.flat, .glass, .outline, .aura, .gradient, .riso]   // 5.3 + Aura, Gradient; 5.4 + Riso
+    /// 5.3 — Aura on the light Map draws as Wash: 5.4 draws it (`noteLook`).
+    static let drawsWash = true
+    /// 5.4 — the looks drawn by their own quads (`mm_look_v`): Aura (Wash on the light Map), Gradient, Riso.
+    static let studyLooks: Set<MapOrbLook> = [.aura, .gradient, .riso]
     #if DEBUG
     /// 2d · stage 5 · 5.3 — the frag-coord / noise-row probes (A/B on the real cells, Mac): SpriteKit's gl_FragCoord in
     /// today's offscreen stills is Metal's own (top-left, pixel centres): with it the grain matches (Aura / Gradient O mean
@@ -2777,11 +2848,13 @@ extension MapMetalView: MapDebugHooks {
         let lib = model.library
         if renderer.lookKind != 0 {   // 5.3 — Aura / Gradient: the matrix and each orb's attributes, under today's keys
             let U = renderer.lookU
-            out.append((renderer.lookKind == 1 ? "aura.u_au" : "s2.u_s2", cols([U.m0, U.m1, U.m2, U.m3])))
+            let lk = renderer.lookKind   // 5.4 — + Riso (s2), Wash (wash.u_wa, today's shader 2) and the ground variant
+            out.append((lk == 1 ? "aura.u_au" : lk == 4 ? "wash.u_wa" : "s2.u_s2", cols([U.m0, U.m1, U.m2, U.m3])))
+            if lk >= 3 { let v = renderer.lookGround; out.append(("look.groundVariant", [Float(v & 1), Float((v >> 1) & 1), Float((v >> 2) & 1)])) }
             for i in lib.ids.indices.sorted(by: { lib.ids[$0] < lib.ids[$1] }) {
                 guard let k = renderer.instance(ofSlot: i), k < renderer.lookOrbs.count else { continue }
                 let o = renderer.lookOrbs[k], id = lib.ids[i]
-                out.append(("orb/\(id).shader", [renderer.lookKind == 1 ? 1 : 3]))
+                out.append(("orb/\(id).shader", [lk == 1 ? 1 : lk == 4 ? 2 : 3]))
                 out.append(("orb/\(id).a_au_a", cols([o.a]))); out.append(("orb/\(id).a_au_b", cols([o.b])))
                 out.append(("orb/\(id).a_au_c", cols([o.c])))
                 if renderer.lookKind == 1 { out.append(("orb/\(id).a_au_r", cols([o.r]))) }

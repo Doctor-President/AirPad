@@ -258,9 +258,9 @@ extension MapRevealSelfTest {
         let want: [(String, String)] = [
             ("goodflowMap.title", "Good Flow on the Map (testing)"), ("goodflowMap.orbs.label", "Orbs"),
             ("goodflowMap.size.label", "Starts at"), ("goodflowMap.size.value", "33 pt"), ("goodflowMap.sizeLinked", "Linked to titles"),
-            ("goodflowMap.ring.label", "Ring"), ("goodflowMap.ring.value", "300 pt"), ("goodflowMap.ringLinked", "Linked to the Map's ring"),
-            ("goodflowMap.soft.label", "Softness"), ("goodflowMap.soft.value", "0.50"), ("goodflowMap.sharp.label", "Sharpness"),
-            ("goodflowMap.sharp.value", "1.00×"), ("goodflowMap.regionRing", "Region ring"), ("goodflowMap.copy", "Copy values"),
+            ("goodflowMap.ring.label", "Ring"), ("goodflowMap.ring.value", "167 pt"), ("goodflowMap.ringLinked", "Linked to the Map's ring"),
+            ("goodflowMap.soft.label", "Softness"), ("goodflowMap.soft.value", "1.00"), ("goodflowMap.sharp.label", "Sharpness"),
+            ("goodflowMap.sharp.value", "1.50×"), ("goodflowMap.regionRing", "Region ring"), ("goodflowMap.copy", "Copy values"),
             ("goodflowMap.reset", "Reset"),
         ]
         if walk {
@@ -311,10 +311,10 @@ extension MapRevealSelfTest {
         let L = text.split(separator: "\n").map(String.init)
         let args = GoodFlowMapSettings.parseLaunchArguments(L.last ?? "")
         let K = GoodFlowMapSettings.K.self
-        let expect: [String: String] = [K.orbs: "reveal", K.sizeLinked: "NO", K.size: "50.0", K.ringLinked: "YES", K.soft: "0.30",
-                                        K.sharp: "0.75", K.regionRing: "YES"]
+        let expect: [String: String] = [K.orbs: "reveal", K.sizeLinked: "NO", K.size: "50.0", K.ringLinked: "YES", K.ring: "167.0",
+                                        K.soft: "0.30", K.sharp: "0.75", K.regionRing: "YES"]   // k.1: size and ring always
         let linesOK = L.count == 7 && L[0].hasPrefix("Good Flow on the Map · Copy values (") && L[1].hasPrefix("device ")
-            && L[2].hasPrefix("map ") && L[3].hasPrefix("orbs Reveal · starts at 50 pt (unlinked) · ring 300 pt (linked to the Map's ring)")
+            && L[2].hasPrefix("map ") && L[3].hasPrefix("orbs Reveal · starts at 50 pt (unlinked) · ring 167 pt (linked to the Map's ring)")
             && L[4].hasPrefix("softness 0.30 · sharpness 0.75× (tier ") && L[4].contains("region ring on") && L[5].hasPrefix("now: revealed ")
         row("(T2) Copy values (\(walk ? "activated through the accessibility tree" : "the button's action")) puts the §3 text on the pasteboard: 7 lines, the dials as set",
             activated && linesOK, "activated \(activated) · \(L.count) lines")
@@ -325,13 +325,13 @@ extension MapRevealSelfTest {
         if walk { resetOK = axElements().first { $0.id == "goodflowMap.reset" }?.el.accessibilityActivate() ?? false }
         else { set.resetDials(); resetOK = true }
         await settle(0.6)
-        let afterReset = set.sizeLinked && set.ringLinked && set.soft == GoodFlowMapSettings.D.soft && set.sharp == GoodFlowMapSettings.D.sharp
-            && !set.regionRing && MapReveal.dials.startsAt == Double(MapLensTuning.labelLOD) && MapReveal.dials.ring == Double(MapAnnulusTuning.radius)
+        let afterReset = set.sizeLinked && set.ringLinked && set.soft == 1.00 && set.sharp == 1.50 && set.regionRing   // k.1: T's values
+            && MapReveal.dials.startsAt == 33 && MapReveal.dials.ring == 167
         set.apply(launchArguments: args)
         let back = (set.orbs, set.sizeLinked, set.size, set.ringLinked, set.ring, set.soft, set.sharp, set.regionRing)
         let same = back.0 == before.0 && back.1 == before.1 && back.2 == before.2 && back.3 == before.3 && back.4 == before.4
             && back.5 == before.5 && back.6 == before.6 && back.7 == before.7
-        row("(T2) Reset puts every dial back to its linked default; the copied line then round-trips the values", resetOK && afterReset && same,
+        row("(T2) Reset puts every dial back to its default (k.1: T's values, linked: 33 / 167 pt, 1.00, 1.50×, ring on); the copied line then round-trips the values", resetOK && afterReset && same,
             "reset \(resetOK) · defaults after reset \(afterReset) · values back \(same)")
         // control: Orbs → Flat hides the capsule (the panel closed)
         set.resetDials(); set.tunerOpen = false; set.orbs = .flat
@@ -368,19 +368,22 @@ extension MapRevealSelfTest {
         row("(1) the formula at known D, d (\(cases.count) cases: both bands' edges and middles, softness 0, the want gates)", bad.isEmpty,
             bad.isEmpty ? "all exact" : bad.map { "\($0.0): got \($0.1)" }.joined(separator: "; "))
 
-        // (2) linked dials read the model's constants; unlinked read the dial
+        // (2) k.1 — linked dials scale the stored points by the Map's own bases (title start ÷ 33, ring ÷ 300); unlinked read
+        // the points as they are
         let saved = (set.size, set.sizeLinked, set.ring, set.ringLinked, set.soft)
         set.sizeLinked = true; set.ringLinked = true; set.size = 50; set.ring = 420
         let linked = MapReveal.dials
         set.sizeLinked = false; set.ringLinked = false
         let unlinked = MapReveal.dials
         set.size = saved.0; set.sizeLinked = saved.1; set.ring = saved.2; set.ringLinked = saved.3; set.soft = saved.4
-        row("(2) linked: starts at = MapLensTuning.labelLOD, ring = MapAnnulusTuning.radius (dials hold 50 / 420); unlinked: the dials",
-            linked.startsAt == Double(MapLensTuning.labelLOD) && linked.ring == Double(MapAnnulusTuning.radius)
+        let lod = Double(MapLensTuning.labelLOD), mr = Double(MapAnnulusTuning.radius)
+        row("(2) linked: the points × the Map's bases (titles \(GoodFlowMapSettings.num(lod)) ÷ 33, ring \(GoodFlowMapSettings.num(mr)) ÷ 300; dials hold 50 / 420); unlinked: the points",
+            abs(linked.startsAt - 50 * lod / 33) < 1e-12 && abs(linked.ring - 420 * mr / 300) < 1e-12
                 && unlinked.startsAt == 50 && unlinked.ring == 420,
-            String(format: "linked %.1f pt / %.1f pt (model %.1f / %.1f) · unlinked %.1f / %.1f · softness %.2f",
-                   linked.startsAt, linked.ring, Double(MapLensTuning.labelLOD), Double(MapAnnulusTuning.radius),
-                   unlinked.startsAt, unlinked.ring, linked.soft))
+            String(format: "linked %.3f pt / %.3f pt (bases %.1f / %.1f) · unlinked %.1f / %.1f · softness %.2f",
+                   linked.startsAt, linked.ring, lod, mr, unlinked.startsAt, unlinked.ring, linked.soft))
+
+        await defaultsRows(v, zoom: zoom, row: row, info: info)
 
         // (3) "Reveal" at the zoom framing
         set.orbs = .reveal
@@ -534,6 +537,90 @@ extension MapOrbStills {
         bl.endEncoding()
         cb.commit(); cb.waitUntilCompleted()
         return Array(UnsafeBufferPointer(start: buf.contents().bindMemory(to: UInt8.self, capacity: T * T * 4), count: T * T * 4))
+    }
+}
+#endif
+
+#if DEBUG
+extension MapRevealSelfTest {
+    /// 2d · amend k · k.1 — T's values as the defaults (design `sweep-2d/amendk-design.md` §2a). The oracles are the numbers
+    /// as T's "Copy values" line writes them (33, 167, 1.00, 1.50, ring on), not `GoodFlowMapDefaults`.
+    ///   (D1) a fresh store (an empty suite) → the dials 33 / 167 / 1.00 / 1.50× / region ring on, linked; Orbs Flat.
+    ///   (D2) T's Copy-values line (unlinked 33 / 167) and the defaults resolve to equal dials (1e-9; exact), and the reveal
+    ///        column at the zoom framing is byte-identical between them; control: the ring at 300 changes the column.
+    ///   (D3) the resolver with the Map's ring at 400 → R = 222.67 linked, 167 unlinked; the title start at 40 → S = 40 / 33.
+    ///   (D4) Reset → (D1); the new Copy-values line (size and ring always) round-trips.
+    static func defaultsRows(_ v: MapMetalView, zoom: MapProofHarness.Framing, row: (String, Bool, String) -> Void,
+                             info: (String) -> Void) async {
+        let K = GoodFlowMapSettings.K.self
+        var suites: [String] = []
+        defer { for n in suites { UserDefaults.standard.removePersistentDomain(forName: n) } }
+        func fresh() -> GoodFlowMapSettings {
+            let n = "com.airpad.selftest.k1.\(UUID().uuidString)"
+            suites.append(n)
+            return GoodFlowMapSettings(defaults: UserDefaults(suiteName: n)!)
+        }
+        func isT(_ s: GoodFlowMapSettings) -> Bool {
+            let k = s.dials
+            return s.size == 33 && s.ring == 167 && s.soft == 1.00 && s.sharp == 1.50 && s.regionRing && s.sizeLinked && s.ringLinked
+                && k.startsAt == 33 && k.ring == 167 && k.soft == 1.00
+        }
+        func show(_ s: GoodFlowMapSettings) -> String {
+            String(format: "size %@ (%@) · ring %@ (%@) → S %.6f R %.6f · soft %.2f · sharp %.2f× · region ring %@",
+                   GoodFlowMapSettings.num(s.size), s.sizeLinked ? "linked" : "unlinked", GoodFlowMapSettings.num(s.ring),
+                   s.ringLinked ? "linked" : "unlinked", s.dials.startsAt, s.dials.ring, s.soft, s.sharp, s.regionRing ? "on" : "off")
+        }
+        // (D1)
+        let f = fresh()
+        // a suite still reads the argument domain: Orbs is the launch argument's (`-goodflow.map.orbs`), else Flat
+        let argOrbs = (UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[K.orbs] as? String).flatMap(GoodFlowMapOrbs.init(key:)) ?? .flat
+        row("(D1) a fresh store → 33 / 167 pt, 1.00, 1.50×, region ring on, both linked (Orbs: the launch argument's, else Flat)",
+            isT(f) && f.orbs == argOrbs, show(f) + " · orbs \(f.orbs.key) (launch \(argOrbs.key))")
+        // (D2)
+        let his = "-goodflow.map.orbs reveal -goodflow.map.sizeLinked NO -goodflow.map.size 33.0 -goodflow.map.ringLinked NO -goodflow.map.ring 167.0 -goodflow.map.soft 1.00 -goodflow.map.sharp 1.50 -goodflow.map.regionRing YES"
+        let g = fresh()
+        g.apply(launchArguments: GoodFlowMapSettings.parseLaunchArguments(his))
+        let a = g.dials, b = f.dials
+        let dialsEqual = a == b && abs(a.startsAt - b.startsAt) <= 1e-9 && abs(a.ring - b.ring) <= 1e-9 && g.sharp == f.sharp && g.regionRing == f.regionRing
+        let set = GoodFlowMapSettings.shared
+        let saved = set.launchArguments
+        func column() -> [Float] {
+            v.proofBegin(); v.proofSetCamera(zoom.position, scale: zoom.scale); _ = MapProofHarness.stepToRest(v); v.proofEnd()
+            return v.revealColumn
+        }
+        set.apply(launchArguments: GoodFlowMapSettings.parseLaunchArguments(his))
+        let colHis = column()
+        set.resetDials(); set.orbs = .reveal
+        let colDef = column()
+        set.ringLinked = false; set.ring = 300
+        let colCtl = column()
+        set.apply(launchArguments: GoodFlowMapSettings.parseLaunchArguments(saved))
+        let bytesEqual = colHis.withUnsafeBytes { x in colDef.withUnsafeBytes { y in x.elementsEqual(y) } }
+        let revealed = colDef.filter { $0 > 0 }.count, ctlDiff = zip(colDef, colCtl).filter { $0 != $1 }.count
+        info(String(format: "(D2) this view %.0f × %.0f pt (T's window: 1154 × 955 pt; the dials do not depend on the window: both bases are constants) · camera scale %.3f",
+                    Double(v.bounds.width), Double(v.bounds.height), Double(v.model.camera.scale)))
+        row("(D2) T's Copy-values line (unlinked 33 / 167) = the defaults (linked): equal dials, and the reveal column at the zoom framing byte-identical",
+            dialsEqual && bytesEqual && colDef.count == v.model.library.count && revealed > 0,
+            "his: \(show(g)) · defaults: \(show(f)) · column \(colDef.count) orbs, \(revealed) revealed, bytes \(bytesEqual ? "identical" : "differ")")
+        row("(D2) control: the ring at 300 pt (unlinked) changes the column", ctlDiff > 0, "\(ctlDiff) of \(colCtl.count) orbs differ")
+        // (D3)
+        let r4 = MapReveal.resolve(size: 33, sizeLinked: true, ring: 167, ringLinked: true, titleStart: 40, mapRing: 400)
+        let u4 = MapReveal.resolve(size: 33, sizeLinked: false, ring: 167, ringLinked: false, titleStart: 40, mapRing: 400)
+        row("(D3) the resolver: Map ring 400 → R 222.67 linked / 167 unlinked; title start 40 → S 40 linked / 33 unlinked",
+            abs(r4.R - 222.666_666_666_666_7) < 1e-9 && u4.R == 167 && abs(r4.S - 40) < 1e-12 && u4.S == 33,
+            String(format: "linked S %.4f R %.4f · unlinked S %.4f R %.4f", r4.S, r4.R, u4.S, u4.R))
+        // (D4)
+        let h = fresh()
+        h.sizeLinked = false; h.size = 50; h.ringLinked = false; h.ring = 420; h.soft = 0.2; h.sharp = 0.5; h.regionRing = false
+        h.resetDials()
+        let resetOK = isT(h)
+        let line = f.launchArguments
+        let j = fresh()
+        j.sizeLinked = false; j.size = 70; j.ring = 500; j.soft = 0.1; j.sharp = 0.3; j.regionRing = false
+        j.apply(launchArguments: GoodFlowMapSettings.parseLaunchArguments(line))
+        let trip = isT(j) && line.contains("-\(K.size) 33.0") && line.contains("-\(K.ring) 167.0")
+        row("(D4) Reset → (D1); the defaults' Copy-values line (size and ring always) round-trips", resetOK && trip,
+            "after reset: \(show(h)) · line \"\(line)\" · back: \(trip)")
     }
 }
 #endif

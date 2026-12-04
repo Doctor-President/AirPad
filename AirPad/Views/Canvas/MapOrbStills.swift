@@ -23,23 +23,38 @@ enum GoodFlowMapOrbs: CaseIterable {
         return .flat
         #endif
     }
-    /// The Map's sharpness dial (1 = one still pixel per screen pixel at the orb's drawn size); 1 outside testing builds.
+    /// The Map's sharpness dial (1 = one still pixel per screen pixel at the orb's drawn size); outside testing builds the
+    /// default (amend k · k.1: `GoodFlowMapDefaults`, unreachable there: Orbs compiles to Flat).
     @MainActor static var sharpness: Double {
         #if DEBUG || DEVSWITCHES
         return GoodFlowMapSettings.shared.sharp
         #else
-        return 1
+        return GoodFlowMapDefaults.sharp
         #endif
     }
-    /// 3.3 — the "Region ring" dial (a 2 pt stroke in the orb's Flat colour at its edge, alpha = its reveal); off outside
-    /// testing builds.
+    /// 3.3 — the "Region ring" dial (a 2 pt stroke in the orb's Flat colour at its edge, alpha = its reveal); outside
+    /// testing builds the default (k.1; unreachable there).
     @MainActor static var regionRing: Bool {
         #if DEBUG || DEVSWITCHES
         return GoodFlowMapSettings.shared.regionRing
         #else
-        return false
+        return GoodFlowMapDefaults.regionRing
         #endif
     }
+}
+
+/// 2d · amend k · k.1 — T's look values (his early look, 2026-12-04: "let's keep these values for now") as New + Reveal's
+/// defaults: the ONE source (`GoodFlowMapSettings.D`, `resetDials`, and the non-testing branches of `MapReveal.dials`,
+/// `GoodFlowMapOrbs.sharpness` / `.regionRing` all read it). The two points are stored relative to the bases T set them
+/// against, the title start (`MapLensTuning.labelLOD`, 33 pt) and the Map's ring (`MapAnnulusTuning.radius`, 300 pt), both
+/// frozen here: linked, they scale with those (`MapReveal.resolve`), so 33 × 33 / 33 = 33 and 167 × 300 / 300 = 167 exactly
+/// today, and they keep their meaning (167 pt = where the lens magnifies 1.50×) if the ring is retuned.
+enum GoodFlowMapDefaults {
+    /// The bases T's points were set against (2026-12-04): titles begin at 33 pt; the Map's ring is 300 pt.
+    static let titleBase = 33.0, ringBase = 300.0
+    static let sizePt = 33.0, ringPt = 167.0
+    static let soft = 1.00, sharp = 1.50
+    static let regionRing = true, sizeLinked = true, ringLinked = true
 }
 
 #if DEBUG || DEVSWITCHES
@@ -64,12 +79,14 @@ final class GoodFlowMapSettings {
         static let ring = "goodflow.map.ring", ringLinked = "goodflow.map.ringLinked", soft = "goodflow.map.soft"
         static let sharp = "goodflow.map.sharp", regionRing = "goodflow.map.regionRing"
     }
+    /// k.1 — T's values (`GoodFlowMapDefaults`; linked: they scale with the title start and the Map's ring).
     enum D {
-        static var size: Double { Double(MapLensTuning.labelLOD) }   // where titles begin to show (33 pt)
-        static var ring: Double { Double(MapAnnulusTuning.radius) }  // the ring that drives growing and push-apart (300 pt)
-        static let soft = 0.5, sharp = 1.0
+        static let size = GoodFlowMapDefaults.sizePt, ring = GoodFlowMapDefaults.ringPt
+        static let soft = GoodFlowMapDefaults.soft, sharp = GoodFlowMapDefaults.sharp
+        static let regionRing = GoodFlowMapDefaults.regionRing
+        static let sizeLinked = GoodFlowMapDefaults.sizeLinked, ringLinked = GoodFlowMapDefaults.ringLinked
     }
-    @ObservationIgnored private let d = UserDefaults.standard
+    @ObservationIgnored private let d: UserDefaults
 
     var orbs: GoodFlowMapOrbs {
         didSet {
@@ -87,15 +104,23 @@ final class GoodFlowMapSettings {
     /// 3.4 — the Map's floating tuner panel is open (not stored: it opens from the "Good Flow" capsule).
     var tunerOpen = false
 
-    private init() {
-        let d = UserDefaults.standard
+    private convenience init() { self.init(defaults: .standard) }
+    /// k.1 — from a store (`.standard` for the app; the self-test's rows D1 / D4 read a fresh, empty suite).
+    init(defaults d: UserDefaults) {
+        self.d = d
         func dbl(_ k: String, _ def: Double) -> Double { d.object(forKey: k) != nil ? d.double(forKey: k) : def }
         func bool(_ k: String, _ def: Bool) -> Bool { d.object(forKey: k) != nil ? d.bool(forKey: k) : def }
         orbs = GoodFlowMapOrbs(key: d.string(forKey: K.orbs) ?? "") ?? .flat
-        size = dbl(K.size, D.size); sizeLinked = bool(K.sizeLinked, true)
-        ring = dbl(K.ring, D.ring); ringLinked = bool(K.ringLinked, true)
+        size = dbl(K.size, D.size); sizeLinked = bool(K.sizeLinked, D.sizeLinked)
+        ring = dbl(K.ring, D.ring); ringLinked = bool(K.ringLinked, D.ringLinked)
         soft = dbl(K.soft, D.soft); sharp = min(1.5, max(0.25, dbl(K.sharp, D.sharp)))
-        regionRing = bool(K.regionRing, false)
+        regionRing = bool(K.regionRing, D.regionRing)
+    }
+    /// k.1 — the dials these values resolve to (`MapReveal.resolve` against the Map's title start and ring).
+    var dials: MapReveal.Dials {
+        let r = MapReveal.resolve(size: size, sizeLinked: sizeLinked, ring: ring, ringLinked: ringLinked,
+                                  titleStart: Double(MapLensTuning.labelLOD), mapRing: Double(MapAnnulusTuning.radius))
+        return MapReveal.Dials(startsAt: r.S, ring: r.R, soft: soft)
     }
 }
 #endif
@@ -130,16 +155,24 @@ enum MapReveal {
         let t = min(max((x - e0) / (e1 - e0), 0), 1)
         return t * t * (3 - 2 * t)
     }
-    /// The dials as the Map reads them: a linked value is the model's own constant (titles begin at
-    /// `MapLensTuning.labelLOD`; the ring that drives growing and push-apart is `MapAnnulusTuning.radius`), else the dial.
+    /// The dials as the Map reads them (k.1): the stored points through `resolve` against the Map's own title start
+    /// (`MapLensTuning.labelLOD`) and ring (`MapAnnulusTuning.radius`, the ring that drives growing and push-apart).
     @MainActor static var dials: Dials {
         #if DEBUG || DEVSWITCHES
-        let s = GoodFlowMapSettings.shared
-        return Dials(startsAt: s.sizeLinked ? Double(MapLensTuning.labelLOD) : s.size,
-                     ring: s.ringLinked ? Double(MapAnnulusTuning.radius) : s.ring, soft: s.soft)
+        return GoodFlowMapSettings.shared.dials
         #else
-        return Dials(startsAt: Double(MapLensTuning.labelLOD), ring: Double(MapAnnulusTuning.radius), soft: 0.5)
+        typealias G = GoodFlowMapDefaults
+        let r = resolve(size: G.sizePt, sizeLinked: G.sizeLinked, ring: G.ringPt, ringLinked: G.ringLinked,
+                        titleStart: Double(MapLensTuning.labelLOD), mapRing: Double(MapAnnulusTuning.radius))
+        return Dials(startsAt: r.S, ring: r.R, soft: G.soft)
         #endif
+    }
+    /// 2d · amend k · k.1 — the reveal's two points (pure). Linked: they scale with the bases they were set against
+    /// (S = size × titleStart ÷ 33, R = ring × mapRing ÷ 300: "linked" means "scales with"); unlinked: the stored points.
+    static func resolve(size: Double, sizeLinked: Bool, ring: Double, ringLinked: Bool, titleStart: Double, mapRing: Double)
+        -> (S: Double, R: Double) {
+        (sizeLinked ? size * titleStart / GoodFlowMapDefaults.titleBase : size,
+         ringLinked ? ring * mapRing / GoodFlowMapDefaults.ringBase : ring)
     }
     /// The heat fallback (design §2f): Low Power or thermal ≥ serious (`MapHeatGuard.stressed`, which `critical` implies)
     /// → reveal 0 for every orb and no new fills (the pool is kept until a memory warning). nil = none.

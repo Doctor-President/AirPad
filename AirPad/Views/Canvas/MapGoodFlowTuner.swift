@@ -10,22 +10,23 @@ import UIKit
 // only: an App Store build carries none of it.
 
 extension GoodFlowMapSettings {
-    /// Every dial back to its linked default (the "Orbs" choice stays: Reset is for the dials).
+    /// Every dial back to its default (the "Orbs" choice stays: Reset is for the dials). k.1: the defaults are T's values,
+    /// linked (they scale with the title start and the Map's ring), so Reset gives the same picture as his stored values.
     func resetDials() {
-        sizeLinked = true; size = D.size
-        ringLinked = true; ring = D.ring
+        sizeLinked = D.sizeLinked; size = D.size
+        ringLinked = D.ringLinked; ring = D.ring
         soft = D.soft; sharp = D.sharp
-        regionRing = false
+        regionRing = D.regionRing
     }
 
-    /// The last line of "Copy values": launch arguments that set these values again (`-goodflow.map.size` / `.ring` only
-    /// when unlinked).
+    /// The last line of "Copy values": launch arguments that set these values again. k.1: `-goodflow.map.size` / `.ring`
+    /// always (linked, they are the points at today's bases, so they matter).
     var launchArguments: String {
         func b(_ v: Bool) -> String { v ? "YES" : "NO" }
         var a = ["-\(K.orbs) \(orbs.key)", "-\(K.sizeLinked) \(b(sizeLinked))"]
-        if !sizeLinked { a.append(String(format: "-\(K.size) %.1f", size)) }
+        a.append(String(format: "-\(K.size) %.1f", size))
         a.append("-\(K.ringLinked) \(b(ringLinked))")
-        if !ringLinked { a.append(String(format: "-\(K.ring) %.1f", ring)) }
+        a.append(String(format: "-\(K.ring) %.1f", ring))
         a += [String(format: "-\(K.soft) %.2f", soft), String(format: "-\(K.sharp) %.2f", sharp), "-\(K.regionRing) \(b(regionRing))"]
         return a.joined(separator: " ")
     }
@@ -203,17 +204,19 @@ struct GoodFlowMapTunerPanel: View {
                 .pickerStyle(.segmented).labelsHidden()
                 .accessibilityLabel("Orbs").accessibilityIdentifier("goodflowMap.orbs")
             }
-            row("Starts at", Binding(get: { dials.startsAt }, set: { s.size = $0 }), 16...160,
-                "\(GoodFlowMapSettings.num(dials.startsAt.rounded())) pt", id: "goodflowMap.size", disabled: s.sizeLinked)
+            // k.1 — the sliders stay live while linked: they hold the points at today's bases (linked = "scales with")
+            row("Starts at", Binding(get: { s.size }, set: { s.size = $0 }), 16...160,
+                "\(GoodFlowMapSettings.num(dials.startsAt.rounded())) pt", id: "goodflowMap.size")
             Toggle("Linked to titles", isOn: Binding(get: { s.sizeLinked }, set: { v in
-                if !v { s.size = dials.startsAt }   // unlinking starts the dial where the linked value was
+                // the picture stays: unlinking stores the resolved points; linking stores them at the base
+                s.size = v ? dials.startsAt * GoodFlowMapDefaults.titleBase / Double(MapLensTuning.labelLOD) : dials.startsAt
                 s.sizeLinked = v
             }))
             .font(.system(size: 11)).padding(.leading, 70).accessibilityIdentifier("goodflowMap.sizeLinked")
-            row("Ring", Binding(get: { dials.ring }, set: { s.ring = $0 }), 100...700,
-                "\(GoodFlowMapSettings.num(dials.ring.rounded())) pt", id: "goodflowMap.ring", disabled: s.ringLinked)
+            row("Ring", Binding(get: { s.ring }, set: { s.ring = $0 }), 100...700,
+                "\(GoodFlowMapSettings.num(dials.ring.rounded())) pt", id: "goodflowMap.ring")
             Toggle("Linked to the Map's ring", isOn: Binding(get: { s.ringLinked }, set: { v in
-                if !v { s.ring = dials.ring }
+                s.ring = v ? dials.ring * GoodFlowMapDefaults.ringBase / Double(MapAnnulusTuning.radius) : dials.ring
                 s.ringLinked = v
             }))
             .font(.system(size: 11)).padding(.leading, 70).accessibilityIdentifier("goodflowMap.ringLinked")

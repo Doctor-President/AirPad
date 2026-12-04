@@ -1409,8 +1409,10 @@ enum MapCardMorphSelfTest {
                 minRL = min(minRL, rl)
                 let m = cs.focalMorph, d = cs.focalNodeDiameter
                 let fin = cs.focalNodeFinalDiameter > 0 ? cs.focalNodeFinalDiameter : d
-                let wantA = Float(1 - m) * rl
-                dW = max(dW, abs(cs.focalWashOpacity - CGFloat(1 - rl)))
+                // 4.6c (S2) — the copy is the orb as drawn (its own reveal blend) at alpha (1 − morph); the wash is off
+                // while it draws (Flat × (1 − r) is in the copy already), 1 when no still shows.
+                let wantA: Float = rl > 0 ? Float(1 - m) : 0
+                dW = max(dW, abs(cs.focalWashOpacity - (rl > 0 ? 0 : 1)))
                 if let b = v.renderer.bubble {
                     drawn += 1
                     dA = max(dA, abs(b.p2.x - wantA))
@@ -1422,22 +1424,102 @@ enum MapCardMorphSelfTest {
             }
             v.proofCard(nil)
             var washEnd: CGFloat = -1, bubbleClosing = 0
-            for _ in 0..<closeFrames { v.proofStep(dt: MapProofHarness.dt); if v.renderer.bubble != nil { bubbleClosing += 1 }; washEnd = cs.focalWashOpacity }
+            var washClosingMin: CGFloat = 1
+            for _ in 0..<closeFrames {
+                v.proofStep(dt: MapProofHarness.dt); if v.renderer.bubble != nil { bubbleClosing += 1 }
+                washEnd = cs.focalWashOpacity; washClosingMin = min(washClosingMin, washEnd)
+            }
             v.proofEnd()
             if rl0 <= 0 && minRL <= 0 {
                 lines.append("INFO (b) \(name): the orb shows no still at this framing (reveal × landed \(rl0)): nothing to draw")
                 row("(b) \(name): no still → no bubble, wash 1", drawn == 0 && dW <= 1e-6, "bubble frames \(drawn) · wash max Δ \(f(dW))")
                 continue
             }
-            row("(b) \(name): bubble alpha = (1 − morph) × reveal × landed, wash = 1 − reveal × landed, every frame of the open",
+            row("(b) \(name): bubble alpha = 1 − morph (the copy blends its own reveal), wash 0 while it draws, every frame of the open",
                 frames == openFrames && drawn > 0 && dA <= 1e-6 && dW <= 1e-6,
                 "reveal × landed at the start \(String(format: "%.3f", rl0)) (min \(String(format: "%.3f", minRL))) · bubble on \(drawn)/\(frames) frames · max Δ alpha \(String(format: "%.2e", dA)) · wash \(String(format: "%.2e", Double(dW)))")
             row("(b) \(name): the bubble at the published centre and the overlay's width (≤ 0.5 pt); it stays once the orb faded out",
                 drawn > 0 && dC <= 0.5 && dR <= 0.5 && fadedOut > 0, "max Δ centre \(f(dC)) · radius \(f(dR)) pt · frames with the orb at alpha 0 and the picture on \(fadedOut)")
             row("(b) \(name): the pixels see the picture (the same frame with vs without the bubble, morph ≥ 0.3)",
                 (px?.n ?? 0) > (px?.of ?? 0) / 4, "\(pxAt) · alpha \(String(format: "%.3f", pxAlpha)) · \(td(px))")
-            row("(b) \(name): the close draws no picture and puts the wash back to 1", bubbleClosing == 0 && washEnd == 1,
-                "bubble frames while closing \(bubbleClosing) · wash at the end \(f(washEnd))")
+            row("(b) \(name): the close draws no picture and keeps the wash at 1 (the text never floats on nothing)",
+                bubbleClosing == 0 && washEnd == 1 && washClosingMin == 1,
+                "bubble frames while closing \(bubbleClosing) · wash min while closing \(f(washClosingMin)) · at the end \(f(washEnd))")
+        }
+        // 4.6c (review S2, lead ruling) — at morph 0 the bubble IS the orb as drawn, at a partial reveal too: "All Good
+        // Flow" with the reveal held at 0.5 (landed 1 → r 0.5), the first frames of the open (morph 0): the frame with the
+        // bubble vs the same frame with the bubble code off (the orb drawn as it is), inside the orb's disc, the orb's Map title
+        // hidden in every render, and the other titles and the pills (`debugBare`: the copy is drawn over them, as the
+        // SwiftUI bubble is); control: the
+        // old formula (alpha (1 − m) × r over the orb) differs there.
+        do {
+            set.orbs = .all
+            MapMetalView.debugRevealOverride = 0.5
+            MapMetalRenderer.debugBare = true   // the orbs and the bubble only: neighbours' titles and the pills out of the read
+            defer { MapMetalView.debugRevealOverride = nil; MapMetalView.debugOldBubble = false; MapMetalRenderer.debugBare = false }
+            v.proofBegin(); v.proofSetCamera(camAt, scale: scale)
+            for _ in 0..<60 { v.proofStep(dt: MapProofHarness.dt) }
+            v.debugFillStillsNow()
+            for _ in 0..<40 { v.proofStep(dt: MapProofHarness.dt) }   // the 0.2 s land fade ends: landed 1
+            let atRest = v.proofRender(scale: k, clear: ground, hidingTitleOf: x)
+            let restDisc = v.debugOrbCircle(x) ?? (.zero, 0)
+            v.proofCard(x)
+            v.proofStep(dt: MapProofHarness.dt)
+            let rl = v.model.library.index[x].flatMap { v.renderer.drawnCPU(slot: $0) }.map { $0.p5.z * $0.p5.w } ?? -1
+            let m0 = cs.focalMorph, b0 = v.renderer.bubble
+            let withB = v.proofRender(scale: k, clear: ground, hidingTitleOf: x)
+            MapMetalView.debugNoBubble = true; v.debugStepBubbleOnly()
+            let without = v.proofRender(scale: k, clear: ground, hidingTitleOf: x)   // re-uploads: the orb as drawn, no copy
+            MapMetalView.debugNoBubble = false
+            MapMetalView.debugOldBubble = true   // control: 4.4's formula on the same frame
+            v.debugStepBubbleOnly()
+            let old = v.proofRender(scale: k, clear: ground, hidingTitleOf: x)
+            MapMetalView.debugOldBubble = false
+            v.debugStepBubbleOnly()
+            let disc = v.debugOrbCircle(x) ?? (.zero, 0)
+            do {   // the pair for a look (the app's tmp/morph-stills)
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("morph-stills")
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                for (img, name) in [(withB, "s2-bubble.png"), (without, "s2-orb.png"), (old, "s2-4.4.png")] {
+                    if let img, let d = UIImage(cgImage: img).pngData() { try? d.write(to: dir.appendingPathComponent(name)) }
+                }
+                lines.append(String(format: "INFO S2 disc centre %.1f, %.1f r %.1f pt (× %.0f px)", disc.0.x, disc.0.y, disc.1, k))
+            }
+            // Inside 0.75 r: past it a neighbour's soft edge overlaps this orb at this framing, and the bubble is drawn over it
+            // (as the SwiftUI bubble is) where the orb as drawn sits under it — the whole disc is an INFO.
+            let inner = discDelta(withB, without, centre: disc.0, radius: disc.1 * 0.75, k: k)
+            let whole = discDelta(withB, without, centre: disc.0, radius: disc.1, k: k)
+            let ctl = discDelta(old, without, centre: disc.0, radius: disc.1 * 0.75, k: k)
+            let rest = discDelta(atRest, without, centre: restDisc.0, radius: restDisc.1 * 0.95, k: k)
+            lines.append("INFO S2 frame: reveal × landed \(String(format: "%.3f", rl)) · morph \(f(m0)) · bubble alpha \(b0.map { String(format: "%.3f", $0.p2.x) } ?? "none") · the frame vs the orb at rest before the card (camera glide 1 frame): \(td(rest))")
+            row("S2 · at morph 0, reveal 0.5: the bubble region = the orb as drawn (≤ 2/255 inside 0.75 r)",
+                abs(rl - 0.5) < 0.01 && m0 == 0 && b0 != nil && (inner?.max ?? 99) <= 2,
+                "inside 0.75 r: \(td(inner)) · whole disc (a neighbour's edge under the bubble): \(td(whole)) · control (4.4's alpha (1 − m) × r over the orb): \(td(ctl))")
+            row("S2 · control: 4.4's formula differs there (the row can fail)", (ctl?.max ?? 0) > 2, td(ctl))
+            MapMetalRenderer.debugBare = false
+            // T's still at morph ≈ 0.3 (Metal only: the SwiftUI title / summary / card are not in it), new and 4.4's.
+            var shot = false
+            for _ in 0..<openFrames where !shot {
+                v.proofStep(dt: MapProofHarness.dt)
+                if cs.focalMorph >= 0.3 {
+                    shot = true
+                    let a = v.proofRender(scale: k, clear: ground)
+                    MapMetalView.debugOldBubble = true; v.debugStepBubbleOnly()
+                    let b = v.proofRender(scale: k, clear: ground)
+                    MapMetalView.debugOldBubble = false; v.debugStepBubbleOnly()
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("morph-stills")
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    func png(_ img: CGImage?, _ name: String) {
+                        guard let img, let d = UIImage(cgImage: img).pngData() else { return }
+                        try? d.write(to: dir.appendingPathComponent(name))
+                    }
+                    png(a, "bubble-reveal05-morph03-new.png"); png(b, "bubble-reveal05-morph03-4.4.png")
+                    lines.append("INFO stills at morph \(f(cs.focalMorph)) (reveal 0.5, Metal only) → \(dir.path)")
+                }
+            }
+            v.proofCard(nil)
+            for _ in 0..<closeFrames { v.proofStep(dt: MapProofHarness.dt) }
+            v.proofEnd()
         }
         return MapNewMapSelfTest.head("MapCardMorphSelfTest", lines)
     }

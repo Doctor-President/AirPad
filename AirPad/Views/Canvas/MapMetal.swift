@@ -306,6 +306,15 @@ final class MapMetalRenderer {
     /// the bubble's centre and width, alpha (1 − morph) × reveal × landed), drawn last: over the Map, under the SwiftUI
     /// bubble whose wash fades by the same reveal × landed. nil = none (Flat, no card, the orb shows no still).
     var bubble: MMOrb?
+    /// 4.6c — the carded orb's own instance while the bubble draws its copy: uploaded with its fill at ~0 (the copy is the
+    /// orb; drawing both would compose a translucent orb twice). Its title stays (`p2.x > 0`).
+    var bubbleHides: Int?
+    #if DEBUG
+    /// 4.6c — the S2 row's renders: the orbs and the bubble only (no titles, no pills), so the row reads the orb itself.
+    static var debugBare = false
+    #else
+    static let debugBare = false
+    #endif
     private func encodeBubble(_ enc: MTLRenderCommandEncoder) {
         guard var b = bubble, b.p2.x > 0 else { return }
         enc.setRenderPipelineState(orbPipe)
@@ -676,6 +685,9 @@ final class MapMetalRenderer {
         instances.withUnsafeBytes { src in
             if let base = src.baseAddress, src.count > 0 { b.contents().copyMemory(from: base, byteCount: src.count) }
         }
+        if let k = bubbleHides, bubble != nil, k < instances.count, instances[k].p2.x > 0 {
+            b.contents().bindMemory(to: MMOrb.self, capacity: instances.count)[k].p2.x = 1e-7   // < 1/255 of any channel
+        }
         uploaded = b
         return b
     }
@@ -843,7 +855,7 @@ final class MapMetalRenderer {
             for t in 0..<3 { enc.setFragmentTexture(stillArrays[t] ?? stillStandIn, index: 1 + t) }   // 3.2 — the stills
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
             encodeRings(enc, ringsOverBuffer, count: ringsOver.count, orbs: orbs)   // 4.0 — selection, focus: above the orbs
-            if let gb = glyphBuffer, let atlas, !glyphs.isEmpty {   // 2.4 — the titles, above every orb
+            if !Self.debugBare, let gb = glyphBuffer, let atlas, !glyphs.isEmpty {   // 2.4 — the titles, above every orb
                 enc.setRenderPipelineState(titlePipe)
                 enc.setVertexBuffer(gb, offset: 0, index: 2)
                 enc.setFragmentTexture(atlas, index: 0)
@@ -858,7 +870,7 @@ final class MapMetalRenderer {
             enc.setRenderPipelineState(bandPipe)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         }
-        guard !pills.isEmpty else { encodeBubble(enc); enc.endEncoding(); return }
+        guard !pills.isEmpty, !Self.debugBare else { encodeBubble(enc); enc.endEncoding(); return }
         // 2.5 — the pills: with the blur, end the pass, blur a half-size copy of it, draw them over it in a second pass
         // (the target must be readable: a drawable with framebufferOnly off, or a shader-readable texture).
         let readable = !texture.isFramebufferOnly && texture.usage.contains(.shaderRead)
@@ -1342,35 +1354,45 @@ final class MapMetalView: UIView {
     #if DEBUG
     /// The self-test's control: the bubble code off (Flat must draw byte-identically either way).
     static var debugNoBubble = false
+    /// 4.6c — the self-test's controls: 4.4's formula (alpha (1 − m) × r over the orb, wash 1 − r), and the reveal held.
+    static var debugOldBubble = false
+    static var debugRevealOverride: Float?
+    /// Re-run this frame's bubble step alone (the S2 row's control render).
+    func debugStepBubbleOnly() { stepBubble() }
     #else
     static let debugNoBubble = false
     #endif
     /// When the presented card's orb shows a still (`reveal × landed > 0`: "Reveal" / "All Good Flow"), the bubble starts
-    /// from the picture: a copy of the orb's instance at the bubble's centre and width (the overlay's `w`), alpha
-    /// (1 − morph) × reveal × landed, and the SwiftUI wash at 1 − reveal × landed (title and summary unchanged; the
-    /// cross-fade into the card stays at `morph`). The values are the ones this frame published (`stepCard`), so the
-    /// picture sits exactly under the SwiftUI bubble. Flat, no card, or no still: nothing drawn, the wash at 1.
+    /// from the orb AS DRAWN: a copy of the orb's instance (its own blend, Flat × (1 − r) + picture × r, r = reveal ×
+    /// landed) at the bubble's centre and width (the overlay's `w`), alpha (1 − morph); the orb's own instance is not drawn
+    /// under it (`bubbleHides`), and the SwiftUI wash is off (it would count the Flat part a second time). At morph 0 the
+    /// bubble is the orb's pixels; it fades as the morph grows (title and summary unchanged; the cross-fade into the card
+    /// stays at `morph`). 4.6c (review S2, lead ruling): was alpha (1 − morph) × r over the orb with the wash at 1 − r,
+    /// which counted r twice (the ground showed through at a partial reveal). The values are the ones this frame
+    /// published (`stepCard`), so the picture sits exactly under the SwiftUI bubble. A closing card (SwiftUI fades the
+    /// whole overlay out): no picture and the wash back at 1, so the title and summary always have the wash or the
+    /// picture behind them. Flat, no card, or no still: nothing drawn, the wash at 1.
     private func stepBubble() {
-        var b: MMOrb?
+        var b: MMOrb?, hides: Int?
         var wash: CGFloat = 1
         if !Self.debugNoBubble, GoodFlowMapOrbs.current != .flat, let cs = canvasState,
-           let id = cs.currentFocalNodeID ?? cs.disengagingFocalNodeID, cs.focalNodeDiameter > 0, !cs.isZoomed,
-           let i = model.library.index[id], var o = renderer.drawnCPU(slot: i) {
-            let rl = o.p5.z * o.p5.w
-            if rl > 0 {
-                wash = CGFloat(1 - rl)
-                if cs.currentFocalNodeID != nil {   // a closing card: SwiftUI fades the whole overlay out; no picture
-                    let d = cs.focalNodeDiameter, m = cs.focalMorph
-                    let final = cs.focalNodeFinalDiameter > 0 ? cs.focalNodeFinalDiameter : d
-                    let w = d + (final - d) * m   // the overlay's bubble width
-                    let world = model.camera.viewToWorld(cs.focalNodeScreenPosition)
-                    o.p0 = SIMD4(Float(world.x), Float(world.y), o.p0.z, Float(w / 2 * model.camera.scale) / max(o.p0.z, 0.0001))
-                    o.p2.x = Float(1 - m) * rl
-                    b = o
-                }
-            }
+           let id = cs.currentFocalNodeID, cs.focalNodeDiameter > 0, !cs.isZoomed,
+           let i = model.library.index[id], var o = renderer.drawnCPU(slot: i), o.p5.z * o.p5.w > 0 {
+            let d = cs.focalNodeDiameter, m = cs.focalMorph
+            let final = cs.focalNodeFinalDiameter > 0 ? cs.focalNodeFinalDiameter : d
+            let w = d + (final - d) * m   // the overlay's bubble width
+            let world = model.camera.viewToWorld(cs.focalNodeScreenPosition)
+            o.p0 = SIMD4(Float(world.x), Float(world.y), o.p0.z, Float(w / 2 * model.camera.scale) / max(o.p0.z, 0.0001))
+            o.p2.x = Float(1 - m)
+            b = o
+            hides = renderer.instance(ofSlot: i)
+            wash = 0
+            #if DEBUG
+            if Self.debugOldBubble { let rl = o.p5.z * o.p5.w; b?.p2.x = Float(1 - m) * rl; hides = nil; wash = CGFloat(1 - rl) }
+            #endif
         }
         renderer.bubble = b
+        renderer.bubbleHides = hides
         if let cs = canvasState, cs.focalWashOpacity != wash { cs.focalWashOpacity = wash }
     }
 
@@ -1479,7 +1501,12 @@ final class MapMetalView: UIView {
         for i in 0..<lib.count {
             guard fallback == nil, i < diam.count, let D = diam[i], D > 0, o.alpha[i] > 0 || i == cardSlot else { renderer.setStill(slot: i, nil); continue }
             let reveal: Float, wanted: Bool
-            if mode == .all { reveal = 1; wanted = true } else {
+            #if DEBUG
+            let forced = Self.debugRevealOverride
+            #else
+            let forced: Float? = nil
+            #endif
+            if let forced { reveal = forced; wanted = true } else if mode == .all { reveal = 1; wanted = true } else {
                 let home = lib.home[i]
                 let d = hypot(Double(home.x) - Double(gc.position.x), Double(home.y) - Double(gc.position.y)) / gScale
                 reveal = Float(MapReveal.amount(onScreen: D, homeDistScreen: d, dials))

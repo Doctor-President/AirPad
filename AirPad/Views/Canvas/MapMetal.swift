@@ -43,7 +43,6 @@ struct MMFrame {
     var ripple = SIMD4<Float>()   // ripple rgb, 0
     var sheen = SIMD4<Float>()    // amount (0 = off), softness, relief, colour
     var sheenL = SIMD4<Float>()   // light direction xyz, falloff near the wells
-    var paper = SIMD4<Float>()    // stage 5: paper / grain (held at 0)
     var stills = SIMD4<Float>()   // 3.2 — a still slice's cover (orb diameters), the look's grain dial, 0, 0
     // 2d · stage 4 · 4.3 — the box (Cards' selection model on the Map): view pt; on when band.z > band.x
     var band = SIMD4<Float>()     // x0, y0, x1, y1 (view pt)
@@ -698,6 +697,14 @@ final class MapMetalRenderer {
         guard let b = uploaded, i < instanceOfSlot.count else { return nil }
         return b.contents().bindMemory(to: MMOrb.self, capacity: instances.count)[instanceOfSlot[i]]
     }
+    #if DEBUG
+    /// 2d · stage 5 · 5.1 — slot `i`'s title ink as drawn (its first glyph's), nil = no title.
+    func debugInk(slot i: Int) -> SIMD4<Float>? {
+        guard i < instanceOfSlot.count, instanceOfSlot[i] < glyphRange.count, let g = glyphRange[instanceOfSlot[i]].first,
+              g < glyphs.count else { return nil }
+        return glyphs[g].ink
+    }
+    #endif
 
     // MARK: 2.5 — the region pills (from the model's labels, this frame)
 
@@ -781,6 +788,9 @@ final class MapMetalRenderer {
         let l = MapSheen.light
         F.sheenL = SIMD4(l.x, l.y, l.z, MapSheen.falloffNearWells)
         F.stills = SIMD4(Float(MapOrbStills.cover), Float(GoodFlowLook.dial("grain")), GoodFlowMapOrbs.regionRing ? 1 : 0, 0)   // 3.2; 3.3 the region ring
+        #if DEBUG
+        F.stills.w = MapMetalView.gateFault   // 2d · stage 5 · 5.1 — the gate's positive control (0 = none; Release: always 0)
+        #endif
         // 2.4 — the Flat look (the scene's orbSpriteShader uniforms: its init values, `applyMapComp`, `applyMapDarkTuning`)
         typealias D = CorpusPhysicsScene.DarkOrbTuning
         F.lt0 = SIMD4(MapCompTuning.lightHueShift, MapCompTuning.lightSatMul, MapCompTuning.lightValAdd,
@@ -2517,6 +2527,28 @@ extension MapMetalView: MapDebugHooks {
         }
         return ",\"renderer\":\"metal\",\"tg\":\(tg),\"dr\":[" + rows.joined(separator: ",") + "]"
     }
+    /// 2d · stage 5 · 5.1 — the looks the new Map draws (the stills and the gate skip the rest). Grows per step.
+    static let supportedLooks: Set<MapOrbLook> = [.flat]
+    #if DEBUG
+    /// 2d · stage 5 · 5.1 — `-MapLookGateFault <k>`: a deliberate one-term error for the gate's positive control (the
+    /// orbs' saturation × (1 + k) in both branches of `mm_orb_f`). Never on in a proof.
+    static let gateFault = Float(UserDefaults.standard.string(forKey: "MapLookGateFault") ?? "") ?? 0
+    #endif
+    #if DEBUG
+    /// 2d · stage 5 · 5.1 — `-MapLookInputsSelfTest`: the look's inputs as the new Map draws them (its frame and instances),
+    /// under the same keys as Today's read-back (`CorpusPhysicsScene.debugLookInputs`).
+    func debugLookInputs() -> (drawn: String, values: [(String, [Float])]) {
+        let F = benchUniforms(pxPerPt: contentScaleFactor)
+        let light = F.cam.w > 0.5
+        var out: [(String, [Float])] = [("orb.u_fr_on", [0])]   // 5.1: Flat only
+        if light { out.append(("orb.u_orb_opacity", [F.cam.z])) }
+        let lib = model.library
+        for i in lib.ids.indices.sorted(by: { lib.ids[$0] < lib.ids[$1] }) {
+            if let v = renderer.debugInk(slot: i) { out.append(("ink/\(lib.ids[i])", [v.x, v.y, v.z, v.w])) }
+        }
+        return ("flat", out)
+    }
+    #endif
     var proofHaloIDs: [String] { model.haloIDs }
     var proofHomes: [String: CGPoint] {
         var out: [String: CGPoint] = [:]

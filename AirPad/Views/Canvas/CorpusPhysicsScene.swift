@@ -7199,3 +7199,84 @@ extension CorpusPhysicsScene: MapRendering {
         return p
     }
 }
+
+#if DEBUG
+// MARK: - 2d · stage 5 · 5.1 — `-MapLookInputsSelfTest`: the look's inputs as Today drew them (read back)
+extension CorpusPhysicsScene {
+    /// The drawn look and every input of it, READ BACK from the SKShader uniforms and the sprites' attributes (not
+    /// recomputed): the orb shader's branch, `u_gl_look` / `u_gl_arc` (Glass: all 16 + 16; Outline: col 0), the light Map's orb
+    /// opacity, the study shaders' matrices, each orb's shader + study attributes, and each title's ink (its first glyph's).
+    func debugLookInputs() -> (drawn: String, values: [(String, [Float])]) {
+        let m = mapTuning ?? .today
+        let look = MapLookInputs.drawn(m, light: currentIsLight)
+        let washOn = MapLookInputs.washOn(m, light: currentIsLight)
+        var out: [(String, [Float])] = []
+        func u(_ sh: SKShader, _ n: String) -> SKUniform? { sh.uniforms.first { $0.name == n } }
+        func mat(_ x: simd_float4x4) -> [Float] { [x.columns.0, x.columns.1, x.columns.2, x.columns.3].flatMap { [$0.x, $0.y, $0.z, $0.w] } }
+        let fr = u(orbSpriteShader, "u_fr_on")?.floatValue ?? -1
+        out.append(("orb.u_fr_on", [fr]))
+        if fr == 2 {
+            out.append(("orb.u_gl_look", mat(u(orbSpriteShader, "u_gl_look")?.matrixFloat4x4Value ?? .init())))
+            out.append(("orb.u_gl_arc", mat(u(orbSpriteShader, "u_gl_arc")?.matrixFloat4x4Value ?? .init())))
+        } else if fr == 3 {
+            let c = u(orbSpriteShader, "u_gl_look")?.matrixFloat4x4Value.columns.0 ?? .zero
+            out.append(("orb.u_gl_look.c0", [c.x, c.y, c.z, c.w]))
+        }
+        if currentIsLight { out.append(("orb.u_orb_opacity", [u(orbSpriteShader, "u_orb_opacity")?.floatValue ?? -1])) }
+        if !auraStyleKey.isEmpty, let x = auraShader.uniforms.first { out.append(("aura.u_au", mat(x.matrixFloat4x4Value))) }
+        if !washStyleKey.isEmpty, let x = washShader.uniforms.first { out.append(("wash.u_wa", mat(x.matrixFloat4x4Value))) }
+        if !study2StyleKey.isEmpty, let x = study2Shader.uniforms.first { out.append(("s2.u_s2", mat(x.matrixFloat4x4Value))) }
+        for id in nodeSprites.keys.sorted() {
+            guard let sp = nodeSprites[id] as? SKSpriteNode else { continue }
+            let kind: Float = sp.shader === orbSpriteShader ? 0 : sp.shader === auraShader ? 1 : sp.shader === washShader ? 2
+                : sp.shader === study2Shader ? 3 : -1
+            if kind > 0 {
+                out.append(("orb/\(id).shader", [kind]))
+                for a in ["a_au_a", "a_au_b", "a_au_c", "a_au_r"] {
+                    if let v = sp.value(forAttributeNamed: a)?.vectorFloat4Value { out.append(("orb/\(id).\(a)", [v.x, v.y, v.z, v.w])) }
+                }
+            }
+            if let t = sp.children.first(where: { $0.name == "titleLabel" }), (t.userData?["isFocal"] as? Bool) != true,
+               let g = t.children.first as? SKSpriteNode, let v = g.value(forAttributeNamed: "a_glyph_color")?.vectorFloat4Value {
+                out.append(("ink/\(id)", [v.x, v.y, v.z, v.w]))
+            }
+        }
+        _ = washOn
+        return (look.rawValue + (washOn ? "+wash" : ""), out)
+    }
+    /// What `MapLookInputs` gives for the same state (the check: Today pushes exactly these). `strength` overrides the
+    /// look's strength (the positive control: another strength must NOT match the read-back).
+    func debugLookInputsExpected(strength: LookStrength? = nil) -> [(String, [Float])] {
+        var m = MapLookInputs.tuning()
+        if let strength { m.applyStrength(strength) }
+        let light = currentIsLight
+        let look = MapLookInputs.drawn(m, light: light)
+        func mat(_ x: simd_float4x4) -> [Float] { [x.columns.0, x.columns.1, x.columns.2, x.columns.3].flatMap { [$0.x, $0.y, $0.z, $0.w] } }
+        var out: [(String, [Float])] = [("orb.u_fr_on", [MapLookInputs.orbMode(look)])]
+        if look == .outline {
+            let c = MapLookInputs.lookCols01(.init(), look: look, m: m, light: light).columns.0
+            out.append(("orb.u_gl_look.c0", [c.x, c.y, c.z, c.w]))
+        }
+        if light { out.append(("orb.u_orb_opacity", [MapLookInputs.lightOrbOpacity(look)])) }
+        let lod = MapHeatGuard.shared.stressed, cs = view?.contentScaleFactor ?? 3.0
+        if MapLookInputs.washOn(m, light: light) {
+            out.append(("wash.u_wa", mat(MapLookInputs.washU(m.wash, lodAll: lod, contentScale: cs, lodRadiusPt: Self.lodRadiusPt,
+                                                             ground: Self.lightGroundRGB))))
+        } else if let k = MapLookInputs.study2Kind(m, light: light) {
+            let v: any StudyOrbLook
+            switch k { case .lightGlass: v = m.lightGlass; case .riso: v = m.riso; case .gradient: v = m.gradient }
+            out.append(("s2.u_s2", mat(MapLookInputs.study2U(v, kind: k, lodAll: lod, contentScale: cs, light: light,
+                                                             lodRadiusPt: Self.lodRadiusPt, ground: MapLookInputs.studyGround(m, light: light)))))
+        } else if look == .aura {
+            out.append(("aura.u_au", mat(MapLookInputs.auraU(m.aura, eclipse: false, eclipseArc: m.eclipse.arcScale, lodAll: lod,
+                                                             contentScale: cs, lodRadiusPt: Self.auraLodRadiusPt,
+                                                             ground: MapLookInputs.studyGround(m, light: light)))))
+        }
+        if look == .glass {   // cols 0–1 (cols 2–3 + the arcs follow the tilt: their read-back is dumped, not checked here)
+            let lk = MapLookInputs.lookCols01(.init(), look: look, m: m, light: light)
+            out.append(("orb.u_gl_look.c01", mat(lk).prefix(8).map { $0 }))
+        }
+        return out
+    }
+}
+#endif

@@ -62,6 +62,33 @@ enum MapProofHarness {
         return out
     }
 
+    /// 2d · stage 5 · 5.1 — `-MapLookStillsGround pro2`: 8 more cells (Flat, Glass, Riso Medium, Aura / Wash Medium × dark
+    /// and light) on the Pro two-stop gradient with Pro dots (`proGround2`, the ground stills' "pro2"), after the 28. New files;
+    /// the 28 are untouched. The stored ground (`map.ground.v1`) is put back after.
+    static let groundCellsName = UserDefaults.standard.string(forKey: "MapLookStillsGround")
+    static var proCells: [(dark: Bool, look: MapOrbLook, strength: LookStrength?, name: String)] {
+        guard groundCellsName == "pro2" else { return [] }
+        var out: [(Bool, MapOrbLook, LookStrength?, String)] = []
+        for dark in [true, false] {
+            let g = dark ? "dark" : "light"
+            out.append((dark, .flat, nil, "\(g)-pro2-flat"))
+            out.append((dark, .glass, nil, "\(g)-pro2-glass"))
+            out.append((dark, .riso, .medium, "\(g)-pro2-riso-medium"))
+            out.append((dark, .aura, .medium, "\(g)-pro2-\(dark ? "aura" : "wash")-medium"))
+        }
+        return out
+    }
+    /// The ground stills' "pro2" (3.7b): dark #111115 → #1D2A3A, light #FFEEED → #E4EEF8, at 60°, Pro dots.
+    static let proGround2: (dark: MapGroundSide, light: MapGroundSide) = {
+        func side(_ json: String) -> MapGroundSide { try! JSONDecoder().decode(MapGroundSide.self, from: Data(json.utf8)) }
+        return (side(#"{"custom":true,"color":"111115","gradient":true,"color2":"1D2A3A","angle":60,"dot":"D6E2EE","dotOpacity":0.75,"dotEdited":true}"#),
+                side(#"{"custom":true,"color":"FFEEED","gradient":true,"color2":"E4EEF8","angle":60,"dot":"3B362F","dotOpacity":0.805,"dotEdited":true}"#))
+    }()
+    /// 2d · stage 5 · 5.1 — `-MapLookInputsSelfTest` (with `-MapLookStills`): at every still, both Maps write the look's
+    /// inputs as drawn (`lookinputs.jsonl`: Float32 bit patterns; Today read back from its SKShader uniforms and sprite
+    /// attributes, the new Map from its frame and instances) and Today checks its pushes against `MapLookInputs`.
+    static let inputsDump = ProcessInfo.processInfo.arguments.contains("-MapLookInputsSelfTest")
+
     /// Entry point (ContentView): wait for the Map, then run what was asked.
     static func runIfAsked() {
         guard asked else { return }
@@ -214,8 +241,22 @@ enum MapProofHarness {
         manifest.append(header)
         var currentDark: Bool?
         // 2d · 2.3 — the new Map draws the Flat look only (stage 2): its 4 Flat cells.
-        let cellList = scene is CorpusPhysicsScene ? cells : cells.filter { $0.look == .flat }
+        // 2d · stage 5 · 5.1 — the looks the new Map draws (`MapMetalView.supportedLooks`, grows per step); the rest skipped.
+        let allCells = cells + proCells
+        let cellList = scene is CorpusPhysicsScene ? allCells : allCells.filter { MapMetalView.supportedLooks.contains($0.look) }
+        let skipped = allCells.filter { c in !cellList.contains { $0.name == c.name } }.map(\.name)
+        if !skipped.isEmpty { log("skipped (the new Map does not draw them yet): \(skipped.joined(separator: " "))") }
+        let groundBefore = MapGround.edited
+        let hadGround = UserDefaults.standard.object(forKey: MapGround.storageKey) != nil
+        var onPro = false
+        var inputLines: [String] = [], inputRows: [String] = []
         for cell in cellList {
+            let pro = cell.name.contains("-pro2-")
+            if pro != onPro {   // 5.1 — the Pro gradient for the pro2 cells (both sides), the stored ground otherwise
+                onPro = pro
+                MapGround.edited = pro ? MapGround.Stored(dark: proGround2.dark, light: proGround2.light) : groundBefore
+                currentDark = nil   // re-push the appearance (the grounds are read per appearance)
+            }
             if currentDark != cell.dark {
                 // Leave the clock to the view while the appearance flips (SwiftUI pushes the new tints through it).
                 if MapProofClock.owns { scene.proofEnd() }
@@ -244,10 +285,33 @@ enum MapProofHarness {
                     + ",\"frames\":\(k),\"settled\":\(scene.proofSettled),\"titles\":\(titles),\"px\":\"\(pixelHash(img))\","
                     + frameJSON(frame, ids: true) + ((scene as? MapMetalView)?.proofDrawnJSON ?? "") + "}")
                 log("still \(file) frames=\(k) settled=\(scene.proofSettled) titles=\(titles) actions=\(frame.actions)")
+                if inputsDump {   // 5.1 — the look's inputs as drawn at this still
+                    let dump = MapLookInputsDump.dump(scene)
+                    for (key, v) in dump.values {
+                        inputLines.append("{\"still\":\"\(cell.name)-\(fr.name)\",\"drawn\":\"\(dump.drawn)\",\"k\":\"\(esc(key))\",\"v\":\"\(MapLookInputsDump.bits(v))\"}")
+                    }
+                    inputRows += MapLookInputsDump.check(scene, still: "\(cell.name)-\(fr.name)", dump: dump)
+                }
             }
         }
         scene.proofEnd()
+        if onPro || groundCellsName != nil {
+            MapGround.edited = groundBefore
+            if !hadGround { UserDefaults.standard.removeObject(forKey: MapGround.storageKey) }
+            // 5.1 — flushed before "done": the runner ends the app right after it (the iPhone Simulator lost the removal
+            // once and the next launch drew its default cells on the Pro ground)
+            UserDefaults.standard.synchronize()
+        }
+        if inputsDump {
+            try? (inputLines.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("lookinputs.jsonl"), atomically: true, encoding: .utf8)
+            try? (inputRows.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("lookinputs-rows.txt"), atomically: true, encoding: .utf8)
+            let bad = inputRows.filter { $0.hasPrefix("FAIL") }
+            NSLog("[MapLookInputsSelfTest] %@ — %d rows, %d failed · renderer %@ · %d values dumped\n%@", bad.isEmpty ? "PASS" : "FAIL",
+                  inputRows.count, bad.count, scene is MapMetalView ? "new" : "today", inputLines.count,
+                  (bad.prefix(20) + inputRows.filter { !$0.hasPrefix("FAIL") }.prefix(40)).joined(separator: "\n"))
+        }
         MapLookChoice.picked = pickedBefore
+        UserDefaults.standard.synchronize()   // 5.1 — the restores flushed before "done" (the runner ends the app right after)
         try? (manifest.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("manifest.jsonl"), atomically: true, encoding: .utf8)
         log("done \(out.path)")
     }

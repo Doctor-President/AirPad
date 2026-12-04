@@ -37,9 +37,8 @@ struct MMFrame {
     float4 ripple;   // ripple colour rgb, 0
     float4 sheen;    // u_sh: amount (0 = off), softness, relief, colour
     float4 sheenL;   // u_sh_l: the light's direction xyz, falloff near the wells
-    float4 paper;    // stage 5: the looks' paper / grain (held at 0)
     // 2d · stage 3 · 3.2 — Good Flow's orb stills
-    float4 stills;   // a slice's cover (orb diameters across), the look's grain dial, region ring (3.3: 1 = on), 0
+    float4 stills;   // a slice's cover (orb diameters across), the look's grain dial, region ring (3.3: 1 = on), DEBUG gate fault (5.1; 0)
     // 2d · stage 4 · 4.3 — the box (view pt; on when band.z > band.x)
     float4 band;     // x0, y0, x1, y1
     float4 bandFill; // straight rgba
@@ -78,7 +77,7 @@ static float4 toClip(float2 v, constant MMFrame &F) {
 // a direction); the sheen from the field's slope; the dark ripple from its B channel. 3.7c: the dots are drawn as dots
 // (`mm_dot_v` / `mm_dot_f`, below) into a coverage target the ground reads with one load. The field is the shared builder's
 // (MapWellsField, 40 × 80 RGBA8, row 0 = the bottom of the screen: sampled with SpriteKit's y-up v_tex_coord).
-// Stage 5's paper / grain are not drawn (F.paper held at 0). The ground is opaque on both Maps (the layer owns it).
+// No paper / grain on the ground (dead since live-51; 2d · 5.1 removed the slot). The ground is opaque on both Maps (the layer owns it).
 
 struct MMGroundOut { float4 pos [[position]]; };
 vertex MMGroundOut mm_ground_v(uint vid [[vertex_id]]) {
@@ -344,7 +343,7 @@ fragment float4 mm_orb_f(MMOrbOut in [[stage_in]], constant MMFrame &F [[buffer(
         // LIGHT (Brief AT, locked): AE hue / sat / value translate → OKLCH palette → focus fade toward the ground.
         float3 hsv = rgb2hsv(fillRGB);
         hsv.x = fract(hsv.x + F.lt0.x);
-        hsv.y = clamp(hsv.y * F.lt0.y, 0.0, 1.0);
+        hsv.y = clamp(hsv.y * F.lt0.y * (1.0 + F.stills.w), 0.0, 1.0);   // stills.w: 5.1's DEBUG gate fault (0)
         hsv.z = mix(hsv.z, 1.0, F.lt0.z);
         float3 col = hsv2rgb(hsv);
         col = palette(col, F.lt1.xyz);
@@ -353,7 +352,7 @@ fragment float4 mm_orb_f(MMOrbOut in [[stage_in]], constant MMFrame &F [[buffer(
     } else {
         // DARK: sat / val → the focus band → sphere shade, rim, specular, inner glow (baked off) → T's AE inner glow.
         float3 hsv = rgb2hsv(fillRGB);
-        hsv.y = clamp(hsv.y * F.dk0.x, 0.0, 1.0);
+        hsv.y = clamp(hsv.y * F.dk0.x * (1.0 + F.stills.w), 0.0, 1.0);   // stills.w: 5.1's DEBUG gate fault (0)
         hsv.z = clamp(hsv.z * F.dk0.y, 0.0, 1.0);
         hsv.y = clamp(hsv.y * (1.0 - F.dk2.w * D), 0.0, 1.0);
         hsv.z = clamp(hsv.z * (1.0 - F.dk2.z * D), 0.0, 1.0);

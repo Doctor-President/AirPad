@@ -1787,4 +1787,114 @@ enum MapMorphCadenceSelfTest {
     }
 }
 #endif
+
+#if targetEnvironment(macCatalyst)
+/// 2d · stage 4 · 4.6e — `-BandLookProbe`: UIKit's band (the box `UIBandSelectionInteraction` draws on Cards) read from
+/// its own view class, light and dark: its fill / edge colours and width as UIKit sets them (no real drag needed).
+@MainActor
+enum BandLookProbe {
+    static func run() -> String {
+        var lines: [String] = []
+        // Names only from the image list (no class is messaged or bridged while enumerating: some root classes abort).
+        var views: [(String, UIView.Type)] = []
+        var names: [String] = []
+        var bandRows: [(Bool, String)] = []
+        var imgCount: UInt32 = 0
+        do {
+            let images = objc_copyImageNames(&imgCount)
+            for j in 0..<Int(imgCount) {
+                let img = String(cString: images[j])
+                guard img.contains("UIKitCore") else { continue }
+                var cn: UInt32 = 0
+                guard let cls = objc_copyClassNamesForImage(images[j], &cn) else { continue }
+                for i in 0..<Int(cn) {
+                    let s = String(cString: cls[i])
+                    if s.localizedCaseInsensitiveContains("band") { names.append(s) }
+                }
+                free(cls)
+            }
+            free(images)
+        }
+        for s in names {
+            guard let c = NSClassFromString(s) else { continue }
+            var sup: AnyClass? = class_getSuperclass(c)
+            while let k = sup, k != UIView.self { sup = class_getSuperclass(k) }
+            if sup != nil { views.append((s, unsafeBitCast(c, to: UIView.Type.self))) }
+        }
+        lines.append("INFO classes: \(names.sorted().joined(separator: ", "))")
+        // Their own methods (the names say where a colour could be set for dark).
+        for s in names {
+            guard let c = NSClassFromString(s) else { continue }
+            for (k, cls) in [("-", c as AnyClass), ("+", object_getClass(c)!)] {
+                var mc: UInt32 = 0
+                guard let ms = class_copyMethodList(cls, &mc) else { continue }
+                let sels = (0..<Int(mc)).map { NSStringFromSelector(method_getName(ms[$0])) }
+                free(ms)
+                lines.append("INFO \(s) \(k)methods: \(sels.sorted().joined(separator: " "))")
+            }
+        }
+        func hex(_ c: CGColor?) -> String {
+            guard let c, let sp = CGColorSpace(name: CGColorSpace.sRGB), let cc = c.converted(to: sp, intent: .defaultIntent, options: nil),
+                  let k = cc.components, k.count >= 4 else { return "\(String(describing: c))" }
+            return String(format: "rgba(%.0f,%.0f,%.0f,%.3f)", k[0] * 255, k[1] * 255, k[2] * 255, k[3])
+        }
+        for (name, t) in views {
+            for style in [UIUserInterfaceStyle.light, .dark] {
+                let v = t.init(frame: CGRect(x: 0, y: 0, width: 120, height: 80))
+                // In a window (as the interaction puts it), the appearance overridden, its own trait-driven look applied.
+                let win = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+                win?.addSubview(v)
+                v.frame.origin = CGPoint(x: -400, y: -400)
+                v.overrideUserInterfaceStyle = style
+                let upd = NSSelectorFromString("_updateAppearance")
+                if v.responds(to: upd) { v.perform(upd) }
+                v.setNeedsLayout(); v.layoutIfNeeded()
+                defer { v.removeFromSuperview() }
+                lines.append("INFO   in a window \(v.window != nil) · trait style \(v.traitCollection.userInterfaceStyle == .dark ? "dark" : "light")")
+                v.traitCollection.performAsCurrent {
+                    var d = "bg \(hex(v.backgroundColor?.cgColor)) · border \(hex(v.layer.borderColor)) w \(v.layer.borderWidth) · corner \(v.layer.cornerRadius)"
+                    for (i, l) in (v.layer.sublayers ?? []).enumerated() {
+                        d += " · sub\(i) \(type(of: l)) bg \(hex(l.backgroundColor)) border \(hex(l.borderColor)) w \(l.borderWidth)"
+                        if let sl = l as? CAShapeLayer { d += " fill \(hex(sl.fillColor)) stroke \(hex(sl.strokeColor)) lw \(sl.lineWidth)" }
+                    }
+                    for (i, sv) in v.subviews.enumerated() {
+                        d += " · view\(i) \(type(of: sv)) bg \(hex(sv.backgroundColor?.cgColor)) border \(hex(sv.layer.borderColor)) w \(sv.layer.borderWidth)"
+                    }
+                    lines.append("INFO \(name) \(style == .light ? "light" : "dark"): \(d)")
+                }
+                // Rendered over white, black and mid grey: the centre and the edge pixel; and the Map's box constants
+                // (`MapBandLook`, the shader's fill / edge) composited over the same ground: equal within 1/255.
+                let look = MapBandLook.colors(isLight: style == .light)
+                for (gi, ground) in [UIColor.white, UIColor.black, UIColor(white: 0.5, alpha: 1)].enumerated() {
+                    let g: Float = gi == 0 ? 1 : gi == 1 ? 0 : 0.5
+                    func comp(_ c: SIMD4<Float>) -> Int { Int(((g * (1 - c.w) + c.x * c.w) * 255).rounded()) }
+                    let img2 = UIGraphicsImageRenderer(size: v.bounds.size).image { ctx in
+                        ground.setFill(); ctx.fill(v.bounds); v.layer.render(in: ctx.cgContext)
+                    }
+                    if let cg = img2.cgImage, let px = MapCardMorphSelfTest.rgbx(cg) {
+                        let sc = cg.width / 120
+                        func at(_ x: Int, _ y: Int) -> Int { Int(px.px[(y * sc * px.w + x * sc) * 4]) }
+                        let dc = abs(at(60, 40) - comp(look.fill)), de = abs(at(0, 40) - comp(look.edge))
+                        bandRows.append((dc <= 1 && de <= 1, "\(style == .light ? "light" : "dark") over \(g): UIKit centre \(at(60, 40)) edge \(at(0, 40)) · the Map's box \(comp(look.fill)) / \(comp(look.edge))"))
+                    }
+                }
+                for ground in [UIColor.white, UIColor.black] {
+                    let img = UIGraphicsImageRenderer(size: v.bounds.size).image { ctx in
+                        ground.setFill(); ctx.fill(v.bounds); v.layer.render(in: ctx.cgContext)
+                    }
+                    if let cg = img.cgImage, let px = MapCardMorphSelfTest.rgbx(cg) {
+                        let sc = cg.width / 120
+                        func at(_ x: Int, _ y: Int) -> String { let o = (y * sc * px.w + x * sc) * 4; return "\(px.px[o]),\(px.px[o + 1]),\(px.px[o + 2])" }
+                        lines.append("INFO   rendered over \(ground == .white ? "white" : "black"): centre \(at(60, 40)) · edge \(at(0, 40)) · 1 in \(at(1, 40)) · 2 in \(at(2, 40))")
+                    }
+                }
+            }
+        }
+        lines.append(views.isEmpty ? "FAIL no band view class found" : "PASS read \(views.count) view class(es)")
+        lines.append("\(!bandRows.isEmpty && bandRows.allSatisfy(\.0) ? "PASS" : "FAIL") 4.6e · the Map's box = UIKit's band, light and dark, over white / black / grey (centre and edge ≤ 1/255) — "
+                     + bandRows.map(\.1).joined(separator: " · "))
+        return MapNewMapSelfTest.head("BandLookProbe", lines)
+    }
+}
+#endif
 #endif

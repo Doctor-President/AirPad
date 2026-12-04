@@ -2027,12 +2027,12 @@ final class MapMetalView: UIView {
         let ringOn = hoverRingOn && model.hover.id != nil
         MapMetalRenderer.setRing(&F, centre: ringOn ? model.camera.cameraToView(hoverRingCentre) : nil, radius: hoverRingRadius)
         #if targetEnvironment(macCatalyst)
-        // 4.3 — the box: Klein #1B59C2 at 12 % with a 60 % edge. 4.4: kept as the stand-in: Cards draw no box of their own
-        // (`UIBandSelectionInteraction` draws the system's band; its colours are not in our code to read).
+        // 4.3 — the box. 4.6e: Cards' look (UIKit's band, `MapBandLook`), light and dark.
         if let r = controller?.bandViewRect {
             F.band = SIMD4(Float(r.minX), Float(r.minY), Float(r.maxX), Float(r.maxY))
-            F.bandFill = SIMD4(0x1B / 255.0, 0x59 / 255.0, 0xC2 / 255.0, 0.12)
-            F.bandEdge = SIMD4(0x1B / 255.0, 0x59 / 255.0, 0xC2 / 255.0, 0.6)
+            let look = MapBandLook.colors(isLight: appearanceIsLight)
+            F.bandFill = look.fill
+            F.bandEdge = look.edge
         }
         #endif
         renderer.setPills(model.config.publishPills ? nil : model.labels.drawn, isLight: appearanceIsLight)
@@ -2596,6 +2596,24 @@ extension MapMetalView: MapDebugHooks {
             else { return nil }
             return ctx.makeImage()
         }
+    }
+}
+#endif
+
+#if targetEnvironment(macCatalyst)
+/// 2d · stage 4 · 4.6e — the box on the Map in Cards' look: UIKit's band (`_UISelectionBandView`, what
+/// `UIBandSelectionInteraction` draws over Cards), read from the view itself (`-BandLookProbe`, 2026-12-03): light, black
+/// at 6.5 % with a 1 pt black edge at 25.9 % drawn over it; dark, white at 6.2 % with a white edge at 24.7 %; no corner
+/// radius. Window F measured the light one on Cards (the fill = ground × 0.93, the edge = ground × 0.69). The shader draws
+/// the edge INSTEAD of the fill, so the edge's alpha here is the two composed (a_e + a_f − a_e·a_f).
+enum MapBandLook {
+    static let light = (fillAlpha: Float(0.065), edgeAlpha: Float(0.259))
+    static let dark = (fillAlpha: Float(0.062), edgeAlpha: Float(0.247))
+    static func colors(isLight: Bool) -> (fill: SIMD4<Float>, edge: SIMD4<Float>) {
+        let k = isLight ? light : dark
+        let c: Float = isLight ? 0 : 1
+        let edge = k.edgeAlpha + k.fillAlpha - k.edgeAlpha * k.fillAlpha
+        return (SIMD4(c, c, c, k.fillAlpha), SIMD4(c, c, c, edge))
     }
 }
 #endif

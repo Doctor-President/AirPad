@@ -1892,7 +1892,7 @@ final class MapMetalView: UIView {
     /// 3.3 — the heat fallback this frame (nil = none).
     private(set) var revealFallback: MapReveal.Fallback?
 
-    /// What each orb shows this frame and which stills to fill. "All Good Flow": every orb on screen reveals (reveal 1).
+    /// What each orb shows this frame and which stills to fill. "All Good Flow" (Debug only, k.2): every orb on screen reveals (reveal 1).
     /// "Reveal" (3.3): `MapReveal.amount` from the model (the drawn size after growing, the home distance against the ring);
     /// an orb inside the widened gates (S ÷ 1.15, R × 1.15) wants its still, so it lands before the orb starts to reveal.
     /// A wanted orb asks for the smallest tier with ≥ its drawn diameter × the slice's cover × the display scale ×
@@ -1974,7 +1974,12 @@ final class MapMetalView: UIView {
             #else
             let forced: Float? = nil
             #endif
-            if let forced { reveal = forced; wanted = true } else if mode == .all { reveal = 1; wanted = true } else if let held, held.slot == i {
+            #if DEBUG
+            let everyOrb = mode == .all   // k.2 — "All Good Flow": Debug only (the tests' compare path)
+            #else
+            let everyOrb = false
+            #endif
+            if let forced { reveal = forced; wanted = true } else if everyOrb { reveal = 1; wanted = true } else if let held, held.slot == i {
                 reveal = held.reveal; wanted = true   // 4.6f — the opening card's orb: its reveal at the click (its still kept)
             } else {
                 let home = lib.home[i]

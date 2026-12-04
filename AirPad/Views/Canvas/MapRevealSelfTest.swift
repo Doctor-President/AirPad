@@ -266,7 +266,7 @@ extension MapRevealSelfTest {
         if walk {
             var missing: [String] = []
             for (id, label) in want where el(id)?.label != label { missing.append("\(id): \(el(id).map { "\"\($0.label)\"" } ?? "absent")") }
-            let segs = ["Flat", "Reveal", "All Good Flow"].filter { l in !ax.contains { $0.label == l } }
+            let segs = ["Flat", "Reveal"].filter { l in !ax.contains { $0.label == l } }   // k.2 — "All Good Flow" is not offered
             let sliders = ["goodflowMap.size", "goodflowMap.ring", "goodflowMap.soft", "goodflowMap.sharp", "goodflowMap.orbs"].filter { el($0) == nil }
             row("(T1) the panel's labels as design §3 writes them, by goodflowMap.* identifier (\(want.count) + the Orbs segments + 5 controls)",
                 missing.isEmpty && segs.isEmpty && sliders.isEmpty,
@@ -275,6 +275,22 @@ extension MapRevealSelfTest {
         } else {
             info("labels: not walked here (no accessibility tree); the panel is the same code the Mac's walk checks")
         }
+        // k.2 — "All Good Flow" is not offered: the pickers (Settings' "Orbs" and the tuner's) iterate `pickable` = Flat | Reveal
+        let pickLabels = GoodFlowMapOrbs.pickable.map(\.label)
+        if walk {
+            let flatOK = ax.contains { $0.label == "Flat" }, revealOK = ax.contains { $0.label == "Reveal" }
+            let allSeen = ax.contains { $0.label == "All Good Flow" }
+            row("(k.2) the tuner's Orbs segments: exactly \"Flat\", \"Reveal\" (control: both present); no \"All Good Flow\"; Settings' control iterates the same list",
+                flatOK && revealOK && !allSeen && pickLabels == ["Flat", "Reveal"],
+                "Flat \(flatOK) · Reveal \(revealOK) · All Good Flow \(allSeen ? "present" : "absent") · pickable \(pickLabels)")
+        } else {
+            row("(k.2, no accessibility tree here) the pickers' list = Flat, Reveal", pickLabels == ["Flat", "Reveal"], "pickable \(pickLabels)")
+        }
+        let nonDebug = GoodFlowMapOrbs.parse("all", from: GoodFlowMapOrbs.pickable)
+        row("(k.2) a stored \"all\" in a non-Debug build parses to nil → Flat (non-Debug allCases = pickable); Debug still parses it (the compare path)",
+            nonDebug == nil && (GoodFlowMapOrbs.parse("all", from: GoodFlowMapOrbs.pickable) ?? .flat) == .flat
+                && GoodFlowMapOrbs(key: "all") == .all && GoodFlowMapOrbs.parse("reveal", from: GoodFlowMapOrbs.pickable) == .reveal,
+            "non-Debug \(nonDebug.map { $0.key } ?? "nil") → Flat · Debug \(GoodFlowMapOrbs(key: "all")?.key ?? "nil")")
         let readout = walk ? (el("goodflowMap.readout")?.label ?? "") : v.goodFlowReadout.line
         let shape = readout.range(of: #"^revealed \d+ · stills \d+ · \d+\.\d / \d+ MB · fills \d+\.\d/s$"#, options: .regularExpression) != nil
         row("(T1) the readout line (revealed · stills · MB · fills/s)\(walk ? "" : ", read from the Map")", shape, "\"\(readout)\"")

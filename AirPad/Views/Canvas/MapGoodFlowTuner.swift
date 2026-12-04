@@ -199,7 +199,7 @@ struct GoodFlowMapTunerPanel: View {
                 Text("Orbs").font(.system(size: 11, weight: .medium)).frame(width: 64, alignment: .leading)
                     .accessibilityIdentifier("goodflowMap.orbs.label")
                 Picker("Orbs", selection: Binding(get: { s.orbs }, set: { s.orbs = $0 })) {
-                    ForEach(GoodFlowMapOrbs.allCases, id: \.self) { Text($0.label).tag($0) }
+                    ForEach(GoodFlowMapOrbs.pickable, id: \.self) { Text($0.label).tag($0) }   // k.2 — Flat | Reveal
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 .accessibilityLabel("Orbs").accessibilityIdentifier("goodflowMap.orbs")

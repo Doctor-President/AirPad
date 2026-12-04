@@ -11,9 +11,25 @@ import simd
 // app's variant) of each orb's padded slot (`GFUniforms.orb`, the spike's `.orb` case), filled into three tiers of
 // mipmapped texture arrays on the Map's own queue, in a second command buffer committed right after the frame's.
 
-/// What the new Map's orbs show (3.2: "All Good Flow" reveals every orb; "Reveal" reveals by the model in 3.3).
+/// What the new Map's orbs show ("Reveal" reveals by the model, 3.3). 2d · amend k · k.2 (T: "All Good Flow" is not
+/// something he wants): `all` (3.2: every orb reveals) exists in Debug builds only, as the tests' compare path
+/// (`-goodflow.map.orbs all`); the pickers offer `pickable` (Flat | Reveal), so no build shows it, and a testing
+/// (DEVSWITCHES) build cannot hold it (a stored "all" parses to nil → Flat).
 enum GoodFlowMapOrbs: CaseIterable {
-    case flat, reveal, all
+    case flat, reveal
+    #if DEBUG
+    case all
+    #endif
+
+    static var allCases: [GoodFlowMapOrbs] {
+        #if DEBUG
+        return [.flat, .reveal, .all]
+        #else
+        return [.flat, .reveal]
+        #endif
+    }
+    /// k.2 — the choices the pickers offer (Settings' "Orbs" and the tuner's), in every build.
+    static let pickable: [GoodFlowMapOrbs] = [.flat, .reveal]
 
     /// What the new Map draws: Flat unless a testing build (structural, as `MapRendererChoice.current`).
     @MainActor static var current: GoodFlowMapOrbs {
@@ -59,16 +75,34 @@ enum GoodFlowMapDefaults {
 
 #if DEBUG || DEVSWITCHES
 extension GoodFlowMapOrbs {
-    var key: String { switch self { case .flat: return "flat"; case .reveal: return "reveal"; case .all: return "all" } }
+    var key: String {
+        switch self {
+        case .flat: return "flat"
+        case .reveal: return "reveal"
+        #if DEBUG
+        case .all: return "all"   // k.2 — Debug only (the tests' compare path)
+        #endif
+        }
+    }
     /// The on-screen labels (design §2c / §3).
-    var label: String { switch self { case .flat: return "Flat"; case .reveal: return "Reveal"; case .all: return "All Good Flow" } }
+    var label: String {
+        switch self {
+        case .flat: return "Flat"
+        case .reveal: return "Reveal"
+        #if DEBUG
+        case .all: return "All Good Flow"   // k.2 — Debug only; never in a picker (`pickable`)
+        #endif
+        }
+    }
     init?(key: String) {
-        guard let o = GoodFlowMapOrbs.allCases.first(where: { $0.key == key }) else { return nil }
+        guard let o = Self.parse(key, from: GoodFlowMapOrbs.allCases) else { return nil }
         self = o
     }
+    /// k.2 — a stored / launch key among `cases` (`allCases`: in a non-Debug build that is `pickable`, so "all" → nil → Flat).
+    static func parse(_ key: String, from cases: [GoodFlowMapOrbs]) -> GoodFlowMapOrbs? { cases.first { $0.key == key } }
 }
 
-/// The `goodflow.map.*` values (UserDefaults, so they are also launch arguments: `-goodflow.map.orbs all`). Testing builds
+/// The `goodflow.map.*` values (UserDefaults, so they are also launch arguments: `-goodflow.map.orbs reveal`). Testing builds
 /// only. 3.2 reads "Orbs" and "Sharpness"; the reveal's dials (3.3) and the tuner (3.4) read the rest. Every default is
 /// linked to the Map's own values (design §3), never a spike value.
 @MainActor @Observable
@@ -525,7 +559,7 @@ final class MapOrbStills {
 }
 
 #if DEBUG || DEVSWITCHES
-/// Settings › About › Version ×5 › "Map (testing)" › "Orbs": Flat | Reveal | All Good Flow — New Map only.
+/// Settings › About › Version ×5 › "Map (testing)" › "Orbs": Flat | Reveal — New Map only (k.2: `pickable`).
 struct GoodFlowMapOrbsControl: View {
     @State private var settings = GoodFlowMapSettings.shared
     let newMap: Bool
@@ -533,7 +567,7 @@ struct GoodFlowMapOrbsControl: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Orbs").font(.system(size: 12)).foregroundStyle(AppearancePalette.ink)
             Picker("Orbs", selection: Binding(get: { settings.orbs }, set: { settings.orbs = $0 })) {
-                ForEach(GoodFlowMapOrbs.allCases, id: \.self) { Text($0.label).tag($0) }
+                ForEach(GoodFlowMapOrbs.pickable, id: \.self) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented)
             .disabled(!newMap)

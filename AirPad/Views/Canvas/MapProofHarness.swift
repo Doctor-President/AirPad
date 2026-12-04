@@ -249,7 +249,10 @@ enum MapProofHarness {
         // 2d · 2.3 — the new Map draws the Flat look only (stage 2): its 4 Flat cells.
         // 2d · stage 5 · 5.1 — the looks the new Map draws (`MapMetalView.supportedLooks`, grows per step); the rest skipped.
         let allCells = cells + proCells
-        let cellList = scene is CorpusPhysicsScene ? allCells : allCells.filter { MapMetalView.supportedLooks.contains($0.look) }
+        // 5.3 — Aura on the light Map is Wash (5.4's): skipped until the new Map draws it (it would draw Flat there).
+        let cellList = scene is CorpusPhysicsScene ? allCells : allCells.filter {
+            MapMetalView.supportedLooks.contains($0.look) && ($0.dark || $0.look != .aura || MapMetalView.drawsWash)
+        }
         let skipped = allCells.filter { c in !cellList.contains { $0.name == c.name } }.map(\.name)
         if !skipped.isEmpty { log("skipped (the new Map does not draw them yet): \(skipped.joined(separator: " "))") }
         let groundBefore = MapGround.edited

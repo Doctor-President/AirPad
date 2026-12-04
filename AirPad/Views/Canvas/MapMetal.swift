@@ -165,6 +165,15 @@ struct MMOrb {
     var p5 = SIMD4<Float>()       // 3.2 — the still: tier, slice, landed (3.3: the 0.2 s land fade 0…1), reveal (landed × reveal = 0: Flat only)
     var p6 = SIMD4<Float>()       // 3.2 — the titles' ink over the still (3.3: TitleInkRule on its mean under the title), the entry's patina
 }
+/// 2d · stage 5 · 5.3 — the study looks' uniforms (MapMetal.metal `MMLookU`): today's u_au / u_s2 (`MapLookInputs.auraU` /
+/// `study2U`) and x = (u_time, gl_FragCoord y up 1 / Metal's top-left 0 (today's), noise rows flipped 1 / 0, the target's height px).
+struct MMLookU {
+    var m0 = SIMD4<Float>(), m1 = SIMD4<Float>(), m2 = SIMD4<Float>(), m3 = SIMD4<Float>()
+    var x = SIMD4<Float>()
+}
+/// 2d · stage 5 · 5.3 — one orb's study attributes, by instance (today's a_au_a (stop A, seed), a_au_b (stop B, extent),
+/// a_au_c (stop C), a_au_r (Aura's rim)); rebuilt only on a style change.
+struct MMLookOrb: Equatable { var a, b, c, r: SIMD4<Float> }
 /// 2d · stage 4 · 4.0 — one ring (MapMetal.metal `MMRing`): a selection / focus outline on an orb (4.1: a halo, the
 /// landing ripple in world space).
 struct MMRing: Equatable {
@@ -200,6 +209,17 @@ final class MapMetalPipelines {
     /// 2d · stage 3 · 3.7c — the ground's dots as dots: a depth-only pass (Depth32Float coverage, compare greater = max).
     let dot: MTLRenderPipelineState
     let dotDepth: MTLDepthStencilState
+    /// 2d · stage 5 · 5.3 — Aura and study-2 (Gradient; Riso 5.4): one quad per orb at the look's extent.
+    let aura, study2: MTLRenderPipelineState
+    /// 5.3 — `StudyNoise`'s bytes as a texture (the same 1025² RGBA8, linear), made on the first study look.
+    lazy var noise: MTLTexture? = {
+        let n = StudyNoise.cells + 1
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: n, height: n, mipmapped: false)
+        d.usage = [.shaderRead]
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        StudyNoise.bytes.withUnsafeBytes { t.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: n * 4) }
+        return t
+    }()
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let q = device.makeCommandQueue(),
               let lib = device.makeDefaultLibrary() else { return nil }
@@ -222,7 +242,8 @@ final class MapMetalPipelines {
               let bd = make("mm_blur_v", "mm_kawase_down_f", blend: false), let bu = make("mm_blur_v", "mm_kawase_up_f", blend: false),
               let fl = make("mm_ground_v", "mm_field_f", blend: false, format: .rgba8Unorm),
               let rs = make("mm_rings_v", "mm_rings_f", blend: true),
-              let bx = make("mm_band_v", "mm_band_f", blend: true)
+              let bx = make("mm_band_v", "mm_band_f", blend: true),
+              let au = make("mm_look_v", "mm_aura_f", blend: true), let s2 = make("mm_look_v", "mm_study2_f", blend: true)
         else { return nil }
         let dd = MTLRenderPipelineDescriptor()
         dd.vertexFunction = lib.makeFunction(name: "mm_dot_v"); dd.fragmentFunction = lib.makeFunction(name: "mm_dot_f")
@@ -234,6 +255,7 @@ final class MapMetalPipelines {
         self.device = device; queue = q
         ground = g; orb = o; title = t; ring = rg; rings = rs; band = bx; pill = pl; pillText = pt; blurDown = bd; blurUp = bu; field = fl
         dot = dp; dotDepth = dss
+        aura = au; study2 = s2
         Self.builds += 1
     }
 }
@@ -328,6 +350,25 @@ final class MapMetalRenderer {
 
     /// The orbs, one instance each in draw order (the CPU's copy; `upload` copies it into the ring buffer the GPU reads).
     private(set) var instances: [MMOrb] = []
+    /// 2d · stage 5 · 5.3 — instance → library slot (the inverse of `instanceOfSlot`).
+    private(set) var slotOfInstance: [Int] = []
+    /// 5.3 — the study look drawn instead of the orb pipeline: 0 none (Flat / Glass / Outline), 1 Aura, 2 study-2 (Gradient).
+    var lookKind = 0
+    var lookU = MMLookU()
+    /// 5.3 — the study attributes by instance, and their buffer (set only on a style change: a new buffer each time, so
+    /// frames in flight keep the old one). `lookSets` / `lookBytes`: how many times and how many bytes (a steady frame: 0).
+    private(set) var lookOrbs: [MMLookOrb] = []
+    private var lookBuffer: MTLBuffer?
+    private(set) var lookSets = 0
+    private(set) var lookBytes = 0
+    /// 5.3 — each slot's study family (`MapLookInputs.families`), read by the titles' ink under a study look.
+    var lookFamilies: [Int] = []
+    func setLookOrbs(_ a: [MMLookOrb]) {
+        guard a != lookOrbs || lookBuffer == nil && !a.isEmpty else { return }
+        lookOrbs = a
+        lookBuffer = a.isEmpty ? nil : a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }
+        lookSets += 1; lookBytes += a.count * MemoryLayout<MMLookOrb>.stride
+    }
     /// Library slot → instance index.
     private(set) var instanceOfSlot: [Int] = []
     /// Four buffers for three frames in flight (one spare: an offscreen still between two on-screen frames).
@@ -574,6 +615,7 @@ final class MapMetalRenderer {
         out.reserveCapacity(order.count)
         for (k, i) in order.enumerated() { slotOf[i] = k; out.append(Self.instance(lib, orbs, i, isLight: isLight)) }
         instanceOfSlot = slotOf
+        slotOfInstance = order
         instances = out
         buildTitles(lib, order: order, isLight: isLight, fills: fills, inkGround: inkGround)
     }
@@ -588,12 +630,12 @@ final class MapMetalRenderer {
     /// A title's ink in `inkLook` (today's `titleInkPick` for Glass / Outline: the look's twin under the title box over the
     /// ground, then `TitleInkRule.pick`; the study looks' family / seed are not read by these two).
     private func inkFor(fill: UIColor, isMeta: Bool, light: Bool, inkBox: [Float], flatTuning: MapDarkTuning,
-                        ground: SIMD3<Float>) -> SIMD3<Float> {
+                        ground: SIMD3<Float>, family: Int = 0, seed: Float = 0) -> SIMD3<Float> {
         guard inkLook != .flat else {
             return MapTitleLayout.flatInk(fill: fill, isMeta: isMeta, light: light, inkBox: inkBox, tuning: flatTuning, ground: ground)
         }
         let box = TitleInkRule.box(halfWidth: inkBox[0], halfHeight: inkBox[1])
-        let samples = MapTitleInk.titleSamples(inkLook, light: light, fill: fill, alpha: isMeta ? 0.55 : 1, family: 0, seed: 0,
+        let samples = MapTitleInk.titleSamples(inkLook, light: light, fill: fill, alpha: isMeta ? 0.55 : 1, family: family, seed: seed,
                                                m: inkTuning, ground: ground, box: box)
         return TitleInkRule.pick(samples: samples, inks: MapTitleInk.titleInks(inkLook, light: light, m: inkTuning)).ink
     }
@@ -624,7 +666,8 @@ final class MapMetalRenderer {
             let f = lib.baseFill[i]
             let fill = fills.map { $0[i] } ?? UIColor(red: CGFloat(f.x), green: CGFloat(f.y), blue: CGFloat(f.z), alpha: 1)
             let ink = inkFor(fill: fill, isMeta: lib.isMeta[i], light: isLight, inkBox: t.inkBox,
-                             flatTuning: tuning, ground: inkGround?(i) ?? plainGround)
+                             flatTuning: tuning, ground: inkGround?(i) ?? plainGround,
+                             family: i < lookFamilies.count ? lookFamilies[i] : 0, seed: inkLook == .flat ? 0 : MapLookInputs.seed(lib.ids[i]))   // 5.3
             ranges[k] = out.count..<(out.count + quads.count); boxes[k] = t.inkBox
             let g3 = SIMD4<Float>(Float(k), Float(t.pointSize), Float(t.font.distanceRange), Float(t.font.atlasSize))
             for q in quads {
@@ -660,7 +703,8 @@ final class MapMetalRenderer {
         let f = lib.baseFill[i]
         let fill = titleFills.map { $0[i] } ?? UIColor(red: CGFloat(f.x), green: CGFloat(f.y), blue: CGFloat(f.z), alpha: 1)
         let ink = SIMD4(inkFor(fill: fill, isMeta: lib.isMeta[i], light: titlesLight, inkBox: titleInkBox[k],
-                               flatTuning: Self.darkTuning(), ground: ground), 1)
+                               flatTuning: Self.darkTuning(), ground: ground,
+                               family: i < lookFamilies.count ? lookFamilies[i] : 0, seed: inkLook == .flat ? 0 : MapLookInputs.seed(lib.ids[i])), 1)
         for g in glyphRange[k] where glyphs[g].ink != ink { glyphs[g].ink = ink; glyphsDirty = true }
     }
     /// After re-inks: the glyphs into a new buffer (frames in flight keep the old one).
@@ -889,10 +933,22 @@ final class MapMetalRenderer {
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         if let orbs, !instances.isEmpty {
             encodeRingsUnder(enc, orbs: orbs)   // 4.1 — halos, ripples: under the orbs
+            if lookKind != 0, let lb = lookBuffer, lookOrbs.count == instances.count,
+               let P = MapMetalPipelines.shared, let noise = P.noise {   // 5.3 — a study look: its quads instead of the orbs'
+                enc.setRenderPipelineState(lookKind == 1 ? P.aura : P.study2)
+                enc.setVertexBuffer(orbs, offset: 0, index: 1)
+                enc.setVertexBuffer(lb, offset: 0, index: 3)
+                var U = lookU
+                U.x.w = Float(texture.height)
+                enc.setFragmentBytes(&U, length: MemoryLayout<MMLookU>.stride, index: 2)
+                enc.setFragmentTexture(noise, index: 0)
+                enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
+            } else {
             enc.setRenderPipelineState(orbPipe)
             enc.setVertexBuffer(orbs, offset: 0, index: 1)
             for t in 0..<3 { enc.setFragmentTexture(stillArrays[t] ?? stillStandIn, index: 1 + t) }   // 3.2 — the stills
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
+            }
             encodeRings(enc, ringsOverBuffer, count: ringsOver.count, orbs: orbs)   // 4.0 — selection, focus: above the orbs
             if !Self.debugBare, let gb = glyphBuffer, let atlas, !glyphs.isEmpty {   // 2.4 — the titles, above every orb
                 enc.setRenderPipelineState(titlePipe)
@@ -1829,8 +1885,22 @@ final class MapMetalView: UIView {
     private static let glassAD = simd_normalize(SIMD2<Float>(0, 1))
     /// This frame's look uniforms (Flat: nothing to set: mode 0, the orb opacity as 2.4).
     private func applyLook(_ F: inout MMFrame) {
+        renderer.lookKind = 0
         guard let s = lookState, s.look != .flat else { return }
         let m = lookTuning, light = s.light
+        // 5.3 — Aura and Gradient: their own quads (u_au / u_s2 from MapLookInputs, as today's syncAura / syncStudy2)
+        if s.look == .aura || s.look == .gradient {
+            let ground = MapLookInputs.studyGround(m, light: light)
+            let stressed = MapHeatGuard.shared.stressed
+            let u = s.look == .aura
+                ? MapLookInputs.auraU(m.aura, eclipse: false, eclipseArc: m.eclipse.arcScale, lodAll: stressed,
+                                      contentScale: contentScaleFactor, lodRadiusPt: CorpusPhysicsScene.auraLodRadiusPt, ground: ground)
+                : MapLookInputs.study2U(m.gradient, kind: .gradient, lodAll: stressed, contentScale: contentScaleFactor, light: light,
+                                        lodRadiusPt: CorpusPhysicsScene.lodRadiusPt, ground: ground)
+            renderer.lookKind = s.look == .aura ? 1 : 2
+            renderer.lookU = MMLookU(m0: u.columns.0, m1: u.columns.1, m2: u.columns.2, m3: u.columns.3,
+                                     x: SIMD4(0, Self.lookFragFlip, Self.lookNoiseFlip, 0))
+        }
         let g: SIMD3<Float> = light ? CorpusPhysicsScene.lightGroundRGB : m.ground.simd   // today's orb u_ground_color
         F.look = SIMD4(MapLookInputs.orbMode(s.look), g.x, g.y, g.z)
         if light { F.cam.z = MapLookInputs.lightOrbOpacity(s.look) }
@@ -1997,8 +2067,12 @@ final class MapMetalView: UIView {
             // 5.2 — the titles' ink follows the drawn look (Flat: 2.4's path)
             renderer.inkLook = drawnLook == .flat ? .flat : MapTitleInk.drawnTitleLook(lookTuning.orbLook, light: appearanceIsLight)
             renderer.inkTuning = lookTuning
-            renderer.rebuild(model, drawOrder: controller.drawOrder, isLight: appearanceIsLight, fills: slotFills(controller),
+            let fills = slotFills(controller)
+            let study = drawnLook == .aura || drawnLook == .gradient
+            renderer.lookFamilies = study ? studyFamilies(controller) : []   // 5.3 — before the titles (their ink reads them)
+            renderer.rebuild(model, drawOrder: controller.drawOrder, isLight: appearanceIsLight, fills: fills,
                              inkGround: titleGroundFn())
+            setLookOrbs(study)
             instancesChanged = true
             ringsStale = true   // 4.0 — the instances (and so the rings' owners) may have moved; the colours follow the appearance
         } else {
@@ -2079,6 +2153,31 @@ final class MapMetalView: UIView {
         renderer.setRingsOver(over)
     }
     /// Each library slot's Map colour (`bubbleColor`, as today's sprites are styled from it).
+    /// 2d · stage 5 · 5.3 — each slot's study family: `MapLookInputs.families` with today's inputs (`buildStudyFamilies`: the
+    /// orb's territory slot when it has a node, the OKLCH hue of its Map colour).
+    private func studyFamilies(_ controller: MapController) -> [Int] {
+        let lib = model.library
+        let byID = Dictionary(controller.currentNodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let slots = controller.territorySlots
+        let fam = MapLookInputs.families(
+            ids: lib.ids,
+            slot: { id in byID[id] == nil ? nil : slots[id] },
+            hue: { id in byID[id].map { (CorpusPhysicsScene.oklch(controller.bubbleColor(for: $0)).h + 360).truncatingRemainder(dividingBy: 360) } })
+        return lib.ids.map { fam.families[$0] ?? 0 }
+    }
+    /// 5.3 — the study attributes by instance (today's `styleAuraSprite` / `syncStudy2`: the stops — sorted dark → light for
+    /// Gradient — the seed, the extent, Aura's rim). Called on a restyle only (a look, strength, appearance or orb change).
+    private func setLookOrbs(_ study: Bool) {
+        guard study else { renderer.setLookOrbs([]); return }
+        let m = lookTuning, lib = model.library
+        let aura = drawnLook == .aura
+        let ext = Float(aura ? m.aura.spriteExtent : m.gradient.spriteExtent)
+        let fam = renderer.lookFamilies
+        renderer.setLookOrbs(renderer.slotOfInstance.map { i in
+            let st = MapLookInputs.stops(family: i < fam.count ? fam[i] : 0, seed: MapLookInputs.seed(lib.ids[i]), sorted: !aura)
+            return MMLookOrb(a: SIMD4(st.a, st.seed), b: SIMD4(st.b, ext), c: SIMD4(st.c, 0), r: SIMD4(st.r, 0))
+        })
+    }
     private func slotFills(_ controller: MapController) -> [UIColor] {
         let lib = model.library
         var out = lib.baseFill.map { UIColor(red: CGFloat($0.x), green: CGFloat($0.y), blue: CGFloat($0.z), alpha: 1) }
@@ -2633,10 +2732,24 @@ extension MapMetalView: MapDebugHooks {
         let tg = lib.ids.indices.reduce(0) { n, i in
             (model.orbs.titleFade[i] ?? 0) > 0.5 ? n + Int(renderer.drawn(slot: i)?.p4.y ?? 0) : n
         }
-        return ",\"renderer\":\"metal\",\"tg\":\(tg),\"dr\":[" + rows.joined(separator: ",") + "]"
+        // 5.3 — the study attributes' uploads so far (count, bytes): a steady frame adds none, a style change one
+        return ",\"renderer\":\"metal\",\"tg\":\(tg),\"lookSets\":[\(renderer.lookSets),\(renderer.lookBytes)],\"dr\":[" + rows.joined(separator: ",") + "]"
     }
     /// 2d · stage 5 · 5.1 — the looks the new Map draws (the stills and the gate skip the rest). Grows per step.
-    static let supportedLooks: Set<MapOrbLook> = [.flat, .glass, .outline]
+    static let supportedLooks: Set<MapOrbLook> = [.flat, .glass, .outline, .aura, .gradient]   // 5.3 + Aura, Gradient
+    /// 5.3 — Aura on the light Map draws as Wash: not yet (5.4); until then the new Map draws Flat there (`noteLook`).
+    static let drawsWash = false
+    #if DEBUG
+    /// 2d · stage 5 · 5.3 — the frag-coord / noise-row probes (A/B on the real cells, Mac): SpriteKit's gl_FragCoord in
+    /// today's offscreen stills is Metal's own (top-left, pixel centres): with it the grain matches (Aura / Gradient O mean
+    /// 0.15–0.17); `-MapLookFragFlip 1` = y up from the bottom (the design's guess) reads 1.2–2.6. The noise rows: StudyNoise's
+    /// row j = the texture's row j; `-MapLookNoiseFlip 1` = the other order reads 16–20 (the positive control).
+    static let lookFragFlip: Float = UserDefaults.standard.string(forKey: "MapLookFragFlip") == "1" ? 1 : 0
+    static let lookNoiseFlip: Float = UserDefaults.standard.string(forKey: "MapLookNoiseFlip") == "1" ? 1 : 0
+    #else
+    static let lookFragFlip: Float = 0
+    static let lookNoiseFlip: Float = 0
+    #endif
     #if DEBUG
     /// 2d · stage 5 · 5.1 — `-MapLookGateFault <k>`: a deliberate one-term error for the gate's positive control (the
     /// orbs' saturation × (1 + k) in both branches of `mm_orb_f`). Never on in a proof. 5.2b — a negative k is written
@@ -2662,6 +2775,18 @@ extension MapMetalView: MapDebugHooks {
         }
         if light { out.append(("orb.u_orb_opacity", [F.cam.z])) }
         let lib = model.library
+        if renderer.lookKind != 0 {   // 5.3 — Aura / Gradient: the matrix and each orb's attributes, under today's keys
+            let U = renderer.lookU
+            out.append((renderer.lookKind == 1 ? "aura.u_au" : "s2.u_s2", cols([U.m0, U.m1, U.m2, U.m3])))
+            for i in lib.ids.indices.sorted(by: { lib.ids[$0] < lib.ids[$1] }) {
+                guard let k = renderer.instance(ofSlot: i), k < renderer.lookOrbs.count else { continue }
+                let o = renderer.lookOrbs[k], id = lib.ids[i]
+                out.append(("orb/\(id).shader", [renderer.lookKind == 1 ? 1 : 3]))
+                out.append(("orb/\(id).a_au_a", cols([o.a]))); out.append(("orb/\(id).a_au_b", cols([o.b])))
+                out.append(("orb/\(id).a_au_c", cols([o.c])))
+                if renderer.lookKind == 1 { out.append(("orb/\(id).a_au_r", cols([o.r]))) }
+            }
+        }
         for i in lib.ids.indices.sorted(by: { lib.ids[$0] < lib.ids[$1] }) {
             if let v = renderer.debugInk(slot: i) { out.append(("ink/\(lib.ids[i])", [v.x, v.y, v.z, v.w])) }
         }

@@ -480,7 +480,15 @@ enum BackgroundGridNode {
 enum StudyNoise {
     static let cells = 1024
     /// Lazily on first use (≈10 ms optimised); shared by every Pro-look shader and the paper ground.
+    /// 2d · stage 5 · 5.3 — the bytes moved textually into `bytes` (the new Map's noise texture is made from the same ones).
     static let texture: SKTexture = {
+        let n = cells + 1
+        let t = SKTexture(data: Data(bytes), size: CGSize(width: n, height: n))
+        t.filteringMode = .linear
+        return t
+    }()
+    /// The texture's (cells + 1)² RGBA8 bytes, row j = the noise at y = −4 + j · 100 / cells: the 16-bit fbm in R (high) G (low).
+    static let bytes: [UInt8] = {
         let n = cells + 1
         let periods = [100, 190, 361]
         let offs = SIMD2<Float>(17.1, 9.2)
@@ -524,9 +532,7 @@ enum StudyNoise {
                 bytes[o] = UInt8(hi); bytes[o + 1] = UInt8(min(255, ((v - hi) * 255).rounded()))
             }
         }
-        let t = SKTexture(data: Data(bytes), size: CGSize(width: n, height: n))
-        t.filteringMode = .linear
-        return t
+        return bytes
     }()
     /// The helpers, prefixed `px`: `pxUV(p)` = where fbm(p) sits in the texture, `pxNV(texel)` = the 16-bit value. The
     /// lookup itself, `pxNV(texture2D(u_noise, pxUV(p)))`, must be written in main(): SpriteKit's Metal translation hands

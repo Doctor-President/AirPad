@@ -779,3 +779,135 @@ fragment float4 mm_kawase_up_f(MMBlurOut in [[stage_in]], texture2d<float> src [
     c += src.sample(s, uv + float2(-h.x, -h.y)) * 2.0;
     return c / 12.0;
 }
+
+// MARK: 2d · stage 5 · 5.3 — the study looks: Aura (today's `auraShader`, the Eclipse branch left out) and Gradient (today's
+// `makeStudy2Shader` legacy source, mode 6), line for line. One quad per orb at the look's extent (r × a_au_b.w), in the orbs'
+// instance order (today's draw order), premultiplied over (today's sprites: SKBlendMode.alpha). The per-orb stops come from
+// `MMLookOrb` (today's a_au_a / b / c / r, rebuilt only on a style change); u_au / u_s2 = `MMLookU.m0–m3` (MapLookInputs).
+// gl_FragCoord: SpriteKit's (today's stills) is Metal's own, top-left (`x.y` = 0; probed: `-MapLookFragFlip 1` = y up reads
+// 1.2–2.6 mean vs 0.15–0.17); the noise texture holds StudyNoise's bytes, row j = the data's row j (probed: the other order,
+// `-MapLookNoiseFlip 1`, reads 16–20).
+
+struct MMLookU {
+    float4 m0, m1, m2, m3;   // u_au / u_s2 columns 0–3
+    float4 x;                // u_time, gl_FragCoord y up (1) / Metal's top-left (0, today's), noise rows flipped (1), the target's height (px)
+};
+struct MMLookOrb { float4 a, b, c, r; };   // today's a_au_a (stop A, seed), a_au_b (stop B, extent), a_au_c, a_au_r (rim)
+struct MMLookOut {
+    float4 pos [[position]];
+    float2 p;                // v_tex_coord − 0.5 over the extent quad (y up)
+    float4 a [[flat]];
+    float4 b [[flat]];
+    float4 c [[flat]];
+    float4 r [[flat]];
+    float alpha [[flat]];
+};
+vertex MMLookOut mm_look_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
+                           const device MMOrb *orbs [[buffer(1)]], const device MMLookOrb *lk [[buffer(3)]]) {
+    MMOrb o = orbs[iid];
+    MMLookOrb l = lk[iid];
+    float r = o.p0.z * o.p0.w / max(F.cam.x, 0.0001) * l.b.w;   // the sprite: the orb's on-screen radius × its extent
+    float2 c = toView(o.p0.xy, F);
+    float2 corner = kCorner[vid];
+    MMLookOut out;
+    out.pos = (o.p2.x > 0.0) ? toClip(c + float2(corner.x, -corner.y) * r, F) : float4(-2.0, -2.0, 0.0, 1.0);
+    out.p = corner * 0.5;
+    out.a = l.a; out.b = l.b; out.c = l.c; out.r = l.r;
+    out.alpha = o.p2.x;
+    return out;
+}
+/// SpriteKit's gl_FragCoord from Metal's [[position]] (both at pixel centres).
+static float2 mmSKFragCoord(float4 pos, constant MMLookU &U) {
+    return U.x.y > 0.5 ? float2(pos.x, U.x.w - pos.y) : pos.xy;
+}
+static float mmStHash(float2 p) { float3 p3 = fract(float3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+static float2 mmStUV(float2 p, constant MMLookU &U) {
+    float2 uv = (fract((p + float2(4.0)) * 0.01) * 1024.0 + float2(0.5)) / 1025.0;
+    return U.x.z > 0.5 ? float2(uv.x, 1.0 - uv.y) : uv;
+}
+static float mmStNV(float4 t) { return dot(t.rg, float2(1.0, 1.0 / 255.0)); }
+static float3 mmStRamp(float3 a, float3 b, float3 c, float t) {
+    t = clamp(t, 0.0, 1.0);
+    return mix(mix(a, b, smoothstep(0.0, 0.55, t)), c, smoothstep(0.45, 1.0, t));
+}
+static float mmStDisk(float d, float s) { return 1.0 - smoothstep(1.0 - s, 1.0 + s, d); }
+
+fragment float4 mm_aura_f(MMLookOut in [[stage_in]], constant MMFrame &F [[buffer(0)]], constant MMLookU &U [[buffer(2)]],
+                          texture2d<float> noise [[texture(0)]]) {
+    constexpr sampler ns(filter::linear, address::clamp_to_edge);
+    float4 P0 = U.m0; float4 P1 = U.m1; float4 P2 = U.m2; float4 P3 = U.m3;
+    float scale = max(P2.y, 1.0);
+    float ext = in.b.w;
+    float rPt = 1.0 / (max(fwidth(in.p.x), 0.000001) * 2.0 * ext * scale);   // the orb's radius on screen, pt
+    float lod = P2.x > 0.5 ? 0.0 : (P2.w > 0.0 ? smoothstep(P2.w - 3.0, P2.w + 3.0, rPt) : 1.0);
+    float spread = P0.x; float warp = P0.y * lod; float s = P0.z; float reachK = P0.w;
+    float rimK = P1.x; float fringe = P1.y; float grain = P1.z;
+    float3 bg = P3.rgb;
+    float2 q = in.p * (2.0 * ext);   // orb radii, y up (this sprite's own extent)
+    float d = length(q);
+    float reach = max(reachK, 0.02);
+    float3 A = in.a.rgb; float3 B = in.b.rgb; float3 C = in.c.rgb; float3 R = in.r.rgb;
+    float seed = in.a.w;
+
+    float2 w = q * 0.62 + float2(seed * 13.1, seed * 7.7);
+    float2 dr = U.x.x * float2(0.05, 0.032) * P2.z;
+    float2 n = float2(0.0);
+    if (lod > 0.0) { n = float2(mmStNV(noise.sample(ns, mmStUV(w + dr, U))), mmStNV(noise.sample(ns, mmStUV(w * 1.15 + float2(5.2, 1.3) - dr, U)))) - float2(0.4); }
+    float2 qw = q + warp * n * 1.8;
+    float ang = seed * 6.2831853;
+    float2 dir = float2(cos(ang), sin(ang));
+    float t = dot(qw, dir) * 0.5 * spread + 0.5;
+    t += 0.3 * warp * sin(dot(qw, float2(-dir.y, dir.x)) * 1.9 + seed * 11.0);
+
+    // halo (dark ground: added)
+    float hd = max(d - 1.0, 0.0) / reach;
+    float h = reachK < 0.005 ? 0.0 : exp(-hd * hd * 1.5);
+    float3 hc = mix(R, (A + B + C) / 3.0, 0.45); float hk = 1.0;
+    float3 halo = hc * h * 0.55 * hk;
+
+    float3 body = mmStRamp(A, B, C, t);
+    float rb = smoothstep(0.62, 1.02, d);
+    body = mix(body, R, rb * rb * rimK);
+    float z = sqrt(max(0.0, 1.0 - min(d * d, 1.0)));
+    body *= 0.9 + 0.14 * z;
+    // chromatic rim: the edge at three radii, one per channel
+    float f = fringe * 0.045;
+    float3 a3 = float3(mmStDisk(d * (1.0 - f), s), mmStDisk(d, s), mmStDisk(d * (1.0 + f), s));
+    float3 col = mix(bg + halo, body, a3);
+    float am = max(a3.r, max(a3.g, a3.b));
+
+    // the study's grain, 1 pt cells on screen (the ground's share is the grid's)
+    float2 gp = floor(mmSKFragCoord(in.pos, U) / scale);
+    float g = mmStHash(gp * 1.37 + 3.1) - 0.5;
+    float g2 = mmStHash(gp.yx * 0.91 + 7.7) - 0.5;
+    col += (float3(g) + float3(g2, -g2, g2) * 0.25) * grain * 0.1 * am;
+
+    float3 outRGB = max(clamp(col, 0.0, 1.0) - bg * (1.0 - am), float3(0.0));
+    return float4(outRGB, am) * step(d, ext) * in.alpha;   // × the card's fade (SpriteKit applies the node's alpha)
+}
+
+fragment float4 mm_study2_f(MMLookOut in [[stage_in]], constant MMFrame &F [[buffer(0)]], constant MMLookU &U [[buffer(2)]]) {
+    float4 P0 = U.m0; float4 P1 = U.m1; float4 P2 = U.m2;
+    float spread = P0.x; float warp = P0.y; float s = P0.z; float reachK = P0.w;
+    float rimK = P1.x; float fringe = P1.y; float grain = P1.z;
+    float scale = max(P2.y, 1.0);
+    float ext = in.b.w;
+    float2 q = in.p * (2.0 * ext);   // orb radii, y up
+    float d = length(q);
+    float3 A = in.a.rgb; float3 B = in.b.rgb; float3 C = in.c.rgb;
+    float seed = in.a.w;
+    float2 pt = mmSKFragCoord(in.pos, U) / scale;      // on-screen points (the study's pt)
+    float g = mmStHash(floor(pt) * 1.37 + 3.1) - 0.5;
+    // ---- the study's EASY looks: no fbm. Stops arrive sorted dark -> light. ---- (5.3: Gradient, mode 6; Riso is 5.4's)
+    float ang = seed * 6.2831853; float2 dir = float2(cos(ang), sin(ang)); float2 per = float2(-dir.y, dir.x);
+    float tt = dot(q, dir) * 0.5 * spread + 0.5 + 0.22 * warp * sin(dot(q, per) * 2.2 + seed * 11.0);
+    float z = sqrt(max(0.0, 1.0 - min(d * d, 1.0)));
+    float3 nrm = float3(q, z); float nl = dot(nrm, normalize(float3(-0.45, 0.55, 0.7)));   // light from upper left
+    float3 body = mmStRamp(A, B, C, tt);
+    body *= mix(1.0, 0.78 + 0.34 * max(nl, 0.0), rimK);
+    float2 sq = q - float2(-0.35, 0.42); body = mix(body, float3(1.0), exp(-dot(sq, sq) * 7.0) * reachK * 0.35);
+    float rl = exp(-pow((d - 0.965) / 0.025, 2.0)); body = mix(body, mix(body, float3(1.0), 0.6), rl * fringe);
+    float a = mmStDisk(d, s);
+    float4 outc = float4(clamp(body + float3(g) * grain * 0.06, 0.0, 1.0) * a, a);
+    return outc * step(d, ext) * in.alpha;
+}

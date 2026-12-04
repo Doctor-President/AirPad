@@ -1963,7 +1963,12 @@ final class MapMetalView: UIView {
     /// 5.4 — Riso's / Wash's ground variant as of this frame's wells (-1: neither shows). Today's title-ink key carries their
     /// style key, and the style key the variant: a variant change (the wells' mode as the zoom crosses it) re-inks every
     /// title where it sits now, in the same frame. The same here: after the frame's wells, a change restyles at once.
+    /// 5.7c (review L5) — the one source of the variant: `applyLook` draws this value (it no longer derives its own from F).
     private var lookGroundNoted = -1
+    #if DEBUG
+    /// 5.7c — how many variant changes restyled (the bench's crossing readout, S3).
+    private(set) var debugLookGroundRestyles = 0
+    #endif
     private func noteLookGround() {
         guard let s = lookState, s.look == .riso || (s.look == .aura && s.light) else { lookGroundNoted = -1; return }
         let g = groundInputs ?? MapGroundInputs.current(isLight: appearanceIsLight)
@@ -1971,7 +1976,12 @@ final class MapMetalView: UIView {
         let v = MapLookInputs.groundVariant(rippleAmount: g.rippleAmount, sh: sh, ground: g.ground, ground2: g.gradient?.color2 ?? g.ground,
                                             gradientDir: g.gradient?.dir ?? .zero, warpMode: wellsUniforms.mode)
         let k = (v.field ? 1 : 0) | (v.sheen ? 2 : 0) | (v.gradient ? 4 : 0)
-        if lookGroundNoted >= 0, k != lookGroundNoted { stylesStale = true; syncInstances() }
+        if lookGroundNoted >= 0, k != lookGroundNoted {
+            stylesStale = true; syncInstances()
+            #if DEBUG
+            debugLookGroundRestyles += 1
+            #endif
+        }
         lookGroundNoted = k
     }
     private func applyLook(_ F: inout MMFrame) {
@@ -1997,11 +2007,8 @@ final class MapMetalView: UIView {
                                           lodRadiusPt: CorpusPhysicsScene.lodRadiusPt, ground: ground)
             }
             renderer.lookKind = wash ? 4 : s.look == .aura ? 1 : s.look == .gradient ? 2 : 3
-            if wash || s.look == .riso {   // today's `groundRebuildVariant`, from the grid's values = this frame's ground
-                let v = MapLookInputs.groundVariant(rippleAmount: F.wells2.y, sh: F.sheen, ground: SIMD3(F.ground.x, F.ground.y, F.ground.z),
-                                                    ground2: SIMD3(F.ground2.x, F.ground2.y, F.ground2.z),
-                                                    gradientDir: SIMD2(F.wells2.z, F.wells2.w), warpMode: F.wells.x)
-                renderer.lookGround = (v.field ? 1 : 0) | (v.sheen ? 2 : 0) | (v.gradient ? 4 : 0)
+            if wash || s.look == .riso {   // today's `groundRebuildVariant`: 5.7c (L5) — `noteLookGround`'s, from the same ground + wells
+                renderer.lookGround = max(lookGroundNoted, 0)
             }
             renderer.lookU = MMLookU(m0: u.columns.0, m1: u.columns.1, m2: u.columns.2, m3: u.columns.3,
                                      x: SIMD4(driftOn ? Float(CACurrentMediaTime() - driftOrigin) : 0,   // 5.5 — u_time: the drift

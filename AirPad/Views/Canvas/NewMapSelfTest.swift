@@ -637,6 +637,13 @@ enum MapNewMapSelfTest {
                 lookCases = lookCases.filter { $0.look == l && $0.dark == (s != "wash") }
             }
         }
+        // 5.7c — `-NewMapBenchLOnly riso,light_wash`: only those L cases (by name after "L ", "_" for a space); `-NewMapBenchZoomOut <s>`: the
+        // sweep's zoomed-out end (default 2.0; past the wells' mode it crosses it twice a sweep: S3's crossing readout).
+        if let only = UserDefaults.standard.string(forKey: "NewMapBenchLOnly") {
+            let names = Set(only.split(separator: ",").map { "L " + $0.replacingOccurrences(of: "_", with: " ") })
+            lookCases = lookCases.filter { names.contains($0.name) }
+        }
+        let zoomOut = Double(UserDefaults.standard.string(forKey: "NewMapBenchZoomOut") ?? "") ?? 2.0
         let pickedBefore = MapLookChoice.picked
         let storedDomain = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
         let strengthsBefore = MapOrbLook.allCases.map { ($0, MapLookStrength.picked($0)) }
@@ -666,6 +673,10 @@ enum MapNewMapSelfTest {
                                    + " | frame + fill (tick span: frame start → the later end) p50  p95  max | ticks frame + fill > 4.0 | stills | fills/s (120 Hz) | pool MB end"
                                    + " | revealed max · shown max | per still by tier 128 / 256 / 512: p50 p95 (n) | pacing cost by tier at end"]
         var t = CACurrentMediaTime()
+        // 2d · stage 5 · 5.7c — case L's crossing readout (review S3): the frames whose ground variant changed (a restyle,
+        // `debugLookGroundRestyles`) and those that made a look pipeline (`lookPipelineBuilds`), with the max frame CPU;
+        // round 0 (the warm round, else not printed) is where a variant is first used: kept for the r1 line.
+        var firstUse: [String: String] = [:]
         var prevEnd: CFTimeInterval = 0   // 3.7a — the last committed buffer's GPU end
         let tiny = r.device.makeBuffer(length: 64, options: .storageModePrivate)
         // Round 0 warms the CPU and GPU clocks (the first ~2,000 frames ran up to 3× slower: discarded, not printed).
@@ -701,11 +712,12 @@ enum MapNewMapSelfTest {
                 }
                 let ringSets0 = r.ringSets
                 var ringsMax = 0, underMax = 0, ripples = 0
+                var crossCPU: [Double] = [], buildCPU: [Double] = [], otherCPU: [Double] = [], firstFrameCPU = 0.0   // 5.7c
                 for i in 0..<(frames + 30) {
                     if cs.rings, !m.ripplePlaying { m.startRipple(at: centre, radius: 30); ripples += 1 }
                     let u = Double(i % frames) / Double(frames)
                     let tri = u < 0.5 ? u * 2 : (1 - u) * 2               // 0 → 1 → 0
-                    let s = 2.0 * pow(0.55 / 2.0, tri)                     // 2.0 → 0.55 → 2.0
+                    let s = zoomOut * pow(0.55 / zoomOut, tri)             // 2.0 → 0.55 → 2.0 (5.7c: `-NewMapBenchZoomOut` moves the 2.0)
                     let ph = Double(i) * 2 * Double.pi / 480                // the 12 pt (on-screen) circle, 4 s at 120 Hz
                     m.camera.removeAllTweens()
                     m.camera.scale = CGFloat(s)
@@ -723,6 +735,7 @@ enum MapNewMapSelfTest {
                     }
                     let c0 = CACurrentMediaTime()
                     let builds0 = v.fieldBuilds
+                    let restyles0 = v.debugLookGroundRestyles, pipes0 = MapMetalPipelines.shared?.lookPipelineBuilds ?? 0   // 5.7c
                     v.frame(now: t)
                     guard let cb = r.queue.makeCommandBuffer(), let orbs = r.upload(gpu: true) else { continue }
                     let sem = r.inFlight
@@ -732,6 +745,13 @@ enum MapNewMapSelfTest {
                     cb.commit()
                     let fill = cs.orbs != .flat ? v.debugBenchFills(lastFrameGPUms: lastGPU, frame: cb) : nil   // as draw(): after the frame's
                     let c1 = CACurrentMediaTime()
+                    if cs.look != nil {   // 5.7c — every frame (the 30 warm ones too: a look's first frames)
+                        let ms = (c1 - c0) * 1000
+                        if i == 0 { firstFrameCPU = ms }
+                        if v.debugLookGroundRestyles != restyles0 { crossCPU.append(ms) }
+                        if (MapMetalPipelines.shared?.lookPipelineBuilds ?? 0) != pipes0 { buildCPU.append(ms) }
+                        if v.debugLookGroundRestyles == restyles0, (MapMetalPipelines.shared?.lookPipelineBuilds ?? 0) == pipes0, i > 0 { otherCPU.append(ms) }
+                    }
                     cb.waitUntilCompleted()
                     let frameMs = BenchPacer.ownMs(cb, after: prevEnd)   // 3.7a (was gpuEnd − gpuStart: the same when nothing ran before)
                     prevEnd = cb.gpuEndTime
@@ -772,6 +792,14 @@ enum MapNewMapSelfTest {
                 if cs.rings, let sel = c.selection {   // 4.5 — back as it was
                     sel.exit(); c.refreshSelectionOutlines()
                     for id in benchHalos { m.clearHalo(id) }
+                }
+                if cs.look != nil {   // 5.7c
+                    let s = String(format: "first frame %.3f · crossings %d, max %.3f · frames that made a pipeline %d, max %.3f · other frames max %.3f p95 %.3f",
+                                   firstFrameCPU, crossCPU.count, crossCPU.max() ?? 0, buildCPU.count, buildCPU.max() ?? 0,
+                                   otherCPU.max() ?? 0, pct(otherCPU, 0.95))
+                    if round == 0 { firstUse[cs.name] = s } else {
+                        lines.append("   frame CPU ms (5.7c): r\(round) \(s)" + (round == 1 ? " · r0 (first use) \(firstUse[cs.name] ?? "-")" : ""))
+                    }
                 }
                 if round == 0 { continue }
                 if cs.rings {

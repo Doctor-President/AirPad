@@ -1,0 +1,67 @@
+# Sweep 2d · stage 4 · window F item 2 — the selection table on the NEW Map (Cards' model, Config.cardsSelection), real
+# clicks and keys through rperf; graded by `MAP=1 EXP7=… EXP8=… EXP15=… EXP16=… TOTAL=210 python3 2c-select.py <run>`.
+# Rows 2–10, 15–18, 20, 21, 25 here; rows 1 (r1-click on an orb, Esc) and 22 (a card up, View › Select, r22-card = a click
+# on the card body → the entry, ⌘[ back) open a card and the camera glides, so window F ran them as their own short jobs
+# after a fresh hook dump (build/runs/2d-s4-F/2: card1.steps, c22i.steps, c22j.steps), graded the same way. The points are SCREEN points of ONE launch's orbs (the hook reader's orb dump, `-UITestLibraryFresh`,
+# default window 1350 × 840 at (189,139), Map view at (422,139) 746 × 840): rewrite them from a new dump for another
+# layout (the Sample layout is not deterministic). The EXP counts are expect.py's disc–rectangle counts from that dump.
+# Outside the mode a plain drag pans, so row 15 enters the mode with the Select button first.
+r2-select       click toolbar.select
+rest            wait 600
+r2-ax           ax toolbar.select AXDescription
+r3-c1           click 534,607
+r3-c2           click 606,668
+r3-c3           click 519,704
+rest            wait 400
+r4-esc          esc
+rest            wait 400
+r5-cmd          click 616,558 cmd
+r6-cmd2         click 597,465 cmd
+r6-cmd3         click 616,558 cmd
+r6-esc          esc
+r7-shift1       click 794,486 shift
+r7-shift2       click 924,557 shift
+r7-esc          esc
+r8-a            click 686,493 cmd
+r8-c            click 858,684 cmd
+r8-f            click 974,433 shift
+r20-ground      click 800,230
+r9-cmdA         cmdkey 0
+r9-esc          esc
+r10-ground      click 800,230
+r10-cmdA        cmdkey 0
+r10-esc         esc
+r15-sel         click toolbar.select
+rest            wait 500
+r15-box         drag 930,285 120 200 30
+rest            wait 400
+r15-back        drag2 930,285 120 200 -100 -150 30
+rest            wait 400
+r15-again       drag 930,285 120 200 30
+rest            wait 400
+r16-cmdbox      drag 800,230 -130 150 20 cmd
+rest            wait 400
+r16-esc         esc
+r17-c1          click 953,657 cmd
+r17-c2          click 1019,516 cmd
+r17-c3          click 1087,682 cmd
+r17-menu        rclick 1019,516
+rest            wait 800
+r17-close       esc
+rest            wait 500
+r18-menu        rclick 974,433
+rest            wait 800
+r18-close       esc
+rest            wait 500
+r18-esc         esc
+r21-c1          click 616,558 cmd
+r21-c2          click 597,465 cmd
+r21-cards       click toolbar.view.Cards
+rest            wait 2000
+r21-map         click toolbar.view.Map
+rest            wait 2500
+r21-shot        shot r21-rings
+r21-esc         esc
+r25-menu        menu View Select
+rest            wait 1000
+r25-esc         esc

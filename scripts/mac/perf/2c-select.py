@@ -10,9 +10,15 @@ Joins rperf.txt (each step's wall time, `ax` reads) to app.log's MACSEL lines (a
   MACSEL open idx=<i> via=<…> at=<ms>      MACSEL cursor idx=<i> cols=<c> extend=<0|1> at=<ms>
   MACSEL menu kind=<batch|entry> n=<k> idx=<i> at=<ms>      MACSEL items n=<count> view=<…> at=<ms>
   MACSEL band began mods=<…> / band ended n=<k>
+Sweep 2d · stage 4 · window F — Map rows (2d-select-map.steps on the new Map, Cards' model): with MAP=1 in the environment the
+rows whose Cards answer is a count of cards take the Map's count from the hook dump instead (EXP7, EXP8, EXP15, EXP16 = the
+orbs the ⇧ / box rectangles touch; TOTAL = the library's orbs for ⌘A), row 1 reads "no mode" only (the card is the hook's),
+and row 22 is the card → entry path (label r22-card: the mode ends via=open).
 Each table row present in the steps file gets one PASS / FAIL (rows whose labels aren't in the run are skipped); INFO
 lines report what a row records for T (row 8: the Finder's way or range-only; row 15e: whether the box auto-scrolled)."""
 import re, sys, os
+MAP = os.environ.get("MAP") == "1"
+def env(k): return int(os.environ[k]) if k in os.environ else None
 
 run = sys.argv[1]
 steps = []   # (label, verb, time ms or None, raw line)
@@ -57,7 +63,7 @@ def ax(label):
 def total_before(label):
     i = by(label); t = steps[i[0]][2] if i and steps[i[0]][2] else float("inf")
     items = [e for e in events if e[1] == "items" and e[0] < t]
-    return int(items[-1][2]["n"]) if items else None
+    return int(items[-1][2]["n"]) if items else env("TOTAL")
 def opened(label, via=None): return [e for e in evs(label, "open") if via is None or e[2].get("via") == via]
 
 rows = []
@@ -65,7 +71,9 @@ def row(name, ok, detail=""): rows.append(("PASS" if ok else "FAIL", name, detai
 def info(name, detail): rows.append(("INFO", name, detail))
 contig = lambda xs: bool(xs) and xs == list(range(xs[0], xs[0] + len(xs)))
 
-if present("r1-click"):
+if MAP and present("r1-click"):
+    row("1 Map: click (no mode) → no mode (the card: hook)", not any(int(e[2]["mode"]) for e in evs("r1-click", "sel")), f"{[e[3] for e in evs('r1-click')]}")
+elif present("r1-click"):
     row("1 click (no mode) opens, no mode", bool(opened("r1-click", "click")) and not any(int(e[2]["mode"]) for e in evs("r1-click", "sel")),
         f"{[e[3] for e in evs('r1-click')]}")
 if present("r22a-back"):
@@ -88,11 +96,12 @@ if present("r6-cmd2", "r6-cmd3"):
     row("6 ⌘-click a second, then the first again: 1 (the second)", bool(a and b and c) and c[0] == 1 and c[3] != a[3] and set(c[3]) < set(b[3]), f"{a} → {b} → {c}")
 if present("r7-shift1", "r7-shift2"):
     a, b = sel("r7-shift1"), sel("r7-shift2")
-    row("7 ⇧-click (no mode): mode on with it; ⇧-click 4 further: 5", bool(a and b) and a[:2] == (1, 1) and b[0] == 5 and contig(b[3]), f"{a} → {b}")
+    if MAP: row(f"7 Map ⇧-click (no mode): mode on with it; ⇧-click another: the box's {env('EXP7')}", bool(a and b) and a[:2] == (1, 1) and b[0] == env("EXP7") and b[2] == "shift", f"{a} → {b}")
+    else: row("7 ⇧-click (no mode): mode on with it; ⇧-click 4 further: 5", bool(a and b) and a[:2] == (1, 1) and b[0] == 5 and contig(b[3]), f"{a} → {b}")
 if present("r8-f"):
     a, c, f = sel("r8-a"), sel("r8-c"), sel("r8-f")
     ok = bool(a and c and f) and f[1] == 1
-    finder = ok and a[3][0] in f[3] and contig([x for x in f[3] if x != a[3][0]])
+    finder = ok and a[3][0] in f[3] and (f[0] == env("EXP8") if MAP else contig([x for x in f[3] if x != a[3][0]]))
     row("8 ⌘A ⌘C ⇧F: A + C…F", ok and finder, f"{a and a[3]} {c and c[3]} → {f and f[3]}")
     info("8 for T: the way ⇧ after ⌘-clicks went", "Finder's (A kept + C…F)" if finder else f"other: {f}")
 if present("r9-cmdA"):
@@ -120,13 +129,15 @@ if present("r14-return"):
     row("14 ↩ opens the cursor entry; mode left", bool(opened("r14-return", "return")) and s is not None and s[1] == 0, f"{[e[3] for e in evs('r14-return')]}")
 if present("r15-box"):
     s = sel("r15-box"); began = evs("r15-box", "band")
-    row("15 box drag from empty space over 4: mode on, those 4", s is not None and s[:2] == (4, 1) and s[2] == "band", f"{s} · band lines {len(began)}")
+    n15 = env("EXP15") if MAP else 4
+    row(f"15 box drag from empty space over {n15}: mode on, those {n15}", s is not None and s[:2] == (n15, 1) and s[2] == "band", f"{s} · band lines {len(began)}")
 if present("r15-back"):
     ns = [int(e[2]["n"]) for e in evs("r15-back", "sel")]
     row("15b dragging back shrinks it", bool(ns) and max(ns) >= 4 and ns[-1] < max(ns), f"n over the drag {ns}")
 if present("r16-cmdbox"):
     b = state_before("r16-cmdbox"); s = sel("r16-cmdbox")
-    row("16 ⌘-box over 2 more: added", bool(b and s) and s[0] == b[0] + 2 and set(b[3]) <= set(s[3]), f"{b} → {s}")
+    want16 = env("EXP16") if MAP else (b[0] + 2 if b else None)
+    row(f"16 ⌘-box over more: added (to {want16})", bool(b and s) and s[0] == want16 and set(b[3]) <= set(s[3]), f"{b} → {s}")
 if present("r15e-edge"):
     ns = [int(e[2]["n"]) for e in evs("r15e-edge", "sel")]; s = sel("r15e-edge")
     info("15e box past the bottom edge (auto-scroll?)", f"n over the drag {ns[:3]}…{ns[-3:]} · last idx {s and s[3][-1:]} (positions beyond the first screen = it scrolled)")
@@ -150,6 +161,9 @@ if present("r21-c2", "r21-esc"):
     changes = [e for l in set(span) for e in evs(l, "sel")]
     b = state_before("r21-esc")
     row("21 Cards ↔ List in the mode: the selection kept", not changes and b is not None and b[:2] == (2, 1), f"changes during the switch {[e[3] for e in changes]} · before Esc {b}")
+if MAP and present("r22-card"):
+    s = sel("r22-card"); b = state_before("r22-card")
+    row("22 Map: in the mode, click the open card → the entry: mode off (via open)", bool(b) and b[1] == 1 and s is not None and s[:2] == (0, 0) and s[2] == "open", f"{b} → {s}")
 if present("r22-return"):
     s = sel("r22-return"); after = state_before("r24-select") if present("r24-select") else None
     row("22 open an entry from the mode, come back: mode off", bool(opened("r22-return")) and s is not None and s[1] == 0 and (after is None or after[1] == 0), f"{s} · on return {after}")

@@ -214,7 +214,8 @@ struct ContentView: View {
                                   ("-NewMapGroundStills", 6.0), ("-MapRingsSelfTest", 4.0), ("-MapCardMorphSelfTest", 4.0),
                                   ("-MapHapticsSelfTest", 4.0), ("-MapMorphCadenceSelfTest", 4.0), ("-BandLookProbe", 1.0),
                                   ("-MapBubbleLiveSelfTest", 4.0), ("-MapLookFallbackSelfTest", 4.0),
-                                  ("-MapLookPickSelfTest", 4.0), ("-MapA11ySelfTest", 4.0), ("-MapA11ySpike", 4.0)]
+                                  ("-MapLookPickSelfTest", 4.0), ("-MapA11ySelfTest", 4.0), ("-MapA11ySpike", 4.0),
+                                  ("-MapKeysSelfTest", 4.0)]
                     where ProcessInfo.processInfo.arguments.contains(arg) {
                     Task { @MainActor in
                         for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
@@ -237,6 +238,7 @@ struct ContentView: View {
                         case "-MapMorphCadenceSelfTest": NSLog("%@", await MapMorphCadenceSelfTest.run())   // 2d · stage 4 · 4.6a
                         case "-BandLookProbe": NSLog("%@", BandLookProbe.run())   // 2d · stage 4 · 4.6e
                         case "-MapA11ySpike": NSLog("%@", await MapA11ySpike.run())   // 2d · stage 6 · 6.0 — the bridge spike
+                        case "-MapKeysSelfTest": NSLog("%@", await MapKeysSelfTest.run())   // 2d · stage 6 · 6.2 — the Mac keys
                         #endif
                         case "-NewMapGroundStills":   // 2d · stage 3 · 3.7b — the ground cut's before / after
                             _ = await MapNewMapSelfTest.runGroundStills(name: UserDefaults.standard.string(forKey: "NewMapGroundStills") ?? "ground")

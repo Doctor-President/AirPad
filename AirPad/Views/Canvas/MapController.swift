@@ -39,6 +39,8 @@ final class MapController {
     /// 2d · stage 4 · 4.6d — the entry-over-the-Map watch (MapSelect.swift `observeDetail`; `Config.cardsSelection` only):
     /// observing, and whether the Map's view held the keys when an entry opened over it (they come back on return).
     var detailWatch = (observing: false, keysBeforeOpen: false, open: false)
+    /// 2d · stage 6 · 6.2 — the Mac keyboard's cursor on the New Map (MapKeyboard.swift; `Config.cardsSelection` only).
+    var keyCursor = MapKeyCursor()
 
     // 2d · 2.2 — the last sync's inputs (MapSync.swift; were the scene's).
     /// The layout's places (SwiftUI convention, y-down).

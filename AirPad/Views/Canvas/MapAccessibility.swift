@@ -288,13 +288,14 @@ final class MapAXTree {
         }
         return out
     }
-    /// "Open": the card on this orb, leaving the Select mode (Cards: "↩ opens it and leaves the mode").
+    /// "Open": Return's rule (2d · stage 6 · 6.2, `openByReturnRule`): the card on this orb, leaving the Select mode
+    /// (Cards: "↩ opens it and leaves the mode"); a second Open, with the card on this orb, opens the entry.
     fileprivate func open(_ id: String) -> Bool {
         guard let v = view, let c = v.controller, c.model.library.index[id] != nil else { return false }
-        if let s = v.selection, s.isActive { s.exit() }
-        c.tappedOrb(id, isDoubleTap: false, modifiers: [])
-        return true
+        return c.openByReturnRule(id, via: "ax")
     }
+    /// 6.2 — a kept orb's element (the keyboard cursor's VoiceOver move); nil when it is not in the last build.
+    func orbElement(_ id: String) -> MapAXOrb? { orbEls[id] }
     /// "Select" / "Deselect": toggles this orb, entering the mode (Space's rule, ruling 5).
     fileprivate func toggleSelect(_ id: String) -> Bool {
         guard let v = view, let c = v.controller, c.model.library.index[id] != nil else { return false }

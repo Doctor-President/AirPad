@@ -1299,6 +1299,9 @@ final class MapMetalView: UIView {
     /// the instances, the appearance or the dark tuning changes; never once a frame).
     private var selectionRingIDs: Set<String> = []
     private var focusRingID: String?
+    /// 2d · stage 6 · 6.2 — the keyboard cursor's ring (the focus ring's geometry and colour, its own entry in the over-list so
+    /// it does not fight the router's focus; MapKeyboard.swift).
+    private(set) var cursorRingID: String?
     private var ringsStale = false
     private static let haloFadeDuration: TimeInterval = 300
     /// 2.6 — the input window: 0.4 s after the last input the Map may rest.
@@ -1522,6 +1525,30 @@ final class MapMetalView: UIView {
         if action == #selector(UIResponderStandardEditActions.selectAll(_:)) { return keysLive }
         return super.canPerformAction(action, withSender: sender)
     }
+    // MARK: 2d · stage 6 · 6.2 — ← → ↑ ↓, ⇧-arrows, Return, Space (MapKeyboard.swift); while the view holds the keys
+    override var keyCommands: [UIKeyCommand]? {
+        guard keysLive, isFirstResponder, controller != nil else { return super.keyCommands }
+        func key(_ input: String, _ mods: UIKeyModifierFlags = [], _ action: Selector) -> UIKeyCommand {
+            let k = UIKeyCommand(input: input, modifierFlags: mods, action: action)
+            k.wantsPriorityOverSystemBehavior = true   // Cards' lesson: a key without it can lose to the system's behaviour
+            return k
+        }
+        return [key(UIKeyCommand.inputLeftArrow, [], #selector(mapKeyLeft)), key(UIKeyCommand.inputRightArrow, [], #selector(mapKeyRight)),
+                key(UIKeyCommand.inputUpArrow, [], #selector(mapKeyUp)), key(UIKeyCommand.inputDownArrow, [], #selector(mapKeyDown)),
+                key(UIKeyCommand.inputLeftArrow, .shift, #selector(mapKeyShiftLeft)), key(UIKeyCommand.inputRightArrow, .shift, #selector(mapKeyShiftRight)),
+                key(UIKeyCommand.inputUpArrow, .shift, #selector(mapKeyShiftUp)), key(UIKeyCommand.inputDownArrow, .shift, #selector(mapKeyShiftDown)),
+                key("\r", [], #selector(mapKeyReturn)), key(" ", [], #selector(mapKeySpace))]
+    }
+    @objc func mapKeyLeft() { if keysLive { controller?.moveCursor(.left) } }
+    @objc func mapKeyRight() { if keysLive { controller?.moveCursor(.right) } }
+    @objc func mapKeyUp() { if keysLive { controller?.moveCursor(.up) } }
+    @objc func mapKeyDown() { if keysLive { controller?.moveCursor(.down) } }
+    @objc func mapKeyShiftLeft() { if keysLive { controller?.moveCursor(.left, extend: true) } }
+    @objc func mapKeyShiftRight() { if keysLive { controller?.moveCursor(.right, extend: true) } }
+    @objc func mapKeyShiftUp() { if keysLive { controller?.moveCursor(.up, extend: true) } }
+    @objc func mapKeyShiftDown() { if keysLive { controller?.moveCursor(.down, extend: true) } }
+    @objc func mapKeyReturn() { if keysLive { controller?.returnKey() } }
+    @objc func mapKeySpace() { if keysLive { controller?.spaceKey() } }
     #endif
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { controller?.touchesCancelled(touches) }
 
@@ -2415,7 +2442,7 @@ final class MapMetalView: UIView {
         // separate rings hide (halos and the ripple stay: the under list).
         if drawnLook == .outline {
             var ks = Set<Int>()
-            for id in lib.ids where selectionRingIDs.contains(id) || id == focusRingID {
+            for id in lib.ids where selectionRingIDs.contains(id) || id == focusRingID || id == cursorRingID {   // 6.2 — the cursor too
                 if let i = lib.index[id], let k = renderer.instance(ofSlot: i) { ks.insert(k) }
             }
             renderer.setOutlineEmphasis(ks)
@@ -2430,6 +2457,8 @@ final class MapMetalView: UIView {
             if let r = ring(id, kind: 0, extra: 6, width: 3, selColor) { over.append(r) }
         }
         if let id = focusRingID, let r = ring(id, kind: 1, extra: 6, width: 4, focusColor) { over.append(r) }
+        // 2d · stage 6 · 6.2 — the keyboard cursor: the focus ring's geometry and colour (once, when it is not the focus's orb)
+        if let id = cursorRingID, id != focusRingID, let r = ring(id, kind: 1, extra: 6, width: 4, focusColor) { over.append(r) }
         renderer.setRingsOver(over)
     }
     /// Each library slot's Map colour (`bubbleColor`, as today's sprites are styled from it).
@@ -2633,7 +2662,7 @@ extension MapMetalView: MapRendering {
     }
     func detach() {
         restHaloTimer?.invalidate(); restHaloTimer = nil   // 4.1
-        selectionRingIDs = []; focusRingID = nil; ringsStale = false   // 4.0 — as today's sprites take their rings with them
+        selectionRingIDs = []; focusRingID = nil; cursorRingID = nil; ringsStale = false   // 4.0 — as today's sprites take their rings with them
         renderer.setRings(over: [], under: [])
         stills?.purge(); stills = nil; renderer.clearStills()   // 3.2
         cardRevealHeld = nil; cardRevealLast = nil; columnFresh = false   // 5.7a (review S1) — no hold across a flip
@@ -2699,6 +2728,13 @@ extension MapMetalView: MapRendering {
         ringsStale = true
     }
     func reloadOrbTitles() { stylesStale = true; wakeFromRest("titles") }
+    /// 2d · stage 6 · 6.2 — the keyboard cursor's ring on this orb (nil: none). Only a change rebuilds the ring lists.
+    func setKeyCursorRing(_ id: String?) {
+        guard id != cursorRingID else { return }
+        cursorRingID = id
+        ringsStale = true
+        wakeFromRest("keyCursor")
+    }
 
     func wakeFromRest(_ reason: String, soft: Bool) {
         restHaloTimer?.invalidate(); restHaloTimer = nil   // 4.1 — any wake ends the rest's halo step (the next rest re-arms it)

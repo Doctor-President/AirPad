@@ -98,7 +98,7 @@ extension MapController {
 
     /// The mode on here, if it isn't (⌘ / ⇧-click, ⌘A, a box enter it): the place's scope, as Cards'.
     @discardableResult
-    private func enterSelectMode(via: String) -> Bool {
+    func enterSelectMode(via: String) -> Bool {   // 2d · stage 6 · 6.2 — internal: the keys (MapKeyboard.swift) enter it too
         guard let selection else { return false }
         if selection.isActive { return true }
         guard let router = AppRouter.shared, let store, !store.isInDetailView,
@@ -111,7 +111,7 @@ extension MapController {
     }
 
     /// Replace the selected set (the mode is on), marking where the change came from; the rings follow at once.
-    private func commitSelection(_ ids: Set<String>, via: String) {
+    func commitSelection(_ ids: Set<String>, via: String) {   // 6.2 — internal (the ⇧-arrows)
         guard let selection, selection.isActive else { return }
         MacSelLog.mapSource = self
         MacSelLog.mark(via)
@@ -119,7 +119,7 @@ extension MapController {
         renderer?.refreshSelectionOutlines()
     }
 
-    private func setSelectAnchor(_ id: String?) {
+    func setSelectAnchor(_ id: String?) {   // 6.2 — internal (the arrows move the anchor, as Cards')
         select.anchorID = id
         select.rangeBase = selection?.selected ?? []
     }
@@ -145,6 +145,7 @@ extension MapController {
     /// today's rule still closes the card. Every click gives the Map's view the keys.
     func selectClick(on id: String?, modifiers m: UIKeyModifierFlags) -> Bool {
         observeSelectMode()
+        keyCursorClicked(id)   // 2d · stage 6 · 6.2 — the keyboard cursor moves to the clicked orb, hidden (empty: forgotten)
         MapKeys.take()
         let cmd = m.contains(.command), shift = m.contains(.shift)
         guard let id else {

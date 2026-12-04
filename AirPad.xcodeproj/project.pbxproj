@@ -148,6 +148,7 @@
 		423D97121CD075A9C4114F49 /* Lora-Italic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 7910DE998349210AB2623D42 /* Lora-Italic.ttf */; };
 		43599D87326E9F93693F7635 /* MapAccessibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 096E62134074EF36DF53B4EB /* MapAccessibility.swift */; };
 		43725508749F391BB874F51F /* EntryExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E66D65D95452E1D7078D350 /* EntryExporter.swift */; };
+		4488BF63F42C635BEA1BF264 /* MapKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = E45B6B4310B5847FC6026874 /* MapKeyboard.swift */; };
 		45906AF4FBFDD7C005ECA671 /* MapSelect.swift in Sources */ = {isa = PBXBuildFile; fileRef = F76224170CD3A3603741497C /* MapSelect.swift */; };
 		45A3BFDB2C7DD122AE84D7F8 /* SharedVideoPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11594822084B7CE33EB28C7D /* SharedVideoPlayback.swift */; };
 		45D83CCF4CF29E469533F8F9 /* MacKeptPlaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 251B90D88C7B7E0F59EC820B /* MacKeptPlaces.swift */; };
@@ -277,6 +278,7 @@
 		7A004E40ED0F21176EF9AA4C /* MacEntryCollection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B064B5B05C0EEE1A64713A5 /* MacEntryCollection.swift */; };
 		7A35344BA88803818AB82661 /* cinzelbold_msdf.png in Resources */ = {isa = PBXBuildFile; fileRef = A041B55F9CB72A7C37989EF0 /* cinzelbold_msdf.png */; };
 		7A36980AB2D45C9454C7C71F /* AirPadPro.storekit in Resources */ = {isa = PBXBuildFile; fileRef = 24E36764357B1A05ECCE72AC /* AirPadPro.storekit */; };
+		7A54DDA985E9378657A1DD3A /* MapKeysSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB005E7003D60ECEA47756D1 /* MapKeysSelfTest.swift */; };
 		7B5E835B2655C01AC63A3F3C /* LibrarianPerfGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C2FF3FB474EB570C6F67185 /* LibrarianPerfGate.swift */; };
 		7CE4D30F31BD74E94FB87500 /* SpeechSynthesisService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4496FF91A72DB981ED791A85 /* SpeechSynthesisService.swift */; };
 		7D662BACA7CB206841C5BA3D /* CardSwipeRepro.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8D87927EAE11D669A11A825 /* CardSwipeRepro.swift */; };
@@ -1073,6 +1075,7 @@
 		E2AD296B35A1F56E8CF30BCA /* LiveVoiceEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoiceEngine.swift; sourceTree = "<group>"; };
 		E2EFF0C3EADAB643BFED4C8F /* LinkGalleryBody.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkGalleryBody.swift; sourceTree = "<group>"; };
 		E3F9189D5677C65F12E2D47F /* NodeDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NodeDetailView.swift; sourceTree = "<group>"; };
+		E45B6B4310B5847FC6026874 /* MapKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapKeyboard.swift; sourceTree = "<group>"; };
 		E5035C30AE70E1C4E361CF86 /* ImageOCRService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageOCRService.swift; sourceTree = "<group>"; };
 		E60E7CA2D6AAD7EF1812F933 /* ChatScrollEndUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatScrollEndUI.swift; sourceTree = "<group>"; };
 		E617FBB5C1757939CF37710B /* AIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIService.swift; sourceTree = "<group>"; };
@@ -1125,6 +1128,7 @@
 		F98C5EDB7B8428ABB080668F /* UberNode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UberNode.swift; sourceTree = "<group>"; };
 		F9B25219BFD45C5CD8068AFC /* MacWebKeySelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWebKeySelfTest.swift; sourceTree = "<group>"; };
 		FA68215D2065B3D02251352C /* CardEmbeddingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardEmbeddingService.swift; sourceTree = "<group>"; };
+		FB005E7003D60ECEA47756D1 /* MapKeysSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapKeysSelfTest.swift; sourceTree = "<group>"; };
 		FB2DFB50C4CBFDAC9D650DE9 /* PlusCaptureOverlap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlusCaptureOverlap.swift; sourceTree = "<group>"; };
 		FB7866DE5FB6758202EA3AB1 /* CameraCaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraCaptureView.swift; sourceTree = "<group>"; };
 		FBD54F0946EAAACC8711EC1D /* MacPreviewables.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPreviewables.swift; sourceTree = "<group>"; };
@@ -1239,6 +1243,8 @@
 				686FE41A0973A50294D58862 /* MapDebugHooks.swift */,
 				5B1208DC8B669B1DC31B464C /* MapGoodFlowTuner.swift */,
 				6915E76A22D9337FC27C0447 /* MapInput.swift */,
+				E45B6B4310B5847FC6026874 /* MapKeyboard.swift */,
+				FB005E7003D60ECEA47756D1 /* MapKeysSelfTest.swift */,
 				ED15C691B3F98B0D96B05496 /* MapLaunchFrameLog.swift */,
 				EB82BC3DBCF6101A140DF74A /* MapLookFallbackSelfTest.swift */,
 				2B0CF01B79B484BE600C9E61 /* MapLookInputs.swift */,
@@ -2628,6 +2634,8 @@
 				A683E41345BA2D61A6EFA40C /* MapDebugHooks.swift in Sources */,
 				22C17A1613860534789F2A29 /* MapGoodFlowTuner.swift in Sources */,
 				640AB9B9252927781C1F5291 /* MapInput.swift in Sources */,
+				4488BF63F42C635BEA1BF264 /* MapKeyboard.swift in Sources */,
+				7A54DDA985E9378657A1DD3A /* MapKeysSelfTest.swift in Sources */,
 				824B29BC3D593E9E1D016DB9 /* MapLaunchFrameLog.swift in Sources */,
 				092C550C7E7EDC5B3C87E897 /* MapLookFallbackSelfTest.swift in Sources */,
 				F4705910382F6E65C2393355 /* MapLookInputs.swift in Sources */,

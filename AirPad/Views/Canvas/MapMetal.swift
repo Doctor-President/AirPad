@@ -1614,6 +1614,13 @@ final class MapMetalView: UIView {
     private(set) var stillsShownCount = 0
     /// 4.6f — the opening card's orb and the reveal it was drawn with on the frame before its card (`stepStills`).
     private var cardRevealHeld: (id: String, reveal: Float)?
+    /// 5.7a (review S1) — the last capture, kept past its card's close: a re-click whose column the damp shrank reuses it.
+    private var cardRevealLast: (id: String, reveal: Float)?
+    /// 5.7a — the orb the last growing pass damped (the card's, while its progress > 0.3: `growOrbs`' double-bump damp),
+    /// and that of the pass behind the reveal column (last frame's); `columnFresh` false after a detach (no column yet).
+    private var growDampedID: String?
+    private var columnDampedID: String?
+    private var columnFresh = false
     private(set) var stillsFadingCount = 0
     private(set) var wantGateCount = 0
     /// 3.3 — the heat fallback this frame (nil = none).
@@ -1634,13 +1641,21 @@ final class MapMetalView: UIView {
         // before it is cleared): the card's damp shrinks the orb (`growOrbs`, progress 0.3–0.6) and a glide moves the camera,
         // and the live reveal would drop the picture (or raise it) before the bubble's copy shows. Held while that card is
         // the current one (`cardedNodeID`); the close and every other orb read the live reveal.
+        // 5.7a (review S1): captured only from a column the damp did not shrink for that orb (a re-click on the frame after
+        // its close reads the close frame's shrunk column; the hop dips the progress, so the progress alone cannot tell),
+        // else the earlier capture for that id, else the live reveal.
         if let id = canvasState?.cardedNodeID, model.card.activeID == id {
-            if cardRevealHeld?.id != id, let i = model.library.index[id] {
-                cardRevealHeld = (id, i < revealColumn.count ? revealColumn[i] : 0)
+            if cardRevealHeld?.id != id {
+                if columnFresh, columnDampedID != id, let i = model.library.index[id], i < revealColumn.count {
+                    cardRevealHeld = (id, revealColumn[i]); cardRevealLast = cardRevealHeld
+                } else if cardRevealLast?.id == id {
+                    cardRevealHeld = cardRevealLast
+                }
             }
         } else if cardRevealHeld != nil {
             cardRevealHeld = nil
         }
+        columnDampedID = growDampedID; columnFresh = true
         if revealColumn.count != n { revealColumn = [Float](repeating: 0, count: n) }
         else { for i in revealColumn.indices where revealColumn[i] != 0 { revealColumn[i] = 0 } }
         guard mode != .flat else {
@@ -2065,6 +2080,7 @@ final class MapMetalView: UIView {
                           force: false) != nil {
             allChanged = true
             growCamera = (model.camera.position, model.camera.scale)   // 3.3 — the reveal's home distance reads this pass's camera
+            growDampedID = model.card.progress > 0.3 ? model.card.activeID : nil   // 5.7a — the damp is smoothstep(0.3, 0.6)
         }
     }
 
@@ -2448,6 +2464,7 @@ extension MapMetalView: MapRendering {
         selectionRingIDs = []; focusRingID = nil; ringsStale = false   // 4.0 — as today's sprites take their rings with them
         renderer.setRings(over: [], under: [])
         stills?.purge(); stills = nil; renderer.clearStills()   // 3.2
+        cardRevealHeld = nil; cardRevealLast = nil; columnFresh = false   // 5.7a (review S1) — no hold across a flip
         renderer.bubble = nil   // 4.4 — and the wash back to today's (the next renderer may be Today's, which never writes it)
         if canvasState?.focalWashOpacity != 1 { canvasState?.focalWashOpacity = 1 }
         renderer.rebuild(MapModel(), drawOrder: [], isLight: appearanceIsLight)
@@ -2571,6 +2588,8 @@ extension MapMetalView: MapDebugHooks {
 
     var debugCamera: (position: CGPoint, scale: CGFloat) { (model.camera.position, model.camera.scale) }
     var debugHoveredOrbID: String? { model.hover.id }
+    /// 2d · stage 5 · 5.7a — 4.6f's held reveal (the opening card's orb), read by `-MapBubbleLiveSelfTest`'s rows 4–5.
+    var debugCardRevealHeld: (id: String, reveal: Float)? { cardRevealHeld }
     var debugHoverTitle: String? { hoverTitle }
     var debugHoverOverlay: (ringCentre: CGPoint, ringRadius: CGFloat, label: CGRect?, orbDiameter: CGFloat)? {
         guard hoverRingOn, let id = model.hover.id, let i = model.library.index[id] else { return nil }

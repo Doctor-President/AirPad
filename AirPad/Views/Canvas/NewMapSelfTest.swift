@@ -1848,6 +1848,59 @@ enum MapBubbleLiveSelfTest {
             for _ in 0..<150 { v.proofStep(dt: MapProofHarness.dt) }
             v.proofEnd()
         }
+        // 2d · stage 5 · 5.7a (review S1) — the hold across a flip, and a re-click on the frame after a close (the frame
+        // whose column the card's damp shrank). On the first pick's orb; the card opened by the click's write.
+        if let pk = picks.first {
+            let x = lib.ids[pk.slot], i = pk.slot
+            func step(_ n: Int) { for _ in 0..<n { v.proofStep(dt: MapProofHarness.dt) } }
+            func hs(_ h: (id: String, reveal: Float)?) -> String {
+                h.map { String(format: "(%@, %.3f)", String($0.id.prefix(8)), $0.reveal) } ?? "none"
+            }
+            func openFresh() -> Float {   // no card, the framing settled, then the click's write: the pre-click reveal
+                cs.cardedNodeID = nil; step(150)
+                settle(pk.pos, pk.scale)
+                let r0 = i < v.revealColumn.count ? v.revealColumn[i] : -1
+                cs.cardedNodeID = x
+                return r0
+            }
+            // (4) the card open, the Map flips away (detach); on Today the card is closed and opened again; the Map flips
+            // back (attach) with that card current: the hold from before the flip must not come back.
+            let r4 = openFresh(); step(150)
+            let h0 = v.debugCardRevealHeld
+            c.detach()
+            cs.cardedNodeID = nil; cs.cardedNodeID = x   // on Today: closed, opened again
+            c.attach(v)
+            step(4)
+            let h1 = v.debugCardRevealHeld
+            row("(4) flip away with the card open, close + reopen on Today, flip back: the hold from before the flip is gone",
+                h0?.id == x && h1 == nil,
+                "pre-click reveal \(String(format: "%.3f", r4)) · held before the flip \(hs(h0)) · after the flip back \(hs(h1)) · progress \(f(v.model.card.progress))")
+            // (5) the card open; closed; clicked again on the next frame (the close's frame grew the orb under the damp):
+            // the hold is the open's capture, not that frame's shrunk column. (5c) control: clicked again 30 frames after
+            // the close (the orb regrown): a fresh capture = the live column.
+            let r5 = openFresh(); step(150)
+            let hOpen = v.debugCardRevealHeld
+            cs.cardedNodeID = nil; step(1)
+            let colClose = i < v.revealColumn.count ? v.revealColumn[i] : -1
+            cs.cardedNodeID = x; step(1)
+            let h2 = v.debugCardRevealHeld
+            lines.append(String(format: "INFO (5) pre-click reveal %.3f · held while open %@ · the close frame's column %.3f%@ · progress at the re-click %.3f",
+                                r5, hs(hOpen), colClose, abs(colClose - (hOpen?.reveal ?? colClose)) > 0.02 ? " (shrunk)" : " (NOT shrunk: the row cannot fail)",
+                                Double(v.model.card.progress)))
+            row("(5) re-click on the frame after the close: the hold = the open's capture, not the close frame's shrunk column",
+                hOpen?.id == x && h2?.id == x && abs((h2?.reveal ?? -9) - (hOpen?.reveal ?? 9)) < 1e-4,
+                "held while open \(hs(hOpen)) · after the re-click \(hs(h2)) · the close frame's column \(String(format: "%.3f", colClose))")
+            let r5c = openFresh(); step(150)
+            cs.cardedNodeID = nil; step(30)
+            let colLater = i < v.revealColumn.count ? v.revealColumn[i] : -1
+            cs.cardedNodeID = x; step(1)
+            let h3 = v.debugCardRevealHeld
+            row("(5c) control: re-click 30 frames after the close (the orb regrown): a fresh capture = the column before the re-click",
+                h3?.id == x && abs((h3?.reveal ?? -9) - colLater) < 1e-4,
+                "pre-click reveal \(String(format: "%.3f", r5c)) · column 30 frames after the close \(String(format: "%.3f", colLater)) · held \(hs(h3))")
+            cs.cardedNodeID = nil; step(150)
+            v.proofEnd()
+        }
         return MapNewMapSelfTest.head("MapBubbleLiveSelfTest", lines)
     }
 }

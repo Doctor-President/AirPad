@@ -2,8 +2,8 @@
 // asks for, drawn offscreen with the shipped renderer, so T can see today's entry → picture mapping beside the three
 // proposed ones and the plan's modelled "region hue leads in ~57 % / ~20 %" can be replaced by a count.
 //   Six Sample Library entries chosen by role (manifest.json says which, by id and why), two themes, three surfaces
-//   (the entry view's band at the Mac's defaults, a 210 pt Mac card, a 120 pt orb = a square field the shaper crops
-//   round: the Map does not draw Good Flow yet), four mappings:
+//   (the entry view's band at the Mac's defaults, a 210 pt Mac card, a 120 pt orb: 2d stage 8 · 8.3, New's own still at
+//   T's Sharpness 1.50×, shown as the Map shows it; in 2c a square field cropped round), four mappings:
 //     today  the shipped uniforms, untouched;
 //     A      one leading colour (Companion's proposal): pools 2–5 get the smallest radius the pool table allows and
 //            sit at the field's left / right edge (CPU pool table only: no shader change, so the weights are today's);
@@ -76,6 +76,20 @@ enum GoodFlowMappingStills {
         String(format: "#%02X%02X%02X", Int((c.x * 255).rounded()), Int((c.y * 255).rounded()), Int((c.z * 255).rounded()))
     }
 
+    /// 2d · stage 8 · 8.3 — an orb tile as New shows its still: the slice = the middle `tier` px of the `slot` px render (what
+    /// `stillJob`'s `org` keeps), scaled so the slice spans `MapOrbStills.cover` × the disc, then the middle `diameterPx` kept.
+    static func mapOrb(_ full: CGImage, slot: Int, tier: Int, diameterPx D: Int) -> CGImage? {
+        let o = (slot - tier) / 2
+        guard let slice = full.cropping(to: CGRect(x: o, y: o, width: tier, height: tier)) else { return nil }
+        let shown = Int((Double(D) * MapOrbStills.cover).rounded())
+        guard let ctx = CGContext(data: nil, width: shown, height: shown, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(slice, in: CGRect(x: 0, y: 0, width: shown, height: shown))
+        let m = (shown - D) / 2
+        return ctx.makeImage()?.cropping(to: CGRect(x: m, y: m, width: D, height: D))
+    }
+
     static func run(store: CorpusStore) async -> String {
         let fm = FileManager.default
         let out = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("gf-mapping")
@@ -86,6 +100,7 @@ enum GoodFlowMappingStills {
         let R = GoodFlowStillRenderer()
         let scale = 2.0
         var tiles: [[String: Any]] = []
+        var orbTier = 0
         for theme in [GoodFlowTheme.light, .dark] {
             let dir = out.appendingPathComponent(theme.rawValue, isDirectory: true)
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -93,7 +108,8 @@ enum GoodFlowMappingStills {
             let detailPage = theme == .light ? Color(hexString: CardSurfaceResolved.resolvedCardBackgroundHex) : AppearancePalette.bgBase
             let pagePlain = detailPage.goodFlowSRGB(in: env)
             let cardPlain = MacCardPicture<EmptyView>.ground(dark: theme == .dark).goodFlowSRGB(in: env)
-            let mapGround = AppearancePalette.mapBackground(dark: theme == .dark).goodFlowSRGB(in: env)
+            let mg = MapGroundInputs.current(isLight: theme == .light).meanGround   // 8.3: the page New's stills are drawn on
+            let newGround = SIMD3(Double(mg.x), Double(mg.y), Double(mg.z))
             for p in picks {
                 let s = GoodFlowSignals.make(for: p.node, regionSlot: p.slot, now: Date(), partsFloor: settings.partsFloor)
                 let region = p.slot.map { srgb(RegionPalette.color(isLight: theme == .light, slot: $0)) }
@@ -115,15 +131,26 @@ enum GoodFlowMappingStills {
                     var uc = GFUniforms.card(widthPx: 420, heightPx: 560, scale: scale, signals: s, theme: theme, page: ground(cardPlain),
                                              framing: fc, heroFrac: TileTuningDefaults.heroPercent_3col, cornerPt: 14)
                     finish(&uc)
-                    // 3 · an orb at a revealed size (120 pt): a square field at the bench's scale, cropped round later.
-                    var fo = f; fo.zoom = 1; fo.posX = 0; fo.posY = 0; fo.fit = 0
-                    var uo = GFUniforms.detail(widthPx: 240, heightPx: 240, scale: scale, signals: s, theme: theme,
-                                               page: ground(mapGround), framing: fo, fadeFoot: false, pools: pools)
+                    // 3 · an orb at a revealed size (120 pt). 2d · stage 8 · 8.3: New's own still (was a square field at the
+                    // bench's scale): `GFUniforms.orb` on the Map's mean ground, the tier New picks at 120 pt and T's
+                    // Sharpness 1.50× (2 px/pt × 1.5 × cover × 120 = 449 px → the 512 tier), the slice's crop of the slot,
+                    // then shown as the Map shows it: the slice spans `cover` D, so it is scaled to 240 × cover px and the
+                    // middle 240 px (= D at 2×) kept; the sheet crops it round. Full reveal, no Map grain / blend.
+                    let tierT = MapOrbStills.tierPx[MapOrbStills.tier(forPx: scale * GoodFlowMapDefaults.sharp * MapOrbStills.cover * 120)]
+                    let slotS = MapOrbStills.slotPx(tierT)
+                    var uo = GFUniforms.orb(slotPx: slotS, org: 0, scale: scale, signals: s, theme: theme,
+                                            page: ground(newGround), framing: f)
                     finish(&uo)
                     for (surface, u) in [("band", ub), ("card", uc), ("orb", uo)] {
                         guard let r = R.render(u, variant: settings.variant) else { return "[GoodFlowMappingStills] FAIL — render \(p.role) \(surface) \(m)" }
                         let name = "\(p.role)__\(surface)__\(m.rawValue).png"
-                        GoodFlowSelfTest.writePNG(r.image, dir.appendingPathComponent(name))
+                        if surface == "orb" {
+                            guard let img = mapOrb(r.image, slot: slotS, tier: tierT, diameterPx: 240) else { return "[GoodFlowMappingStills] FAIL — orb crop \(p.role) \(m)" }
+                            GoodFlowSelfTest.writePNG(img, dir.appendingPathComponent(name))
+                            orbTier = tierT
+                        } else {
+                            GoodFlowSelfTest.writePNG(r.image, dir.appendingPathComponent(name))
+                        }
                         tiles.append(["theme": theme.rawValue, "role": p.role, "surface": surface, "mapping": m.rawValue, "file": "\(theme.rawValue)/\(name)"])
                     }
                 }
@@ -145,6 +172,7 @@ enum GoodFlowMappingStills {
         }
         let manifest: [String: Any] = ["entries": entries, "tiles": tiles, "slotCounts": dist, "variant": settings.variant.rawValue,
                                        "partsFloor": settings.partsFloor, "spreadToday": GoodFlowLook.dial("spread"), "grounds": grounds,
+                                       "orbSource": "New's still (GFUniforms.orb, Map mean ground), tier \(orbTier) px at 120 pt × sharpness \(GoodFlowMapDefaults.sharp), slice spans cover \(MapOrbStills.cover) D, full reveal",
                                        "library": "Sample Library (\(store.nodes.count) entries)"]
         if let d = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]) {
             try? d.write(to: out.appendingPathComponent("manifest.json"))

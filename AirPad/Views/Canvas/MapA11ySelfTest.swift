@@ -379,8 +379,8 @@ enum MapA11ySelfTest {
             _ = v.accessibilityElements; await rest()
             var built: [Int] = [], posted: [Int] = []
             let r = tree.restBuilds; tree.debugPosts = []
-            // through the orb's "Open" (VoiceOver's path: `openByReturnRule` → `tappedOrb`, which wakes the Map on both platforms;
-            // a bare `cardedNodeID` write wakes it only on the Mac, CanvasView: "iPhone: every change comes with a touch")
+            // through the orb's "Open" (VoiceOver's path: `openByReturnRule` → `tappedOrb`); no touch comes with it: the card's
+            // change wakes the Map by itself (7.00: the card watch on the iPhone, CanvasView on the Mac)
             if let e = tree.elements.first(where: { ($0 as? MapAXOrb)?.id == id }) as? MapAXOrb,
                let a = e.accessibilityCustomActions?.first(where: { $0.name == "Open" }), let h = a.actionHandler { _ = h(a) }
             else { info("(L1) card row: no \"Open\" on \(id.prefix(8))") }
@@ -388,7 +388,7 @@ enum MapA11ySelfTest {
             built.append(tree.restBuilds - r); posted.append(tree.debugPosts.count)
             let gone = !listed().contains(id), visOK = listed() == visible()
             let r2 = tree.restBuilds; tree.debugPosts = []
-            v.canvasState?.cardedNodeID = nil; v.wakeFromRest("card", soft: false)   // the close and the wake its touch / CanvasView brings
+            v.canvasState?.cardedNodeID = nil   // a bare close (the card's swipe / ×): no wake of the test's own (7.00)
             await sleep(0.8); await rest()
             built.append(tree.restBuilds - r2); posted.append(tree.debugPosts.count)
             row("(L1) a card opened, then closed, at rest with no ask: a build at the rest and a .layoutChanged each time; the card's orb out of the list while it shows",

@@ -1376,7 +1376,7 @@ final class MapMetalView: UIView {
 
     private(set) weak var controller: MapController?
     private(set) var model = MapModel()
-    var canvasState: CanvasState?
+    var canvasState: CanvasState? { didSet { if canvasState !== oldValue { watchCard() } } }
     var selection: SelectionService?
     var onFirstRender: (() -> Void)? { didSet { if drewFirst { onFirstRender?() } } }
     var appearanceIsLight: Bool = true {
@@ -1551,6 +1551,32 @@ final class MapMetalView: UIView {
         refreshA11yLook()
     }
     private var a11yTraitRegistration: (any UITraitChangeRegistration)?
+
+    /// 2d · stage 7 · 7.00 — the presented card changed, by any path: wake, so the card's morph runs. The card steps in the
+    /// frame loop, which stops at rest; a change with no touch on the Map's view (VoiceOver's activate / "Open", the card's
+    /// own swipe or ×, a hop from the Librarian) set `cardedNodeID` and nothing drew it. The Mac: `CanvasView` already
+    /// wakes either Map on every card change, so this runs off the Mac only (Today is not touched). Observed and re-armed
+    /// after each change (read on the next runloop turn, after it); inert while the proof harness owns the clock (it
+    /// steps the frames itself and wakes at `proofEnd`). DEBUG `-MapNoCardWatch YES` turns it off (the rows' control).
+    private var cardWatchGen = 0
+    private func watchCard() {
+        cardWatchGen &+= 1
+        guard !RunningOnMac.isMac, let cs = canvasState else { return }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "MapNoCardWatch") { return }
+        #endif
+        let gen = cardWatchGen
+        withObservationTracking { _ = cs.cardedNodeID } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, gen == self.cardWatchGen else { return }
+                #if DEBUG
+                if MapProofClock.owns { self.watchCard(); return }
+                #endif
+                self.wakeFromRest("card")
+                self.watchCard()
+            }
+        }
+    }
     #if DEBUG
     /// 6.3 — `-MapA11yRT` / `-MapA11yIC` (YES / NO) override the system's read; the rows set it at run time.
     private static var a11yOverride: (rt: Bool?, ic: Bool?) = {

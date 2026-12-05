@@ -32,6 +32,13 @@ EXPORT_PLIST="$REPO_ROOT/scripts/ExportOptions.plist"
 die() { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 say() { printf '\033[36m→ %s\033[0m\n' "$*"; }
 
+# 2d stage 8 · 8.7 (review L2) — structural: the two flags together would archive an App Store build with DEBUG in
+# SWIFT_ACTIVE_COMPILATION_CONDITIONS (the testing panels, the Map renderer switch, every self-test and DEBUG hook back
+# in). Refused before anything else runs (no config read, no xcodebuild).
+if [[ "${AIRPAD_APP_STORE_BUILD:-0}" == "1" && "${AIRPAD_TF_DEV_TUNERS:-0}" == "1" ]]; then
+  die "dev tuners never go into an App Store build: AIRPAD_APP_STORE_BUILD=1 with AIRPAD_TF_DEV_TUNERS=1 is refused"
+fi
+
 # ---- Credentials: real env vars win; otherwise a gitignored config file ----
 for c in "${AIRPAD_TF_CONFIG:-}" "$HOME/.config/airpad/testflight.env" "$REPO_ROOT/.testflight.env"; do
   if [[ -n "$c" && -f "$c" ]]; then

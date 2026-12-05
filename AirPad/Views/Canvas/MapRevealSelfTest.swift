@@ -640,3 +640,279 @@ extension MapRevealSelfTest {
     }
 }
 #endif
+
+#if DEBUG
+extension MapMetalView {
+    /// 2d · amend k · k.4 — `-MapStillGrain 0` (and the alias sweep): the stills' screen grain off (`F.stills.y = 0`).
+    static var debugStillGrainOff = UserDefaults.standard.string(forKey: "MapStillGrain") == "0"
+    /// k.4 — the sweep's "as shipped" pass: `proofRender` draws what the paced ticks left (no unpaced fill first).
+    static var debugSkipProofFill = false
+    /// k.4 — the sweep's renders: every orb that has a still (the wants at T's values: the reveal's widened gates) draws it in
+    /// full, at the tier the Map chose for it (no fill changes; the uploaded copy only), so every size in the gates is read.
+    static var debugFullRevealRender = false
+}
+
+/// 2d · amend k · k.4 — `-MapAliasSweep` (with `-OpenMap -UITestLibraryFresh -MapRenderer new -MapHeatSim normal`; Mac at
+/// `-MacWindowSize 1386x955 -MacLibrarian closed` = T's 1154 × 955 pt Map view, scale 2; design `sweep-2d/amendk-design.md`
+/// §2d). New + "Reveal" at T's values (`resetDials`), the stills' grain off, titles and pills out (`debugBare`). Camera scale
+/// 0.25 → 2.0 in × 1.04 steps (54; `-MapAliasSweepZooms a,b,c` for a short list), centred on the zoom framing, at Sharpness
+/// 1.0 (the positive control: what T saw) and 1.5 (his value). Two passes per sharpness:
+///   "rest": each step placed, the pool emptied and every wanted still filled (`debugFillStillsNow`: the wanted tier, or the sharpest lower
+///           tier with room when a tier is full), then rendered offscreen;
+///   "ship": a slow zoom IN under input (12 paced ticks per step, as shipped: one fill a tick within the budget, the lower
+///           tier first), rendered as the ticks left it.
+/// Every orb with a still (the wants at T's values) is drawn with it in full (`debugFullRevealRender`, its tier as the Map
+/// chose it). Per step, measured: the 3 largest orbs with a landed still and 5 spread over the rest (their drawn crop and the TRUTH: the
+/// shown tier's still drawn by `GoodFlowStillRenderer` at ≥ 4 × the drawn pixels where it fits (≤ 2048 px across; the
+/// factor is logged), the same uniforms scaled (res, org, pt), box-filtered 4 × 4 per screen pixel, under the same alpha
+/// band over the render with that orb hidden), plus 2 Flat orbs (drawn crop only: the non-Good-Flow control). Per orb:
+/// D, wanted / shown tier, texel : px ratio, the mip LOD, fallback. Written to Caches/MapAliasSweep/ (records.jsonl + PNG
+/// crops); `scripts/map/alias_sweep.py` computes E_pic / E_edge / E_hf, Δ_k, the flags and the sheet.
+@MainActor
+enum MapAliasSweep {
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func info(_ s: String) { lines.append("INFO " + s) }
+        guard let v = MapHost.debugCurrent as? MapMetalView, !v.model.library.isEmpty else { return "[MapAliasSweep] FAIL — no New Map" }
+        let m = v.model, dark = !v.appearanceIsLight
+        let set = GoodFlowMapSettings.shared
+        let grain0 = MapMetalView.debugStillGrainOff
+        defer {
+            MapMetalRenderer.debugBare = false; MapMetalView.debugStillGrainOff = grain0; MapMetalView.debugSkipProofFill = false
+            MapMetalView.debugFullRevealRender = false
+            set.orbs = .flat
+            let K = GoodFlowMapSettings.K.self   // the test wrote these: the isolated container is left as found
+            for k in [K.orbs, K.size, K.sizeLinked, K.ring, K.ringLinked, K.soft, K.sharp, K.regionRing] { UserDefaults.standard.removeObject(forKey: k) }
+        }
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("MapAliasSweep", isDirectory: true)
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let frs = MapProofHarness.framings(v)
+        guard let zoom = frs.first(where: { $0.name == "zoom" }) else { return "[MapAliasSweep] FAIL — no framing" }
+        let clear = MapProofHarness.groundRGB(dark: dark)
+        var scales: [CGFloat] = (0..<54).map { 0.25 * pow(1.04, CGFloat($0)) }
+        if let s = UserDefaults.standard.string(forKey: "MapAliasSweepZooms") {
+            let l = s.split(separator: ",").compactMap { Double($0) }.map { CGFloat($0) }
+            if !l.isEmpty { scales = l }
+        }
+        let sharps: [Double] = (UserDefaults.standard.string(forKey: "MapAliasSweepSharps") ?? "1.0,1.5").split(separator: ",").compactMap { Double($0) }
+        let passes = (UserDefaults.standard.string(forKey: "MapAliasSweepPasses") ?? "rest,ship").split(separator: ",").map(String.init)
+        set.resetDials()   // T's values (k.1)
+        // `-MapAliasSweepAll YES`: every orb on screen shows its still (Debug's "all": the same tiers and sampling, more sizes
+        // per step; the 512 tier's 4 slices overflow sooner, so its fallbacks are logged and read apart)
+        let allOrbs = UserDefaults.standard.bool(forKey: "MapAliasSweepAll")
+        set.orbs = allOrbs ? .all : .reveal
+        MapMetalRenderer.debugBare = true
+        MapMetalView.debugStillGrainOff = true
+        MapMetalView.debugFullRevealRender = true
+        let ds = 2.0   // the render's px per pt (T's display)
+        let cover = MapOrbStills.cover
+        let variant = GoodFlowSettings.shared.variant
+        let truthR = GoodFlowStillRenderer()
+        info("library \(m.library.count) · \(dark ? "dark" : "light") · view \(Int(v.bounds.width))×\(Int(v.bounds.height)) pt · render scale \(ds) · zoom framing scale \(zoom.scale) · steps \(scales.count) (\(String(format: "%.3f", Double(scales.first ?? 0))) → \(String(format: "%.3f", Double(scales.last ?? 0)))) · sharpness \(sharps) · passes \(passes) · orbs \(allOrbs ? "all (Debug)" : "reveal") · dials S \(set.dials.startsAt) R \(set.dials.ring) soft \(set.soft) · region ring \(set.regionRing) · variant \(variant.rawValue)")
+
+        struct Img { let p: UnsafePointer<UInt8>; let w: Int; let h: Int; let bpr: Int; let data: CFData
+            func rgb(_ x: Int, _ y: Int) -> SIMD3<Float> {
+                let xx = min(max(x, 0), w - 1), yy = min(max(y, 0), h - 1), o = yy * bpr + xx * 4
+                return SIMD3(Float(p[o + 2]), Float(p[o + 1]), Float(p[o]))
+            }
+        }
+        func img(_ i: CGImage?) -> Img? {
+            guard let i, let d = i.dataProvider?.data, let p = CFDataGetBytePtr(d) else { return nil }
+            return Img(p: p, w: i.width, h: i.height, bpr: i.bytesPerRow, data: d)
+        }
+        func savePNG(_ rgb: [UInt8], _ w: Int, _ h: Int, _ name: String) {
+            var rgba = [UInt8](repeating: 255, count: w * h * 4)
+            for i in 0..<(w * h) { rgba[i * 4] = rgb[i * 3]; rgba[i * 4 + 1] = rgb[i * 3 + 1]; rgba[i * 4 + 2] = rgb[i * 3 + 2] }
+            guard let prov = CGDataProvider(data: Data(rgba) as CFData),
+                  let im = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                   provider: prov, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+                  let dst = CGImageDestinationCreateWithURL(dir.appendingPathComponent(name) as CFURL, "public.png" as CFString, 1, nil) else { return }
+            CGImageDestinationAddImage(dst, im, nil); CGImageDestinationFinalize(dst)
+        }
+        func ss(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
+        /// The orbs to measure in the frame just rendered: (slot, kind) — "gf" = fully revealed and landed (largest 3 + a mid),
+        /// "flat" = no still (2 nearest the centre, D ≥ 20 pt).
+        func pick() -> [(slot: Int, kind: String)] {
+            let r = v.renderer
+            var gf: [(Int, CGFloat)] = [], flat: [(Int, CGFloat)] = []
+            let c = CGPoint(x: v.bounds.width / 2, y: v.bounds.height / 2)
+            for i in 0..<m.library.count {
+                guard let d = m.drawnDisc(slot: i), m.orbs.alpha[i] >= 0.999, let k = r.instance(ofSlot: i) else { continue }
+                let e = d.radius * CGFloat(cover) + 2
+                guard d.centre.x - e > 0, d.centre.x + e < v.bounds.width, d.centre.y - e > 0, d.centre.y + e < v.bounds.height else { continue }
+                let p5 = r.instances[k].p5
+                if p5 != .zero && p5.z >= 0.999 { gf.append((i, d.radius)) }   // a landed still (drawn in full: `debugFullRevealRender`)
+                else if p5 == .zero, d.radius >= 10 { flat.append((i, hypot(d.centre.x - c.x, d.centre.y - c.y))) }
+            }
+            gf.sort { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }
+            var out = gf.prefix(3).map { ($0.0, "gf") }
+            if gf.count > 3 {   // + a mid-size one; with "all", 5 spread over the rest (the small tiers' switches)
+                let rest = Array(gf.dropFirst(3)), n = min(5, rest.count)
+                var seen = Set<Int>()
+                for j in 0..<n { let q = n == 1 ? rest.count / 2 : j * (rest.count - 1) / max(n - 1, 1); if seen.insert(q).inserted { out.append((rest[q].0, "gf")) } }
+            }
+            flat.sort { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0 < $1.0 }
+            out += flat.prefix(2).map { ($0.0, "flat") }
+            return out
+        }
+        var nRec = 0, nTruth = 0
+        var recs = ""
+        var fallbacks: [String: Int] = [:]
+        var truthCheck: String?
+        /// Measure and write the frame just rendered (`im`) at step k.
+        func measure(_ im: Img, pass: String, sharp: Double, k: Int) {
+            let r = v.renderer
+            for (i, kind) in pick() {
+                guard let disc = m.drawnDisc(slot: i), let inst = r.instance(ofSlot: i) else { continue }
+                let p5 = r.instances[inst].p5
+                let Dpt = Double(disc.radius) * 2, Dpx = Dpt * ds
+                let Dmodel = (i < m.orbs.onScreenDiameter.count ? m.orbs.onScreenDiameter[i] : nil) ?? Dpt
+                let wanted = MapOrbStills.tier(forPx: Dmodel * ds * sharp * cover)
+                let shown = kind == "gf" ? Int(p5.x + 0.5) : -1
+                let cx = Double(disc.centre.x) * ds, cy = Double(disc.centre.y) * ds
+                let half = 0.65 * Dpx
+                let x0 = Int((cx - half).rounded(.down)), y0 = Int((cy - half).rounded(.down))
+                let x1 = Int((cx + half).rounded(.up)), y1 = Int((cy + half).rounded(.up))
+                let w = x1 - x0, h = y1 - y0
+                guard w > 4, h > 4 else { continue }
+                var drawn = [UInt8](repeating: 0, count: w * h * 3)
+                for y in 0..<h { for x in 0..<w {
+                    let c = im.rgb(x0 + x, y0 + y), o = (y * w + x) * 3
+                    drawn[o] = UInt8(c.x); drawn[o + 1] = UInt8(c.y); drawn[o + 2] = UInt8(c.z)
+                } }
+                let base = String(format: "%.2f-%@-%02d-%d-%@", sharp, pass, k, i, kind)
+                savePNG(drawn, w, h, base + "-drawn.png")
+                var ratio = 0.0, factor = 0, truthOK = false
+                if kind == "gf", shown >= 0, let job = v.debugStillJob(slot: i, tier: shown) {
+                    let T = MapOrbStills.tierPx[shown]
+                    ratio = Double(T) / (cover * Dpx)
+                    // the truth: the shown tier's uniforms at T' = 128·n px across the slice (≥ 4 × the drawn pixels, ≤ 2048)
+                    let n = min(16, max(1, Int((4 * cover * Dpx / 128).rounded(.up))))
+                    let Tt = 128 * n, St = MapOrbStills.slotPx(Tt), f = Double(St) / Double(MapOrbStills.slotPx(T))
+                    factor = Tt
+                    var u = job.u
+                    u.res = SIMD2(Float(St), Float(St)); u.org = SIMD2(0, 0); u.pt = Float(Double(u.pt) * f)
+                    // the background: the same frame with this orb (and its title) hidden
+                    let bg = img(v.proofRender(scale: CGFloat(ds), clear: clear, hidingOrbOf: m.library.ids[i]))
+                    if let tr = truthR.render(u, variant: variant), let bg {
+                        let o = (St - Tt) / 2
+                        func tex(_ px: Double, _ py: Double) -> SIMD3<Float> {   // bilinear in the slice (texel centres at +0.5)
+                            let fx = min(max(px - 0.5, 0), Double(Tt - 1)), fy = min(max(py - 0.5, 0), Double(Tt - 1))
+                            let ix = min(Int(fx), Tt - 2), iy = min(Int(fy), Tt - 2), ax = Float(fx - Double(ix)), ay = Float(fy - Double(iy))
+                            func at(_ x: Int, _ y: Int) -> SIMD3<Float> { let q = ((y + o) * St + (x + o)) * 4; return SIMD3(Float(tr.rgba[q]), Float(tr.rgba[q + 1]), Float(tr.rgba[q + 2])) }
+                            let a = at(ix, iy) * (1 - ax) + at(ix + 1, iy) * ax, b = at(ix, iy + 1) * (1 - ax) + at(ix + 1, iy + 1) * ax
+                            return a * (1 - ay) + b * ay
+                        }
+                        let kD = cover * Dpx
+                        var truth = [UInt8](repeating: 0, count: w * h * 3)
+                        for y in 0..<h { for x in 0..<w {
+                            var acc = SIMD3<Float>(repeating: 0)
+                            let b = bg.rgb(x0 + x, y0 + y)
+                            for sy in 0..<4 { for sx in 0..<4 {
+                                let px = Double(x0 + x) + (Double(sx) + 0.5) / 4, py = Double(y0 + y) + (Double(sy) + 0.5) / 4
+                                let rx = (px - cx) / Dpx, ry = (py - cy) / Dpx
+                                let a = Float(1 - ss(0.52, 0.62, (rx * rx + ry * ry).squareRoot()))
+                                let c = tex((rx * Dpx / kD + 0.5) * Double(Tt), (ry * Dpx / kD + 0.5) * Double(Tt))
+                                acc += c * a + b * (1 - a)
+                            } }
+                            acc /= 16
+                            let q = (y * w + x) * 3
+                            truth[q] = UInt8(min(max(acc.x.rounded(), 0), 255)); truth[q + 1] = UInt8(min(max(acc.y.rounded(), 0), 255)); truth[q + 2] = UInt8(min(max(acc.z.rounded(), 0), 255))
+                        } }
+                        savePNG(truth, w, h, base + "-truth.png")
+                        truthOK = true; nTruth += 1
+                        // once: the truth's resolution independence (the tier's own still vs the 2 × render box-filtered 2 × 2)
+                        if truthCheck == nil {
+                            var u1 = job.u; u1.org = SIMD2(0, 0)
+                            var u2 = job.u; let S1 = MapOrbStills.slotPx(T), S2 = MapOrbStills.slotPx(2 * T)
+                            u2.res = SIMD2(Float(S2), Float(S2)); u2.org = SIMD2(0, 0); u2.pt = Float(Double(u2.pt) * Double(S2) / Double(S1))
+                            if let a = truthR.render(u1, variant: variant), let b = truthR.render(u2, variant: variant) {
+                                var sum = 0.0, mx = 0, n = 0
+                                for y in 0..<S1 { for x in 0..<S1 { for c in 0..<3 {
+                                    var s = 0
+                                    for dy in 0..<2 { for dx in 0..<2 { s += Int(b.rgba[((2 * y + dy) * S2 + 2 * x + dx) * 4 + c]) } }
+                                    let d = abs(Int(a.rgba[(y * S1 + x) * 4 + c]) - (s + 2) / 4)
+                                    sum += Double(d); mx = max(mx, d); n += 1
+                                } } }
+                                truthCheck = String(format: "the truth's scale check (tier %d px vs its 2 × render box-filtered): mean |Δ| %.2f, max %d (8-bit levels)", T, sum / Double(max(n, 1)), mx)
+                            }
+                        }
+                    }
+                }
+                if kind == "gf", shown < wanted { fallbacks["\(pass) \(String(format: "%.1f", sharp))", default: 0] += 1 }
+                let lod = ratio > 0 ? log2(ratio) : 0
+                // the other orbs that reach into the crop (their drawn extent, 0.62 D): their pixels are left out of the read
+                var nb: [String] = []
+                for j in 0..<m.library.count where j != i {
+                    guard let e = m.drawnDisc(slot: j), m.orbs.alpha[j] > 0 else { continue }
+                    let ex = Double(e.centre.x) * ds, ey = Double(e.centre.y) * ds, er = Double(e.radius) * ds * 1.24 + 2
+                    if ex + er > Double(x0), ex - er < Double(x1), ey + er > Double(y0), ey - er < Double(y1) { nb.append(String(format: "[%.2f,%.2f,%.2f]", ex, ey, er)) }
+                }
+                recs += String(format: "{\"pass\":\"%@\",\"sharp\":%.2f,\"k\":%d,\"cam\":%.5f,\"slot\":%d,\"id\":\"%@\",\"kind\":\"%@\",\"D\":%.3f,\"Dmodel\":%.3f,\"cx\":%.3f,\"cy\":%.3f,\"x0\":%d,\"y0\":%d,\"w\":%d,\"h\":%d,\"wanted\":%d,\"shown\":%d,\"slice\":%d,\"ratio\":%.4f,\"lod\":%.4f,\"fallback\":%@,\"landed\":%.3f,\"reveal\":%.3f,\"truthPx\":%d,\"truth\":%@,\"file\":\"%@\",\"nb\":[%@]}\n",
+                               pass, sharp, k, Double(m.camera.scale), i, m.library.ids[i], kind, Dpt, Dmodel, cx, cy, x0, y0, w, h, wanted, shown,
+                               Int(p5.y + 0.5), ratio, lod, (kind == "gf" && shown < wanted) ? "true" : "false", Double(p5.z), Double(p5.w), factor,
+                               truthOK ? "true" : "false", base, nb.joined(separator: ","))
+                nRec += 1
+            }
+        }
+
+        let size = v.bounds.size
+        let centre = CGPoint(x: size.width / 2, y: size.height / 2)
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapMetalRenderer.pixelFormat, width: Int(size.width * 2), height: Int(size.height * 2), mipmapped: false)
+        td.usage = [.renderTarget, .shaderRead]; td.storageMode = .private
+        guard let tex = v.renderer.device.makeTexture(descriptor: td) else { return "[MapAliasSweep] FAIL — no texture" }
+        var slicesLine: [String] = []
+        for sharp in sharps {
+            set.sharp = sharp
+            if passes.contains("rest") {
+                v.stills?.purge()
+                for (k, s) in scales.enumerated() {
+                    v.stills?.purge()   // each step from an empty pool: every orb at its wanted tier (or a full tier's fallback), never one kept from the last step
+                    v.proofBegin(); v.proofSetCamera(zoom.position, scale: s); _ = MapProofHarness.stepToRest(v); v.proofEnd()
+                    MapMetalView.debugSkipProofFill = false
+                    guard let im = img(v.proofRender(scale: CGFloat(ds), clear: clear)) else { continue }
+                    measure(im, pass: "rest", sharp: sharp, k: k)
+                    if let st = v.stills, k % 9 == 0 || k == scales.count - 1 {
+                        let used = (0..<3).map { t in st.slices[t].filter { $0.id != nil }.count }
+                        slicesLine.append(String(format: "%.1f× k%d cam %.3f: slices held %@ of %@", sharp, k, Double(s),
+                                                 used.map(String.init).joined(separator: "/"), st.sliceCounts.map(String.init).joined(separator: "/")))
+                    }
+                }
+            }
+            if passes.contains("ship"), scales.count > 1 {
+                // a slow zoom IN under input from the far end, as shipped (paced fills, the lower tier first), 12 ticks a step
+                v.stills?.purge()
+                let rev = Array(scales.enumerated().reversed())
+                v.proofBegin(); v.proofSetCamera(zoom.position, scale: rev[0].element); _ = MapProofHarness.stepToRest(v)
+                v.debugFillBudgetMs = nil
+                v.proofGestureBegan()
+                var cur = rev[0].element
+                for (k, s) in rev {
+                    let f = pow(s / cur, 1.0 / 12)
+                    for _ in 0..<12 {
+                        if k != rev[0].offset { v.proofZoom(by: f, at: centre) }
+                        v.debugTick(dt: 1.0 / 120, into: tex)
+                        try? await Task.sleep(nanoseconds: 2_000_000)
+                    }
+                    cur = s
+                    MapMetalView.debugSkipProofFill = true
+                    if let im = img(v.proofRender(scale: CGFloat(ds), clear: clear)) { measure(im, pass: "ship", sharp: sharp, k: k) }
+                    MapMetalView.debugSkipProofFill = false
+                }
+                v.proofGestureEnded(velocity: nil)
+                v.proofEnd()
+            }
+        }
+        try? recs.write(to: dir.appendingPathComponent("records.jsonl"), atomically: true, encoding: .utf8)
+        for l in slicesLine { info("pool: " + l) }
+        info("fallbacks (a fully revealed orb showing below its wanted tier): " + (fallbacks.isEmpty ? "none" : fallbacks.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: " · ")))
+        if let truthCheck { info(truthCheck) }
+        info("dir: \(dir.path)")
+        row("the sweep ran: records written, truths drawn", nRec > 0 && nTruth > 0, "\(nRec) records · \(nTruth) truths")
+        return MapNewMapSelfTest.head("MapAliasSweep", lines)
+    }
+}
+#endif

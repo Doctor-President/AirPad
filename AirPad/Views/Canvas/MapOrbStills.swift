@@ -332,7 +332,13 @@ final class MapOrbStills {
         }
         self.device = device
         let k = min(1.0, Double(Self.budgetBytes) / Double(24 << 20))
-        sliceCounts = Self.defaultSlices.map { max(1, Int((Double($0) * k).rounded(.down))) }
+        var base = Self.defaultSlices
+        #if DEBUG
+        // 2d · amend k · k.4 — `-MapStillSlices 24,16,6`: the alias sweep's slice-count variants (never in a proof)
+        let ds = (UserDefaults.standard.string(forKey: "MapStillSlices") ?? "").split(separator: ",").compactMap { Int($0) }
+        if ds.count == 3 { base = ds }
+        #endif
+        sliceCounts = base.map { max(1, Int((Double($0) * k).rounded(.down))) }
         slices = sliceCounts.map { [Slice](repeating: Slice(), count: $0) }
         Self.created += 1
         memoryObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,

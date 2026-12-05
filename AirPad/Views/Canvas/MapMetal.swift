@@ -1084,6 +1084,7 @@ final class MapMetalRenderer {
         F.stills = SIMD4(Float(MapOrbStills.cover), Float(GoodFlowLook.dial("grain")), GoodFlowMapOrbs.regionRing ? 1 : 0, 0)   // 3.2; 3.3 the region ring
         #if DEBUG
         F.stills.w = MapMetalView.gateFault   // 2d · stage 5 · 5.1 — the gate's positive control (0 = none; Release: always 0)
+        if MapMetalView.debugStillGrainOff { F.stills.y = 0 }   // 2d · amend k · k.4 — `-MapStillGrain 0` (the alias sweep)
         #endif
         // 2.4 — the Flat look (the scene's orbSpriteShader uniforms: its init values, `applyMapComp`, `applyMapDarkTuning`)
         typealias D = CorpusPhysicsScene.DarkOrbTuning
@@ -3356,7 +3357,7 @@ extension MapMetalView: MapDebugHooks {
     /// The Map rendered OFFSCREEN by the same renderer (a texture, not the drawable): works with the screen locked.
     func proofRender(scale: CGFloat, clear: (Double, Double, Double), hidingTitleOf hidden: String? = nil,
                      hidingOrbOf hiddenOrb: String? = nil) -> CGImage? {
-        debugFillStillsNow()   // 3.2 — "Orbs" ≠ Flat: every wanted still filled first (unpaced; the harness's stills)
+        if !Self.debugSkipProofFill { debugFillStillsNow() }   // 3.2 — "Orbs" ≠ Flat: every wanted still filled first (unpaced; the harness's stills); k.4's "ship" pass draws what the ticks left
         MapMetalPipelines.shared?.debugWaitGroundLook()   // 5.7d — Riso's / Wash's variants built (the stills never draw the fallback)
         upload()
         // 4.4 — `-MapCardMorphSelfTest`'s title read: one orb's title faded to 0 in this render only (the uploaded copy)
@@ -3365,6 +3366,10 @@ extension MapMetalView: MapDebugHooks {
         }
         if let hiddenOrb, let i = model.library.index[hiddenOrb], let k = renderer.instance(ofSlot: i), let b = renderer.uploaded {
             b.contents().bindMemory(to: MMOrb.self, capacity: renderer.instances.count)[k].p2.x = 0   // the orb and its title
+        }
+        if Self.debugFullRevealRender, let b = renderer.uploaded {   // k.4 — the alias sweep: every still shown in full (its tier as chosen)
+            let o = b.contents().bindMemory(to: MMOrb.self, capacity: renderer.instances.count)
+            for k in renderer.instances.indices where o[k].p5 != .zero { o[k].p5.z = 1; o[k].p5.w = 1 }
         }
         let w = Int((bounds.width * scale).rounded()), h = Int((bounds.height * scale).rounded())
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapMetalRenderer.pixelFormat, width: w, height: h, mipmapped: false)

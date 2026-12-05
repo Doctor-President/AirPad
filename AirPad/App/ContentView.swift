@@ -216,7 +216,7 @@ struct ContentView: View {
                                   ("-MapBubbleLiveSelfTest", 4.0), ("-MapLookFallbackSelfTest", 4.0),
                                   ("-MapLookPickSelfTest", 4.0), ("-MapA11ySelfTest", 4.0), ("-MapA11ySpike", 4.0),
                                   ("-MapKeysSelfTest", 4.0), ("-MapA11yLookSelfTest", 4.0),
-                                  ("-MapPillBlurSelfTest", 4.0)]
+                                  ("-MapPillBlurSelfTest", 4.0), ("-MapAliasSweep", 4.0)]
                     where ProcessInfo.processInfo.arguments.contains(arg) {
                     Task { @MainActor in
                         for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
@@ -237,6 +237,7 @@ struct ContentView: View {
                         case "-MapA11ySelfTest": NSLog("%@", await MapA11ySelfTest.run())   // 2d · stage 6 · 6.0–6.1
                         case "-MapA11yLookSelfTest": NSLog("%@", await MapA11yLookSelfTest.run())   // 2d · stage 6 · 6.3
                         case "-MapPillBlurSelfTest": NSLog("%@", await MapPillBlurSelfTest.run())   // 2d · amend k · k.3
+                        case "-MapAliasSweep": NSLog("%@", await MapAliasSweep.run())   // 2d · amend k · k.4
                         #if targetEnvironment(macCatalyst)
                         case "-MapMorphCadenceSelfTest": NSLog("%@", await MapMorphCadenceSelfTest.run())   // 2d · stage 4 · 4.6a
                         case "-BandLookProbe": NSLog("%@", BandLookProbe.run())   // 2d · stage 4 · 4.6e

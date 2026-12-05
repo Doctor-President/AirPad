@@ -82,6 +82,9 @@ final class MapController {
 
     init() {
         mount(MapRendererChoice.current)
+        #if (DEBUG || PANBENCH) && !targetEnvironment(macCatalyst)
+        MapPhoneDrive.register(self)   // 2d · stage 7 · 7.4 — the phone driver (inert without -MapPhoneDrive / -MapPhoneDriveWatch)
+        #endif
     }
 
     /// Make and attach the renderer for `c`: today's scene (as `CanvasView`'s `@State scene` made it; 2d · 2.0 moved

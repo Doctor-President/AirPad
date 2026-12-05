@@ -576,7 +576,11 @@ enum MapNewMapSelfTest {
             return "[NEWMAPBENCH] FAIL — not on the new Map (launch with -MapRenderer new)"
         }
         let r = v.renderer, m = v.model
-        let pt = CGSize(width: 1439, height: 1027), k: CGFloat = 2
+        // 2d · stage 7 · 7.4 — `-NewMapBenchSize 440x956 -NewMapBenchScale 3`: the bench at another size (the phone's pixels,
+        // the INFO pre-estimate); default T's 1439 × 1027 pt × 2.
+        let sz = (UserDefaults.standard.string(forKey: "NewMapBenchSize") ?? "").split(separator: "x").compactMap { Double($0) }
+        let pt = sz.count == 2 ? CGSize(width: sz[0], height: sz[1]) : CGSize(width: 1439, height: 1027)
+        let k = CGFloat(Double(UserDefaults.standard.string(forKey: "NewMapBenchScale") ?? "") ?? 2)
         let W = Int(pt.width * k), H = Int(pt.height * k)
         func target(readable: Bool) -> MTLTexture? {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: MapMetalRenderer.pixelFormat, width: W, height: H, mipmapped: false)

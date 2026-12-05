@@ -90,6 +90,7 @@
 		23EF06FBC37B45C59878E401 /* sourceserifbold_msdf.png in Resources */ = {isa = PBXBuildFile; fileRef = 90E38D75A30514BED99D2082 /* sourceserifbold_msdf.png */; };
 		24F92F9144D4A8D7F4000BC2 /* CardShowcaseGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E3B055A71B3FC37FD3282CA /* CardShowcaseGallery.swift */; };
 		26233ACE57DB1E7236DC906B /* GoodFlowRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EA5BC19D0B0689134A864AC /* GoodFlowRenderer.swift */; };
+		26790D3FB763A1BFF95F7DDB /* MapPhoneDrive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87227AF242869DB528609801 /* MapPhoneDrive.swift */; };
 		26C142AF912CDC64692D2005 /* MapModelSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B89C5E88E55FAD4043F6DBC /* MapModelSelfTest.swift */; };
 		26E14B3E298318D333114703 /* TodayCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AA8521DD3D6E9D3A98EF6EB /* TodayCardView.swift */; };
 		2733262BA259E300B3613CF3 /* Tag.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39E6876F450FCAC6F6B1A9CF /* Tag.swift */; };
@@ -192,6 +193,7 @@
 		50DC50BEDB156FA63FDCB05A /* CorpusIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38A3FAF363374C7CF5B97E3B /* CorpusIndex.swift */; };
 		514CFC25C6AAC1607E3E31E6 /* LeverButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99AE7198F824D189DAD581EE /* LeverButton.swift */; };
 		51864CB87A34BFA4C9F5D563 /* DocumentNaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13209372046A2ACD8BAB1789 /* DocumentNaming.swift */; };
+		520625EC80BEA2E2A54AC4F4 /* MapPhoneFingerCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0ADA6678792BE02D59615891 /* MapPhoneFingerCheck.swift */; };
 		524632EA61033FFCA11734F8 /* BentoLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB97C8C89A4E56E95903000D /* BentoLayout.swift */; };
 		52D3D753240395AD3A873749 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88ABC9EFFF4787FFDF05A2CB /* DashboardView.swift */; };
 		52E814CA75A30AACE5AC618A /* AirPadWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 69902D1D994B371BD68A2D71 /* AirPadWidgets.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -641,6 +643,7 @@
 		09D0243E524E09781995DF68 /* CitationReference.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CitationReference.swift; sourceTree = "<group>"; };
 		0A34A4DFFDC9B2517FDF2431 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		0AD607D873DD5FF571DE6C5D /* CardLinkTile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardLinkTile.swift; sourceTree = "<group>"; };
+		0ADA6678792BE02D59615891 /* MapPhoneFingerCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapPhoneFingerCheck.swift; sourceTree = "<group>"; };
 		0B064B5B05C0EEE1A64713A5 /* MacEntryCollection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacEntryCollection.swift; sourceTree = "<group>"; };
 		0B37326A27826C7715C130B6 /* SingleMediaBody.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleMediaBody.swift; sourceTree = "<group>"; };
 		0C38EEC0DB9F051F85839CCE /* ChatSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatSession.swift; sourceTree = "<group>"; };
@@ -904,6 +907,7 @@
 		8587B8FB965733F87A837170 /* FieldValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FieldValue.swift; sourceTree = "<group>"; };
 		85995050BC812122755EEE8E /* TerritoryLayoutSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerritoryLayoutSnapshot.swift; sourceTree = "<group>"; };
 		86247A5A2A07676459007E67 /* AppCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCommands.swift; sourceTree = "<group>"; };
+		87227AF242869DB528609801 /* MapPhoneDrive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapPhoneDrive.swift; sourceTree = "<group>"; };
 		87ABAE5EF1669794E0C9F8F8 /* RecorderRender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecorderRender.swift; sourceTree = "<group>"; };
 		884F21B2684954C76BBC6139 /* LocalDrafts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDrafts.swift; sourceTree = "<group>"; };
 		88A13C2113DC9781B455DF42 /* PastePadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PastePadView.swift; sourceTree = "<group>"; };
@@ -1262,6 +1266,7 @@
 				D4B8DB8C12A968A46E78E157 /* MapModel.swift */,
 				3B89C5E88E55FAD4043F6DBC /* MapModelSelfTest.swift */,
 				145C382E84DE24E30721C302 /* MapOrbStills.swift */,
+				87227AF242869DB528609801 /* MapPhoneDrive.swift */,
 				9A1192C01F48D65E220E33D0 /* MapPointerSelfTest.swift */,
 				17799E8F40CDD8B213E5B1B2 /* MapProofHarness.swift */,
 				12CEDF063430580D0E38A4EA /* MapRendererChoice.swift */,
@@ -1322,6 +1327,7 @@
 				24A6A32F900316F628EEF046 /* LongPaste.swift */,
 				DD915DF68A27E1ED37382E19 /* ManageModelsRepro.swift */,
 				4586817AB9631F3A44DE7600 /* MapA11yUITests.swift */,
+				0ADA6678792BE02D59615891 /* MapPhoneFingerCheck.swift */,
 				F064676E283EB96576825D2E /* MapRendererSwitchUI.swift */,
 				89CBDAE6C3E6486FB82997D4 /* MapRestWake.swift */,
 				D8CE244744C297BE29D39D59 /* MergeIntoUI.swift */,
@@ -2369,6 +2375,7 @@
 				6CEA0A9E6957A4D316649C54 /* LongPaste.swift in Sources */,
 				570D62A8CEA2A19CC44B383D /* ManageModelsRepro.swift in Sources */,
 				4D0503639371A79C793924CD /* MapA11yUITests.swift in Sources */,
+				520625EC80BEA2E2A54AC4F4 /* MapPhoneFingerCheck.swift in Sources */,
 				F08E84A7AEC16F49D7356B81 /* MapRendererSwitchUI.swift in Sources */,
 				ED209AB861CC4309CBEE1A31 /* MapRestWake.swift in Sources */,
 				110A3513C4DEC7ECD99CAE8D /* MergeIntoUI.swift in Sources */,
@@ -2657,6 +2664,7 @@
 				3C3B91B887F3D3990FFB9388 /* MapModel.swift in Sources */,
 				26C142AF912CDC64692D2005 /* MapModelSelfTest.swift in Sources */,
 				FEE4A655FD8A34AB2A5EBBC5 /* MapOrbStills.swift in Sources */,
+				26790D3FB763A1BFF95F7DDB /* MapPhoneDrive.swift in Sources */,
 				387AC23E16A52397AB46891A /* MapPointerSelfTest.swift in Sources */,
 				589FA1D591A4C407210A31F2 /* MapProofHarness.swift in Sources */,
 				3A25465012F4FC3D960D3EF0 /* MapRendererChoice.swift in Sources */,

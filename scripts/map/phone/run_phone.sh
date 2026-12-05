@@ -2,8 +2,8 @@
 # 2d · stage 7 · 7.6 — the phone reading (design-refs/sweep-2d/stage7-design.md §4): install "Map Bench", run the scripted
 # cases, record the traces, read them, then the hand launch for T and the uninstall.
 #
-#   scripts/map/phone/run_phone.sh <UDID> --i-warned-T [--no-hand] [--keep] [--app <MapBench.app>]
-#   scripts/map/phone/run_phone.sh sim --dry-sim [--no-build] [--short]
+#   scripts/map/phone/run_phone.sh <UDID> --i-warned-T [--no-hand] [--keep] [--app <MapBench.app>] [--continue-past-20]
+#   scripts/map/phone/run_phone.sh sim --dry-sim [--no-build] [--short] [--ask-at <min>] [--force-fail <case>]
 #
 # DEVICE MODE is run by the lead only, inside T's stage-7 touch (after `relay.py notify` and the touch file), and only with
 # --i-warned-T: the lead tells T in the same turn, before the command, "running on your phone now; no prompt is expected;
@@ -12,9 +12,27 @@
 # setting of T's changed, no -allowProvisioningUpdates, no App Store Connect. Nothing runs past ~20 minutes without asking T.
 #
 # --dry-sim runs every step against the "CC 2d" Simulator instead (the same cases and launch arguments, the bench flags built
-# for the Simulator, not re-signed: build/dd-ios-bench), except devicectl and xctrace-on-device, which are printed as
-# "[dry-sim] skipped: …". It checks: every case DONE, the read table printed, the cleanup ran (the Simulator's app removed).
-# --short (dry-sim only) shortens the heat run's mix (300 → 40 s) and the hand step (no wait); the halo wait still applies.
+# for the Simulator, not re-signed: build/dd-ios-bench), except devicectl, which is printed as "[dry-sim] skipped: …". The
+# traces are real Metal System Traces of the Simulator (7.7: so the record / kill / export / parse / delete path runs; the
+# Simulator's GPU work is SimMetalHost's, so the parse reads no rows for the bench there). It checks: every case DONE, the read
+# table printed, the cleanup ran (the Simulator's app removed). --short shortens the heat run's mix (300 → 40 s); the hand step
+# never waits in a dry run; the halo wait still applies. --force-fail <case> (dry-sim only) fails that case 25 s in (the trap's
+# test). --ask-at <min> moves the 20-minute question (the gate's test).
+#
+# 7.7 (review L-2, L-3, L-5):
+# - A trap (EXIT / INT / TERM) stops only the processes this script started (its background trace jobs and their children:
+#   timeout, xctrace), deletes any trace whose recording did not finish, and uninstalls Map Bench (com.doctorpresident.mapbench
+#   only). A SIGKILL cannot be trapped: then `xcrun devicectl device uninstall app --device <UDID> com.doctorpresident.mapbench`.
+# - A failed scripted step (a launch, no DONE) reads the crash logs, stops the scripted part and moves on to T's hand, as long
+#   as the app is installed and the storage line read `bench-scratch`. A wrong storage line stops at once and uninstalls (it is
+#   read while P0 runs, a few seconds after the launch).
+# - T's time: the traces are exported and read, and the table printed, AFTER T's hand and the confirmed uninstall (T can unplug
+#   then: the script says so). Every line carries the minutes since the start. From --ask-at (default 20) minutes on, the script
+#   asks once ("ASK T") and, at the next step, waits for the lead: `touch <out>/continue` (go on) or `touch <out>/stop` (skip
+#   the rest, uninstall); no answer in 10 min = stop. `--continue-past-20` = T already said yes to going past 20 minutes.
+# - T's hand ends when the lead runs `touch <out>/hand-done` (or Return, if run in a terminal); at most 15 min.
+# - The bench's executable is MapBench (build_bench.sh renames it): the trace parse filters on "MapBench", the crash logs on
+#   "mapbench" (bundle id / executable); T's own AirPad never matches. Crash logs not naming the bench are deleted unread.
 #
 # The schedule (design §4b; 7.6 rulings):
 #   P0  New · dark · Flat:  seed (+ a rest: its footprint is the seeding launch's, inflated by the seed: not the baseline)
@@ -25,7 +43,8 @@
 #   P4  New · dark · Reveal (heat): cool (thermal nominal, ≤ 120 s), fill, cards (10 opens, a pan to a fresh area between
 #       them), mix 300 s (traces at 0:30 and 4:30), rest — the halo born at this launch is gone after the mix, so the driver's
 #       halo wait (lead's ruling b) is short and this rest is the "0 frames at rest" reading; its footprint is "after fill"
-#   pull, parse, delete traces, the read table; then the hand launch (Tilt light on) and the uninstall.
+#   then the hand launch (Tilt light on), the uninstall (confirmed: T can unplug), and only then (the Mac alone) the traces
+#   exported, parsed and deleted, and the read table.
 # Every launch passes the first-run callout keys (else the first case runs under a card). Every devicectl / xctrace / simctl
 # call is under `timeout`. Recordings: <out>/<case>/{phone-drive.json,recording.json,read.txt}; the table: <out>/table.md.
 set -u
@@ -33,22 +52,74 @@ W=${0:A:h:h:h:h}; cd $W
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 UDID=${1:-}; [[ -z $UDID || $UDID == --* ]] && { echo "usage: run_phone.sh <UDID> --i-warned-T [--no-hand] [--keep] | run_phone.sh sim --dry-sim"; exit 64 }
 shift
-WARNED=0; DRY=0; BUILD=1; HAND=1; KEEP=0; SHORT=0; APP=$W/build/runs/2d-s7-bench/MapBench.app
+WARNED=0; DRY=0; BUILD=1; HAND=1; KEEP=0; SHORT=0; APP=$W/build/runs/2d-s7-bench/MapBench.app; CONT20=0; ASKAT=20; FORCEFAIL=""
 while (( $# )); do
   case $1 in
     --i-warned-T) WARNED=1 ;; --dry-sim) DRY=1 ;; --no-build) BUILD=0 ;; --no-hand) HAND=0 ;; --keep) KEEP=1 ;; --short) SHORT=1 ;;
-    --app) APP=$2; shift ;;
+    --app) APP=$2; shift ;; --continue-past-20) CONT20=1 ;; --ask-at) ASKAT=$2; shift ;; --force-fail) FORCEFAIL=$2; shift ;;
     *) echo "unknown option $1"; exit 64 ;;
   esac; shift
 done
 (( DRY || WARNED )) || { echo "REFUSED: pass --i-warned-T only after T has been told the phone run is starting (~20 min)."; exit 2 }
+(( DRY )) || [[ -z $FORCEFAIL && $ASKAT == 20 ]] || { echo "REFUSED: --force-fail / --ask-at are dry-sim tests"; exit 64 }
 OUT=$W/build/runs/2d-s7-phone-$( (( DRY )) && echo drysim- )$(date +%Y%m%d-%H%M%S); mkdir -p $OUT; touch $OUT/.keep; TMP=$OUT/.tmp; mkdir -p $TMP
 LOG=$OUT/run.txt
-say() { print -r -- "[run_phone $(date +%H:%M:%S)] $*" | tee -a $LOG }
-die() { say "STOP: $*"; cleanup; exit ${2:-2} }
+T0=$SECONDS
+el() { printf '%.1f' $(( (SECONDS - T0) / 60.0 )) }
+say() { print -r -- "[run_phone $(date +%H:%M:%S) +$(el) min] $*" | tee -a $LOG }
+die() { say "STOP: $*"; exit ${2:-2} }   # the EXIT trap stops the background jobs, deletes partial traces and uninstalls
 SIM=9A9CFA0C-A27A-453F-BA3F-FE4B0496BD89
-if (( DRY )); then BUNDLE=com.doctorpresident.airpad; APP=$W/build/dd-ios-bench/Build/Products/Release-iphonesimulator/AirPad.app
-else BUNDLE=com.doctorpresident.mapbench; fi
+# PROC: the trace parse's process filter = the bench's executable (build_bench.sh renames it MapBench), never "AirPad"
+if (( DRY )); then BUNDLE=com.doctorpresident.airpad; APP=$W/build/dd-ios-bench/Build/Products/Release-iphonesimulator/AirPad.app; TDEV=$SIM
+else BUNDLE=com.doctorpresident.mapbench; TDEV=$UDID; fi
+PROC=MapBench
+INSTALL_TRIED=0; CLEANED=0; STORAGE_OK=0; STOP20=0; ASKED=0; BGPIDS=()
+
+# ---- the trap: only this script's own processes; partial traces; the uninstall (7.7, review L-2) --------------------------
+desc() { local p; for p in $(pgrep -P $1 2>/dev/null); do desc $p; print $p; done }
+alive() { local p; for p in "$@"; do kill -0 $p 2>/dev/null && return 0; done; return 1 }
+stop_bg() {      # the background jobs this script started (trace recorders) and every child of theirs (timeout, xctrace)
+  local p all=() round i
+  for round in 1 2; do   # twice: a child spawned between the snapshot and the kill
+    all=(); for p in $BGPIDS; do all+=($(desc $p)); kill -0 $p 2>/dev/null && all+=($p); done
+    (( ${#all} )) || break
+    say "stopping this script's own background jobs: pids ${all}"
+    kill -TERM $all 2>/dev/null
+    for i in {1..30}; do alive $all || break; sleep 1; done
+    alive $all && { say "  still running after 30 s: SIGKILL"; kill -KILL $all 2>/dev/null; sleep 1 }
+  done
+  for p in $BGPIDS; do wait $p 2>/dev/null; done
+  BGPIDS=()
+  local m; for m in $TMP/*.recording(N); do rm -rf ${m%.recording}.trace $m; say "  partial trace deleted: ${${m:t}%.recording}"; done
+  return 0
+}
+waitbg() { local p; for p in $BGPIDS; do wait $p 2>/dev/null; done; BGPIDS=() }
+on_exit() {
+  local rc=$?
+  trap - EXIT INT TERM
+  stop_bg
+  (( INSTALL_TRIED && ! CLEANED )) && cleanup
+  say "exit $rc"
+  exit $rc
+}
+trap on_exit EXIT
+trap 'say "INTERRUPTED (SIGINT)"; exit 130' INT
+trap 'say "INTERRUPTED (SIGTERM)"; exit 143' TERM
+
+# ---- the 20-minute box (7.7, review L-3): ask once; at the next step wait for the lead's answer ---------------------------
+gate20() {       # gate20 <the step about to start>: 0 = go on, 1 = stop here
+  (( STOP20 )) && return 1
+  (( CONT20 || SECONDS - T0 < ASKAT * 60 )) && return 0
+  (( ASKED )) || { ASKED=1; say "ASK T: $(el) min have passed (the box is ${ASKAT}). Go on? Lead: touch $OUT/continue to go on, or touch $OUT/stop to stop here (Map Bench is uninstalled; the reading runs on the Mac)." }
+  say "waiting for the lead before '$1' (up to 10 min; no answer = stop)"
+  local t=$SECONDS
+  while (( SECONDS - t < 600 )); do
+    [[ -e $OUT/continue ]] && { CONT20=1; say "lead: continue"; return 0 }
+    [[ -e $OUT/stop ]] && { STOP20=1; say "lead: stop"; return 1 }
+    sleep 5
+  done
+  STOP20=1; say "no answer in 10 min: stop"; return 1
+}
 CALLOUTS=(); for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do
   CALLOUTS+=(-com.airpad.callouts.$k YES); done
 BASE=(-UITestLibrary -UITestSampleLibrary -OpenMap $CALLOUTS -perf.recorder.on YES)
@@ -87,16 +158,23 @@ dev_stop() {     # the Simulator: terminate; the phone: the next launch's --term
   return 0
 }
 crashlogs() {    # a stalled or failed step: read the phone's crash logs before guessing (memory devicectl-tunnel-and-crash-logs)
-  (( DRY )) && return
-  timeout 180 xcrun devicectl device copy from --device $UDID --domain-type systemCrashLogs --source / --destination $OUT/crashlogs > /dev/null 2>&1
-  say "crash logs naming the bench: $(grep -l -r -i 'mapbench\|AirPad' $OUT/crashlogs 2>/dev/null | head -3 | tr '\n' ' ')"
+  (( DRY )) && { say "[dry-sim] skipped: xcrun devicectl device copy from --domain-type systemCrashLogs (crash logs)"; return }
+  local D=$TMP/crash-all f n=0; rm -rf $D; mkdir -p $OUT/crashlogs
+  timeout 180 xcrun devicectl device copy from --device $UDID --domain-type systemCrashLogs --source / --destination $D > /dev/null 2>&1
+  # the bench only (its bundle id / its executable MapBench); every other app's log is deleted unread (review I-7)
+  for f in ${(0)"$(grep -l -r -i --null -- mapbench $D 2>/dev/null)"}; do [[ -f $f ]] && cp "$f" $OUT/crashlogs/ && n=$((n + 1)); done
+  rm -rf $D
+  say "crash logs naming the bench: $n kept in crashlogs/ ($(ls $OUT/crashlogs 2>/dev/null | head -3 | tr '\n' ' '))"
 }
-trace() {        # trace <name> <seconds>: record an on-screen Metal System Trace now (≈ 1 GB per 20 s); read later
-  local n=$1 s=$2
-  if (( DRY )); then say "[dry-sim] skipped: xcrun xctrace record --device $UDID --template 'Metal System Trace' --all-processes --time-limit ${s}s ($n)"; return; fi
-  timeout $((s + 90)) xcrun xctrace record --device $UDID --template 'Metal System Trace' --all-processes --time-limit ${s}s \
-    --output $TMP/$n.trace --no-prompt > $TMP/$n.xctrace.log 2>&1 || say "  trace $n: xctrace exit $? (see .tmp/$n.xctrace.log)"
-  say "  trace $n recorded"
+trace() {        # trace <name> <seconds>: record an on-screen Metal System Trace now (≈ 1 GB per 20 s on the phone); read later
+  local n=$1 s=$2 rc
+  hold
+  : > $TMP/$n.recording   # the mark of a recording in progress: the trap deletes such a trace
+  timeout $((s + 90)) xcrun xctrace record --device $TDEV --template 'Metal System Trace' --all-processes --time-limit ${s}s \
+    --output $TMP/$n.trace --no-prompt > $TMP/$n.xctrace.log 2>&1; rc=$?
+  if (( rc )); then rm -rf $TMP/$n.trace; say "  trace $n: xctrace exit $rc (see .tmp/$n.xctrace.log); its partial trace deleted"
+  else say "  trace $n recorded$( (( DRY )) && echo ' (the Simulator)')"; fi
+  rm -f $TMP/$n.recording
 }
 read_traces() {  # export the GPU intervals, parse (scripts/perf/gpuparse.py), delete each trace
   local t n
@@ -104,7 +182,7 @@ read_traces() {  # export the GPU intervals, parse (scripts/perf/gpuparse.py), d
     n=${t:t:r}
     timeout 300 xcrun xctrace export --input $t --xpath '/trace-toc/run[@number="1"]/data/table[@schema="metal-gpu-intervals"]' \
       --output $TMP/$n.gpu.xml > /dev/null 2>&1
-    timeout 300 python3 scripts/perf/gpuparse.py $TMP/$n.gpu.xml AirPad > $OUT/$n.gpu.txt 2>&1
+    timeout 300 python3 scripts/perf/gpuparse.py $TMP/$n.gpu.xml $PROC > $OUT/$n.gpu.txt 2>&1
     timeout 300 xcrun xctrace export --input $t --toc --output $TMP/$n.toc.xml > /dev/null 2>&1
     grep -o 'performance-state[^<]*' $TMP/$n.toc.xml 2>/dev/null | head -3 >> $OUT/$n.gpu.txt
     rm -rf $t $TMP/$n.gpu.xml
@@ -119,15 +197,18 @@ drive() {        # drive <tag> <seconds to wait at most> <args…> — the drive
   local tag=$1 limit=$2; shift 2
   mkdir -p $OUT/$tag
   dev_pull Library/Caches/phone-drive.json $TMP/pd-before.json; local before=$(dones $TMP/pd-before.json)
-  dev_launch $tag $BASE "$@" || { tail -5 $TMP/launch-$tag.log | tee -a $LOG; crashlogs; die "launch failed ($tag): trusted developer? unlocked?" 4 }
+  dev_launch $tag $BASE "$@" || { tail -5 $TMP/launch-$tag.log | tee -a $LOG; say "$tag: launch failed (trusted developer? unlocked?)"; crashlogs; return 2 }
   say "$tag: launched ($*)"
   local t0=$SECONDS ok=0
   while (( SECONDS - t0 < limit )); do
     sleep 10
+    (( STORAGE_OK )) || storage early   # a wrong storage line stops at once (review I-8)
+    (( ASKED || CONT20 || SECONDS - T0 < ASKAT * 60 )) || { ASKED=1; say "ASK T: $(el) min have passed during $tag (the box is ${ASKAT}); the script asks the lead before its next step (touch $OUT/continue or $OUT/stop)" }
+    if [[ $FORCEFAIL == $tag ]] && (( SECONDS - t0 >= 25 )); then say "$tag: FORCED FAILURE (--force-fail, the trap's test)"; crashlogs; return 3; fi
     dev_pull Library/Caches/phone-drive.json $TMP/pd.json || continue
     (( $(dones $TMP/pd.json) > before )) && { ok=1; break }
   done
-  if (( ! ok )); then crashlogs; say "$tag: no DONE in ${limit} s"; return 1; fi
+  if (( ! ok )); then say "$tag: no DONE in ${limit} s"; crashlogs; return 1; fi
   python3 -I - $TMP/pd.json $before $OUT/$tag/phone-drive.json <<'PY'
 import json, sys
 lines = [l for l in open(sys.argv[1]) if l.strip()]
@@ -146,13 +227,24 @@ PY
   return 0
 }
 
+storage() {      # storage [early]: the bench's storage line; wrong = stop at once (uninstall); missing = not read yet
+  dev_pull Library/Caches/phonebench-storage.txt $OUT/phonebench-storage.txt || { [[ ${1:-} == early ]] || say "storage line not read"; return 1 }
+  local st=$(cat $OUT/phonebench-storage.txt 2>/dev/null)
+  [[ $st == *"root=bench-scratch"* ]] || die "the storage line is not the bench scratch: '$st' — uninstalling" 5
+  STORAGE_OK=1; say "storage: $st"
+}
+
 cleanup() {
+  CLEANED=1
   dev_stop
   if (( DRY )); then timeout 120 xcrun simctl uninstall $SIM $BUNDLE > /dev/null 2>&1; zsh scripts/map/clear_map_keys.sh ios > /dev/null 2>&1
     say "cleanup: the Simulator's app removed ($( [[ -z $(cont) ]] && echo gone || echo STILL THERE ))"
   elif (( ! KEEP )); then timeout 120 xcrun devicectl device uninstall app --device $UDID $BUNDLE > $TMP/uninstall.log 2>&1
     timeout 60 xcrun devicectl device info apps --device $UDID --bundle-id $BUNDLE --json-output $TMP/apps.json > /dev/null 2>&1
-    say "cleanup: Map Bench uninstalled ($(python3 -I -c "import json,sys; print('gone' if not json.load(open(sys.argv[1]))['result'].get('apps') else 'STILL THERE')" $TMP/apps.json 2>/dev/null))"
+    local gone=$(python3 -I -c "import json,sys; print('gone' if not json.load(open(sys.argv[1]))['result'].get('apps') else 'STILL THERE')" $TMP/apps.json 2>/dev/null)
+    say "cleanup: Map Bench uninstalled (${gone:-not confirmed})"
+    [[ $gone == gone ]] && say "T CAN UNPLUG NOW (Map Bench is gone; the reading continues on the Mac)" \
+      || say "Map Bench may still be on the phone: xcrun devicectl device uninstall app --device $UDID $BUNDLE"
   else say "cleanup: Map Bench kept (--keep); remove with: xcrun devicectl device uninstall app --device $UDID $BUNDLE"; fi
 }
 
@@ -190,41 +282,55 @@ PY
     || { say "STOP: the phone is locked"; exit 2 }
 fi
 say "installing $( (( DRY )) && echo 'the Simulator bench build' || echo 'Map Bench') ($BUNDLE)"
+INSTALL_TRIED=1
 dev_install || { tail -5 $TMP/install.log 2>/dev/null | tee -a $LOG; die "install failed (fallback (b) needs T's yes: design §5)" 4 }
 
-# ---- P0: seed + the memory baseline (New, dark, Flat) ---------------------------------------------------------------------
-drive p0-seed 240 -MapRenderer new -appearance.override dark -goodflow.map.orbs flat -MapPhoneDrive seed,rest -MapPhoneDriveHaloWait 0 \
-  -PerfRecorderSeconds 330 || die "P0 did not finish"
-dev_pull Library/Caches/phonebench-storage.txt $OUT/phonebench-storage.txt
-st=$(cat $OUT/phonebench-storage.txt 2>/dev/null)
-[[ $st == *"root=bench-scratch"* ]] || die "the storage line is not the bench scratch: '$st' — uninstalling" 5
-say "storage: $st"
-python3 -I -c "
+# ---- the scripted part: a failed step (a launch, no DONE) stops it; T's hand follows if the storage line read bench-scratch --
+scripted() {
+  # P0: seed (its rest is inflated by the seeding itself: not the baseline) — New, dark, Flat
+  gate20 P0 || return 9; say "== P0 seed"
+  drive p0-seed 240 -MapRenderer new -appearance.override dark -goodflow.map.orbs flat -MapPhoneDrive seed,rest -MapPhoneDriveHaloWait 0 \
+    -PerfRecorderSeconds 330; local rc=$?
+  (( STORAGE_OK )) || storage   # wrong = stop at once (die → the trap uninstalls); missing = no hand
+  (( rc )) && return $rc
+  (( STORAGE_OK )) || return 6
+  python3 -I -c "
 import json,sys
 h=next(json.loads(l) for l in open(sys.argv[1]) if '\"START\"' in l)
 print(f\"  header: orbs {h.get('orbs')} · battery {h.get('battery')} state {h.get('batteryState')} · low power {h.get('lowPower')} · thermal {h.get('thermal')} · view {h.get('view')} · maxFPS {h.get('maxFPS')}\")
 sys.exit(3 if h.get('lowPower') else 0)" $OUT/p0-seed/phone-drive.json | tee -a $LOG
-[[ ${pipestatus[1]} == 3 ]] && say "NOTE FOR T: Low Power Mode is on (his setting; he turns it off, the run waits 60 s)" && sleep 60
+  [[ ${pipestatus[1]} == 3 ]] && say "NOTE FOR T: Low Power Mode is on (his setting; he turns it off, the run waits 60 s)" && sleep 60
 
-# ---- P1: the memory baseline in a relaunch (the seed's launch is inflated by the seeding itself: 127 MB on the Simulator vs
-# ~55 after a relaunch) — New, dark, Flat: no still is ever made in this process; the launch's halo is live (no wait: frames INFO)
-drive p1-base 120 -MapRenderer new -appearance.override dark -goodflow.map.orbs flat -MapPhoneDrive rest -MapPhoneDriveHaloWait 0 \
-  -PerfRecorderSeconds 120 || say "P1 did not finish (no memory baseline)"
+  # P1: the memory baseline in a relaunch (the seed's launch is inflated by the seeding itself: 127 MB on the Simulator vs
+  # ~55 after a relaunch) — New, dark, Flat: no still is ever made in this process; the launch's halo is live (no wait: frames INFO)
+  gate20 P1 || return 9; say "== P1 base"
+  drive p1-base 120 -MapRenderer new -appearance.override dark -goodflow.map.orbs flat -MapPhoneDrive rest -MapPhoneDriveHaloWait 0 \
+    -PerfRecorderSeconds 120 || return $?
 
-# ---- P2: New, light, Reveal — mix 40 s with a 20 s trace inside it -------------------------------------------------------------
-( sleep 15; trace p2-new-light 20 ) &
-drive p2-new-light 200 -MapRenderer new -appearance.override light -goodflow.map.orbs reveal -MapPhoneDrive mix -MapPhoneDriveSeconds 40 \
-  -PerfRecorderSeconds 330 || say "P2 did not finish (carrying on)"
-wait
+  # P2: New, light, Reveal — mix 40 s with a 20 s trace inside it
+  gate20 P2 || return 9; say "== P2 new light"
+  ( sleep 15; trace p2-new-light 20 ) & BGPIDS+=($!)
+  drive p2-new-light 200 -MapRenderer new -appearance.override light -goodflow.map.orbs reveal -MapPhoneDrive mix -MapPhoneDriveSeconds 40 \
+    -PerfRecorderSeconds 330 || return $?
+  waitbg
 
-# ---- P3: Today, dark, Flat — the control ------------------------------------------------------------------------------------
-( sleep 15; trace p3-today-dark 20 ) &
-drive p3-today-dark 200 -MapRenderer today -appearance.override dark -goodflow.map.orbs flat -MapPhoneDrive mix -MapPhoneDriveSeconds 40 \
-  -PerfRecorderSeconds 330 || say "P3 did not finish (carrying on)"
-wait
+  # P3: Today, dark, Flat — the control
+  gate20 P3 || return 9; say "== P3 today dark"
+  ( sleep 15; trace p3-today-dark 20 ) & BGPIDS+=($!)
+  drive p3-today-dark 200 -MapRenderer today -appearance.override dark -goodflow.map.orbs flat -MapPhoneDrive mix -MapPhoneDriveSeconds 40 \
+    -PerfRecorderSeconds 330 || return $?
+  waitbg
 
-# ---- P4: New, dark, Reveal — heat (5 min of motion), cards, then the rest after the launch's halo is gone -------------------
-# the traces at 0:30 and 4:30 of the mix: cool ≤ 120 + fill ~20 + cards ~40 s come first, so they are timed from the mix's
+  # P4: New, dark, Reveal — heat (5 min of motion), cards, then the rest after the launch's halo is gone
+  gate20 P4 || return 9; say "== P4 heat"
+  dev_pull Library/Caches/phone-drive.json $TMP/pd-p4-before.json
+  p4trace & BGPIDS+=($!)
+  drive p4-heat $((MIX4 + 120 + 300 + 180)) -MapRenderer new -appearance.override dark -goodflow.map.orbs reveal \
+    -MapPhoneDrive cool,fill,cards,mix,rest -MapPhoneDriveSeconds $MIX4 -PerfRecorderSeconds $((MIX4 + 300)) || return $?
+  waitbg
+  return 0
+}
+# the P4 traces at 0:30 and 4:30 of the mix: cool ≤ 120 + fill ~20 + cards ~40 s come first, so they are timed from the mix's
 # start mark, read from the driver's lines as they are pulled
 p4trace() {      # the mix starts right after the cards case's line lands; traces at its 0:30 and 4:30
   local t0=$SECONDS tm=0
@@ -236,13 +342,38 @@ p4trace() {      # the mix starts right after the cards case's line lands; trace
   sleep 30; trace p4-heat-0m30 20
   if (( MIX4 >= 300 )); then local w=$(( tm + 270 - SECONDS )); (( w > 0 )) && sleep $w; trace p4-heat-4m30 20; fi
 }
-dev_pull Library/Caches/phone-drive.json $TMP/pd-p4-before.json
-p4trace &
-drive p4-heat $((MIX4 + 120 + 300 + 180)) -MapRenderer new -appearance.override dark -goodflow.map.orbs reveal \
-  -MapPhoneDrive cool,fill,cards,mix,rest -MapPhoneDriveSeconds $MIX4 -PerfRecorderSeconds $((MIX4 + 300)) || say "P4 did not finish"
-wait
 
-# ---- the reading ------------------------------------------------------------------------------------------------------------
+scripted; SRC=$?
+stop_bg   # a stopped case's trace job (and its xctrace): stopped, its partial trace deleted
+case $SRC in
+  0) say "the scripted part: every case ran" ;;
+  9) say "the scripted part: stopped at the 20-minute question" ;;
+  6) say "the scripted part: P0 ran but the storage line was never read: no hand step (the app is not proven to be on the bench scratch)" ;;
+  *) say "the scripted part STOPPED (a failed step, code $SRC; crash logs read above); moving on to T's hand" ;;
+esac
+
+# ---- T's hand (§6): the bench on the New Map, Pro, the recorder shown, "Tilt light" on (PHONEBENCH: -MapBenchTiltLight) -------
+if (( HAND && STORAGE_OK )) && gate20 "T's hand"; then
+  say "== T's hand"
+  if dev_launch hand -UITestLibrary -UITestSampleLibrary -OpenMap $CALLOUTS -MapRenderer new -perf.recorder.shown YES -perf.recorder.on YES \
+      -ProUnlocked YES -PerfRecorderSeconds 60 -MapBenchTiltLight YES; then
+    say "T's hand: Map Bench is open on the New Map (~7 min, design §6). When T is done: touch $OUT/hand-done$( [[ -t 0 ]] && echo ' (or Return here)') (at most 15 min)"
+    if (( ! DRY )); then
+      ht=$SECONDS
+      while (( SECONDS - ht < 900 )); do
+        [[ -e $OUT/hand-done ]] && break
+        if [[ -t 0 ]]; then read -t 5 -r _ && break; else sleep 5; fi
+      done
+      (( SECONDS - ht < 900 )) || say "T's hand: 15 min without hand-done: going on"
+    fi
+    dev_pull Library/Caches/PerfRecordings $OUT/hand-recordings && say "hand recordings: $(ls $OUT/hand-recordings | wc -l | tr -d ' ') file(s)"
+  else say "hand launch failed"; crashlogs; fi
+elif (( HAND )); then say "no hand step ($( (( STORAGE_OK )) && echo 'stopped at the 20-minute question' || echo 'the storage line was not read'))"
+fi
+cleanup   # the uninstall, confirmed: T can unplug
+
+# ---- the reading (the Mac alone, after the uninstall: review L-3) --------------------------------------------------------------
+say "== the reading (Mac only)"
 read_traces
 runs=(); for d in p0-seed p1-base p2-new-light p3-today-dark p4-heat; do [[ -f $OUT/$d/recording.json ]] && runs+=($OUT/$d); done
 timeout 300 python3 scripts/map/phone/read_phone.py --table $runs > $OUT/table.md 2>&1
@@ -262,14 +393,4 @@ PY
 for d in p0-seed p1-base p2-new-light p3-today-dark p4-heat; do
   [[ -f $OUT/$d/phone-drive.json ]] && say "  $d: $(python3 -I -c "import json,sys; print(' '.join(l['case']+':'+l['status'] for l in map(json.loads,open(sys.argv[1])) if 'case' in l))" $OUT/$d/phone-drive.json)"
 done
-
-# ---- T's hand (§6): the bench on the New Map, Pro, the recorder shown, "Tilt light" on (PHONEBENCH: -MapBenchTiltLight) -------
-if (( HAND )); then
-  dev_launch hand -UITestLibrary -UITestSampleLibrary -OpenMap $CALLOUTS -MapRenderer new -perf.recorder.shown YES -perf.recorder.on YES \
-    -ProUnlocked YES -PerfRecorderSeconds 60 -MapBenchTiltLight YES || say "hand launch failed"
-  say "T's hand: Map Bench is open on the New Map (~7 min, design §6). Press Return here when T is done."
-  (( DRY )) || read -r _
-  dev_pull Library/Caches/PerfRecordings $OUT/hand-recordings && say "hand recordings: $(ls $OUT/hand-recordings | wc -l | tr -d ' ') file(s)"
-fi
-cleanup
 say "done: $OUT"

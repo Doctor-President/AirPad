@@ -8,7 +8,9 @@
 #
 # The app: bundle id com.doctorpresident.mapbench, display name "Map Bench"; PlugIns / Extensions / AppClips / Watch and
 # Metadata.appintents removed (the widget + share extensions carry AirPad's ids; no Shortcuts under the bench); the URL scheme
-# and NSUbiquitousContainers removed from Info.plist; the local wildcard "iOS Team Provisioning Profile: *" embedded;
+# and NSUbiquitousContainers removed from Info.plist; the executable renamed MapBench (7.7, review L-5: the process is
+# "MapBench", so no log, trace or crash-log filter can mistake it for T's AirPad); the local wildcard
+# "iOS Team Provisioning Profile: *" embedded;
 # entitlements = application-identifier, team-identifier, get-task-allow, keychain group ONLY (no iCloud, no app group).
 # Signing: nested code first, then the app, with the local "Apple Development" identity whose certificate the profile
 # lists, --timestamp=none, under a sandbox that denies the network (offline by construction).
@@ -16,7 +18,7 @@
 # The touch rule (an Ops touch-*-start without its -answers.md) is checked before the build.
 set -u
 ROOT=${0:A:h:h:h:h}; cd $ROOT
-BID=com.doctorpresident.mapbench; NAME="Map Bench"; TEAM=8XM4B5F42Y; UDID=00008150-001E58283A8B401C
+BID=com.doctorpresident.mapbench; NAME="Map Bench"; EXE=MapBench; TEAM=8XM4B5F42Y; UDID=00008150-001E58283A8B401C
 PROFILE_NAME="iOS Team Provisioning Profile: *"
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 NOSEND='(version 1)(allow default)(deny network*)'
@@ -71,6 +73,7 @@ verify() {
   check "only the 4 allowed keys" "[[ \$(plutil -convert json -o - $OUT/entitlements.plist | python3 -c 'import json,sys; print(\",\".join(sorted(json.load(sys.stdin))))') == application-identifier,com.apple.developer.team-identifier,get-task-allow,keychain-access-groups ]]"
   check "Info.plist CFBundleIdentifier = $BID" "[[ \$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' $app/Info.plist) == $BID ]]"
   check "Info.plist CFBundleDisplayName = $NAME" "[[ \$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' $app/Info.plist) == '$NAME' ]]"
+  check "CFBundleExecutable = $EXE, the binary is $EXE, no binary named AirPad" "[[ \$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' $app/Info.plist) == $EXE && -f $app/$EXE && ! -e $app/AirPad ]]"
   check "no URL scheme, no NSUbiquitousContainers in Info.plist" "! /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes' $app/Info.plist >/dev/null 2>&1 && ! /usr/libexec/PlistBuddy -c 'Print :NSUbiquitousContainers' $app/Info.plist >/dev/null 2>&1"
   check "no PlugIns / Extensions / AppClips / Watch / Metadata.appintents" "[[ ! -e $app/PlugIns && ! -e $app/Extensions && ! -e $app/AppClips && ! -e $app/Watch && ! -e $app/Metadata.appintents ]]"
   security cms -D -i $app/embedded.mobileprovision > $OUT/embedded.plist 2>/dev/null
@@ -141,6 +144,11 @@ P=$APP/Info.plist
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BID" $P
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $NAME" $P 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $NAME" $P
 /usr/libexec/PlistBuddy -c "Set :CFBundleName MapBench" $P
+OLDEXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" $P)   # 7.7 (L-5): the executable → MapBench, before signing
+if [[ $OLDEXE != $EXE ]]; then
+  mv $APP/$OLDEXE $APP/$EXE || { echo "rename failed: $OLDEXE → $EXE"; exit 1 }
+  /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $EXE" $P
+fi
 /usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" $P 2>/dev/null
 /usr/libexec/PlistBuddy -c "Delete :NSUbiquitousContainers" $P 2>/dev/null
 cp "$PROF" $APP/embedded.mobileprovision

@@ -2104,7 +2104,17 @@ final class MapMetalView: UIView {
     #if DEBUG || PANBENCH
     /// 2d · stage 7 · 7.6 — the stills' tier fallbacks so far: fills made at a lower tier than the one aimed at because that
     /// tier had no room (k.4f: the 512 tier's 6 slices on a 3× phone). Read by the phone reader (probe 48). Counts only.
+    /// 7.7 (review L-4) — counted in `commitStillFills`, for the fills actually encoded: a want that waits in the queue is
+    /// planned again every frame and was counted on every frame (7.6).
     private(set) var stillsFallbacks = 0
+    /// 7.7 — this frame's planned fallbacks: the want's id → the lower tier it was planned at (rebuilt by `stepStills`).
+    private var stillFallbackTier: [String: Int] = [:]
+    #endif
+    #if DEBUG
+    /// 7.7 — the 7.6 count (every frame's planned fallbacks), kept beside the real one for the L-4 control
+    /// (`-MapStillFillLog YES` prints both with every fill made: `[STILLFILL]`).
+    private var debugFallbackPlans = 0
+    private static let debugStillFillLog = UserDefaults.standard.bool(forKey: "MapStillFillLog")
     #endif
 
     /// What each orb shows this frame and which stills to fill. "All Good Flow" (Debug only, k.2): every orb on screen reveals (reveal 1).
@@ -2116,6 +2126,9 @@ final class MapMetalView: UIView {
     private func stepStills() {
         let mode = GoodFlowMapOrbs.current
         stillWants.removeAll(keepingCapacity: true)
+        #if DEBUG || PANBENCH
+        stillFallbackTier.removeAll(keepingCapacity: true)
+        #endif
         revealedCount = 0; stillsShownCount = 0; stillsFadingCount = 0; wantGateCount = 0
         let n = model.library.count
         // 4.6f — the opening card's orb keeps the reveal it was drawn with before its card (read from last frame's column,
@@ -2241,9 +2254,11 @@ final class MapMetalView: UIView {
             while t > w.shown, room[t] == 0, !st.isInFlight(id: lib.ids[w.slot], tier: t) { t -= 1 }
             guard t > w.shown, room[t] > 0, !st.isInFlight(id: lib.ids[w.slot], tier: t) else { continue }
             #if DEBUG || PANBENCH
-            if t < aim {   // 2d · stage 7 · 7.6 — a fill made below the tier it aimed at, for lack of room (k.4f)
-                stillsFallbacks &+= 1
-                Perf.probe(.newMapStillsFallback, Double(stillsFallbacks))
+            if t < aim {   // 2d · stage 7 · 7.6 — a fill planned below the tier it aimed at, for lack of room (k.4f); 7.7: counted when made
+                stillFallbackTier[lib.ids[w.slot]] = t
+                #if DEBUG
+                debugFallbackPlans &+= 1
+                #endif
             }
             #endif
             room[t] -= 1; stillWants.append((w.slot, t, w.tier, w.shown))
@@ -2297,6 +2312,21 @@ final class MapMetalView: UIView {
         cb.label = "MapOrbStills.fill"
         let jobs = stillWants.prefix(n).compactMap { stillJob(slot: $0.slot, tier: $0.tier) }
         let b = st.encode(jobs, into: cb, variant: variant, seq: stillsSeq, after: frame)
+        #if DEBUG || PANBENCH
+        for j in b.jobs where stillFallbackTier[j.id] == j.tier {   // 7.7 (L-4) — the fills made at a fallback tier, once each
+            stillsFallbacks &+= 1
+            Perf.probe(.newMapStillsFallback, Double(stillsFallbacks))
+        }
+        #endif
+        #if DEBUG
+        if Self.debugStillFillLog {   // 7.7 — the L-4 control's raw facts, one line per fill made
+            for j in b.jobs {
+                guard let w = stillWants.first(where: { model.library.ids[$0.slot] == j.id }) else { continue }
+                NSLog("[STILLFILL] seq=%d tier=%d wanted=%d shown=%d input=%d plans=%d fills=%d", stillsSeq, j.tier, w.wanted, w.shown,
+                      stillsInput ? 1 : 0, debugFallbackPlans, stillsFallbacks)
+            }
+        }
+        #endif
         #if DEBUG || DEVSWITCHES
         if PerfRecorder.on, !b.jobs.isEmpty {   // 3.5 — rows 43–45 (the 1439 reading): fill GPU, its stills, the pool's bytes
             let count = Double(b.jobs.count)

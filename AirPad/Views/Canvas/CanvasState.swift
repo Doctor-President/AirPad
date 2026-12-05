@@ -61,6 +61,12 @@ final class CanvasState {
     /// under the bubble in its place (MapMetal.swift `stepBubble`). Today's Map never writes it.
     var focalWashOpacity: CGFloat = 1
 
+    /// 2d · amend k · k.5 — the Map card's picture, decided ONCE by the new Map when a card opens: its orb showed its Good
+    /// Flow still (Orbs "Reveal", the reveal held at the click × landed ≥ 0.5) → the card's no-photo hero zone draws the
+    /// entry view's Good Flow picture (`key`, a still from `GoodFlowStillCache.shared`). nil = today's card. Only the new Map
+    /// writes it (testing builds: Orbs compiles to Flat elsewhere); Today's Map never does.
+    var focalPicture: MapFocalPicture? = nil
+
     /// ID of the previously-focal node while it shrinks back into the corpus
     /// during preCollapse and disengaging. Lets the SwiftUI overlay remain
     /// parented to the sprite as it animates back to its resting state, so the

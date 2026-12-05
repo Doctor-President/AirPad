@@ -105,6 +105,14 @@ struct NodeCardView: View {
 
     @Environment(CorpusStore.self) private var store
     @State private var appeared = false
+    /// 2d · amend k · k.5 — the Map card's Good Flow picture (set by the Map's card overlay only; nil everywhere else).
+    @Environment(\.mapCardGoodFlow) private var mapCardGoodFlow
+    /// k.5 — the picture this face draws in its hero zone: the Map's, for this entry, and only without a photo (a photo entry
+    /// keeps its photo, as the entry view does).
+    static func goodFlowHero(_ p: MapFocalPicture?, nodeID: String, hasCover: Bool) -> MapFocalPicture? {
+        guard !hasCover, let p, p.id == nodeID else { return nil }
+        return p
+    }
 
     private var node: Node {
         store.nodes.first(where: { $0.id == nodeID }) ?? fallbackNode
@@ -215,6 +223,7 @@ struct NodeCardView: View {
         HStack(spacing: 12) {
             GeometryReader { geo in
                 let hasHero = node.coverImageRelativePath != nil
+                let gfHero = Self.goodFlowHero(mapCardGoodFlow, nodeID: node.id, hasCover: hasHero)   // k.5
                 // Anchor the color blobs to the hero zone when no cover exists
                 // so a gradient-only card and a hero card share the same
                 // silhouette: color form on top, dark text band below. Mirrors
@@ -242,10 +251,12 @@ struct NodeCardView: View {
                                       warpScale: GradientBake.cardScale,
                                       anchor: .center,
                                       blobExpr: 1,   // carousel/canvas (addendum D)
-                                      glassSurface: hasHero ? .photoCard : .carousel,
-                                      showsBlobs: !hasHero)
+                                      glassSurface: (hasHero || gfHero != nil) ? .photoCard : .carousel,
+                                      showsBlobs: !hasHero && gfHero == nil)   // k.5 — the Map's picture: a photo card's body
                     if hasHero {
                         heroOverlay(width: geo.size.width, height: geo.size.height)
+                    } else if let gfHero {
+                        goodFlowHeroOverlay(gfHero, width: geo.size.width, height: geo.size.height)
                     }
                     travelingScrim
                     editorialContent(cardHeight: geo.size.height)
@@ -421,6 +432,20 @@ struct NodeCardView: View {
         VStack(spacing: 0) {
             CardHeroImage(node: node)
                 .equatable()
+                .frame(width: width, height: heroHeight)
+                .clipped()
+                .mask(LinearGradient(stops: CardHeroFade.stops(fade), startPoint: .top, endPoint: .bottom))
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// 2d · amend k · k.5 — the Map card's Good Flow picture where a photo would sit (the same frame and fade into the body).
+    @ViewBuilder
+    private func goodFlowHeroOverlay(_ p: MapFocalPicture, width: CGFloat, height: CGFloat) -> some View {
+        let fade = CardHeroFade.current(dark: colorScheme == .dark)
+        let heroHeight = CardHeroFade.frameHeight(zone: height * hero, fade)
+        VStack(spacing: 0) {
+            GoodFlowCardStill(picture: p)
                 .frame(width: width, height: heroHeight)
                 .clipped()
                 .mask(LinearGradient(stops: CardHeroFade.stops(fade), startPoint: .top, endPoint: .bottom))

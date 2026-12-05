@@ -205,6 +205,10 @@ final class MapHookReader {
         s += ",\"bounds\":[\(f(b.centre.x)),\(f(b.centre.y)),\(f(b.limit))]"
         if let cs = controller(h)?.canvasState {
             s += ",\"carded\":\(q(cs.cardedNodeID)),\"mapAtRest\":\(cs.mapAtRest)"
+            s += ",\"mapCardPicture\":\"\(cs.focalPicture != nil ? "goodFlow" : "today")\""   // 2d · amend k · k.5 — window H7
+            if let v = h as? MapMetalView, let p = v.debugCardPicture {
+                s += ",\"cardPic\":{\"id\":\(q(p.id)),\"landedMs\":\(p.landedMs.map { String(format: "%.1f", $0) } ?? "null"),\"landedBeforeMorph\":\(p.beforeMorph.map { "\($0)" } ?? "null")}"
+            }
             if let t = cs.hoverTag { s += ",\"tag\":{\"id\":\(q(t.id)),\"c\":\(pt(t.centre))}" } else { s += ",\"tag\":null" }
         }
         if let id = h.debugHoveredOrbID, let i = h.model.library.index[id] {
@@ -241,7 +245,8 @@ final class MapHookReader {
         if let id = h.debugHoveredOrbID { s += ",\"orb\":\(pt(h.debugOrbViewPoint(id)))" }
         if let cs = controller(h)?.canvasState {
             if let t = cs.hoverTag { s += ",\"tag\":\(pt(t.centre))" }
-            s += ",\"carded\":\(q(cs.cardedNodeID))"
+            s += ",\"carded\":\(q(cs.cardedNodeID)),\"pic\":\(cs.focalPicture != nil ? 1 : 0)"   // k.5
+            if cs.focalPicture.map({ GoodFlowStillCache.shared.result($0.key) != nil }) == true { s += ",\"picLanded\":1" }
         }
         if let v = h as? MapMetalView {
             s += ",\"ticks\":\(v.ticks),\"presents\":\(v.presents),\"paused\":\(v.restPaused),\"pills\":\(v.renderer.pills.count)"

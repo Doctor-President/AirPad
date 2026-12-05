@@ -1915,7 +1915,82 @@ final class MapMetalView: UIView {
         renderer.bubble = b
         renderer.bubbleHides = hides
         if let cs = canvasState, cs.focalWashOpacity != wash { cs.focalWashOpacity = wash }
+        stepCardPicture()   // 2d · amend k · k.5
     }
+
+    // MARK: 2d · amend k · k.5 — the Map card's Good Flow picture (New + "Reveal" only)
+
+    /// The held reveal × landed at or above which the card shows its orb's Good Flow picture ("the orb reads as its picture").
+    static let cardPictureMin: Float = 0.5
+    /// The carded id the picture was decided for (once per open; a hop to another orb decides again).
+    private var cardPictureFor: String?
+    /// The hovered orb, since when it showed its picture (frame clock), and whether its still was asked for (the prewarm).
+    private var cardPictureHover: (id: String, since: Double, asked: Bool)?
+    /// The picture for card `id` at this Map's size (nil: no node / store yet, or no card size).
+    private func cardPicture(_ id: String) -> MapFocalPicture? {
+        guard let c = controller, let store = c.store, let node = stillsNodes[id] ?? c.currentNodes.first(where: { $0.id == id })
+        else { return nil }
+        let w = canvasState.map { $0.focalNodeFinalDiameter > 0 ? $0.focalNodeFinalDiameter : 0 } ?? 0
+        let width = w > 0 ? w : MapCardTuning.finalDiameter(viewSize: mapSize, occlusion: 0)
+        return GoodFlowCardPicture.picture(node: node, store: store, dark: !appearanceIsLight, cardWidth: width,
+                                           displayScale: Double(traitCollection.displayScale))
+    }
+    /// One decision per card open (design §2e): New + "Reveal", the card's orb drawn with its still at the reveal held at the
+    /// click (`cardRevealHeld`, 4.6f) × landed ≥ `cardPictureMin` → `CanvasState.focalPicture` (the card's hero zone draws the
+    /// entry view's picture), its still asked for at once. Kept while that card shows (open, close); nil otherwise. On the Mac a
+    /// revealed orb hovered 150 ms asks for the same still first (the prewarm). Nothing per frame but a few comparisons.
+    private func stepCardPicture() {
+        guard let cs = canvasState else { return }
+        let reveal = GoodFlowMapOrbs.current == .reveal
+        var pic = cs.focalPicture
+        if let id = cs.cardedNodeID, model.card.activeID == id {
+            if cardPictureFor != id, cs.focalNodeFinalDiameter > 0 {
+                cardPictureFor = id
+                #if DEBUG
+                let t0 = CACurrentMediaTime()
+                #endif
+                pic = nil
+                if reveal, let h = cardRevealHeld, h.id == id, let i = model.library.index[id], let o = renderer.drawnCPU(slot: i),
+                   o.p5.z * o.p5.w >= Self.cardPictureMin, let p = cardPicture(id) {
+                    pic = p
+                    GoodFlowCardPicture.request(p)
+                }
+                #if DEBUG
+                debugCardPicture = pic.map { (id: $0.id, decided: t0, decideMs: (CACurrentMediaTime() - t0) * 1000, landedMs: nil, beforeMorph: nil) }
+                #endif
+            }
+        } else if cs.cardedNodeID == nil {
+            cardPictureFor = nil
+        }
+        if let p = pic, cs.cardedNodeID != p.id, (cs.currentFocalNodeID ?? cs.disengagingFocalNodeID) != p.id { pic = nil }
+        if cs.focalPicture != pic { cs.focalPicture = pic }
+        #if DEBUG
+        if let p = pic, var d = debugCardPicture, d.id == p.id {   // window H7's hook: landed ms, and landed by the first morph frame
+            let landed = GoodFlowStillCache.shared.result(p.key) != nil
+            if landed, d.landedMs == nil { d.landedMs = (CACurrentMediaTime() - d.decided) * 1000 }
+            if d.beforeMorph == nil, cs.focalMorph > 0 { d.beforeMorph = landed }
+            debugCardPicture = d
+        }
+        #endif
+        // the prewarm: a revealed orb under the pointer (no card) for 150 ms asks for its card's still
+        if reveal, cs.cardedNodeID == nil, let id = model.hover.id, let i = model.library.index[id], let o = renderer.drawnCPU(slot: i),
+           o.p5.z * o.p5.w >= Self.cardPictureMin {
+            if cardPictureHover?.id != id { cardPictureHover = (id, lastUpdateTime, false) }
+            if let hv = cardPictureHover, !hv.asked, lastUpdateTime - hv.since >= 0.15 {
+                cardPictureHover?.asked = true
+                if let p = cardPicture(id) { GoodFlowCardPicture.request(p) }
+            }
+        } else if cardPictureHover != nil, cs.cardedNodeID == nil {
+            cardPictureHover = nil
+        }
+    }
+    #if DEBUG
+    /// k.5 — the last decided picture: when (wall clock), the decision's main-thread ms, when its still landed, and whether it
+    /// had landed by the card's first morph frame (`-MapCardPictureSelfTest`, `-MapHookReader`).
+    var debugCardPicture: (id: String, decided: CFTimeInterval, decideMs: Double, landedMs: Double?, beforeMorph: Bool?)?
+    /// k.5 — the Map's held signals for `id` (the stills' own, row (2)).
+    func debugStillSignals(_ id: String) -> GoodFlowSignals? { stillSignals[id]?.signals }
+    #endif
 
     // MARK: 2d · stage 3 · 3.2 — Good Flow's orb stills ("Orbs" = Reveal / All Good Flow; New only)
 
@@ -2848,6 +2923,8 @@ extension MapMetalView: MapRendering {
         cardRevealHeld = nil; cardRevealLast = nil; columnFresh = false   // 5.7a (review S1) — no hold across a flip
         renderer.bubble = nil   // 4.4 — and the wash back to today's (the next renderer may be Today's, which never writes it)
         if canvasState?.focalWashOpacity != 1 { canvasState?.focalWashOpacity = 1 }
+        if canvasState?.focalPicture != nil { canvasState?.focalPicture = nil }   // k.5 — Today never writes it
+        cardPictureFor = nil; cardPictureHover = nil
         renderer.rebuild(MapModel(), drawOrder: [], isLight: appearanceIsLight)
         hoverRingOn = false; hoverTitle = nil; hoverRingRadius = 0
         if canvasState?.hoverTag != nil { canvasState?.hoverTag = nil }

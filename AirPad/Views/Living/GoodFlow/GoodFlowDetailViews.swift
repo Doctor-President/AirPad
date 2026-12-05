@@ -242,6 +242,75 @@ final class GoodFlowStillCache {
     }
 }
 
+// MARK: - 2d · amend k · k.5 — the Map card's picture (the entry view's Good Flow picture in a card's hero zone)
+
+/// One card's picture: the entry `id`, the still's key (spec + pixels) and the display scale it is drawn at.
+struct MapFocalPicture: Equatable {
+    let id: String
+    let key: GoodFlowStillCache.Key
+    let scale: Double
+}
+
+extension EnvironmentValues {
+    /// k.5 — set by the Map's card overlay only (`MapFocalOverlay`); nil for every other `NodeCardView` caller.
+    @Entry var mapCardGoodFlow: MapFocalPicture? = nil
+}
+
+/// k.5 — the Map card's Good Flow picture: the ENTRY VIEW's spec (`GoodFlowDetailHero`: its framing with frame-fit, the foot
+/// fade, the app's variant, the entry's held signals `GoodFlowHeld`) on the card's own ground as the page, at the card's hero
+/// zone (the photo's frame: `CardHeroFade` over the carousel face's zone), drawn by the still cache off the main thread.
+@MainActor
+enum GoodFlowCardPicture {
+    /// The card's ground under its text band, sRGB 0…1: dark = the card's base token (`mapBackground(dark: true)`, what a
+    /// photo card's body draws), light = the card surface (`CardSurfaceResolved`).
+    static func page(dark: Bool) -> SIMD3<Double> {
+        let c = dark ? UIColor(AppearancePalette.mapBackground(dark: true)) : UIColor(Color(hexString: CardSurfaceResolved.resolvedCardBackgroundHex))
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.resolvedColor(with: UITraitCollection(userInterfaceStyle: dark ? .dark : .light)).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return SIMD3(Double(r), Double(g), Double(b))
+    }
+    static func spec(signals: GoodFlowSignals, dark: Bool, settings: GoodFlowSettings = .shared) -> GoodFlowPictureSpec {
+        let theme: GoodFlowTheme = dark ? .dark : .light
+        return GoodFlowPictureSpec(signals: signals, theme: theme, page: page(dark: dark), framing: settings.framing(theme),
+                                   fadeFoot: true, variant: settings.variant)
+    }
+    /// The hero zone of a card `w` pt wide (5:7, the carousel face the Map's card renders): the photo's frame.
+    static func heroSize(cardWidth w: CGFloat, dark: Bool) -> CGSize {
+        let zone = w * 1.4 * CGFloat(CardTuningDefaults.value(.carousel, .heroZone))
+        return CGSize(width: w, height: CardHeroFade.frameHeight(zone: zone, CardHeroFade.current(dark: dark)))
+    }
+    /// The picture for entry `node` in a card `cardWidth` pt wide (signals: the entry view's, held).
+    static func picture(node: Node, store: CorpusStore, dark: Bool, cardWidth: CGFloat, displayScale: Double) -> MapFocalPicture? {
+        guard cardWidth > 1 else { return nil }
+        let gf = GoodFlowSettings.shared
+        let (sig, _) = GoodFlowHeld.signals(for: node, store: store, partsFloor: gf.partsFloor)
+        let size = heroSize(cardWidth: cardWidth, dark: dark)
+        let key = GoodFlowStillCache.Key(spec: spec(signals: sig, dark: dark, settings: gf), wPx: Int((size.width * displayScale).rounded()),
+                                         hPx: Int((size.height * displayScale).rounded()))
+        return MapFocalPicture(id: node.id, key: key, scale: displayScale)
+    }
+    /// Ask the cache for it (one draw on its worker; a landed still is touched, an in-flight one is left).
+    static func request(_ p: MapFocalPicture) { GoodFlowStillCache.shared.request(p.key, spec: p.key.spec, scale: p.scale) }
+}
+
+/// k.5 — the card's hero picture: the still once it landed, else nothing (the card's ground shows; never the gradient).
+struct GoodFlowCardStill: View {
+    let picture: MapFocalPicture
+    @State private var cache = GoodFlowStillCache.shared
+    var body: some View {
+        Group {
+            if let img = cache.result(picture.key)?.image {
+                Image(decorative: img, scale: picture.scale).resizable()
+            } else {
+                Color.clear
+            }
+        }
+        .onAppear { GoodFlowCardPicture.request(picture) }
+        .accessibilityHidden(true)
+        .accessibilityIdentifier("mapCard.goodFlow")
+    }
+}
+
 // MARK: - the floating tuner (outcome 3: a tuner he can see while he looks; his 10-16 rule)
 
 /// A small button over the detail view opens the panel; the panel floats, drags, and every dial applies at once.

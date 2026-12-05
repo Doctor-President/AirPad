@@ -2317,6 +2317,7 @@ private struct MapFocalOverlay: View {
                         let dragFrac = min(cardDragY / dismissDistance, 1)
                         ZStack(alignment: .topTrailing) {
                             NodeCardView(nodeID: id, fallbackNode: node, animateEntry: false)
+                                .environment(\.mapCardGoodFlow, canvasState.focalPicture)   // 2d · amend k · k.5 (nil unless New decided)
                                 .macMorphCard(final: CGSize(width: finalDiameter, height: cardH), current: CGSize(width: w, height: h),
                                               corner: corner)
                                 // CARD → DETAIL: tapping the presented card pushes

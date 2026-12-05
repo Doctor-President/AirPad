@@ -529,6 +529,7 @@ static float4 mmOrbLook(MMOrbOut in, constant MMFrame &F) {
         float3 olC = F.cam.w > 0.5 ? in.fill.rgb : fillRGB;
         outRGB = olC * outA;
     }
+    outRGB *= 1.0 + F.stills.w;   // 5.7f — the gate's DEBUG fault (L3; 0 in every proof and in Release)
     return float4(outRGB, outA) * F.cam.z * in.alpha;   // × the light Map's per-look opacity (1 for both) × the card's fade
 }
 fragment float4 mm_orb_f(MMOrbOut in [[stage_in]], constant MMFrame &F [[buffer(0)]],
@@ -935,7 +936,7 @@ fragment float4 mm_aura_f(MMLookOut in [[stage_in]], constant MMFrame &F [[buffe
     float g2 = mmStHash(gp.yx * 0.91 + 7.7) - 0.5;
     col += (float3(g) + float3(g2, -g2, g2) * 0.25) * grain * 0.1 * am;
 
-    float3 outRGB = max(clamp(col, 0.0, 1.0) - bg * (1.0 - am), float3(0.0));
+    float3 outRGB = max(clamp(col, 0.0, 1.0) - bg * (1.0 - am), float3(0.0)) * (1.0 + F.stills.w);   // 5.7f — the gate's DEBUG fault (L3)
     return float4(outRGB, am) * step(d, ext) * in.alpha;   // × the card's fade (SpriteKit applies the node's alpha)
 }
 
@@ -962,6 +963,7 @@ fragment float4 mm_study2_f(MMLookOut in [[stage_in]], constant MMFrame &F [[buf
     float rl = exp(-pow((d - 0.965) / 0.025, 2.0)); body = mix(body, mix(body, float3(1.0), 0.6), rl * fringe);
     float a = mmStDisk(d, s);
     float4 outc = float4(clamp(body + float3(g) * grain * 0.06, 0.0, 1.0) * a, a);
+    outc.rgb *= 1.0 + F.stills.w;   // 5.7f — the gate's DEBUG fault (L3)
     return outc * step(d, ext) * in.alpha;
 }
 
@@ -1033,6 +1035,7 @@ fragment float4 mm_riso_f(MMLookOut in [[stage_in]], constant MMFrame &F [[buffe
         cover = max(cover, 1.0 - min(mul.r, min(mul.g, mul.b)));   // keeps G·(mul − 1 + a) ≥ 0
         outc = float4(G * (mul - float3(1.0) + cover), cover);
     }
+    outc.rgb *= 1.0 + F.stills.w;   // 5.7f — the gate's DEBUG fault (L3)
     return outc * step(d, ext) * in.alpha;   // nothing beyond the study's bound; × the card's fade
 }
 
@@ -1082,5 +1085,5 @@ fragment float4 mm_wash_f(MMLookOut in [[stage_in]], constant MMFrame &F [[buffe
     // full cover from the rim's mid-point in; the result over plain ground doesn't depend on the cover
     float cover = min(1.0, 2.0 * max(cov.r, max(cov.g, cov.b)));
     cover = max(cover, 1.0 - min(mul.r, min(mul.g, mul.b)));   // keeps G·(mul − 1 + a) ≥ 0
-    return float4(G * (mul - float3(1.0) + cover), cover) * in.alpha;   // today: no bound step (the sprite is the extent); × the card's fade
+    return float4(G * (mul - float3(1.0) + cover) * (1.0 + F.stills.w), cover) * in.alpha;   // 5.7f — × the gate's DEBUG fault (L3). today: no bound step (the sprite is the extent); × the card's fade
 }

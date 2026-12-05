@@ -661,6 +661,8 @@ extension MapMetalView {
 ///           tier with room when a tier is full), then rendered offscreen;
 ///   "ship": a slow zoom IN under input (12 paced ticks per step, as shipped: one fill a tick within the budget, the lower
 ///           tier first), rendered as the ticks left it.
+///   "tick" (k.4g, opt-in: `-MapAliasSweepPasses rest,ship,tick`): the ship pass rendered after every tick, the tracked orbs'
+///           frame-to-frame Δ (the tier pop itself, C3); written to ticks-<sharp>.jsonl, summarised in INFO lines.
 /// Every orb with a still (the wants at T's values) is drawn with it in full (`debugFullRevealRender`, its tier as the Map
 /// chose it). Per step, measured: the 3 largest orbs with a landed still and 5 spread over the rest (their drawn crop and the TRUTH: the
 /// shown tier's still drawn by `GoodFlowStillRenderer` at ≥ 4 × the drawn pixels where it fits (≤ 2048 px across; the
@@ -865,6 +867,7 @@ enum MapAliasSweep {
         td.usage = [.renderTarget, .shaderRead]; td.storageMode = .private
         guard let tex = v.renderer.device.makeTexture(descriptor: td) else { return "[MapAliasSweep] FAIL — no texture" }
         var slicesLine: [String] = []
+        var ticksRun = 0
         for sharp in sharps {
             set.sharp = sharp
             if passes.contains("rest") {
@@ -905,13 +908,98 @@ enum MapAliasSweep {
                 v.proofGestureEnded(velocity: nil)
                 v.proofEnd()
             }
+            if passes.contains("tick"), scales.count > 1 {
+                // k.4g — the pop itself: the ship pass's slow zoom IN, rendered after EVERY tick; per tracked orb (the 3 largest
+                // with a landed still, held while they stay so) the mean |Δ| of its canonical disc (64 × 64 inside 0.45 D) against
+                // the tick before. A tick whose shown still changed (tier or slice) is a swap; flagged = Δ > 2 × the median of its
+                // 4 neighbouring ticks and > 0.5 levels (the sweep's Δ_k rule, per tick). Control: `-MapStillTierFade 0`.
+                v.stills?.purge()
+                let rev = Array(scales.enumerated().reversed())
+                v.proofBegin(); v.proofSetCamera(zoom.position, scale: rev[0].element); _ = MapProofHarness.stepToRest(v)
+                v.debugFillBudgetMs = nil
+                v.proofGestureBegan()
+                var cur = rev[0].element
+                struct Tk { var canon: [Float]; var tier: Int; var slice: Int }
+                var prevTk: [Int: Tk] = [:]
+                var series: [Int: [(t: Int, d: Float, swap: Bool, xw: Float, D: Double, from: String)]] = [:]
+                var t = 0
+                var tickLog = ""
+                for (k, s) in rev {
+                    let f = pow(s / cur, 1.0 / 12)
+                    for _ in 0..<12 {
+                        if k != rev[0].offset { v.proofZoom(by: f, at: centre) }
+                        v.debugTick(dt: 1.0 / 120, into: tex)
+                        try? await Task.sleep(nanoseconds: 2_000_000)
+                        t += 1
+                        MapMetalView.debugSkipProofFill = true
+                        guard let im = img(v.proofRender(scale: CGFloat(ds), clear: clear)) else { MapMetalView.debugSkipProofFill = false; continue }
+                        MapMetalView.debugSkipProofFill = false
+                        let r = v.renderer
+                        var now: [Int: Tk] = [:]
+                        for (i, kind) in pick() where kind == "gf" {
+                            guard let disc = m.drawnDisc(slot: i), let inst = r.instance(ofSlot: i) else { continue }
+                            let o = r.instances[inst]
+                            let Dpx = Double(disc.radius) * 2 * ds, cx = Double(disc.centre.x) * ds, cy = Double(disc.centre.y) * ds
+                            var canon = [Float](repeating: 0, count: 64 * 64 * 3)
+                            for y in 0..<64 { for x in 0..<64 {
+                                let ux = (Double(x) + 0.5) / 64 * 2 - 1, uy = (Double(y) + 0.5) / 64 * 2 - 1
+                                guard ux * ux + uy * uy <= 1 else { continue }
+                                let px = cx + ux * 0.45 * Dpx - 0.5, py = cy + uy * 0.45 * Dpx - 0.5
+                                let ix = Int(px.rounded(.down)), iy = Int(py.rounded(.down)), ax = Float(px - Double(ix)), ay = Float(py - Double(iy))
+                                let a = im.rgb(ix, iy) * (1 - ax) + im.rgb(ix + 1, iy) * ax, b = im.rgb(ix, iy + 1) * (1 - ax) + im.rgb(ix + 1, iy + 1) * ax
+                                let c = a * (1 - ay) + b * ay, q = (y * 64 + x) * 3
+                                canon[q] = c.x; canon[q + 1] = c.y; canon[q + 2] = c.z
+                            } }
+                            let tk = Tk(canon: canon, tier: Int(o.p5.x + 0.5), slice: Int(o.p5.y + 0.5))
+                            if let p = prevTk[i] {
+                                var sum: Float = 0, n = 0
+                                for q in stride(from: 0, to: canon.count, by: 3) where canon[q] + canon[q + 1] + canon[q + 2] > 0 || p.canon[q] + p.canon[q + 1] + p.canon[q + 2] > 0 {
+                                    sum += abs(canon[q] - p.canon[q]) + abs(canon[q + 1] - p.canon[q + 1]) + abs(canon[q + 2] - p.canon[q + 2]); n += 3
+                                }
+                                let d = sum / Float(max(n, 1))
+                                let swap = p.tier != tk.tier || p.slice != tk.slice
+                                series[i, default: []].append((t, d, swap, o.p7.z, Double(disc.radius) * 2, "\(p.tier)>\(tk.tier)"))
+                                tickLog += String(format: "{\"sharp\":%.2f,\"t\":%d,\"k\":%d,\"slot\":%d,\"D\":%.3f,\"tier\":%d,\"slice\":%d,\"swap\":%@,\"xw\":%.3f,\"d\":%.4f}\n",
+                                                  sharp, t, k, i, Double(disc.radius) * 2, tk.tier, tk.slice, swap ? "true" : "false", Double(o.p7.z), Double(d))
+                            }
+                            now[i] = tk
+                        }
+                        prevTk = now
+                    }
+                    cur = s
+                }
+                v.proofGestureEnded(velocity: nil)
+                v.proofEnd()
+                ticksRun += t
+                try? tickLog.write(to: dir.appendingPathComponent(String(format: "ticks-%.2f.jsonl", sharp)), atomically: true, encoding: .utf8)
+                // per orb series (consecutive ticks only): the swap ticks' Δ, the next 15 ticks' max (the fade), the rest
+                var swapD: [Float] = [], afterMax: [Float] = [], other: [Float] = [], flagged: [String] = [], flagSwap = 0, flagOther = 0
+                for (slot, ser) in series.sorted(by: { $0.key < $1.key }) {
+                    for (j, e) in ser.enumerated() {
+                        let nb = (max(0, j - 2)...min(ser.count - 1, j + 2)).filter { $0 != j }.map { ser[$0].d }.sorted()
+                        let med = nb.isEmpty ? 0 : nb[nb.count / 2]
+                        let flag = e.d > 2 * med && e.d > 0.5
+                        let inFade = ser[max(0, j - 15)...j].contains { $0.swap }
+                        if e.swap { swapD.append(e.d) } else if inFade { afterMax.append(e.d) } else { other.append(e.d) }
+                        if flag {
+                            if e.swap { flagSwap += 1 } else { flagOther += 1 }
+                            if flagged.count < 12 { flagged.append(String(format: "slot %d t %d D %.1f %@ Δ %.2f (med %.2f)%@", slot, e.t, e.D, e.from, Double(e.d), Double(med), e.swap ? " swap" : "")) }
+                        }
+                    }
+                }
+                func st(_ a: [Float]) -> String { a.isEmpty ? "n 0" : String(format: "n %d · mean %.3f · max %.3f", a.count, Double(a.reduce(0, +) / Float(a.count)), Double(a.max() ?? 0)) }
+                info(String(format: "tick %.1f× (tier fade %@): swap ticks %@ | the 15 ticks after a swap %@ | other ticks %@ | flagged: at a swap %d, elsewhere %d", sharp,
+                            MapOrbStills.debugTierFadeOff ? "OFF" : String(format: "%.2f s", MapOrbStills.tierFadeTime), st(swapD), st(afterMax), st(other), flagSwap, flagOther))
+                for l in flagged { info(String(format: "tick %.1f× flag: ", sharp) + l) }
+            }
         }
         try? recs.write(to: dir.appendingPathComponent("records.jsonl"), atomically: true, encoding: .utf8)
         for l in slicesLine { info("pool: " + l) }
         info("fallbacks (a fully revealed orb showing below its wanted tier): " + (fallbacks.isEmpty ? "none" : fallbacks.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: " · ")))
         if let truthCheck { info(truthCheck) }
         info("dir: \(dir.path)")
-        row("the sweep ran: records written, truths drawn", nRec > 0 && nTruth > 0, "\(nRec) records · \(nTruth) truths")
+        if passes == ["tick"] { row("the tick pass ran", ticksRun > 0, "\(ticksRun) ticks") }   // k.4g — no records in a tick-only run
+        else { row("the sweep ran: records written, truths drawn", nRec > 0 && nTruth > 0, "\(nRec) records · \(nTruth) truths") }
         return MapNewMapSelfTest.head("MapAliasSweep", lines)
     }
 }

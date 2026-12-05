@@ -367,6 +367,7 @@ final class MapOrbStills {
         arrays = [nil, nil, nil]; views = [[], [], []]
         slices = sliceCounts.map { [Slice](repeating: Slice(), count: $0) }
         held = [:]
+        tierFades = [:]; lastShown = [:]
         for s in scratch { s.release() }
     }
     /// A new look: every still is stale (dropped; the orbs show Flat until they refill).
@@ -383,6 +384,7 @@ final class MapOrbStills {
             else { slices[t][k] = Slice() }
         }
         held[id] = nil
+        tierFades[id] = nil; lastShown[id] = nil
     }
     var heldIDs: [String] { Array(held.keys) }
 
@@ -415,8 +417,47 @@ final class MapOrbStills {
     /// 3.3 — every landed still counts as shown long ago (its land fade done): the proof harness's stills.
     func debugSettleFades() {
         for t in 0..<3 { for k in slices[t].indices where slices[t][k].landed { slices[t][k].shownSince = -.infinity } }
+        tierFades = [:]; lastShown = [:]   // k.4g — and no tier cross-fade (the next step shows the wanted still in full)
     }
     #endif
+
+    // MARK: 2d · amend k · k.4g — the tier cross-fade (C3)
+
+    /// A still that replaces the one an orb showed on the last frame (a sharper tier landing, a lower one on the way out, a
+    /// full tier's fallback) cross-fades from it over this long (s): both are sampled, the old one's weight 1 → 0. The alias
+    /// sweep found the swap on one frame moved the picture 0.65–1.3 levels (mean over the disc) against ~0.2 between
+    /// neighbouring steps (C3, both sharpnesses); the tiers' own difference stays, spread over 0.12 s.
+    static let tierFadeTime: Double = 0.12
+    #if DEBUG
+    /// `-MapStillTierFade 0`: the swap on one frame, as before k.4g (the sweep's control).
+    static var debugTierFadeOff = UserDefaults.standard.string(forKey: "MapStillTierFade") == "0"
+    #else
+    static let debugTierFadeOff = false
+    #endif
+    /// What each orb showed on its last stepped frame (tier, slice, the frame's seq), and the fades running.
+    private var lastShown: [String: (tier: Int, slice: Int, seq: Int)] = [:]
+    private var tierFades: [String: (tier: Int, slice: Int, start: Double)] = [:]
+    /// Orbs whose cross-fade is running (DEBUG rows / the sweep).
+    var tierFadingCount: Int { tierFades.count }
+    /// `id` shows `shown` this frame (seq): the still it showed until a change one frame ago and that one's weight now
+    /// (1 → 0 over `tierFadeTime`); nil = none (no change, the orb was not shown last frame, or the old slice is gone). The
+    /// old slice is stamped wanted while it fades (least-recently-wanted keeps it).
+    func tierFade(id: String, shown: (tier: Int, slice: Int), now: Double, seq: Int) -> (tier: Int, slice: Int, weight: Float)? {
+        let prev = lastShown[id]
+        lastShown[id] = (shown.tier, shown.slice, seq)
+        if let p = prev, p.seq &+ 1 == seq, p.tier != shown.tier || p.slice != shown.slice, !Self.debugTierFadeOff {
+            tierFades[id] = (p.tier, p.slice, now)
+        }
+        guard let f = tierFades[id] else { return nil }
+        let w = 1 - (now - f.start) / Self.tierFadeTime
+        guard w > 0, f.tier != shown.tier || f.slice != shown.slice, slices[f.tier].indices.contains(f.slice),
+              slices[f.tier][f.slice].id == id, slices[f.tier][f.slice].landed else {
+            tierFades[id] = nil
+            return nil
+        }
+        slices[f.tier][f.slice].lastWanted = seq
+        return (f.tier, f.slice, Float(min(w, 1)))
+    }
 
     /// 3.3 — the land fade of `id`'s still shown at `shown` (0 → 1 over `MapReveal.landFade` from the first frame any still
     /// of this orb showed): a sharper tier replacing a lower one does not fade again. Stamps the shown slice.

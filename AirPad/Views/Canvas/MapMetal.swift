@@ -207,6 +207,7 @@ struct MMOrb {
     var p4 = SIMD4<Float>()       // stroke width (uv of the diameter), title glyphs, 0, 0 (2.4)
     var p5 = SIMD4<Float>()       // 3.2 — the still: tier, slice, landed (3.3: the 0.2 s land fade 0…1), reveal (landed × reveal = 0: Flat only)
     var p6 = SIMD4<Float>()       // 3.2 — the titles' ink over the still (3.3: TitleInkRule on its mean under the title), the entry's patina
+    var p7 = SIMD4<Float>()       // amend k · k.4g — the tier cross-fade: the still shown before (tier, slice), its weight (1 → 0; 0 = none), 0
 }
 /// 2d · stage 5 · 5.3 — the study looks' uniforms (MapMetal.metal `MMLookU`): today's u_au / u_s2 (`MapLookInputs.auraU` /
 /// `study2U`) and x = (u_time, gl_FragCoord y up 1 / Metal's top-left 0 (today's), noise rows flipped 1 / 0, the target's height px).
@@ -771,20 +772,25 @@ final class MapMetalRenderer {
     /// Slot `i`'s still this frame (nil = Flat).
     /// 3.3: `landed` = the land fade (0 → 1 over 0.2 s), `reveal` = the reveal column's value, `ink` = the titles' ink over
     /// the still (the glyphs cross-fade to it by landed × reveal).
-    func setStill(slot i: Int, _ s: (tier: Int, slice: Int, landed: Float, reveal: Float, ink: SIMD3<Float>, patina: Float)?) {
+    /// k.4g: `from` = the still it showed before a tier change and that one's weight (the cross-fade; nil = none).
+    func setStill(slot i: Int, _ s: (tier: Int, slice: Int, landed: Float, reveal: Float, ink: SIMD3<Float>, patina: Float)?,
+                  from: (tier: Int, slice: Int, weight: Float)? = nil) {
         guard i < instanceOfSlot.count else { return }
         let k = instanceOfSlot[i]
         guard k < instances.count else { return }
         if let s {
             instances[k].p5 = SIMD4(Float(s.tier), Float(s.slice), s.landed, s.reveal)
             instances[k].p6 = SIMD4(s.ink, s.patina)
-        } else if instances[k].p5 != .zero {
-            instances[k].p5 = .zero; instances[k].p6 = .zero
+            instances[k].p7 = from.map { SIMD4(Float($0.tier), Float($0.slice), $0.weight, 0) } ?? .zero
+        } else if instances[k].p5 != .zero || instances[k].p7 != .zero {
+            instances[k].p5 = .zero; instances[k].p6 = .zero; instances[k].p7 = .zero
         }
     }
     /// Every orb Flat (the pool went).
     func clearStills() {
-        for k in instances.indices where instances[k].p5 != .zero { instances[k].p5 = .zero; instances[k].p6 = .zero }
+        for k in instances.indices where instances[k].p5 != .zero || instances[k].p7 != .zero {
+            instances[k].p5 = .zero; instances[k].p6 = .zero; instances[k].p7 = .zero
+        }
         stillArrays = [nil, nil, nil]
     }
 
@@ -2159,7 +2165,8 @@ final class MapMetalView: UIView {
                 let landed = Float(st.landedFade(id: id, shown: sh, now: now))
                 stillsShownCount += 1
                 if landed < 1, reveal > 0 { stillsFadingCount += 1 }
-                renderer.setStill(slot: i, (sh.tier, sh.slice, landed, reveal, sl.titleInk, sl.patina))
+                let from = st.tierFade(id: id, shown: sh, now: now, seq: seq)   // k.4g — a tier change cross-fades (C3)
+                renderer.setStill(slot: i, (sh.tier, sh.slice, landed, reveal, sl.titleInk, sl.patina), from: from)
             } else {
                 renderer.setStill(slot: i, nil)
             }

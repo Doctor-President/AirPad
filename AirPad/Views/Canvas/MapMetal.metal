@@ -63,6 +63,7 @@ struct MMOrb {
     float4 p4;       // stroke width (uv of the diameter), glyph count, Outline emphasis (5.2: 1 = the ring doubles), 0
     float4 p5;       // 3.2 — the still: tier (0 | 1 | 2), slice, landed (3.3: the land fade 0…1), reveal (0…1); landed × reveal = 0: Flat only
     float4 p6;       // 3.2 — the titles' ink over the still (3.3: TitleInkRule on its mean under the title), the entry's patina
+    float4 p7;       // amend k · k.4g — the tier cross-fade: the still shown before (tier, slice), its weight (1 → 0; 0 = none), 0
 };
 
 struct MMGlyph {
@@ -308,6 +309,9 @@ struct MMOrbOut {
     float patina [[flat]];
     float ptUV [[flat]];     // 3.3 — one pt in uv of the diameter (the region ring's width)
     float emph [[flat]];     // 5.2 — Outline: the selected / focused orb's ring doubles (today's a_geom.x = 2)
+    float xTier [[flat]];    // k.4g — the tier cross-fade: the still shown before, its slice, its weight (0 = none)
+    float xSlice [[flat]];
+    float xw [[flat]];
 };
 vertex MMOrbOut mm_orb_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
                          const device MMOrb *orbs [[buffer(1)]]) {
@@ -330,6 +334,7 @@ vertex MMOrbOut mm_orb_v(uint vid [[vertex_id]], uint iid [[instance_id]], const
     out.still = still; out.tier = o.p5.x; out.slice = o.p5.y; out.patina = o.p6.w;
     out.ptUV = 1.0 / max(2.0 * r, 0.5);
     out.emph = o.p4.z;
+    out.xTier = o.p7.x; out.xSlice = o.p7.y; out.xw = o.p7.z;
     return out;
 }
 
@@ -588,6 +593,11 @@ fragment float4 mm_orb_f(MMOrbOut in [[stage_in]], constant MMFrame &F [[buffer(
     float2 uv = float2(p.x / k + 0.5, 0.5 - p.y / k);
     int sl = int(in.slice + 0.5);
     float3 c = in.tier < 0.5 ? st0.sample(ss, uv, sl).rgb : (in.tier < 1.5 ? st1.sample(ss, uv, sl).rgb : st2.sample(ss, uv, sl).rgb);
+    if (in.xw > 0.0) {   // k.4g — a tier change: the still shown before, fading out over 0.12 s (C3)
+        int xs = int(in.xSlice + 0.5);
+        float3 cOld = in.xTier < 0.5 ? st0.sample(ss, uv, xs).rgb : (in.xTier < 1.5 ? st1.sample(ss, uv, xs).rgb : st2.sample(ss, uv, xs).rgb);
+        c = mix(c, cOld, in.xw);
+    }
     float gr = mmHash(in.pos.xy) - 0.5;
     c += gr * F.stills.y * 0.10 * (1.0 + 0.8 * in.patina) * (0.3 + 0.7 * dot(c, float3(0.33)));
     float a = 1.0 - smoothstep(0.52, 0.62, d);

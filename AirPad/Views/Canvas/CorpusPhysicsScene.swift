@@ -131,9 +131,15 @@ enum MapCompTuning {
         // Mac sweep 1 · N6 [T: "It looks strange"]: no top/bottom focus band on the Mac (light + dark); the iPhone keeps it.
         return 0
         #else
+        #if DEBUG
+        if noBandDebug { return 0 }   // 2d · stage 7 · 7.0 — `-MapNoDimBand`: the look gate's control (both Maps read this)
+        #endif
         return max(1 - smoothstep(topEdge0, topEdge1, yn), smoothstep(botEdge0, botEdge1, yn))
         #endif
     }
+    #if DEBUG
+    static let noBandDebug = ProcessInfo.processInfo.arguments.contains("-MapNoDimBand")
+    #endif
     // Brief AU — focus is coupled to "READING MODE", NOT absolute camera scale (which didn't transfer
     // across library sizes: T's 5235-node library sits at a different absolute scale than the 210-node
     // sample, so the old `1-smoothstep(0.40,0.95,scale)` only reached strength at extreme zoom). Driver =

@@ -139,6 +139,8 @@ final class MapHookReader {
                 DispatchQueue.main.async { MainActor.assumeIsolated { MapHookReader.shared.handle(s) } }
             }, ("com.airpad.mapreader." + n) as CFString, nil, .deliverImmediately)
         }
+        // 2d · stage 7 · 7.5 — `-MapHapticsRecord YES`: the haptics recorder (4.5) on from launch; each dump lists it so far
+        if UserDefaults.standard.bool(forKey: "MapHapticsRecord") { MapHaptics.recording = [] }
         NSLog("[MapHookReader] installed → %@", path)
     }
     private func log(_ s: String) { fh?.write(Data((s + "\n").utf8)) }
@@ -210,6 +212,13 @@ final class MapHookReader {
                 s += ",\"cardPic\":{\"id\":\(q(p.id)),\"landedMs\":\(p.landedMs.map { String(format: "%.1f", $0) } ?? "null"),\"landedBeforeMorph\":\(p.beforeMorph.map { "\($0)" } ?? "null")}"
             }
             if let t = cs.hoverTag { s += ",\"tag\":{\"id\":\(q(t.id)),\"c\":\(pt(t.centre))}" } else { s += ",\"tag\":null" }
+        }
+        // 2d · stage 7 · 7.5 — the selection (the chrome's Select mode) and the haptics recorded so far (-MapHapticsRecord)
+        if let sel = controller(h)?.selection {
+            s += ",\"selActive\":\(sel.isActive),\"sel\":[\(sel.selected.sorted().map { q($0) }.joined(separator: ","))]"
+        }
+        if let rec = MapHaptics.recording {
+            s += ",\"haptics\":[\(rec.map { "[\(q($0.kind)),\(q($0.id)),\(String(format: "%.2f", Double($0.intensity)))]" }.joined(separator: ","))]"
         }
         if let id = h.debugHoveredOrbID, let i = h.model.library.index[id] {
             s += ",\"hoverFade\":\(h.model.orbs.titleFade[i].map { String(format: "%.3f", $0) } ?? "null"),\"hoverOrbPt\":\(pt(h.debugOrbViewPoint(id)))"

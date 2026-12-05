@@ -1,5 +1,6 @@
 #if (DEBUG || PANBENCH) && !targetEnvironment(macCatalyst)
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import QuartzCore
 import Darwin
 
@@ -75,7 +76,10 @@ final class MapPhoneDrive: NSObject {
     @objc private func tick(_ l: CADisplayLink) {
         let now = CACurrentMediaTime()
         if let m = motion {
-            if !m(now - motionT0) { motion = nil; let k = motionDone; motionDone = nil; k?.resume() }
+            // 7.5 — the motion's clock is the link's own timestamp (the frame's vsync), not the callback's arrival (which
+            // jitters ~1–2 ms): a finger's moves arrive on the digitizer's regular grid (observed: XCUITest's stream steps
+            // 16.7 ms ± 0.3 on the Sim)
+            if !m(l.timestamp - motionT0) { motion = nil; let k = motionDone; motionDone = nil; k?.resume() }
         }
         observeCard()
         if watch { stepWatch(now) }
@@ -105,6 +109,7 @@ final class MapPhoneDrive: NSObject {
         c.wakeMap()
         c.model.camera.coastVelocity = .zero
         finger = Finger(start: p, last: p)
+        liftCam0 = c.model.camera.position
     }
     /// touchesMoved (one finger): the drag threshold, then the immediate camera write (rubber-banded) and the 100 ms samples.
     private func touchMove(to p: CGPoint, at fingerTime: Double? = nil) {
@@ -123,6 +128,7 @@ final class MapPhoneDrive: NSObject {
                               y: cam.position.y + (p.y - finger.last.y) * k * cam.scale)
         c.model.camera.position = c.model.rubberBanded(desired)
         let t = fingerTime ?? CACurrentMediaTime()   // the finger's own clock (a drag's moves are placed on it)
+        if watch { liftStream.append((CACurrentMediaTime(), t, p)) }
         finger.samples.append((t, p)); finger.samples.removeAll { $0.t < t - MapTouchTracker.panSampleWindow }
         finger.last = p
     }
@@ -133,27 +139,47 @@ final class MapPhoneDrive: NSObject {
         if finger.panning, let a = finger.samples.first, let b = finger.samples.last, b.t > a.t {
             let v = CGPoint(x: (b.p.x - a.p.x) / CGFloat(b.t - a.t) / 60, y: (b.p.y - a.p.y) / CGFloat(b.t - a.t) / 60)
             if hypot(v.x, v.y) >= MapInputTuning.coastLaunchThreshold { c.model.camera.coastVelocity = v }
+            if watch { logLift(src: "driver", c: c, cam0: liftCam0, camLift: c.model.camera.position, v: c.model.camera.coastVelocity,
+                               coastFrames: 0, samples: finger.samples.map { ($0.t, $0.p) }, stream: liftStream) }
             c.model.springCameraInsideBounds()
         }
+        liftStream.removeAll()
         finger = Finger()
         c.heldInputs.remove(.touch)
         Perf.probe(.touchFlagCleared, 3)
     }
 
     /// One drag: down at `from`, move along `dir` at `speed` pt/s for `seconds` (one move per link tick, as a finger's moves
-    /// arrive), then up. `easeOut`: the finger slows to a stop over its last 0.15 s (no coast).
-    private func drag(from: CGPoint, dir: CGPoint, speed: Double, seconds: Double, easeOut: Bool = false) async {
-        touchDown(at: from)
+    /// arrive), then up. `easeOut`: the finger slows to a stop over its last 0.15 s (no coast). `path` (7.5): instead of the
+    /// speed, a recorded motion replayed on its own clock: (time since its first move, the finger's distance along `dir`)
+    /// per move, e.g. XCUITest's delivered stream read by the lift reader (`-MapPhoneDrivePath "ms:pt,ms:pt,…"`).
+    /// 7.5 — the down is made ON a link tick and the moves follow on the link's grid from it (as a digitizer's events follow
+    /// a press): before, the down came between ticks, so where the first move crossed the 10 pt threshold (the part of a
+    /// drag that never moves the camera) depended on that phase, and the drag phase scattered 399–452 pt for one motion.
+    private func drag(from: CGPoint, dir: CGPoint, speed: Double, seconds: Double, easeOut: Bool = false,
+                      path: [(t: Double, d: Double)]? = nil) async {
+        var downT: Double?, pathT0: Double?, k = 0
         await run { [weak self] t in
             guard let self else { return false }
-            let u = min(t, seconds)   // the last tick lands the finger at the drag's end, at the drag's own end time
-            var d = speed * u
-            if easeOut, u > seconds - 0.15 {   // distance under a linear slow-down over the last 0.15 s
-                let a = seconds - 0.15, x = u - a
-                d = speed * a + speed * (x - x * x / (2 * 0.15))
+            guard let t0 = downT else { self.touchDown(at: from); downT = t; return true }
+            let e = t - t0
+            var u = min(e, seconds), d: Double
+            if let path {
+                // the recorded moves due by now (its first move on the first tick after the down); the latest one is sent, as
+                // a coalesced delivery would, stamped with its own recorded time (position and time agree on a late tick)
+                if pathT0 == nil { pathT0 = e }
+                let due = path.lastIndex { $0.t <= e - pathT0! + 0.004 } ?? 0
+                guard due + 1 > k else { return true }
+                k = due + 1; d = path[due].d; u = pathT0! + path[due].t
+            } else {
+                d = speed * u   // the last tick lands the finger at the drag's end, at the drag's own end time
+                if easeOut, u > seconds - 0.15 {   // distance under a linear slow-down over the last 0.15 s
+                    let a = seconds - 0.15, x = u - a
+                    d = speed * a + speed * (x - x * x / (2 * 0.15))
+                }
             }
-            self.touchMove(to: CGPoint(x: from.x + dir.x * CGFloat(d), y: from.y + dir.y * CGFloat(d)), at: self.motionT0 + u)
-            return t < seconds
+            self.touchMove(to: CGPoint(x: from.x + dir.x * CGFloat(d), y: from.y + dir.y * CGFloat(d)), at: self.motionT0 + t0 + u)
+            return path.map { k < $0.count } ?? (e < seconds)
         }
         touchUp()
     }
@@ -166,7 +192,7 @@ final class MapPhoneDrive: NSObject {
         var prev = d0
         await run { [weak self] t in
             guard let self, let c = self.controller else { return false }
-            let u = min(t / seconds, 1)
+            let u = max(0, min(t / seconds, 1))   // the first tick's vsync can precede the motion's start
             let dist = d0 + (d1 - d0) * u
             Perf.probe(.touchMoved, c.renderer?.restPaused == true ? 1 : 0)
             c.noteMapInput(.touch)
@@ -232,6 +258,7 @@ final class MapPhoneDrive: NSObject {
 
     private func stepWatch(_ now: Double) {
         guard let c = controller else { return }
+        installLiftObserver(c)
         let p = c.model.camera.position, s = c.model.camera.scale
         if watchState.lastScale == 0 { watchState.last = p; watchState.lastScale = s; return }   // the first sample: no move yet
         let moved = hypot(p.x - watchState.last.x, p.y - watchState.last.y) > 0.001 || abs(s - watchState.lastScale) > 1e-6
@@ -244,6 +271,69 @@ final class MapPhoneDrive: NSObject {
                   p.x - watchState.from.x, p.y - watchState.from.y, p.x, p.y, s)
         }
         watchState.last = p; watchState.lastScale = s
+    }
+
+    // MARK: the lift reading (7.5, the driver = finger follow-up): for every one-finger pan, the drag phase (the camera at the
+    // press → the camera at the lift, before any coast frame) and the release velocity the SHARED input path seeded
+    // (`coastVelocity` read right after `touchesEnded` ran), with the samples it held at the lift. A real touch is read by a
+    // passive recogniser on the Map's window (it never recognises, cancels or delays a touch: UIKit hands it each touch
+    // phase before the Map's view gets the same one); the driver logs the same line from its own `touchUp`.
+
+    private var liftCam0 = CGPoint.zero
+    private var liftStream: [(deliver: Double, t: Double, p: CGPoint)] = []
+    private var liftN = 0
+    private weak var liftObserverWindow: UIWindow?
+
+    private func installLiftObserver(_ c: MapController) {
+        guard let v = c.metalView ?? c.scene?.view, let w = v.window, liftObserverWindow !== w else { return }
+        let r = LiftObserver(target: nil, action: nil)
+        r.cancelsTouchesInView = false; r.delaysTouchesBegan = false; r.delaysTouchesEnded = false
+        r.onBegan = { [weak self] in
+            guard let self, let c = self.controller else { return }
+            self.liftCam0 = c.model.camera.position; self.liftStream.removeAll()
+        }
+        r.onMoved = { [weak self] touch in
+            guard let self, let c = self.controller, let mv = c.metalView ?? c.scene?.view else { return }
+            self.liftStream.append((CACurrentMediaTime(), touch.timestamp, touch.location(in: mv)))
+        }
+        r.onEnded = { [weak self] in
+            guard let self, let c = self.controller, c.touches.isPanning else { self?.liftStream.removeAll(); return }
+            // the Map's view gets this same touchesEnded right after this recogniser: the camera now is the drag's end
+            let cam0 = self.liftCam0, camLift = c.model.camera.position
+            let samples = c.touches.panSamples.map { ($0.time, $0.position) }, stream = self.liftStream
+            self.liftStream.removeAll()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let c = self.controller else { return }
+                // a Map frame between the lift and this read would have stepped the coast once (moved the camera, × friction)
+                let p = c.model.camera.position, moved = hypot(p.x - camLift.x, p.y - camLift.y) > 0.0001
+                let f = MapInputTuning.coastFriction, v = c.model.camera.coastVelocity
+                self.logLift(src: "touch", c: c, cam0: cam0, camLift: camLift, v: moved ? CGPoint(x: v.x / f, y: v.y / f) : v,
+                             coastFrames: moved ? 1 : 0, samples: samples, stream: stream)
+            }
+        }
+        w.addGestureRecognizer(r)
+        liftObserverWindow = w
+        NSLog("[PhoneDrive] lift observer on %@", mapName)
+    }
+
+    private func logLift(src: String, c: MapController, cam0: CGPoint, camLift: CGPoint, v: CGPoint, coastFrames: Int,
+                         samples: [(Double, CGPoint)], stream: [(deliver: Double, t: Double, p: CGPoint)]) {
+        liftN += 1
+        let s = c.model.camera.scale
+        let win = (samples.last?.0 ?? 0) - (samples.first?.0 ?? 0)
+        // the stream as delivered: per move, ms since the first move by the delivery clock and by the touch's own clock, pt
+        let d0 = stream.first?.deliver ?? 0, t0 = stream.first?.t ?? 0
+        let st = stream.map { String(format: "%.1f/%.1f/%.1f,%.1f", ($0.deliver - d0) * 1000, ($0.t - t0) * 1000, $0.p.x, $0.p.y) }.joined(separator: " ")
+        let ss = samples.map { String(format: "%.1f:%.1f,%.1f", ($0.0 - (samples.first?.0 ?? 0)) * 1000, $0.1.x, $0.1.y) }.joined(separator: " ")
+        let head = String(format: "lift %ld src=%@ map=%@ drag=(%.2f,%.2f) v=(%.3f,%.3f) speed=%.1f coastFrames=%ld scale=%.4f samples=%ld window=%.1fms",
+                          liftN, src, mapName, camLift.x - cam0.x, camLift.y - cam0.y, v.x, v.y, hypot(v.x, v.y) * 60, coastFrames, s,
+                          samples.count, win * 1000)
+        NSLog("[PhoneDrive] %@", head)
+        // the whole line (with the samples and the stream) in Caches/phone-lift.txt: the unified log cuts long lines
+        guard let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let line = head + " | samples " + ss + " | stream " + st + "\n", url = dir.appendingPathComponent("phone-lift.txt")
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close() }
+        else { try? line.write(to: url, atomically: true, encoding: .utf8) }
     }
 
     // MARK: the run
@@ -427,10 +517,16 @@ final class MapPhoneDrive: NSObject {
     private func flick(_ dir: CGPoint, n: Int) async -> CGPoint {
         guard let c = controller else { return .zero }
         let speed = Self.double("MapPhoneDriveSpeed", 2600), secs = Self.double("MapPhoneDriveDrag", 0.22)
-        let size = viewSize, half = CGFloat(speed * secs / 2)
+        // 7.5 — `-MapPhoneDrivePath d1,d2,…` (pt): replay a recorded flick, the finger's distance at each tick after the down
+        let path = UserDefaults.standard.string(forKey: "MapPhoneDrivePath")?.split(separator: ",").compactMap { e -> (t: Double, d: Double)? in
+            let p = e.split(separator: ":"); guard p.count == 2, let t = Double(p[0]), let d = Double(p[1]) else { return nil }
+            return (t / 1000, d)
+        }
+        let length = path?.last?.d ?? speed * secs
+        let size = viewSize, half = CGFloat(length / 2)
         let from = CGPoint(x: size.width / 2 - dir.x * half, y: size.height / 2 - dir.y * half)
         let p0 = c.model.camera.position
-        await drag(from: from, dir: dir, speed: speed, seconds: secs)
+        await drag(from: from, dir: dir, speed: speed, seconds: secs, path: (path?.isEmpty ?? true) ? nil : path)
         await wait(Self.double("MapPhoneDriveSettle", 1.4))
         let p1 = c.model.camera.position
         let mv = CGPoint(x: p1.x - p0.x, y: p1.y - p0.y)
@@ -473,6 +569,30 @@ final class MapPhoneDrive: NSObject {
         }
         return ["flicks": f, "pinches": p]
     }
+}
+
+/// The passive touch reader behind the lift line: it never recognises (fails at the last lift), never cancels or delays.
+private final class LiftObserver: UIGestureRecognizer {
+    var onBegan: (() -> Void)?
+    var onMoved: ((UITouch) -> Void)?
+    var onEnded: (() -> Void)?
+    private var down = 0
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if down == 0 { onBegan?() }
+        down += touches.count
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if down == 1, let t = touches.first { onMoved?(t) }
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        down = max(0, down - touches.count)
+        if down == 0 { onEnded?(); state = .failed }
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        down = max(0, down - touches.count)
+        if down == 0 { state = .failed }
+    }
+    override func reset() { down = 0 }
 }
 
 private extension CGFloat {

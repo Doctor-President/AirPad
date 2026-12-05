@@ -52,7 +52,7 @@ struct MapRendererTestingPanel: View {
             .accessibilityLabel("Map")
             .accessibilityIdentifier("mapRendererPicker")
             GoodFlowMapOrbsControl(newMap: sw.choice == .new)   // 2d · stage 3 · 3.2 — "Orbs": Flat | Reveal (amend k · k.2)
-            Text("Today\u{2019}s Map stays the default. New is the Metal Map, in every Map look. With Orbs on Reveal, its orbs draw Flat.")   // 2d · stage 5 · 5.5; k.2
+            Text("Today\u{2019}s Map stays the default. New is the Metal Map, in every Map look. The reveal draws only in the Flat look, so with Orbs on Reveal, New draws Flat whatever Map look is picked.")   // 2d · stage 5 · 5.5; k.2; 8.8a (MapMetal noteLook: Orbs ≠ Flat → look = .flat)
                 .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
         }
         .padding(.top, 8)

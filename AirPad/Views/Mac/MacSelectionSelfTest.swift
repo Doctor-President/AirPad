@@ -315,6 +315,15 @@ enum MacSelectionSelfTest {
         router.perform(.viewMap); await settle(4.0)
         MacSelection.buttonPressed(router, store, selection); await settle(0.6)
         let mapOn = selection.isActive && selection.count == 0 && labelled("Select items")
+        // 2d · stage 8 · 8.8b — the Map's select chrome beside Cards' (stills `selection-map-<renderer>-0/-3` + INFO, no row).
+        let mapName = "map-\(MapRendererChoice.current.rawValue)"
+        RunningOnMac.snapshot("selection-\(mapName)-0")
+        for n in store.filteredNodes(in: scope).prefix(3) { selection.toggle(n.id) }
+        await settle(0.8)
+        rows.append("INFO \(mapName) 8.8b select chrome: \(selection.count) selected · \"\(selection.count) selected\" shown \(labelled("\(selection.count) selected"))")
+        RunningOnMac.snapshot("selection-\(mapName)-3")
+        for n in store.filteredNodes(in: scope).prefix(3) { selection.toggle(n.id) }
+        await settle(0.4)
         let mapEsc = await esc()
         row("Map 23 Select button: the Map's mode on (\"Select items\"); Esc leaves", mapOn && mapEsc && !selection.isActive, lastLine("sel"))
         router.perform(.viewCards); await settle(2.0)

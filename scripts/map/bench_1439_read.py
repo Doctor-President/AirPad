@@ -14,7 +14,8 @@ Rows:
   main / frame  vitals (the recorder's 1 s samples): main-thread CPU in the sample ÷ frames presented in it, over the
               samples lying inside full input seconds: p50 / p95 across samples. Same measure for both Maps. The trial
               also writes its own per frame row (code 37, link callback → commit incl. the drawable wait; 37 − 19 = work,
-              each 37 paired with the 19 inside its own tick; a guard row FAILs when < 95 % of the 37s pair, 2d stage 8)
+              each 37 paired with the 19 inside its own tick; a guard row FAILs when < 95 % of the 37s pair, 2d stage 8;
+              ticks 7.2 skipped (a 47 in the tick, no 19 by design) are left out of the guard and counted beside it, 8.6)
   GPU / frame the trial's command buffer GPU time (code 38) per repeat; both Maps from the Metal System Trace run (gpu-summary.txt)
   drawable wait  code 19 (nextDrawable on the Map's layer), inside the block, p50 / p95
   rest        from 0.5 s after the last input, 10 s: frames presented, link ticks (1), scene updates (3), process CPU %
@@ -50,6 +51,20 @@ def pair37(m37, waits):
             vals.append(ws[i][1]); n += 1
         else: vals.append(0)
     return vals, n
+
+# 2d stage 8 · 8.6 (review L1) — the ticks 7.2's non-blocking take skipped: the take found no free buffer, stamped 46 and
+# 47 and encoded nothing, so the tick has no 19 by design (its 37 − 19 is right: 0 subtracted). Each 37 is paired with a 47
+# stamped inside its own tick (a zero-length stamp: t37 − v37 ≤ t47 ≤ t37, ±Q). A skipped tick with no 19 is left out of
+# the guard's denominator and counted beside it. Under PAIR37=stamp (the control) nothing is left out, as before.
+def skipped37(m37, skips, p19):
+    if os.environ.get("PAIR37") == "stamp": return 0
+    ts = sorted(t for t, _ in skips)
+    n = 0
+    for (t, v), w in zip(m37, p19):
+        if w: continue
+        i = bisect.bisect_right(ts, t + Q) - 1
+        if i >= 0 and ts[i] >= t - v / 1000 - Q: n += 1
+    return n
 
 def read(run):
     d = json.load(open(os.path.join(run, "recording.json")))
@@ -135,10 +150,12 @@ def read(run):
         # 37 is stamped at the tick's end, 19 when nextDrawable returns; it subtracted 0). The bar stays on 37 as read
         # (amend c; stage8-design §7); 37 − 19 is printed beside it, void when the guard fails.
         p19, n19 = pair37(t37, by[19])
+        k19 = skipped37(t37, by[47], p19)   # 8.6 (L1): ticks 7.2 skipped have no 19 by design → out of the denominator
         work = [v - w for v, w in zip(m37, p19)]
         out["main37_p50_p95"] = [round(pct(m37, .5), 2), round(pct(m37, .95), 2)]
-        out["pair37_19"] = [n19, len(m37)]
-        out["pair37_ok"] = 100 * n19 / len(m37) >= 95
+        out["pair37_19"] = [n19, len(m37) - k19]
+        out["pair37_skipped"] = k19
+        out["pair37_ok"] = len(m37) > k19 and 100 * n19 / (len(m37) - k19) >= 95
         out["work37_p50_p95"] = [round(pct(work, .5), 2), round(pct(work, .95), 2)] if out["pair37_ok"] else None
     gp = [v for t, v in by[38] if a0 <= t <= a1]
     if gp: out["gpu38_p50_p95"] = [round(pct(gp, .5), 2), round(pct(gp, .95), 2)]
@@ -209,7 +226,7 @@ def table(runs):
         ("  pauses inside the input · wake → next frame max (ms)", "–", lambda o: f"{o.get('pauses_in_block')} · {o.get('wake_to_frame_ms_max')}"),
         ("main thread per frame, vitals p50 / p95 (ms)", "p95 ≤ 2.0", lambda o: f2(o.get("main_vitals_p50_p95"))),
         ("main per frame, trial code 37 (incl. wait) p50 / p95", "p95 ≤ 2.0", lambda o: f2(o.get("main37_p50_p95"))),
-        ("  37 ↔ 19 paired in its tick (guard)", "≥ 95 %", lambda o: "{} / {} ({:.1f} %) {}".format(*o["pair37_19"], 100 * o["pair37_19"][0] / o["pair37_19"][1], "PASS" if o["pair37_ok"] else "FAIL") if o.get("pair37_19") else "–"),
+        ("  37 ↔ 19 paired in its tick (guard; ticks 7.2 skipped left out)", "≥ 95 %", lambda o: "{} / {} ({:.1f} %) {} · {} skipped".format(*o["pair37_19"], 100 * o["pair37_19"][0] / o["pair37_19"][1] if o["pair37_19"][1] else 0, "PASS" if o["pair37_ok"] else "FAIL", o.get("pair37_skipped", 0)) if o.get("pair37_19") else "–"),
         ("  37 − 19 (the tick's work, no drawable wait) p50 / p95", "beside 37 (no bar)", lambda o: f2(o["work37_p50_p95"]) if o.get("work37_p50_p95") else ("void (guard)" if o.get("pair37_19") else "–")),
         ("GPU per frame, command buffer (code 38) p50 / p95", "p95 ≤ 4.0", lambda o: f2(o.get("gpu38_p50_p95"))),
         ("GPU per frame, Metal System Trace p50 / p95", "p95 ≤ 4.0", lambda o: f"{o['gpu_trace']['p50']:.2f} / {o['gpu_trace']['p95']:.2f}" if o.get("gpu_trace") else "–"),

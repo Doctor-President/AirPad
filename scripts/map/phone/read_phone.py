@@ -17,7 +17,8 @@ Rows (bench_1439_read.py's, per case, plus the phone's):
   per second    frames in each whole second of the case: median · lowest
   main / frame  vitals main CPU ÷ frames in each 1 s sample (p50 / p95); New's code 37 whole, 37 − 19 (minus the drawable
                 wait), 37 − 19 − 46 (minus both waits = the work); each 37 paired with the 19 / 46 stamped inside its own
-                tick (2d stage 8 · 8.0); guard: < 95 % of the 37s paired with a 19 → FAIL and the 37 − … cells read void
+                tick (2d stage 8 · 8.0); guard: < 95 % of the 37s paired with a 19 → FAIL and the 37 − … cells read void;
+                ticks 7.2 skipped (a 47 in the tick, no 19 by design) are left out of the guard and counted beside it (8.6)
   waits         19 drawable wait p95; 46 in-flight wait p95; 47 skips in the case
   stills        48 tier fallbacks in the case (a fill made below the tier it aimed at for lack of room, k.4f; New only — the
                 counter is in New's stills step, DEBUG || PANBENCH); the session's total in the header line
@@ -58,10 +59,25 @@ def pair37(m37, waits):
         else: vals.append(0)
     return vals, n
 
-# the pairing guard: ≥ 95 % of the 37s must find their 19, else every "37 − 19" cell is void
-def guard37(n, total):
-    share = 100 * n / total if total else 0
-    return f"{n} / {total} ({share:.1f} %) {'PASS' if share >= 95 else 'FAIL'}"
+# 2d stage 8 · 8.6 (review L1) — the ticks 7.2's non-blocking take skipped: the take found no free buffer, stamped 46 and
+# 47 and encoded nothing, so the tick has no 19 by design (its 37 − 19 is right: 0 subtracted). Each 37 is paired with a 47
+# stamped inside its own tick (a zero-length stamp: t37 − v37 ≤ t47 ≤ t37, ±Q). A skipped tick with no 19 is left out of
+# the guard's denominator and counted beside it. Under PAIR37=stamp (the control) nothing is left out, as before.
+def skipped37(m37, skips, p19):
+    if os.environ.get("PAIR37") == "stamp": return 0
+    ts = sorted(t for t, _ in skips)
+    n = 0
+    for (t, v), w in zip(m37, p19):
+        if w: continue
+        i = bisect.bisect_right(ts, t + Q) - 1
+        if i >= 0 and ts[i] >= t - v / 1000 - Q: n += 1
+    return n
+
+# the pairing guard: ≥ 95 % of the 37s that drew must find their 19, else every "37 − 19" cell is void
+def guard37(n, total, skipped=0):
+    drew = total - skipped
+    share = 100 * n / drew if drew else 0
+    return f"{n} / {drew} ({share:.1f} %) {'PASS' if share >= 95 else 'FAIL'} · {skipped} skipped"
 
 def load(run):
     d = json.load(open(os.path.join(run, "recording.json")))
@@ -143,13 +159,14 @@ def read(run):
             # never matched: 37 is stamped at the tick's end, 19 when nextDrawable returns, so it subtracted 0)
             p19, n19 = pair37(m37, by[19])
             p46, n46 = pair37(m37, by[46])
+            k19 = skipped37(m37, by[47], p19)   # 8.6 (L1): no 19 by design, out of the guard's denominator
             whole = [v for _, v in m37]
             less19 = [v - w for (_, v), w in zip(m37, p19)]
             less_both = [v - w - x for (_, v), w, x in zip(m37, p19, p46)]
             o["main37_p50_p95"] = [r2(pct(whole, .5)), r2(pct(whole, .95))]
-            o["pair37_19"] = guard37(n19, len(m37))
+            o["pair37_19"] = guard37(n19, len(m37), k19)
             o["pair37_46"] = f"{n46} / {len(m37)}"
-            void = not o["pair37_19"].endswith("PASS")
+            void = "PASS" not in o["pair37_19"]
             o["main37_less19_p95"] = "void (guard)" if void else r2(pct(less19, .95))
             o["main37_less_both_p95"] = "void (guard)" if void else r2(pct(less_both, .95))
         for code, k in ((19, "drawable_wait_p95"), (46, "inflight_wait_p95"), (38, "gpu38_p95"), (43, "fill_gpu_p95")):

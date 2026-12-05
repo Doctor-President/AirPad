@@ -52,12 +52,13 @@ extension MapModel {
 
     /// 6.2 — the orb an arrow goes to from library slot `slot`: from its drawn place (through the camera, even when it is
     /// faded under a card), over every orb drawn (alpha > 0; not only the visible ones: the camera follows).
-    func nearestOrb(from slot: Int, direction d: MapArrow) -> Int? {
+    func nearestOrb(from slot: Int, direction d: MapArrow, only keep: ((Int) -> Bool)? = nil) -> Int? {
         guard slot >= 0, slot < library.count else { return nil }
         let p = camera.worldToView(orbs.placePoint(slot))
         var cands: [(slot: Int, centre: CGPoint)] = []
         cands.reserveCapacity(library.count)
         for i in 0..<library.count where i != slot {
+            if keep.map({ !$0(i) }) ?? false { continue }   // 6.7 — the card holds the camera: candidates on the view only
             if let disc = drawnDisc(slot: i) { cands.append((i, disc.centre)) }
         }
         return Self.coneNext(from: p, direction: d, candidates: cands)
@@ -156,7 +157,11 @@ extension MapController {
         if let i = keyCursorSlot, keyOnView(i, size, afterGlide: true) || lib.ids[i] == canvasState?.cardedNodeID { from = i }
         let to: Int
         if let from {
-            to = model.nearestOrb(from: from, direction: arrow) ?? from
+            // 6.7 (review L3) — with the card open and no hop (⇧, or the Select mode on) the card holds the camera (`stepCard`
+            // re-pins it every frame), so nothing can follow: the cone rule takes only orbs on the view (the cursor stays at
+            // the view's edge), never one the next press would have to restart from the centre for
+            let pinned = canvasState?.cardedNodeID != nil && (extend || selection?.isActive == true)
+            to = model.nearestOrb(from: from, direction: arrow, only: pinned ? { [unowned self] i in self.keyOnView(i, size) } : nil) ?? from
         } else if let r = AppRouter.shared, let f = r.focusedHighlightNodeID, let fi = lib.index[f] {
             to = fi
             r.clearFocusHighlight()

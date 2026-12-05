@@ -104,6 +104,12 @@ final class MapAXOrb: UIAccessibilityElement {
         set {}
     }
     override func accessibilityActivate() -> Bool { tree?.activate(id) ?? false }
+    /// 6.7 (review L2) — read live, as the traits are: "Select" / "Deselect" follows the orb's state between rebuilds.
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get { tree?.actions(for: self) }
+        set {}
+    }
+    fileprivate var actionSet: (open: UIAccessibilityCustomAction, select: UIAccessibilityCustomAction, deselect: UIAccessibilityCustomAction)?
 }
 
 /// A region's heading (no activation: a pill does nothing on click today).
@@ -159,6 +165,8 @@ final class MapAXTree {
     private(set) var staleServed = false
     /// 6.5 — the builds made when the Map came to rest (the "final" build after motion).
     private(set) var restBuilds = 0
+    /// 6.7 (review L1) — a client asked while the Map moved (its list may be a mid-motion one, built or stale).
+    private var askedMoving = false
     #if DEBUG
     /// The probe element (`-MapA11yProbe YES`): its value is the order as JSON, for an outside walk.
     static let probeOn = UserDefaults.standard.bool(forKey: "MapA11yProbe")
@@ -167,7 +175,25 @@ final class MapAXTree {
     /// points, read when asked), for the Simulator's outside walk (`MapA11yUITests`).
     static let probeFramesOn = UserDefaults.standard.bool(forKey: "MapA11yProbeFrames")
     private var probeFrames: MapAXProbeFrames?
+    /// 6.7 — the rows' VoiceOver: posts as if it ran (`debugVoiceOver`), the element it is on (`debugFocused`), and every
+    /// `.layoutChanged` the tree posted, with its argument (`debugPosts`).
+    static var debugVoiceOver = false
+    var debugFocused: NSObject?
+    var debugPosts: [AnyObject?] = []
     #endif
+    /// VoiceOver runs (DEBUG: or the rows say so).
+    static var voiceOverRunning: Bool {
+        #if DEBUG
+        if debugVoiceOver { return true }
+        #endif
+        return UIAccessibility.isVoiceOverRunning
+    }
+    private func postLayoutChanged(_ arg: Any?) {
+        #if DEBUG
+        debugPosts.append(arg.map { $0 as AnyObject })
+        #endif
+        UIAccessibility.post(notification: .layoutChanged, argument: arg)
+    }
 
     struct Key: Equatable {
         var cam: SIMD3<Double>
@@ -194,6 +220,7 @@ final class MapAXTree {
     /// changed and the Map is at rest or the last build is ≥ 0.5 s old.
     func elements(for v: MapMetalView) -> [Any] {
         asks += 1
+        if !v.restPaused { askedMoving = true }
         let k = key(v)
         if k != lastKey {
             if lastKey == nil || v.restPaused || CACurrentMediaTime() - lastBuild >= Self.movingInterval {
@@ -205,13 +232,16 @@ final class MapAXTree {
         return elements
     }
 
-    /// 6.5 — the Map came to rest (`decideRest`, once per rest; never per frame): if a client was handed a stale list while
-    /// it moved, build the final one now (VoiceOver hears `.layoutChanged` if it changed). No client: nothing.
+    /// 6.5 — the Map came to rest (`decideRest`, once per rest; never per frame). 6.7 (review L1): build the final list now
+    /// if a client asked while the Map moved (served a stale list, or one built mid-motion), or if the Select mode or the
+    /// card changed since the last build (no motion needed: the next ask may never come); VoiceOver hears `.layoutChanged`.
+    /// No client ever: nothing; a pan nobody asked about: nothing.
     func mapCameToRest(_ v: MapMetalView) {
-        guard staleServed else { return }
-        staleServed = false
+        guard let last = lastKey else { return }
+        let moved = staleServed || askedMoving
+        staleServed = false; askedMoving = false
         let k = key(v)
-        guard k != lastKey else { return }
+        guard k != last, moved || k.selecting != last.selecting || k.card != last.card else { return }
         rebuild(v, key: k)
         restBuilds += 1
     }
@@ -253,7 +283,6 @@ final class MapAXTree {
                 let r = regionOf[slot]
                 e.accessibilityValue = r.map { lib.labels[$0].name }
                 if let r, let c = current, lib.labels[r].key == c.key { c.members.append(slot) }
-                e.accessibilityCustomActions = actions(for: id)
                 seenOrbs.insert(id); out.append(e)
             }
         }
@@ -278,12 +307,37 @@ final class MapAXTree {
         #endif
         elements = out; headings = heads
         staleServed = false
+        let flipped = lastKey.map { $0.selecting != k.selecting || $0.card != k.card } ?? false
         lastKey = k; lastBuild = CACurrentMediaTime()
         builds += 1
         lastBuildMs = (lastBuild - t0) * 1000
-        if UIAccessibility.isVoiceOverRunning, out.map(ObjectIdentifier.init) != before {
-            UIAccessibility.post(notification: .layoutChanged, argument: nil)
+        if Self.voiceOverRunning, flipped || out.map(ObjectIdentifier.init) != before {   // 6.7 — also a mode / card change
+            postLayoutChanged(focusArgument(v, kept: out))
         }
+    }
+
+    /// 6.7 (review L7, design §2a) — `.layoutChanged`'s argument: the element VoiceOver is on if the new list still holds it;
+    /// an orb of ours that left → the kept orb of its region nearest its place (world points; ties to the lower slot), else
+    /// that region's heading; anything else → nil.
+    private func focusArgument(_ v: MapMetalView, kept out: [UIAccessibilityElement]) -> Any? {
+        var f: Any? = UIAccessibility.focusedElement(using: .notificationVoiceOver)
+        #if DEBUG
+        if let d = debugFocused { f = d }
+        #endif
+        guard let fe = f as? UIAccessibilityElement else { return nil }
+        if out.contains(where: { $0 === fe }) { return fe }
+        guard let o = fe as? MapAXOrb, o.tree === self else { return nil }
+        let m = v.model, lib = m.library
+        guard let i = lib.index[o.id], let r = regionOf[i] else { return nil }
+        let p = m.orbs.placePoint(i)
+        var best: (d: CGFloat, slot: Int, e: MapAXOrb)?
+        for case let e as MapAXOrb in out where regionOf[e.slot] == r {
+            let q = m.orbs.placePoint(e.slot), d = hypot(q.x - p.x, q.y - p.y)
+            if best == nil || (d, e.slot) < (best!.d, best!.slot) { best = (d, e.slot, e) }
+        }
+        if let b = best { return b.e }
+        let key = lib.labels[r].key
+        return out.first { ($0 as? MapAXRegion)?.key == key }
     }
 
     #if DEBUG
@@ -314,12 +368,19 @@ final class MapAXTree {
         c.tappedOrb(id, isDoubleTap: false, modifiers: [])
         return true
     }
-    private func actions(for id: String) -> [UIAccessibilityCustomAction] {
-        var out = [UIAccessibilityCustomAction(name: "Open") { [weak self] _ in self?.open(id) ?? false }]
-        if view?.model.config.cardsSelection == true || view?.selection?.isActive == true {
-            out.append(UIAccessibilityCustomAction(name: isSelected(id) ? "Deselect" : "Select") { [weak self] _ in self?.toggleSelect(id) ?? false })
-        }
-        return out
+    /// The orb's actions, read live (6.7, review L2): "Open", and "Select" / "Deselect" for its state now. The action objects
+    /// are made once per element and reused.
+    fileprivate func actions(for e: MapAXOrb) -> [UIAccessibilityCustomAction] {
+        let id = e.id
+        let set = e.actionSet ?? {
+            let s = (open: UIAccessibilityCustomAction(name: "Open") { [weak self] _ in self?.open(id) ?? false },
+                     select: UIAccessibilityCustomAction(name: "Select") { [weak self] _ in self?.toggleSelect(id) ?? false },
+                     deselect: UIAccessibilityCustomAction(name: "Deselect") { [weak self] _ in self?.toggleSelect(id) ?? false })
+            e.actionSet = s
+            return s
+        }()
+        guard view?.model.config.cardsSelection == true || view?.selection?.isActive == true else { return [set.open] }
+        return [set.open, isSelected(id) ? set.deselect : set.select]
     }
     /// "Open": Return's rule (2d · stage 6 · 6.2, `openByReturnRule`): the card on this orb, leaving the Select mode
     /// (Cards: "↩ opens it and leaves the mode"); a second Open, with the card on this orb, opens the entry.

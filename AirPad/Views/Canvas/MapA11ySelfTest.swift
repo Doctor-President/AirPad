@@ -316,6 +316,160 @@ enum MapA11ySelfTest {
             Double(movingBuilds) <= ceil(moving / MapAXTree.movingInterval) + 1 && tree.builds - b3 == 1 && (!stale || (restMade == 1 && atRest == 1)),
             String(format: "moving %.1f s: ticks %d, builds %d · stale list served at the end %@ · at the rest: builds %d (rest builds %d) · after rest + 10 asks: builds %d",
                    moving, ticks, movingBuilds, stale ? "yes" : "no", atRest, restMade, tree.builds - b3))
+        await reviewRows(v, c, row: row, info: info)
+    }
+
+    // MARK: 6.7 — the review's L1, L2, L7 (all oracles here: the visible set by brute force on `drawnDisc`, the regions from
+    // the library's labels)
+    static func reviewRows(_ v: MapMetalView, _ c: MapController, row: (String, Bool, String) -> Void, info: (String) -> Void) async {
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        func rest() async { await sleep(0.3); for _ in 0..<40 where !v.restPaused { await sleep(0.25) }; await sleep(0.2) }
+        let tree = v.axTree, m = v.model, lib = m.library
+        func visible() -> Set<String> {
+            let b = CGRect(origin: .zero, size: v.viewSize)
+            return Set((0..<lib.count).filter { i in
+                guard let d = m.drawnDisc(slot: i) else { return false }
+                let dx = max(b.minX - d.centre.x, 0, d.centre.x - b.maxX), dy = max(b.minY - d.centre.y, 0, d.centre.y - b.maxY)
+                return dx * dx + dy * dy <= d.radius * d.radius
+            }.map { lib.ids[$0] })
+        }
+        func listed() -> Set<String> { Set(tree.elements.compactMap { ($0 as? MapAXOrb)?.id }) }   // the last list, NOT an ask
+        var labelOf: [String: Int] = [:]
+        for (r, l) in lib.labels.enumerated() { for id in l.memberIDs where labelOf[id] == nil { labelOf[id] = r } }
+        MapAXTree.debugVoiceOver = true
+        defer { MapAXTree.debugVoiceOver = false; tree.debugFocused = nil; tree.debugPosts = [] }
+
+        // (L1a) a build mid-motion (≥ 1 s after the last, so not a stale serve), no ask after it: the final list at the rest
+        await rest()
+        _ = v.accessibilityElements
+        await sleep(1.1)
+        let r0 = tree.restBuilds, b0 = tree.builds
+        tree.debugPosts = []
+        c.pointerGestureBegan(.scroll)
+        for k in 0..<60 {
+            c.noteMapInput(.scroll); c.pointerPan(by: CGPoint(x: 6, y: -3))
+            if k == 20 { _ = v.accessibilityElements }
+            await sleep(1.0 / 60)
+        }
+        c.pointerGestureEnded(.scroll, velocity: nil)
+        let midBuilt = tree.builds - b0, stale = tree.staleServed
+        await rest()
+        let want = visible(), have = listed()
+        row("(L1) one ask mid-motion that built (not stale), none after: at the rest the list is rebuilt to the visible set and .layoutChanged is posted",
+            midBuilt == 1 && !stale && have == want && tree.restBuilds - r0 == 1 && !tree.debugPosts.isEmpty,
+            "builds mid-motion \(midBuilt) (stale \(stale)) · rest builds +\(tree.restBuilds - r0) · list \(have.count) vs visible \(want.count) (missing \(want.subtracting(have).count), extra \(have.subtracting(want).count)) · posts \(tree.debugPosts.count)")
+
+        // (L1b) the Select mode on / off at rest, no ask: a build and a post each time
+        #if targetEnvironment(macCatalyst)
+        if m.config.cardsSelection, let sel = v.selection {
+            _ = v.accessibilityElements; await rest()
+            var built: [Int] = [], posted: [Int] = [], key: [Bool] = []
+            for on in [true, false] {
+                let r = tree.restBuilds; tree.debugPosts = []
+                if on { _ = c.enterSelectMode(via: "a11ytest") } else { sel.exit() }
+                await rest()
+                built.append(tree.restBuilds - r); posted.append(tree.debugPosts.count); key.append(sel.isActive == on)
+            }
+            row("(L1) the Select mode turned on, then off, at rest with no ask: a build at the rest and a .layoutChanged each time",
+                built == [1, 1] && posted == [1, 1] && key == [true, true], "rest builds \(built) · posts \(posted) · mode as set \(key)")
+        }
+        #endif
+        // (L1c) a card opened, then closed, at rest with no ask: a build each time; the card's orb leaves the list while it shows
+        if let id = listed().sorted().first(where: { visible().contains($0) }) {
+            _ = v.accessibilityElements; await rest()
+            var built: [Int] = [], posted: [Int] = []
+            let r = tree.restBuilds; tree.debugPosts = []
+            v.canvasState?.cardedNodeID = id
+            await sleep(0.8); await rest()
+            built.append(tree.restBuilds - r); posted.append(tree.debugPosts.count)
+            let gone = !listed().contains(id), visOK = listed() == visible()
+            let r2 = tree.restBuilds; tree.debugPosts = []
+            v.canvasState?.cardedNodeID = nil
+            await sleep(0.8); await rest()
+            built.append(tree.restBuilds - r2); posted.append(tree.debugPosts.count)
+            row("(L1) a card opened, then closed, at rest with no ask: a build at the rest and a .layoutChanged each time; the card's orb out of the list while it shows",
+                built == [1, 1] && posted.allSatisfy { $0 >= 1 } && gone && visOK && listed() == visible(),
+                "rest builds \(built) · posts \(posted) · card's orb listed while open \(!gone) · list = visible (open) \(visOK), (closed) \(listed() == visible())")
+        }
+
+        // (L2) the Select / Deselect action's name follows the orb's state with no ask (Mac: Cards' selection on the Map)
+        #if targetEnvironment(macCatalyst)
+        if m.config.cardsSelection, let sel = v.selection {
+            _ = v.accessibilityElements; await rest()
+            let els = tree.elements.compactMap { $0 as? MapAXOrb }
+            if els.count >= 2 {
+                let e1 = els[0], e2 = els[1]
+                func names(_ e: MapAXOrb) -> [String] { e.accessibilityCustomActions?.map(\.name) ?? [] }
+                func press(_ e: MapAXOrb, _ n: String) async -> Bool {
+                    guard let a = e.accessibilityCustomActions?.first(where: { $0.name == n }), let h = a.actionHandler else { return false }
+                    _ = h(a); await sleep(0.3); return true
+                }
+                var log: [String] = [], ok = true
+                func check(_ label: String, _ e: MapAXOrb, _ wantSel: Bool) {
+                    let n = names(e), s = sel.isSelected(e.id)
+                    let good = s == wantSel && n.contains(wantSel ? "Deselect" : "Select") && !n.contains(wantSel ? "Select" : "Deselect")
+                    if !good { ok = false }
+                    log.append("\(label): selected \(s) actions \(n)")
+                }
+                check("before", e1, false)
+                ok = await press(e1, "Select") && ok; check("e1 Select", e1, true)
+                ok = await press(e2, "Select") && ok; check("e2 Select (mode already on)", e2, true); check("e1", e1, true)
+                ok = await press(e1, "Deselect") && ok; check("e1 Deselect", e1, false); check("e2", e2, true)
+                sel.exit(); await rest()
+                row("(L2) the orb's \"Select\" / \"Deselect\" action is named for its state at every read (no ask between)", ok, log.joined(separator: " · "))
+            }
+        }
+        #endif
+
+        // (L7) .layoutChanged's argument: the focused element when it is still listed; a focused orb that left → the kept orb of
+        // its region nearest its place (world), else that region's heading
+        await rest()
+        _ = v.accessibilityElements
+        let cam = m.camera.position, sc = m.camera.scale
+        func move(_ dx: CGFloat) async {   // the camera dx view points right (content moves left), at rest, then one ask
+            v.proofBegin(); v.proofSetCamera(CGPoint(x: cam.x + dx * sc, y: cam.y), scale: sc); _ = MapProofHarness.stepToRest(v, min: 4, max: 60); v.proofEnd()
+            await rest()
+            tree.debugPosts = []
+            _ = v.accessibilityElements
+        }
+        let mid = CGPoint(x: v.viewSize.width / 2, y: v.viewSize.height / 2)
+        let kept = tree.elements.compactMap { $0 as? MapAXOrb }
+        if let f = kept.min(by: { a, b in
+            let da = m.drawnDisc(slot: lib.index[a.id]!).map { hypot($0.centre.x - mid.x, $0.centre.y - mid.y) } ?? .infinity
+            let db = m.drawnDisc(slot: lib.index[b.id]!).map { hypot($0.centre.x - mid.x, $0.centre.y - mid.y) } ?? .infinity
+            return da < db }) {
+            tree.debugFocused = f
+            await move(160)
+            let arg = tree.debugPosts.last ?? nil
+            let still = tree.elements.contains { $0 === f }
+            row("(L7) the focused orb is still listed after a rest rebuild: .layoutChanged's argument is its element",
+                still && !tree.debugPosts.isEmpty && arg === f,
+                "posts \(tree.debugPosts.count) · focused still listed \(still) · argument \(arg.map { ($0 as? MapAXOrb)?.id.prefix(8).description ?? "\(type(of: $0))" } ?? "nil") · focused \(f.id.prefix(8))")
+        }
+        await move(0)
+        // the leftmost kept orb with a region that has other kept members, moved off the view's left edge
+        let kept2 = tree.elements.compactMap { $0 as? MapAXOrb }
+        let cands = kept2.filter { e in labelOf[e.id].map { r in kept2.contains { $0 !== e && labelOf[$0.id] == r } } ?? false }
+        if let g = cands.min(by: { (m.drawnDisc(slot: lib.index[$0.id]!)?.centre.x ?? .infinity) < (m.drawnDisc(slot: lib.index[$1.id]!)?.centre.x ?? .infinity) }),
+           let gd = m.drawnDisc(slot: lib.index[g.id]!) {
+            tree.debugFocused = g
+            await move(gd.centre.x + gd.radius + 12)
+            let vis = visible(), r = labelOf[g.id]!
+            let gp = m.orbs.placePoint(lib.index[g.id]!)
+            let same = vis.filter { labelOf[$0] == r }.map { id -> (CGFloat, Int, String) in
+                let i = lib.index[id]!, p = m.orbs.placePoint(i); return (hypot(p.x - gp.x, p.y - gp.y), i, id) }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }
+            let wantID: String? = same.first?.2
+            let wantHead = wantID == nil && vis.contains { labelOf[$0] == r }
+            let arg = tree.debugPosts.last ?? nil
+            let argID = (arg as? MapAXOrb)?.id, argHead = (arg as? MapAXRegion)?.key
+            let ok = !vis.contains(g.id) && !tree.debugPosts.isEmpty
+                && (wantID != nil ? argID == wantID : (wantHead ? argHead == lib.labels[r].key : arg == nil))
+            row("(L7) the focused orb left the view: the argument is the kept orb of its region nearest its place (else the region's heading)",
+                ok, "focused \(g.id.prefix(8)) on the view \(vis.contains(g.id)) · posts \(tree.debugPosts.count) · argument \(argID.map { String($0.prefix(8)) } ?? argHead ?? "nil") · oracle \(wantID.map { String($0.prefix(8)) } ?? (wantHead ? "heading" : "nil")) · same-region kept \(same.count)")
+        }
+        tree.debugFocused = nil
+        v.proofBegin(); v.proofSetCamera(cam, scale: sc); _ = MapProofHarness.stepToRest(v, min: 4, max: 60); v.proofEnd()
+        await rest()
     }
 
     #if targetEnvironment(macCatalyst)

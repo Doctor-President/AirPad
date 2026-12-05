@@ -455,6 +455,39 @@ enum MapKeysSelfTest {
                 "\(visited.count) orbs · back \(back) · revisits \(revisit) · fell back to the centre's orb \(fellBack) · presses with the cursor's orb off the view \(offView)")
             await settleGlide()
         }
+        // K15 — 6.7 (review L3): the card open, then ⇧→ ×4 (the Select mode turns on; the card stays) and → ×4 (the mode on: no hop).
+        // The card holds the camera, so the cursor walks among the orbs on the view: each press = the cone rule over the orbs on
+        // the view (this file's oracle and `onView`), never off the view, only rightward, no orb twice
+        await reset()
+        h.proofBegin(); h.proofSetCamera(fr.position, scale: fr.scale); _ = MapProofHarness.stepToRest(h); h.proofEnd()
+        await sleep(0.5)
+        do {
+            c.keyCursor = MapKeyCursor(); v.setKeyCursorRing(nil)
+            v.mapKeyRight(); await settleGlide()
+            v.mapKeyReturn(); await sleep(0.8)
+            let card0 = c.canvasState?.cardedNodeID
+            var walk: [Int] = cursorSlot().map { [$0] } ?? [], back = 0, revisit = 0, off = 0, log: [String] = [], cardModeSeen = false, oracleOff = 0
+            for p in 1...8 {
+                guard let s = cursorSlot() else { break }
+                let xs = m.orbs.placePoint(s).x
+                let want = oracle(from(s), .right, cands(except: s).filter { onView($0.0) }) ?? s
+                if p <= 4 { v.mapKeyShiftRight() } else { v.mapKeyRight() }
+                await settleGlide(); await sleep(0.15)
+                if selection.isActive && c.canvasState?.cardedNodeID != nil { cardModeSeen = true }
+                if cursorSlot() != want { oracleOff += 1 }
+                guard let t = cursorSlot(), t != s else { log.append("#\(p) nothing ahead on the view"); continue }
+                let xt = m.orbs.placePoint(t).x, ov = onView(t)
+                if xt <= xs { back += 1 }
+                if walk.contains(t) { revisit += 1 }
+                if !ov { off += 1 }
+                walk.append(t)
+                log.append("#\(p)\(p <= 4 ? "⇧" : "")→ \(s)→\(t) onView \(ov ? "Y" : "N")\(xt <= xs ? " BACK" : "")")
+            }
+            info("K15 · card \(short(card0)) · card open with the mode on: \(cardModeSeen) · " + log.joined(separator: " · "))
+            row("K15 · the card open + ⇧→ ×4, → ×4 (the mode on, the card kept, the camera held by it): each press = the cone rule over the orbs on the view; never off the view, only rightward, no orb twice",
+                card0 != nil && cardModeSeen && oracleOff == 0 && back == 0 && revisit == 0 && off == 0 && walk.count >= 3,
+                "\(walk.count) orbs · off the oracle \(oracleOff) · back \(back) · revisits \(revisit) · cursor off the view after a press \(off) · card + mode \(cardModeSeen)")
+        }
         await reset()
         let marks = MacSelLog.lines.filter { $0.hasPrefix("cursor ") }
         info("MacSelLog: \(marks.count) cursor lines; last \(marks.last ?? "-")")

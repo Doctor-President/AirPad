@@ -106,16 +106,21 @@ extension MapController: MapInputTarget {
 
     /// SB83c: Coast camera with friction. Same pan math as SB83a (`* model.camera.scale`). `frameDT`: this frame's delta
     /// (s, clamped).
-    func stepCoast(frameDT: TimeInterval) {
+    func stepCoast(frameDT: TimeInterval, perTime: Bool = false) {
         guard coastVelocity != .zero else { return }
         #if targetEnvironment(macCatalyst)
         // Sweep 2b · 2.1 — the coast is in pt per 60 Hz frame: at 120 the same flick travels as far in the same time.
         let k = CGFloat(min(max(frameDT * 60, 0.25), 4))
+        let travel = k
         #else
-        let k: CGFloat = 1
+        // 2d · stage 7 · 7.2 — `perTime` (New, `-MapPhoneTimeSteps`): k 60 Hz frames' worth, and the distance those frames
+        // cover exactly (the velocity decays by coastFriction each 60 Hz frame: Σ f^i over k of them), so a flick's path in
+        // time is today's at 60 at any rate. Default: once a frame (today's iPhone).
+        let k: CGFloat = perTime ? CGFloat(min(max(frameDT * 60, 0.25), 4)) : 1
+        let travel: CGFloat = k == 1 ? 1 : (1 - pow(MapInputTuning.coastFriction, k)) / (1 - MapInputTuning.coastFriction)
         #endif
-        let panDx = coastVelocity.x * panMultiplier * k
-        let panDy = coastVelocity.y * panMultiplier * k
+        let panDx = coastVelocity.x * panMultiplier * travel
+        let panDy = coastVelocity.y * panMultiplier * travel
         let desired = CGPoint(x: model.camera.position.x - panDx * model.camera.scale,
                               y: model.camera.position.y + panDy * model.camera.scale)
         // ★ A hard SWIPE escapes during the COAST, not under the finger — clamping only the drag

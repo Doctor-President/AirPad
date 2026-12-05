@@ -1090,6 +1090,9 @@ struct MapCardInput {
     var occlusion: CGFloat
     /// The Map view's size (nil: no view — no recentre, nothing published, as before).
     var viewSize: CGSize?
+    /// 2d · stage 7 · 7.2 — the iPhone: nil = the morph's per-frame step (today's); the frame's seconds = the same step by
+    /// time (`-MapPhoneTimeSteps`, New only): 1 − (1 − morphLerp)^(60·dt), today's numbers at 60 at any rate.
+    var timeStepDT: Double? = nil
 }
 
 #if targetEnvironment(macCatalyst)
@@ -1162,7 +1165,11 @@ extension MapModel {
             card.recentreKey = nil; card.recentre = nil
         }
         #else
-        card.progress += (target - card.progress) * MapCardTuning.morphLerp
+        if let dt = f.timeStepDT {   // 2d · stage 7 · 7.2 — by time (New, `-MapPhoneTimeSteps`)
+            card.progress += (target - card.progress) * (1 - pow(1 - MapCardTuning.morphLerp, CGFloat(dt * 60)))
+        } else {
+            card.progress += (target - card.progress) * MapCardTuning.morphLerp
+        }
         #endif
         if target == 0 && card.progress < 0.01 {
             card.progress = 0

@@ -962,10 +962,21 @@ final class MapMetalRenderer {
             instances[k].p2 = SIMD4(Float(o.alpha[i]), o.defocus[i], Float(o.titleFade[i] ?? 0), instances[k].p2.w)
         }
     }
-    /// Copy the instances into the next ring buffer (for the GPU when `gpu`: waits for a free one of the three).
+    /// Copy the instances into the next ring buffer (for the GPU when `gpu`: waits for a free one of the three — the bench's
+    /// and the harness's frames; the live frame takes `uploadIfFree`).
     @discardableResult
     func upload(gpu: Bool) -> MTLBuffer? {
         if gpu { inFlight.wait() }
+        return fillRing(gpu: gpu)
+    }
+    /// 2d · stage 7 · 7.2 — the live frame's copy, never waiting on the main thread (plan §6): a free buffer of the three, or
+    /// none (`skipped`: all three are still with the GPU; the frame's model steps ran, it encodes nothing, and the next frame
+    /// draws the state as it is then — the display cannot show a fourth frame anyway).
+    func uploadIfFree() -> (buffer: MTLBuffer?, skipped: Bool) {
+        guard inFlight.wait(timeout: .now()) == .success else { return (nil, true) }
+        return (fillRing(gpu: true), false)
+    }
+    private func fillRing(gpu: Bool) -> MTLBuffer? {
         ringIndex = (ringIndex + 1) % ring.count
         let need = max(MemoryLayout<MMOrb>.stride * instances.count, MemoryLayout<MMOrb>.stride)
         if (ring[ringIndex]?.length ?? 0) < need {
@@ -1873,7 +1884,7 @@ final class MapMetalView: UIView {
         guard let controller else { return }
         controller.beginFrame(now: currentTime, last: lastUpdateTime)
         frameDT = lastUpdateTime > 0 ? min(max(currentTime - lastUpdateTime, 0), 0.1) : 1.0 / 120.0
-        controller.stepCoast(frameDT: frameDT)
+        controller.stepCoast(frameDT: frameDT, perTime: Self.phoneTimeSteps)   // 7.2 — per frame unless the switch
         stepHalos(now: currentTime)
         grow()
         let r = model.relaxOrbs(cardOpen: model.card.activeID != nil, movedLastFrame: orbsMovedLastFrame, now: { mapClockNow() })
@@ -2607,8 +2618,9 @@ final class MapMetalView: UIView {
         #else
         let now: Double = 0, occlusion: CGFloat = 0
         #endif
-        if model.stepCard(MapCardInput(carded: canvasState?.cardedNodeID, now: now, occlusion: occlusion,
-                                       viewSize: mapSize)) { restWakePending = true }
+        var input = MapCardInput(carded: canvasState?.cardedNodeID, now: now, occlusion: occlusion, viewSize: mapSize)
+        if Self.phoneTimeSteps { input.timeStepDT = frameDT }   // 7.2 — the iPhone's morph on the frame's time
+        if model.stepCard(input) { restWakePending = true }
         model.publish(to: canvasState)
     }
 
@@ -2637,6 +2649,25 @@ final class MapMetalView: UIView {
         animatingThisFrame = false
     }
     private var cardMoving = false
+    /// 2d · stage 7 · 7.2 — frames that encoded nothing because all three buffers were still with the GPU.
+    private(set) var inFlightSkips = 0
+    #if DEBUG
+    /// 7.2 — the longest in-flight take on the main thread (ms; the rows reset it), `-MapGPUStall <ms>`, and the control
+    /// (the old blocking wait).
+    var debugInFlightWaitMaxMs = 0.0
+    static var debugGPUStallMs: Double = UserDefaults.standard.double(forKey: "MapGPUStall")
+    static var debugInFlightBlocking = false
+    #endif
+    /// 2d · stage 7 · 7.2 — `-MapPhoneTimeSteps YES` (DEBUG / PANBENCH, the iPhone, New only): the coast and the card morph
+    /// step by the frame's time (a flick and a morph run the same path in time at 60 and at 120; today's 60 Hz numbers),
+    /// not once a frame (the default: parity with today's Map, P12).
+    #if DEBUG
+    static var phoneTimeSteps = UserDefaults.standard.bool(forKey: "MapPhoneTimeSteps")
+    #elseif PANBENCH
+    static let phoneTimeSteps = UserDefaults.standard.bool(forKey: "MapPhoneTimeSteps")
+    #else
+    static let phoneTimeSteps = false
+    #endif
     /// A change asked for a frame (a sync, the looks, the size, an attach): this frame drew it.
     private var frameAsked = false
     /// The last input (scroll, pinch, a touch or click-drag moving, a hover change, a touch down).
@@ -2825,10 +2856,41 @@ final class MapMetalView: UIView {
 
     /// The drawable is taken after every CPU step of the frame.
     private func draw() {
-        guard bounds.width > 0, bounds.height > 0, let cb = renderer.queue.makeCommandBuffer() else { return }
-        guard let orbs = renderer.upload(gpu: true) else { return }
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        // 2d · stage 7 · 7.2 — the in-flight wait, non-blocking: no free buffer → this frame encodes nothing (counted) and
+        // asks for the next one (the rest rule never pauses on a frame that was not drawn). Row `newMapInFlightWait`: the ms
+        // the take spent (0 when a buffer was free).
+        let takeT0 = CACurrentMediaTime()
+        #if DEBUG
+        let take: (buffer: MTLBuffer?, skipped: Bool) = Self.debugInFlightBlocking ? (buffer: renderer.upload(gpu: true), skipped: false)
+            : renderer.uploadIfFree()   // the rows' control
+        #else
+        let take = renderer.uploadIfFree()
+        #endif
+        let waitMs = (CACurrentMediaTime() - takeT0) * 1000
+        Perf.probe(.newMapInFlightWait, waitMs)
+        #if DEBUG
+        debugInFlightWaitMaxMs = max(debugInFlightWaitMaxMs, waitMs)
+        #endif
+        if take.skipped {
+            inFlightSkips &+= 1
+            Perf.probe(.newMapFrameSkipped, Double(inFlightSkips))
+            frameAsked = true
+            return
+        }
+        guard let orbs = take.buffer else { return }
+        guard let cb = renderer.queue.makeCommandBuffer() else { renderer.inFlight.signal(); return }
         let sem = renderer.inFlight
+        #if DEBUG
+        if Self.debugGPUStallMs > 0 {   // `-MapGPUStall <ms>`: the buffer comes back that long after the GPU finished it
+            let ms = Self.debugGPUStallMs
+            cb.addCompletedHandler { _ in DispatchQueue.global().asyncAfter(deadline: .now() + ms / 1000) { sem.signal() } }
+        } else {
+            cb.addCompletedHandler { _ in sem.signal() }
+        }
+        #else
         cb.addCompletedHandler { _ in sem.signal() }
+        #endif
         noteFrameGPU(cb)   // 3.2 — the pacing reads it
         let F = frameUniforms(pxPerPt: metalLayer.contentsScale)
         let w0 = CACurrentMediaTime()

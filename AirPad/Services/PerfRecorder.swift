@@ -127,6 +127,9 @@ enum MapProbe: UInt8 {
                                 // and its frame's end; the buffer starts while the frame runs, so its span is not its cost)
     case newMapFillStills = 44  // … the stills in it
     case newMapPoolBytes = 45   // … the still pool's bytes then
+    // 2d · stage 7 · 7.2 — the new Map's live frame never waits on the GPU's in-flight buffers.
+    case newMapInFlightWait = 46   // the frame's take of a ring buffer: value = ms on the main thread (0 when one was free)
+    case newMapFrameSkipped = 47   // no buffer free: the frame encoded nothing; value = the skips so far
 }
 
 /// Sweep 2b · 2.1 probe — a stable small number for a view (low pointer bits), to tell two SKViews apart.

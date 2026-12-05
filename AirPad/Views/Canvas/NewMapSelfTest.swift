@@ -2626,4 +2626,119 @@ enum MapGlassTiltSelfTest {
     }
 }
 
+// MARK: - 2d · stage 7 · 7.2 — the waits, and the time-steps switch
+
+/// `-MapPhoneStepsSelfTest` (with `-OpenMap -UITestLibraryFresh -MapRenderer new`; the Simulator; the wait rows on the Mac too).
+///  (W1) a GPU stall (`debugGPUStallMs` 150: each ring buffer comes back 150 ms after its GPU end, so three cover ~150 ms
+///       of frames while a frame comes every 8–17 ms): a 2 s pan → frames skipped > 0, the main thread's longest in-flight take < 0.1 ms, frames still drawn;
+///  (W2) control: the same stall with the old blocking wait → the longest take > 5 ms (the row can see a wait);
+///  (W3) control: no stall → 0 skips in the same pan;
+///  (T1) `-MapPhoneTimeSteps` on (iPhone): a flick and a card morph, harness clock at 60 and at 120 a second: the camera at each
+///       60 Hz frame time agrees (≤ 0.5 pt) and with an oracle written here (Σ v·f^i over the 60 Hz frames, ≤ 0.5 pt); the
+///       morph's progress at 0.1 / 0.2 / 0.4 s agrees (≤ 0.01) and = 1 − 0.9^(60 t);
+///  (T2) control: the switch off at 120: the path runs ahead in time (the camera at 0.1 s differs from 60's by > 5 pt) and the
+///       morph at 0.1 s by > 0.05 — the rows can see the difference; and off = today's per-frame oracle (≤ 0.5 pt).
+@MainActor
+enum MapPhoneStepsSelfTest {
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        guard let v = MapHost.debugCurrent as? MapMetalView, let c = v.controller, !v.model.library.isEmpty else {
+            return "[MapPhoneStepsSelfTest] FAIL — not on the new Map (launch with -MapRenderer new)"
+        }
+        let stall0 = MapMetalView.debugGPUStallMs, steps0 = MapMetalView.phoneTimeSteps
+        defer { MapMetalView.debugGPUStallMs = stall0; MapMetalView.debugInFlightBlocking = false; MapMetalView.phoneTimeSteps = steps0 }
+        func waitRest() async { for _ in 0..<80 where !v.restPaused { await sleep(0.1) }; await sleep(0.3) }
+
+        // The waits: a live 2 s pan (the pointer path, 60 events a second), under a stall / the control / none.
+        func pan(stall: Double, blocking: Bool) async -> (skips: Int, maxWait: Double, ticks: Int) {
+            MapMetalView.debugGPUStallMs = stall; MapMetalView.debugInFlightBlocking = blocking
+            await waitRest()
+            let s0 = v.inFlightSkips, t0 = v.ticks
+            v.debugInFlightWaitMaxMs = 0
+            c.pointerGestureBegan(.scroll)
+            for k in 0..<120 {
+                c.noteMapInput(.scroll); c.pointerPan(by: CGPoint(x: k < 60 ? 4 : -4, y: 2))
+                await sleep(1.0 / 60)
+            }
+            c.pointerGestureEnded(.scroll, velocity: nil)
+            let r = (v.inFlightSkips - s0, v.debugInFlightWaitMaxMs, v.ticks - t0)
+            MapMetalView.debugGPUStallMs = 0; MapMetalView.debugInFlightBlocking = false
+            await sleep(0.3)   // the stalled buffers come back
+            return r
+        }
+        let w1 = await pan(stall: 150, blocking: false)
+        let w2 = await pan(stall: 150, blocking: true)
+        let w3 = await pan(stall: 0, blocking: false)
+        func ms(_ x: Double) -> String { String(format: "%.3f ms", x) }
+        row("(W1) a GPU stall (buffers back 150 ms late): frames skipped, the main thread never waits (longest in-flight take < 0.1 ms), frames still drawn",
+            w1.skips > 0 && w1.maxWait < 0.1 && w1.ticks > w1.skips, "2 s pan: skips \(w1.skips) · longest take \(ms(w1.maxWait)) · ticks \(w1.ticks)")
+        row("(W2) control: the same stall with the old blocking wait → the main thread waits (> 5 ms)", w2.maxWait > 5,
+            "longest take \(ms(w2.maxWait)) · skips \(w2.skips) · ticks \(w2.ticks)")
+        row("(W3) control: no stall → 0 skips", w3.skips == 0 && w3.ticks > 60, "skips \(w3.skips) · longest take \(ms(w3.maxWait)) · ticks \(w3.ticks)")
+
+        #if !targetEnvironment(macCatalyst)
+        // The time steps: a flick (the coast) and a card morph on the harness clock at 60 and 120 a second.
+        let m = v.model, f0 = Double(MapInputTuning.coastFriction), pm = Double(MapInputTuning.panMultiplier)
+        let homes = v.proofHomes
+        let n = CGFloat(max(homes.count, 1))
+        let mid = CGPoint(x: homes.values.map(\.x).reduce(0, +) / n, y: homes.values.map(\.y).reduce(0, +) / n)
+        let scale: CGFloat = 1.0, vx: CGFloat = 8   // pt per 60 Hz frame (×1.5 pan multiplier: ~720 pt/s), ~200 pt in all: inside the bounds
+        /// The camera's x at the 60 Hz frame times 0…36 (0.6 s), and the morph's progress at 0.1 / 0.2 / 0.4 s.
+        func runAt(_ hz: Double, timeSteps: Bool) -> (x: [Double], p: [Double]) {
+            MapMetalView.phoneTimeSteps = timeSteps
+            let dt = 1 / hz, per = Int(hz / 60)
+            v.proofBegin(); v.proofSetCamera(mid, scale: scale)
+            for _ in 0..<10 { v.proofStep(dt: dt) }
+            var xs: [Double] = [Double(m.camera.position.x)]
+            v.proofCoast(CGPoint(x: vx, y: 0))
+            for i in 1...(36 * per) { v.proofStep(dt: dt); if i % per == 0 { xs.append(Double(m.camera.position.x)) } }
+            v.proofCoast(.zero)
+            // the card: the titled orb nearest the middle
+            var ps: [Double] = []
+            if let id = v.proofTitledIDs.filter({ homes[$0] != nil }).sorted().min(by: { hypot(homes[$0]!.x - mid.x, homes[$0]!.y - mid.y) < hypot(homes[$1]!.x - mid.x, homes[$1]!.y - mid.y) }) {
+                v.proofCard(id)
+                let marks = Set([Int(0.1 * hz), Int(0.2 * hz), Int(0.4 * hz)])
+                for i in 1...Int(0.4 * hz) { v.proofStep(dt: dt); if marks.contains(i) { ps.append(Double(m.card.progress)) } }
+                v.proofCard(nil)
+                for _ in 0..<Int(0.6 * hz) { v.proofStep(dt: dt) }
+            }
+            v.proofEnd()
+            MapMetalView.phoneTimeSteps = steps0
+            return (xs, ps)
+        }
+        let on60 = runAt(60, timeSteps: true), on120 = runAt(120, timeSteps: true)
+        let off60 = runAt(60, timeSteps: false), off120 = runAt(120, timeSteps: false)
+        // The oracle (today's 60 Hz coast): x_n = x_0 − v·pm·scale·Σ_{i<n} f^i, until the speed drops under the stop threshold.
+        var ox: [Double] = [on60.x[0]], speed = Double(vx), x = on60.x[0]
+        for _ in 1...36 {
+            if speed == 0 { ox.append(x); continue }
+            x -= speed * pm * Double(scale); ox.append(x)
+            speed *= f0; if speed < Double(MapInputTuning.coastStopThreshold) { speed = 0 }
+        }
+        func maxD(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map { abs($0 - $1) }.max() ?? .infinity }
+        let pOracle = [0.1, 0.2, 0.4].map { 1 - pow(1 - Double(MapCardTuning.morphLerp), 60 * $0) }
+        let travel = abs(on60.x.last! - on60.x[0])
+        row("(T1) -MapPhoneTimeSteps: a flick's camera at each 60 Hz frame time, 60 = 120 (≤ 0.5 pt) = the oracle (≤ 0.5 pt); the morph at 0.1 / 0.2 / 0.4 s, 60 = 120 (≤ 0.01) = 1 − 0.9^(60 t)",
+            maxD(on60.x, on120.x) <= 0.5 && maxD(on60.x, ox) <= 0.5 && maxD(on120.x, ox) <= 0.5 && travel > 50
+                && on60.p.count == 3 && maxD(on60.p, on120.p) <= 0.01 && maxD(on60.p, pOracle) <= 0.01,
+            String(format: "flick travel %.1f pt · |60 − 120| %.3f pt · |60 − oracle| %.3f · |120 − oracle| %.3f · morph 60 %@ · 120 %@ · oracle %@",
+                   travel, maxD(on60.x, on120.x), maxD(on60.x, ox), maxD(on120.x, ox),
+                   on60.p.map { String(format: "%.3f", $0) }.joined(separator: "/"), on120.p.map { String(format: "%.3f", $0) }.joined(separator: "/"),
+                   pOracle.map { String(format: "%.3f", $0) }.joined(separator: "/")))
+        // off: 120 runs ahead; 60 is today's per-frame path (= the oracle) and the morph 1 − 0.9^frames
+        let ahead = abs(off120.x[6] - off60.x[6]), pAhead = abs((off120.p.first ?? 0) - (off60.p.first ?? 0))
+        let off120Oracle = [12, 24, 48].map { 1 - pow(0.9, Double($0)) }
+        row("(T2) control, the switch off (default): 120 runs the flick and the morph ahead in time (camera at 0.1 s > 5 pt, morph at 0.1 s > 0.05); 60 off = the 60 Hz oracle; 120 off's morph = 1 − 0.9^frames",
+            ahead > 5 && pAhead > 0.05 && maxD(off60.x, ox) <= 0.5 && maxD(off120.p, off120Oracle) <= 0.01,
+            String(format: "camera at 0.1 s: 120 − 60 = %.1f pt · morph at 0.1 s: %.3f vs %.3f · |off 60 − oracle| %.3f pt · off 120 morph %@ (oracle %@)",
+                   ahead, off120.p.first ?? -1, off60.p.first ?? -1, maxD(off60.x, ox),
+                   off120.p.map { String(format: "%.3f", $0) }.joined(separator: "/"), off120Oracle.map { String(format: "%.3f", $0) }.joined(separator: "/")))
+        #else
+        lines.append("INFO the time-steps rows are the iPhone's (the Mac's coast and morph already step by time)")
+        #endif
+        return MapNewMapSelfTest.head("MapPhoneStepsSelfTest", lines)
+    }
+}
 #endif   // DEBUG

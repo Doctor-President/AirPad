@@ -735,11 +735,63 @@ extension MapRevealSelfTest {
         let trip = isT(j) && line.contains("-\(K.size) 33.0") && line.contains("-\(K.ring) 167.0")
         row("(D4) Reset → (D1); the defaults' Copy-values line (size and ring always) round-trips", resetOK && trip,
             "after reset: \(show(h)) · line \"\(line)\" · back: \(trip)")
+        // (D5) t.1 (review L9) — the runner's guard on a throwaway store: T's values planted, then what the tests do (every
+        // goodflow.map.* key removed, Reset, Orbs written, a key added), then the guard's restore → the planted values exactly,
+        // the added key gone, a key that is not a look key left as the test set it. Control: before the restore they differ.
+        let n5 = "com.airpad.selftest.t1.\(UUID().uuidString)"
+        suites.append(n5)
+        if let d = UserDefaults(suiteName: n5) {
+            let planted: [String: Any] = [K.orbs: "reveal", K.size: 33.0, K.sizeLinked: false, K.ring: 167.0, K.ringLinked: false,
+                                          K.soft: 1.0, K.sharp: 1.5, K.regionRing: true, "mapLook.v1": "flat", "MapRenderer": "today"]
+            for (k, v) in planted { d.set(v, forKey: k) }
+            d.set(7, forKey: "selftest.other")
+            func look() -> [String: Any] { (d.persistentDomain(forName: n5) ?? [:]).filter { MapLookKeysSnapshot.isLookKey($0.key) } }
+            func same(_ a: [String: Any], _ b: [String: Any]) -> Bool { a.count == b.count && a.allSatisfy { k, v in b[k].map { ($0 as AnyObject).isEqual(v) } ?? false } }
+            let snap = MapLookKeysSnapshot(defaults: d, domain: n5)
+            for k in [K.orbs, K.size, K.sizeLinked, K.ring, K.ringLinked, K.soft, K.sharp, K.regionRing] { d.removeObject(forKey: k) }
+            let s = GoodFlowMapSettings(defaults: d)
+            s.resetDials(); s.orbs = .all
+            d.set("x", forKey: "goodflow.map.added"); d.set(8, forKey: "selftest.other"); d.set("new", forKey: "MapRenderer")
+            let erased = !same(look(), planted)
+            let back = snap.restore()
+            let restored = same(look(), planted), other = d.integer(forKey: "selftest.other") == 8
+            row("(D5) the self-tests' look-keys guard: a test that erases and rewrites the Map's keys leaves T's stored values exactly as found (control: they differed before the restore)",
+                erased && restored && other && d.object(forKey: "goodflow.map.added") == nil,
+                "planted \(planted.count) · differed before the restore \(erased) · put back / removed \(back.count) · equal after \(restored) · other key left \(other)")
+        }
     }
 }
 #endif
 
 #if DEBUG
+/// 2d · tests · t.1 (review L9) — the user's stored look values, as the app's own preferences hold them (the launch-argument
+/// domain left out): every `goodflow.*` (Good Flow and the Map's Reveal dials), `mapLook.*`, `map.ground.*` and `MapRenderer`.
+/// Taken before each Map self-test and put back after it (ContentView's runner), so a test that erases or rewrites them (the
+/// tests' own `defer`s remove every `goodflow.map.*` key; `resetDials`, "Orbs" writes) leaves the container as it found it,
+/// in whatever container it runs.
+struct MapLookKeysSnapshot {
+    static let prefixes = ["goodflow.", "mapLook.", "map.ground."]
+    static let names: Set<String> = ["MapRenderer"]
+    static func isLookKey(_ k: String) -> Bool { names.contains(k) || prefixes.contains { k.hasPrefix($0) } }
+    let defaults: UserDefaults
+    let domain: String
+    let saved: [String: Any]
+    init(defaults: UserDefaults = .standard, domain: String = Bundle.main.bundleIdentifier ?? "") {
+        self.defaults = defaults; self.domain = domain
+        saved = (defaults.persistentDomain(forName: domain) ?? [:]).filter { Self.isLookKey($0.key) }
+    }
+    /// Every saved key back as it was, every look key the test added removed; flushed. Returns the keys put back or removed.
+    @discardableResult
+    func restore() -> [String] {
+        let now = (defaults.persistentDomain(forName: domain) ?? [:]).filter { Self.isLookKey($0.key) }
+        var changed: [String] = []
+        for (k, v) in saved where !(now[k].map { ($0 as AnyObject).isEqual(v) } ?? false) { defaults.set(v, forKey: k); changed.append(k) }
+        for k in now.keys where saved[k] == nil { defaults.removeObject(forKey: k); changed.append(k) }
+        if !changed.isEmpty { defaults.synchronize() }
+        return changed.sorted()
+    }
+}
+
 extension MapMetalView {
     /// 2d · amend k · k.4 — `-MapStillGrain 0` (and the alias sweep): the stills' screen grain off (`F.stills.y = 0`).
     static var debugStillGrainOff = UserDefaults.standard.string(forKey: "MapStillGrain") == "0"

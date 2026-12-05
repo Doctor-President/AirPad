@@ -222,6 +222,11 @@ struct ContentView: View {
                     Task { @MainActor in
                         for _ in 0..<160 where !router.mapSettled { try? await Task.sleep(nanoseconds: 250_000_000) }
                         try? await Task.sleep(nanoseconds: UInt64(wait * 1e9))
+                        let lookKeys = MapLookKeysSnapshot()   // 2d · tests · t.1 (review L9) — T's look values survive any of these
+                        defer {
+                            let back = lookKeys.restore()
+                            if !back.isEmpty { NSLog("[SelfTestLookKeys] restored %@", back.joined(separator: ",")) }
+                        }
                         switch arg {
                         case "-NewMapGapSelfTest": NSLog("%@", await MapNewMapSelfTest.runGaps())
                         case "-NewMapRestSelfTest": NSLog("%@", await MapNewMapSelfTest.runRest())

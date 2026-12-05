@@ -44,6 +44,17 @@ enum GoodFlowHeld {
     }
     /// The visit ended (the detail view went away): the next open works the values out afresh.
     static func release(_ id: String) { held[id] = nil }
+    /// k.5c (review L4) — the values the entry view would draw now, WITHOUT holding them: a visit's held values while one is
+    /// open, else worked out afresh. The Map's card picture and its hover prewarm read these, so a hover or a card never pins
+    /// an entry's values for a later open (only the entry view and the band hold, released when they go away).
+    static func peek(for node: Node, store: CorpusStore, partsFloor: Double) -> GoodFlowSignals {
+        if let h = held[node.id], h.floor == partsFloor { return h.signals }
+        return GoodFlowSignals.make(for: node, regionSlot: GoodFlowRegion.slot(for: node, store: store), now: Date(), partsFloor: partsFloor)
+    }
+    #if DEBUG
+    /// k.5c — whether values are held for `id` (the card picture rows).
+    static func debugIsHeld(_ id: String) -> Bool { held[id] != nil }
+    #endif
 }
 
 // MARK: - the live surface in SwiftUI
@@ -97,8 +108,7 @@ struct GoodFlowDetailHero: View {
     var body: some View {
         let theme: GoodFlowTheme = scheme == .dark ? .dark : .light
         let (signals, _) = GoodFlowHeld.signals(for: node, store: store, partsFloor: settings.partsFloor)
-        let spec = GoodFlowPictureSpec(signals: signals, theme: theme, page: page.goodFlowSRGB(in: env),
-                                       framing: settings.framing(theme), fadeFoot: true, variant: settings.variant)
+        let spec = Self.spec(signals: signals, theme: theme, page: page.goodFlowSRGB(in: env), settings: settings)
         let phone = !GoodFlowSettings.isMac
         GoodFlowSurface(spec: spec, isLive: settings.live, layerScale: (phone && settings.liveScale2x && settings.live) ? 2 : nil)
             .frame(maxWidth: .infinity)
@@ -106,6 +116,11 @@ struct GoodFlowDetailHero: View {
             .accessibilityIdentifier("goodFlow.hero")
             .accessibilityHidden(true)
             .onDisappear { GoodFlowHeld.release(node.id) }
+    }
+    /// The entry view's picture (k.5c: one function, the Map card draws it too): its framing with frame-fit, the foot fade,
+    /// the app's variant, on `page`.
+    static func spec(signals: GoodFlowSignals, theme: GoodFlowTheme, page: SIMD3<Double>, settings: GoodFlowSettings) -> GoodFlowPictureSpec {
+        GoodFlowPictureSpec(signals: signals, theme: theme, page: page, framing: settings.framing(theme), fadeFoot: true, variant: settings.variant)
     }
 }
 
@@ -270,20 +285,18 @@ enum GoodFlowCardPicture {
         return SIMD3(Double(r), Double(g), Double(b))
     }
     static func spec(signals: GoodFlowSignals, dark: Bool, settings: GoodFlowSettings = .shared) -> GoodFlowPictureSpec {
-        let theme: GoodFlowTheme = dark ? .dark : .light
-        return GoodFlowPictureSpec(signals: signals, theme: theme, page: page(dark: dark), framing: settings.framing(theme),
-                                   fadeFoot: true, variant: settings.variant)
+        GoodFlowDetailHero.spec(signals: signals, theme: dark ? .dark : .light, page: page(dark: dark), settings: settings)   // k.5c
     }
     /// The hero zone of a card `w` pt wide (5:7, the carousel face the Map's card renders): the photo's frame.
     static func heroSize(cardWidth w: CGFloat, dark: Bool) -> CGSize {
         let zone = w * 1.4 * CGFloat(CardTuningDefaults.value(.carousel, .heroZone))
         return CGSize(width: w, height: CardHeroFade.frameHeight(zone: zone, CardHeroFade.current(dark: dark)))
     }
-    /// The picture for entry `node` in a card `cardWidth` pt wide (signals: the entry view's, held).
+    /// The picture for entry `node` in a card `cardWidth` pt wide (signals: the entry view's, read without holding: k.5c).
     static func picture(node: Node, store: CorpusStore, dark: Bool, cardWidth: CGFloat, displayScale: Double) -> MapFocalPicture? {
         guard cardWidth > 1 else { return nil }
         let gf = GoodFlowSettings.shared
-        let (sig, _) = GoodFlowHeld.signals(for: node, store: store, partsFloor: gf.partsFloor)
+        let sig = GoodFlowHeld.peek(for: node, store: store, partsFloor: gf.partsFloor)   // k.5c — not held (review L4)
         let size = heroSize(cardWidth: cardWidth, dark: dark)
         let key = GoodFlowStillCache.Key(spec: spec(signals: sig, dark: dark, settings: gf), wPx: Int((size.width * displayScale).rounded()),
                                          hPx: Int((size.height * displayScale).rounded()))
@@ -305,10 +318,17 @@ struct GoodFlowCardStill: View {
                 Color.clear
             }
         }
+        #if DEBUG
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { Self.debugLaidOut[picture.id] = $0 }   // k.5c — the size oracle
+        #endif
         .onAppear { GoodFlowCardPicture.request(picture) }
         .accessibilityHidden(true)
         .accessibilityIdentifier("mapCard.goodFlow")
     }
+    #if DEBUG
+    /// k.5c (review L5) — the hero zone's laid-out size (pt) per entry, as SwiftUI laid the card out.
+    static var debugLaidOut: [String: CGSize] = [:]
+    #endif
 }
 
 // MARK: - the floating tuner (outcome 3: a tuner he can see while he looks; his 10-16 rule)

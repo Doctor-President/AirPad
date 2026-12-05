@@ -458,6 +458,13 @@ final class MapOrbStills {
         slices[f.tier][f.slice].lastWanted = seq
         return (f.tier, f.slice, Float(min(w, 1)))
     }
+    /// k.4h (review S1) — once per stepped frame, after every orb's `tierFade`: drop the fades that have run their length or
+    /// whose orb showed no still this frame (off the view, its still gone, the heat fallback). A running fade keeps the Map
+    /// awake (`restReason` "still"), so nothing may linger.
+    func pruneTierFades(now: Double, seq: Int) {
+        guard !tierFades.isEmpty else { return }
+        for (id, f) in tierFades where now - f.start >= Self.tierFadeTime || lastShown[id]?.seq != seq { tierFades[id] = nil }
+    }
 
     /// 3.3 — the land fade of `id`'s still shown at `shown` (0 → 1 over `MapReveal.landFade` from the first frame any still
     /// of this orb showed): a sharper tier replacing a lower one does not fade again. Stamps the shown slice.

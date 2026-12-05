@@ -2174,6 +2174,7 @@ final class MapMetalView: UIView {
                 wants.append((i, tier, use.shown?.tier ?? -1, hypot(p.x - size.width / 2, p.y - size.height / 2)))
             }
         }
+        st.pruneTierFades(now: now, seq: seq)   // k.4h — a fade whose orb showed no still this frame ends (nothing lingers awake)
         guard !wants.isEmpty else { return }
         wants.sort { $0.dist < $1.dist }
         var room = (0..<3).map { st.room(tier: $0, seq: seq) }
@@ -2599,6 +2600,7 @@ final class MapMetalView: UIView {
         if orbsMovedLastFrame { return "relax" }
         if let st = stills, !stillWants.isEmpty || st.inFlightCount > 0 { return "fill" }   // 3.2 — bounded: wants have room
         if stillsFadingCount > 0 { return "still" }   // 3.3 — a still's 0.2 s land fade (bounded)
+        if let st = stills, st.tierFadingCount > 0 { return "still" }   // k.4h (review S1) — a tier cross-fade (0.12 s, pruned per frame)
         if frameAsked { return "frame" }
         if driftOn { return "drift" }   // 5.5 — today's Aura drift (tuner only): ≥ 30 a second
         return nil

@@ -51,6 +51,7 @@ enum MapRevealSelfTest {
         else { return "[MapRevealSelfTest] FAIL — no framings" }
 
         await revealRows(v, zoom: zoom, row: row, info: { lines.append("INFO " + $0) })
+        await tierRestRows(v, zoom: zoom, row: row, info: { lines.append("INFO " + $0) })   // 2d · amend k · k.4h
 
         // 3.2's rows run in "All Good Flow"
         GoodFlowMapSettings.shared.orbs = .all
@@ -508,6 +509,103 @@ extension MapRevealSelfTest {
                 + " · cleared: revealed \(cRev), fills \(cFills)")
         }
         v.proofEnd()
+    }
+
+    /// 2d · amend k · k.4h (review S1) — the tier cross-fade (k.4g) at rest. One revealed orb near the centre is given its
+    /// next lower tier (its wanted still dropped, the lower one filled and settled), then the live link runs with no input: the
+    /// wanted tier fills at rest, lands, and cross-fades. Read by polling the drawn instance (p5.x = the tier shown, p7.z = the
+    /// old still's weight): after the Map rests the orb draws 100 % of the new tier (p7.z = 0), the rest comes ≤ 0.2 s after
+    /// the landing, and no tick runs for 0.4 s after the rest. Control: the fade ran (p7.z > 0 seen). Then, on the harness
+    /// clock, an orb whose still stops being shown mid-fade (the camera moved away) leaves no fade behind (nothing to keep
+    /// the Map awake).
+    static func tierRestRows(_ v: MapMetalView, zoom: MapProofHarness.Framing, row: (String, Bool, String) -> Void,
+                             info: (String) -> Void) async {
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        let set = GoodFlowMapSettings.shared
+        let orbsBefore = set.orbs
+        defer { set.orbs = orbsBefore }
+        set.orbs = .reveal
+        let lib = v.model.library
+        let mid = CGPoint(x: v.bounds.width / 2, y: v.bounds.height / 2)
+        /// Settle at the zoom framing with every still at its wanted tier; give the revealed orb nearest the centre that shows
+        /// tier ≥ 1 its next lower tier instead (landed, its land fade done). Returns (slot, wanted tier).
+        func prepare() -> (slot: Int, tier: Int)? {
+            v.proofBegin()
+            v.proofSetCamera(zoom.position, scale: zoom.scale)
+            _ = MapProofHarness.stepToRest(v, min: 4, max: 60)
+            v.debugFillStillsNow()
+            guard let st = v.stills else { return nil }
+            var pick: (slot: Int, tier: Int)?, best = CGFloat.infinity
+            for i in 0..<min(lib.count, v.revealColumn.count) where v.revealColumn[i] > 0 {
+                guard let o = v.renderer.drawnCPU(slot: i), o.p5.w > 0, o.p5.z >= 1, Int(o.p5.x) >= 1,
+                      let p = v.debugOrbViewPoint(lib.ids[i]) else { continue }
+                let d = hypot(p.x - mid.x, p.y - mid.y)
+                if d < best { best = d; pick = (i, Int(o.p5.x)) }
+            }
+            guard let pk = pick, let job = v.debugStillJob(slot: pk.slot, tier: pk.tier - 1),
+                  let cb = v.renderer.queue.makeCommandBuffer() else { return nil }
+            st.drop(id: lib.ids[pk.slot])
+            let b = st.encode([job], into: cb, variant: GoodFlowSettings.shared.variant, seq: v.stillsSeq &+ 1)
+            cb.commit(); cb.waitUntilCompleted()
+            st.land(b, gpuMs: 0)
+            st.debugSettleFades()
+            v.proofStep(dt: MapProofHarness.dt)   // the frame shows the lower tier
+            return pk
+        }
+        for id in v.model.haloIDs { v.model.clearHalo(id) }   // a fading halo steps a resting Map every 2 s
+        guard let pk = prepare() else {
+            v.proofEnd()
+            row("(k.4h) a sharper tier landing at rest: an orb to swap found", false, "no revealed orb at tier ≥ 256 at the zoom framing")
+            return
+        }
+        let shownLower = v.renderer.drawnCPU(slot: pk.slot).map { Int($0.p5.x) } ?? -1
+        v.proofEnd()   // the live link: no input; the wanted tier fills at rest
+        let t0 = CACurrentMediaTime()
+        var landAt: Double?, restAt: Double?, maxW: Float = 0, wAtRest: Float = -1, tierAtRest = -1, reason = "-"
+        while CACurrentMediaTime() - t0 < 3 {
+            await sleep(0.002)
+            guard let o = v.renderer.drawnCPU(slot: pk.slot) else { continue }
+            if landAt == nil, Int(o.p5.x) == pk.tier { landAt = CACurrentMediaTime() }
+            maxW = max(maxW, o.p7.z)
+            if landAt == nil { reason = v.restReason ?? "-" }
+            if landAt != nil, v.restPaused { restAt = CACurrentMediaTime(); wAtRest = o.p7.z; tierAtRest = Int(o.p5.x); break }
+        }
+        let ticksAtRest = v.ticks
+        await sleep(0.4)
+        let after = v.ticks - ticksAtRest
+        let o = v.renderer.drawnCPU(slot: pk.slot)
+        let wAfter = o?.p7.z ?? -1, tierAfter = o.map { Int($0.p5.x) } ?? -1
+        let gap = (restAt ?? .infinity) - (landAt ?? 0)
+        row("(k.4h) a sharper tier landing at rest: after the rest the orb draws 100 % of the new tier (old weight 0), the rest ≤ 0.2 s after the landing, 0 ticks for 0.4 s after",
+            landAt != nil && restAt != nil && wAtRest == 0 && tierAtRest == pk.tier && wAfter == 0 && tierAfter == pk.tier && gap <= 0.2 && after == 0,
+            String(format: "slot %d: tier %d → %d · landed %@ · rest %.3f s after the landing · at the rest: tier %d, old weight %.3f · 0.4 s later: tier %d, old weight %.3f, ticks +%d · awake before the landing for \"%@\"",
+                   pk.slot, shownLower, pk.tier, landAt == nil ? "never" : "yes", restAt == nil ? -1 : gap, tierAtRest, Double(wAtRest),
+                   tierAfter, Double(wAfter), after, reason))
+        row("(k.4h) control: the cross-fade ran at the landing (old weight > 0 seen)", maxW > 0,
+            String(format: "max old weight seen %.3f%@", Double(maxW), MapOrbStills.debugTierFadeOff ? " (-MapStillTierFade 0: none expected)" : ""))
+
+        // prune: an orb whose still stops being shown mid-fade leaves no fade behind (harness clock)
+        guard let pk2 = prepare(), let st = v.stills, let job = v.debugStillJob(slot: pk2.slot, tier: pk2.tier),
+              let cb = v.renderer.queue.makeCommandBuffer() else {
+            v.proofEnd(); row("(k.4h) prune: an orb to swap found", false, "none"); return
+        }
+        let b = st.encode([job], into: cb, variant: GoodFlowSettings.shared.variant, seq: v.stillsSeq &+ 1)
+        cb.commit(); cb.waitUntilCompleted()
+        st.land(b, gpuMs: 0)
+        v.proofStep(dt: MapProofHarness.dt)   // the sharper tier shows: its fade starts
+        let fading = st.tierFadingCount
+        let cam = v.model.camera.position
+        v.model.camera.position = CGPoint(x: cam.x + 100_000, y: cam.y)   // nothing of the view's orbs is on screen now
+        v.proofStep(dt: MapProofHarness.dt)
+        let after1 = st.tierFadingCount
+        for _ in 0..<60 { v.proofStep(dt: MapProofHarness.dt) }
+        let after60 = st.tierFadingCount
+        v.model.camera.position = cam
+        _ = MapProofHarness.stepToRest(v, min: 4, max: 60)
+        v.proofEnd()
+        row("(k.4h) prune: an orb that stops showing its still mid-fade leaves no fade (control: a fade was running)",
+            fading > 0 && after1 == 0 && after60 == 0,
+            "fades running \(fading) → \(after1) on the frame it left the view → \(after60) after 0.5 s")
     }
 }
 

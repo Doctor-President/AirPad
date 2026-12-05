@@ -1213,6 +1213,17 @@ final class CorpusStore {
             // throwaway container), NOT that the real corpus is gone.
             let diag = await service.storageDiagnostic()
             storageLog.notice("root=\(diag.kind, privacy: .public) path=\(diag.path, privacy: .public) nodes=\(self.nodes.count, privacy: .public) marker=\(self.sampleLibraryPresent ? "y" : "n", privacy: .public) fallback=\(diag.fallback ? "y" : "n", privacy: .public)")
+            #if PHONEBENCH
+            // 2d · stage 7 · 7.3 — the bench's storage line (the phone run's P0 gate reads it from Caches/phonebench-storage.txt),
+            // decided from the root actually resolved.
+            let benchLine = diag.path.hasSuffix("/AirPadBenchScratch")
+                ? String(format: "[PhoneBench] root=bench-scratch nodes=%d", nodes.count)
+                : String(format: "[PhoneBench] root=NOT-THE-BENCH-SCRATCH kind=%@ nodes=%d", diag.kind, nodes.count)
+            NSLog("%@", benchLine)
+            if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+                try? (benchLine + "\n").write(to: caches.appendingPathComponent("phonebench-storage.txt"), atomically: true, encoding: .utf8)
+            }
+            #endif
             #if DEBUG
             // Stage 5.1 — headless objective verification hooks (DEBUG only,
             // launch-arg gated → zero cost in normal runs). `-FieldSelfTest`

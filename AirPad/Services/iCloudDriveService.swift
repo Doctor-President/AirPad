@@ -21,6 +21,18 @@ actor iCloudDriveService {
     // MARK: - Setup
 
     func setup() async {
+        #if PHONEBENCH
+        // 2d · stage 7 · 7.3 — the "Map Bench" phone app (scripts/map/phone/build_bench.sh): ALWAYS its own scratch, with or
+        // without launch arguments; the iCloud container is never resolved (the re-signed bench has no iCloud entitlement
+        // either). Seeded with the Sample Library on its first launch (the empty-install seed). No fallback to anything else.
+        if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            let root = caches.appendingPathComponent("AirPadBenchScratch")
+            if (try? FileManager.default.createDirectory(at: root.appendingPathComponent("nodes"), withIntermediateDirectories: true)) != nil {
+                rootURL = root; isAvailable = true; usingLocalFallback = false
+            }
+        }
+        return
+        #endif
         #if PANBENCH && !DEBUG
         // 1.1-C (C8) — the phone bench (Release + PANBENCH) runs on the Sample Library scratch, never the real Library.
         if ProcessInfo.processInfo.arguments.contains("-UITestLibrary"),

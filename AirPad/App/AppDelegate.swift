@@ -55,6 +55,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        #if PHONEBENCH
+        // 2d · stage 7 · 7.3 — the "Map Bench" phone app keeps the screen awake for its own life (the scripted runs never
+        // meet the lock screen; T's Auto-Lock setting is never touched). The system restores it when the app leaves.
+        application.isIdleTimerDisabled = true
+        NSLog("[PhoneBench] idle timer off")
+        #endif
         return true
     }
 

@@ -1764,16 +1764,23 @@ enum MapBubbleLiveSelfTest {
             }
             return out.sorted { $0.2 < $1.2 }
         }
-        // The framings: the layout's centre at a few scales; the first with a partial orb near the centre.
         // The framings: the layout's centre at a few scales. Centred (no glide): an orb re-framed on its own home whose
         // reveal is still partial there (by its drawn size: zoomed out, as the real check's ⌘− ⌘−); off-centre (the card
-        // glides the camera): the first partial orb ≥ 180 pt from the view's centre.
+        // glides the camera): the first partial orb past the ring's partial band's inner edge.
+        // 2d · amend k · k.5b — both from the RESOLVED dials (`MapReveal.dials`), not constants: the off-centre distance is
+        // 0.9 × R ÷ (1 + k) (= 180 pt at the pre-k.1 dials R 300, k 0.5, the old constant; 75.2 pt at T's R 167, k 1.0,
+        // whose band is 83.5–167 pt, inside the old 180); a centred orb not found at the fixed scales is searched for at the
+        // scale where its drawn size sits mid-ramp, D* = S × (1 + k ÷ 2) (the size ramp runs S … S × (1 + k)).
+        let dl = MapReveal.dials
+        let offMin = CGFloat(0.9 * dl.ring / (1 + max(dl.soft, 0)))
+        let dMid = dl.startsAt * (1 + max(dl.soft, 0) / 2)
+        lines.append(String(format: "INFO framings from the dials: off-centre ≥ %.1f pt from the view's centre · centred target D %.1f pt", Double(offMin), dMid))
         var centred: (name: String, pos: CGPoint, scale: CGFloat, slot: Int)?
         var offCentre: (name: String, pos: CGPoint, scale: CGFloat, slot: Int)?
         for s: CGFloat in [1.0, 1.4, 1.8, 2.25, 2.7, 3.2] where centred == nil || offCentre == nil {
             settle(mid, s)
             let cand = partial()
-            if offCentre == nil, let b = cand.first(where: { $0.dist > 180 }) { offCentre = ("off-centre", mid, s, b.slot) }
+            if offCentre == nil, let b = cand.first(where: { $0.dist > offMin }) { offCentre = ("off-centre", mid, s, b.slot) }
             guard centred == nil else { continue }
             // the orbs nearest the layout's centre, each re-framed on its own home (at the view's centre the ring is 1
             // and the reveal is its drawn size alone)
@@ -1786,6 +1793,30 @@ enum MapBubbleLiveSelfTest {
                 if a < v.revealColumn.count, v.revealColumn[a] >= 0.15, v.revealColumn[a] <= 0.85,
                    (v.renderer.drawnCPU(slot: a)?.p5.z ?? 0) >= 1, v.model.orbs.alpha[a] >= 1 { centred = ("centred", home, s, a) }
             }
+        }
+        if centred == nil {   // k.5b — bisect (log scale, 0.5 … 4) for the scale that puts a near orb's drawn size mid-ramp: the
+            // drawn size is not ∝ 1 / scale (growing near the ring), so a proportional step overshoots
+            let near = (0..<lib.count).sorted {
+                hypot(CGFloat(lib.home[$0].x) - mid.x, CGFloat(lib.home[$0].y) - mid.y) < hypot(CGFloat(lib.home[$1].x) - mid.x, CGFloat(lib.home[$1].y) - mid.y)
+            }
+            var tried: [String] = []
+            for a in near.prefix(4) where centred == nil {
+                let home = CGPoint(x: CGFloat(lib.home[a].x), y: CGFloat(lib.home[a].y))
+                var lo = log(0.5), hi = log(4.0)   // lo: drawn larger than mid-ramp, hi: smaller
+                var path: [String] = []
+                for _ in 0..<10 where centred == nil {
+                    let s = CGFloat(exp((lo + hi) / 2))
+                    settle(home, s)
+                    let D = (a < v.model.orbs.onScreenDiameter.count ? v.model.orbs.onScreenDiameter[a] : nil) ?? 0
+                    let col = a < v.revealColumn.count ? v.revealColumn[a] : -1
+                    path.append(String(format: "%.2f→%.0f/%.2f", Double(s), D, Double(col)))
+                    if col >= 0.15, col <= 0.85, (v.renderer.drawnCPU(slot: a)?.p5.z ?? 0) >= 1, v.model.orbs.alpha[a] >= 1 {
+                        centred = ("centred", home, s, a)
+                    } else if D > dMid { lo = log(Double(s)) } else { hi = log(Double(s)) }
+                }
+                tried.append("slot \(a): " + path.joined(separator: " "))
+            }
+            lines.append("INFO centred, the scale search (scale→D/reveal): " + tried.joined(separator: " · ") + (centred.map { String(format: " → slot %d at scale %.3f", $0.slot, Double($0.scale)) } ?? " → none"))
         }
         let picks = [centred, offCentre].compactMap { $0 }
         if centred == nil { lines.append("INFO no centred orb with a partial reveal at these scales") }

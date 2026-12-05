@@ -35,6 +35,7 @@ if [[ $P == ios ]]; then
   xcrun simctl terminate $SIM $APPID >/dev/null 2>&1
   xcrun simctl install $SIM $APP || exit 1
   rm -rf "$(xcrun simctl get_app_container $SIM $APPID data)/tmp/mapproof"   # 2d · 1.0 — no stale outputs from an earlier run
+  zsh $R/scripts/map/clear_map_keys.sh ios   # amend k · k.5b — no stored goodflow.map.* key from an earlier test
   [[ $HASHV == 1 ]] && export SIMCTL_CHILD_SWIFT_DETERMINISTIC_HASHING=1
   xcrun simctl launch --console-pty $SIM $APPID $ARGS > $LOG 2>&1 &
   LP=$!
@@ -47,6 +48,7 @@ else
   pkill -f "$APP/Contents/MacOS/AirPad"; sleep 2   # 2d · 4.5 — only this copy (never another AirPadMacA)
   SHOTS=~/Library/Containers/com.doctorpresident.airpad.macA/Data/tmp/mapproof
   rm -rf $SHOTS
+  zsh $R/scripts/map/clear_map_keys.sh mac   # amend k · k.5b — no stored goodflow.map.* key from an earlier test
   [[ $HASHV == 1 ]] && export OPEN_ENV="SWIFT_DETERMINISTIC_HASHING=1"
   # 2d · 1.0 / 1.1 — the Mac layout is remembered in the isolated copy's defaults, and other runs (the self-tests) change
   # it: the sidebar's width (288 left → Map 911 pt) and whether the Librarian is open (open = floating over the Map at

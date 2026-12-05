@@ -18,6 +18,7 @@ for T in ${=TESTS:-MapPointerSelfTest EntryMenuSelfTest MapPauseSelfTest MapReat
   [[ -n ${ONLY:-} && " $ONLY " != *" $T "* ]] && continue
   xcrun simctl terminate $SIM $APPID >/dev/null 2>&1
   xcrun simctl install $SIM $APP || exit 1
+  zsh $R/scripts/map/clear_map_keys.sh ios > /dev/null   # amend k · k.5b — no stored goodflow.map.* key from an earlier test
   LOG=$OUT/$T.log; : > $LOG
   xcrun simctl launch --console-pty $SIM $APPID $ARGS -$T > $LOG 2>&1 &
   LP=$!

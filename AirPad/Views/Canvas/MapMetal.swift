@@ -2101,6 +2101,11 @@ final class MapMetalView: UIView {
     private(set) var wantGateCount = 0
     /// 3.3 — the heat fallback this frame (nil = none).
     private(set) var revealFallback: MapReveal.Fallback?
+    #if DEBUG || PANBENCH
+    /// 2d · stage 7 · 7.6 — the stills' tier fallbacks so far: fills made at a lower tier than the one aimed at because that
+    /// tier had no room (k.4f: the 512 tier's 6 slices on a 3× phone). Read by the phone reader (probe 48). Counts only.
+    private(set) var stillsFallbacks = 0
+    #endif
 
     /// What each orb shows this frame and which stills to fill. "All Good Flow" (Debug only, k.2): every orb on screen reveals (reveal 1).
     /// "Reveal" (3.3): `MapReveal.amount` from the model (the drawn size after growing, the home distance against the ring);
@@ -2231,9 +2236,16 @@ final class MapMetalView: UIView {
         // 3.3 — a tier with no room (the 512 px tier has 6 slices: k.4f) falls back to the sharpest lower tier that has room and is
         // sharper than what the orb shows; an orb with a fill in flight at that tier waits for it.
         for w in wants {
-            var t = lower ? min(w.tier, w.shown + 1) : w.tier
+            let aim = lower ? min(w.tier, w.shown + 1) : w.tier
+            var t = aim
             while t > w.shown, room[t] == 0, !st.isInFlight(id: lib.ids[w.slot], tier: t) { t -= 1 }
             guard t > w.shown, room[t] > 0, !st.isInFlight(id: lib.ids[w.slot], tier: t) else { continue }
+            #if DEBUG || PANBENCH
+            if t < aim {   // 2d · stage 7 · 7.6 — a fill made below the tier it aimed at, for lack of room (k.4f)
+                stillsFallbacks &+= 1
+                Perf.probe(.newMapStillsFallback, Double(stillsFallbacks))
+            }
+            #endif
             room[t] -= 1; stillWants.append((w.slot, t, w.tier, w.shown))
         }
         if lower, stillWants.count > 1 {   // smallest tier first, nearest the centre within a tier
@@ -2652,6 +2664,10 @@ final class MapMetalView: UIView {
     /// 2d · stage 7 · 7.2 — frames that encoded nothing because all three buffers were still with the GPU.
     private(set) var inFlightSkips = 0
     #if DEBUG
+    /// 2d · stage 7 · 7.6 — `-MapPresentedStampSelfTest`: each presented handler's (run time, presentedTime) while non-nil.
+    static var debugPresentedLog: [(handler: Double, presented: Double)]?
+    #endif
+    #if DEBUG
     /// 7.2 — the longest in-flight take on the main thread (ms; the rows reset it), `-MapGPUStall <ms>`, and the control
     /// (the old blocking wait).
     var debugInFlightWaitMaxMs = 0.0
@@ -2906,7 +2922,18 @@ final class MapMetalView: UIView {
         drawable.addPresentedHandler { [weak self] d in
             let shown = d.presentedTime > 0
             DispatchQueue.main.async { if shown { self?.presents &+= 1 } }
-            Perf.probe(.presented, shown ? 1 : 0)
+            #if DEBUG || DEVSWITCHES
+            // 2d · stage 7 · 7.6 — code 20 is stamped with the drawable's presentedTime (when it reached the glass), as today's
+            // SKView hook stamps it; it was the handler's own run time, which carries the handler's dispatch delay into the
+            // reader's on-time row (New only). A dropped drawable (presentedTime 0) keeps the handler's time, as today's does.
+            if PerfRecorder.on {
+                let ht = CACurrentMediaTime(), pt = d.presentedTime
+                PerfRecorder.shared.noteProbe(MapProbe.presented.rawValue, shown ? 1 : 0, at: shown ? pt : ht)
+                #if DEBUG
+                DispatchQueue.main.async { MapMetalView.debugPresentedLog?.append((ht, pt)) }   // -MapPresentedStampSelfTest
+                #endif
+            }
+            #endif
         }
         #endif
         #if DEBUG || DEVSWITCHES

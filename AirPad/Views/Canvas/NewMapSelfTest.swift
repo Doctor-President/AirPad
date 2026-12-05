@@ -2745,4 +2745,74 @@ enum MapPhoneStepsSelfTest {
         return MapNewMapSelfTest.head("MapPhoneStepsSelfTest", lines)
     }
 }
+
+// MARK: - 2d · stage 7 · 7.6 — New's presented probe (code 20) stamped with presentedTime
+
+/// `-MapPresentedStampSelfTest` (New; Mac and Sim). A live coast (~1.5 s of frames) with the recorder on; every presented
+/// handler logs its own run time (what code 20 was stamped with before 7.6) beside the drawable's presentedTime (what it is
+/// stamped with now). Rows (Mac): (P1) every shown present's code-20 probe is stamped with its presentedTime; (P2) the reader's
+/// on-time row and gaps, computed both ways (before = handler times, after = the probes); (P3) control: the handler times differ
+/// from presentedTime (they lag it), else the change would be invisible. On the Simulator there is no presented handler (the
+/// SDK has none): 0 code-20 probes while frames are drawn, both before and after (the reader uses ticks there).
+@MainActor
+enum MapPresentedStampSelfTest {
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        guard let v = MapHost.debugCurrent as? MapMetalView, let c = v.controller, !v.model.library.isEmpty else {
+            return "[MapPresentedStampSelfTest] FAIL — not on the new Map (launch with -MapRenderer new)"
+        }
+        let wasOn = PerfRecorder.on
+        if !wasOn { PerfRecorder.shared.start() }
+        defer { if !wasOn { PerfRecorder.shared.stop() } }
+        for _ in 0..<80 where !v.restPaused { await sleep(0.1) }
+        MapMetalView.debugPresentedLog = []
+        let t0 = CACurrentMediaTime(), k0 = v.ticks
+        // a live coast: the camera moves every frame until the friction stops it
+        c.model.camera.coastVelocity = CGPoint(x: 9, y: 4); v.wakeFromRest("touch")
+        for _ in 0..<40 where c.model.camera.coastVelocity != .zero { await sleep(0.1) }
+        await sleep(0.6)   // the last handlers land
+        let log = MapMetalView.debugPresentedLog ?? []; MapMetalView.debugPresentedLog = nil
+        let probes = PerfRecorder.shared.debugProbes(code: MapProbe.presented.rawValue, since: t0 - 0.1)
+        let ticks = v.ticks - k0
+        #if targetEnvironment(simulator)
+        row("(S1) Simulator: no presented handler — 0 code-20 probes while frames are drawn (the reader stands in ticks)",
+            probes.isEmpty && log.isEmpty && ticks > 20, "probes \(probes.count) · handler calls \(log.count) · ticks \(ticks)")
+        #else
+        let shown = log.filter { $0.presented > 0 }
+        guard shown.count >= 20 else {
+            row("(P0) enough presented frames to read (≥ 20)", false, "shown \(shown.count) of \(log.count) handler calls · ticks \(ticks) "
+                + "(the window may be off screen or the display asleep: INCONCLUSIVE, the stamp is not proven)")
+            return MapNewMapSelfTest.head("MapPresentedStampSelfTest", lines)
+        }
+        let pts = Set(probes.filter { $0.v > 0 }.map { Int64(($0.t * 1e9).rounded()) })
+        let matched = shown.filter { pts.contains(Int64(($0.presented * 1e9).rounded())) }.count
+        row("(P1) every shown present's code-20 probe carries its presentedTime", matched == shown.count && probes.filter { $0.v > 0 }.count == shown.count,
+            "shown \(shown.count) · probes at presentedTime \(matched) · shown probes \(probes.filter { $0.v > 0 }.count)")
+        // the reader's on-time row (read_phone.py: gaps < 1.38 vsyncs at the display's top rate), both ways
+        let hz = Double(UIScreen.main.maximumFramesPerSecond), vs = 1000 / hz
+        func stats(_ ts: [Double]) -> (on: Double, p50: Double, p95: Double, offGrid: Double) {
+            let s = ts.sorted(), g = zip(s, s.dropFirst()).map { ($1 - $0) * 1000 }
+            guard !g.isEmpty else { return (0, 0, 0, 0) }
+            let gs = g.sorted()
+            func pc(_ p: Double) -> Double { gs[min(gs.count - 1, Int(Double(gs.count - 1) * p + 0.5))] }
+            // how far each gap sits from a whole number of vsyncs (0 = on the display's grid)
+            let off = g.map { abs($0 - (($0 / vs).rounded()) * vs) }.sorted()
+            return (100 * Double(g.filter { $0 < 1.38 * vs }.count) / Double(g.count), pc(0.5), pc(0.95), off[min(off.count - 1, Int(Double(off.count - 1) * 0.95 + 0.5))])
+        }
+        let before = stats(shown.map(\.handler)), after = stats(probes.filter { $0.v > 0 }.map(\.t))
+        func f(_ x: Double) -> String { String(format: "%.2f", x) }
+        row("(P2) the reader's row: after (presentedTime) sits on the display's grid (95 % of gaps within 0.25 ms of whole vsyncs)",
+            after.offGrid < 0.25,
+            "\(Int(hz)) Hz · before (handler time): on time \(f(before.on)) % · gap p50 / p95 \(f(before.p50)) / \(f(before.p95)) ms · off-grid p95 \(f(before.offGrid)) ms → "
+            + "after: on time \(f(after.on)) % · gap p50 / p95 \(f(after.p50)) / \(f(after.p95)) ms · off-grid p95 \(f(after.offGrid)) ms")
+        let lag = shown.map { ($0.handler - $0.presented) * 1000 }.sorted()
+        row("(P3) control: the handler runs after presentedTime (the old stamp differs from the new: lag p50 > 0.05 ms) and sits off the grid more",
+            lag[lag.count / 2] > 0.05 && before.offGrid > after.offGrid,
+            "handler − presentedTime p50 / max \(f(lag[lag.count / 2])) / \(f(lag.last ?? 0)) ms · off-grid p95 before \(f(before.offGrid)) vs after \(f(after.offGrid)) ms")
+        #endif
+        return MapNewMapSelfTest.head("MapPresentedStampSelfTest", lines)
+    }
+}
 #endif   // DEBUG

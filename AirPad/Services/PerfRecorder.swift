@@ -130,6 +130,8 @@ enum MapProbe: UInt8 {
     // 2d · stage 7 · 7.2 — the new Map's live frame never waits on the GPU's in-flight buffers.
     case newMapInFlightWait = 46   // the frame's take of a ring buffer: value = ms on the main thread (0 when one was free)
     case newMapFrameSkipped = 47   // no buffer free: the frame encoded nothing; value = the skips so far
+    // 2d · stage 7 · 7.6 — the new Map's stills: a fill made below the tier it aimed at (no room, k.4f); value = the count so far
+    case newMapStillsFallback = 48
 }
 
 /// Sweep 2b · 2.1 probe — a stable small number for a view (low pointer bits), to tell two SKViews apart.
@@ -384,6 +386,12 @@ final class PerfRecorder: NSObject {
         let e = ProbeEvent(t: t, code: code, v: Float(v))
         locked { probes.push(e) }
     }
+    #if DEBUG
+    /// 2d · stage 7 · 7.6 — the probes of one code stamped at or after `t0` (self-tests read what the recorder holds).
+    func debugProbes(code: UInt8, since t0: Double) -> [(t: Double, v: Double)] {
+        locked { probes.ordered() }.filter { $0.code == code && $0.t >= t0 }.map { ($0.t, Double($0.v)) }
+    }
+    #endif
     fileprivate func noteInput(_ e: UIEvent) {
         var kind: UInt8 = 0, phase: UInt8 = 0
         switch e.type {

@@ -9,7 +9,8 @@ A run dir holds what the run script pulled from the app's container:
   phone-drive.json the driver's JSON lines (START header, one DONE line per case, the final DONE)
 Cases are the spans between the driver's marks `phone-<case>-start` and `-end` (in place of bench_1439's posted steps).
 Rows (bench_1439_read.py's, per case, plus the phone's):
-  frames        presented drawables: code 20 (value 1) on a device — New's presented handler, today's via the SKView hook
+  frames        presented drawables: code 20 (value 1) on a device — New's presented handler (7.6: stamped with presentedTime,
+                as today's is; it was the handler's run time), today's via the SKView hook
                 (code 32 = view id + 100000, the busiest view); on the Simulator New has no presented handler, so its link
                 ticks (code 37) stand in, said in the row ("ticks").
   on time       gaps < 1.38 vsyncs (11.5 ms at 120 Hz; the display's top rate from the recording) inside the case, not crossing a pause / wake (7 / 8); gaps > 25 ms
@@ -17,12 +18,15 @@ Rows (bench_1439_read.py's, per case, plus the phone's):
   main / frame  vitals main CPU ÷ frames in each 1 s sample (p50 / p95); New's code 37 whole, 37 − 19 (minus the drawable
                 wait), 37 − 19 − 46 (minus both waits = the work)
   waits         19 drawable wait p95; 46 in-flight wait p95; 47 skips in the case
+  stills        48 tier fallbacks in the case (a fill made below the tier it aimed at for lack of room, k.4f; New only — the
+                counter is in New's stills step, DEBUG || PANBENCH); the session's total in the header line
   GPU           38 p50 / p95 (in-app, on screen); fills 43 p95, 44 stills, 45 pool MB max
   memory        footprint at the case's start / end (driver), peak (vitals); the rest cases' baseline / after
   heat          thermal per minute (max of the vitals in it), battery (header)
   misses        `MapAdaptiveRate`'s rule computed, not applied: a gap > 12.5 ms is a miss; a 24-frame window with ≥ 3 misses
                 is a "would demote"; per regime (rg= in the driver's marks: 1 = wells drawing)
-  rest          New link ticks in the rest case (driver), code 37 / 3 counts, pauses (7)
+  rest          New link ticks in the rest case (driver), code 37 / 3 counts, pauses (7), wakes by reason; the wait for the
+                newcomer halos before it (7.6) and the halos left (the bar "0 frames at rest" reads a rest with 0 left)
   cards         opens · carded · picture landed before the first morph frame n / with a picture
 """
 import json, sys, os, re, bisect, collections
@@ -124,6 +128,8 @@ def read(run):
         if g38: o["gpu38_p50"] = r2(pct(g38, .5))
         sk = [v for t3, v in by[47] if a0 <= t3 <= a1]
         o["skips"] = int(max(sk) - min(sk) + 1) if sk else 0
+        fb = [v for t3, v in by[48] if a0 <= t3 <= a1]
+        if header.get("map") == "new": o["stills_fallbacks"] = int(max(fb) - min(fb) + 1) if fb else 0
         st = sum(v for t3, v in by[44] if a0 <= t3 <= a1)
         if st: o["fill_stills"] = int(st)
         pb = [v for t3, v in by[45] if a0 <= t3 <= a1]
@@ -163,7 +169,7 @@ def read(run):
                 else: j += 1
         o["misses_by_regime"] = {f"rg{k}": {"frames": v[0], "misses": v[1], "wouldDemote": v[2]} for k, v in miss.items() if v[0]}
         for k in ("restNewTicks", "fpBaseline", "fpAfter", "paused", "quiet", "waited", "opens", "carded", "revealedPicked",
-                  "pictureLanded", "pictureLate", "noPicture", "flicks", "pinches", "rows", "moved", "newTicks"):
+                  "pictureLanded", "pictureLate", "noPicture", "flicks", "pinches", "rows", "moved", "newTicks", "haloWait", "halosLeft"):
             if k in row: o[k] = row[k]
         out["cases"].append(o)
     rest = [c for c in out["cases"] if c["case"].startswith("rest")]
@@ -172,7 +178,8 @@ def read(run):
         if len(rest) > 1: out["fp_after_fill"] = rest[-1].get("fpAfter")
         if out.get("fp_baseline") and out.get("fp_after_fill"): out["fp_delta"] = round(out["fp_after_fill"] - out["fp_baseline"], 1)
     out["fp_peak"] = round(max((v[1] for v in vit), default=0), 1)
-    out["stills_fallbacks"] = None   # not read: needs a counter inside New's stills step (a renderer hook; see the 7.4 log)
+    # 7.6 — probe 48 (New's stills step): the count so far, so the session's total is its last value (0 on New with none)
+    out["stills_fallbacks"] = int(max(v for _, v in by[48])) if by[48] else (0 if header.get("map") == "new" else None)
     return out
 
 def fmt(c, k):
@@ -187,12 +194,13 @@ ROWS = [("seconds", "s"), ("frames", "frames"), ("on_time_pct", "on time % (< 1.
         ("per_second_median_min", "frames / s median · lowest ≥ ~115"), ("main_vitals_p50_p95", "main / frame vitals p50 / p95"),
         ("main37_p50_p95", "main 37 p50 / p95"), ("main37_less19_p95", "main 37 − 19 p95"),
         ("main37_less_both_p95", "main 37 − 19 − 46 p95 ≤ 2.0"), ("drawable_wait_p95", "drawable wait 19 p95 ≤ 1"),
-        ("inflight_wait_p95", "in-flight wait 46 p95 ≤ 1"), ("skips", "skips (47)"), ("gpu38_p50", "GPU 38 p50"),
+        ("inflight_wait_p95", "in-flight wait 46 p95 ≤ 1"), ("skips", "skips (47)"), ("stills_fallbacks", "stills tier fallbacks (48)"), ("gpu38_p50", "GPU 38 p50"),
         ("gpu38_p95", "GPU 38 p95 ≤ 4.0"), ("fill_gpu_p95", "fill GPU 43 p95"), ("pool_mb_max", "pool MB max"),
         ("fp_start_end", "footprint start / end MB"), ("fp_peak", "footprint peak MB"), ("thermal_per_min", "thermal per minute"),
         ("misses_by_regime", "misses / frames (would-demote) per regime"), ("ticks37", "New ticks (37)"),
         ("updates3", "Today updates (3)"), ("rest_window_ticks37", "rest window: New ticks (37)"),
         ("rest_window_updates3", "rest window: Today updates (3)"), ("rest_window_wakes", "rest window: wakes by reason"), ("pauses7", "pauses (7)"), ("restNewTicks", "rest: New link ticks (driver)"),
+        ("haloWait", "rest: waited for the halos s"), ("halosLeft", "rest: halos left (0 = none live)"),
         ("fpBaseline", "rest: footprint baseline"), ("fpAfter", "rest: footprint after"), ("quiet", "seed: quiet"),
         ("waited", "seed: waited s"), ("opens", "cards: opens"), ("carded", "cards: carded"),
         ("revealedPicked", "cards: revealed picked"), ("pictureLanded", "cards: picture landed by 1st morph"),
@@ -202,7 +210,7 @@ def print_run(o):
     print(f"run {o['run']} · {o['hz']} Hz · map {o['map']} · simulator {o['simulator']} · orbs {o['orbs']} · view {o['view']} · maxFPS {o['maxFPS']} · "
           f"battery {o['battery']} state {o['batteryState']} · lowPower {o['lowPower']} · frames from {o['frames_source']} · DONE {o['done']}")
     print(f"footprint baseline {o.get('fp_baseline')} · after fill {o.get('fp_after_fill')} · Δ {o.get('fp_delta')} (stop rule > 48 MB) · "
-          f"peak {o.get('fp_peak')} · stills fallbacks {o.get('stills_fallbacks') if o.get('stills_fallbacks') is not None else '– (not read)'}")
+          f"peak {o.get('fp_peak')} · stills fallbacks {o.get('stills_fallbacks') if o.get('stills_fallbacks') is not None else '– (Today: no stills)'}")
     cs = o["cases"]
     print("| row | " + " | ".join(c["case"] for c in cs) + " |")
     print("|---|" + "---|" * len(cs))

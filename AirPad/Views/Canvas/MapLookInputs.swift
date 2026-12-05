@@ -47,8 +47,21 @@ enum MapLookInputs {
             m.ground = TunerHSL(hex: CorpusPhysicsScene.hex6(o.meanRGB)); m.dot = TunerHSL(hex: o.dotShown); m.dotOpacity = o.dotOpacity
         }
         m.applyStrength(MapLookStrength.effective(m.orbLook))   // 1.1-B — the Pro look's Subtle / Medium / Strong
+        #if PHONEBENCH
+        if benchTiltLight { m.glass.tiltLight = true }
+        #endif
         return m
     }
+    #if PHONEBENCH
+    /// 2d · stage 7 · 7.6 — the Map Bench has no tuner (no TESTFLIGHT), and Glass's "Tilt light" is off by default (live-43) and
+    /// switched only in the tuner: `-MapBenchTiltLight YES` turns it on for both Maps (the one shared switch), so T's tilt step in
+    /// the phone touch can see the light follow the phone. Compiled only into the bench.
+    static let benchTiltLight: Bool = {
+        let on = UserDefaults.standard.bool(forKey: "MapBenchTiltLight")
+        if on { NSLog("[PhoneBench] tiltLight on (-MapBenchTiltLight)") }
+        return on
+    }()
+    #endif
 
     // MARK: the look as drawn (was in `applyMapLook`)
 

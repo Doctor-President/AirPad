@@ -13,9 +13,12 @@ import Darwin
 /// seeded at release, the spring, `heldInputs`; the two-finger pinch's scale step + `growNow`; taps through `tappedOrb`).
 /// Cases:
 ///   seed    wait until the Map has orbs and the process CPU stays under 15 % for 10 s (at most 90 s)
-///   rest    10 s untouched (the driver's link is stopped)
+///   rest    waits until no newcomer halo is live (≤ `-MapPhoneDriveHaloWait`, default 330 s), then 10 s untouched (the
+///           driver's link is stopped)
 ///   fill    pan across the library in rows at the reading zoom (`-MapPhoneDriveZoom`, × the start scale, default 0.6)
-///   cards   10 card opens on revealed orbs (nearest the centre first), each closed as the card's own swipe-down closes it
+///   cool    wait until the thermal state is nominal (≤ `-MapPhoneDriveCoolMax` s, default 120): the heat run's start
+///   cards   10 card opens on revealed orbs (nearest the centre first), each closed as the card's own swipe-down closes it,
+///           with a slow pan (no coast) to a fresh area between opens
 ///   flicks  8 flicks R L U D R L U D × `-MapPhoneDriveRepeat` (default 1): 0.22 s drag at `-MapPhoneDriveSpeed` pt/s
 ///           (default 2600, the PanBench numbers), release into the coast, 1.4 s to settle
 ///   pinch   in to titles (× 0.4) and out again × `-MapPhoneDriveRepeat`
@@ -365,6 +368,7 @@ final class MapPhoneDrive: NSObject {
                 var row: [String: Any] = [:]
                 switch name {
                 case "seed": row = await seed()
+                case "cool": row = await cool()
                 case "rest": row = await rest()
                 case "fill": row = await fill()
                 case "cards": row = await cards()
@@ -433,15 +437,32 @@ final class MapPhoneDrive: NSObject {
                 "cpuLast": cpu.suffix(10).map { round($0 * 10) / 10 }]
     }
 
+    /// 7.6 — the heat run starts at nominal (design §4b P4): wait until the thermal state is nominal, at most
+    /// `-MapPhoneDriveCoolMax` s (default 120); the wait and the state are the row.
+    private func cool() async -> [String: Any] {
+        let t0 = CACurrentMediaTime(), cap = Self.double("MapPhoneDriveCoolMax", 120), th0 = Self.thermal
+        while Self.thermal > 0, CACurrentMediaTime() - t0 < cap { await wait(1) }
+        return ["thermalStart": th0, "thermalNow": Self.thermal, "cooled": Self.thermal == 0, "waited": round((CACurrentMediaTime() - t0) * 10) / 10]
+    }
+
     private func rest() async -> [String: Any] {
         link?.isPaused = !watch
+        // 7.6 (lead's ruling b) — the run waits until no newcomer halo is live: a halo fades over 5 minutes from its birth
+        // (one is born at every launch), and while one fades the Map takes one soft frame every 2 s (today's rule, both Maps).
+        // `-MapPhoneDriveHaloWait <s>` caps the wait (default 330; 0 = no wait: the reader still prints the wakes by reason).
+        let h0 = CACurrentMediaTime(), cap = Self.double("MapPhoneDriveHaloWait", 330)
+        let halosAtStart = controller?.model.haloIDs.count ?? 0
+        while (controller?.model.hasHalos ?? false), CACurrentMediaTime() - h0 < cap { await wait(0.5) }
+        let haloWait = round((CACurrentMediaTime() - h0) * 10) / 10, halosLeft = controller?.model.haloIDs.count ?? 0
+        mark("phone-rest-halos waited=\(haloWait) atStart=\(halosAtStart) left=\(halosLeft)")
         let w0 = CACurrentMediaTime()
         while controller?.renderer?.restPaused != true, CACurrentMediaTime() - w0 < 5 { await wait(0.1) }
         mark("phone-rest-window")
         let tk0 = newTicks, fp0 = Self.footprintMB()
         await wait(10)
         return ["restNewTicks": tk0 >= 0 ? newTicks - tk0 : -1, "fpBaseline": fp0, "fpAfter": Self.footprintMB(),
-                "paused": controller?.renderer?.restPaused ?? false, "waitedForRest": round((CACurrentMediaTime() - w0 - 10) * 10) / 10]
+                "paused": controller?.renderer?.restPaused ?? false, "waitedForRest": round((CACurrentMediaTime() - w0 - 10) * 10) / 10,
+                "haloWait": haloWait, "halosAtStart": halosAtStart, "halosLeft": halosLeft]
     }
 
     private func fill() async -> [String: Any] {
@@ -472,7 +493,7 @@ final class MapPhoneDrive: NSObject {
         await goHome()
         guard let c = controller else { return ["error": "no map"] }
         await pinch(to: Self.double("MapPhoneDriveZoom", 0.6), seconds: 0.5); await wait(0.8)
-        var opens = 0, carded = 0, landed = 0, late = 0, noPicture = 0, revealedPicked = 0
+        var opens = 0, carded = 0, landed = 0, late = 0, noPicture = 0, revealedPicked = 0, pans = 0
         var used = Set<String>()
         for n in 0..<10 {
             guard let o = cardPick(c, excluding: used) else { break }
@@ -488,9 +509,18 @@ final class MapPhoneDrive: NSObject {
             cardWatch = nil
             await wait(1.0)
             opens += 1
+            // 7.6 (lead's ruling d) — a slow pan (it eases out: no coast) to a fresh area before the next open, so the next
+            // card is a revealed orb whose still the pool has not made yet (the row "picture landed by the first morph")
+            if n < 9 {
+                let size = viewSize, d = Self.cardPans[n % Self.cardPans.count], len = Double(min(size.width, size.height)) * 0.45
+                let from = CGPoint(x: size.width / 2 - d.x * CGFloat(len / 2), y: size.height / 2 - d.y * CGFloat(len / 2))
+                await drag(from: from, dir: d, speed: 500, seconds: len / 500, easeOut: true)
+                await wait(0.9)
+                pans += 1
+            }
         }
         return ["opens": opens, "carded": carded, "revealedPicked": revealedPicked, "pictureLanded": landed,
-                "pictureLate": late, "noPicture": noPicture]
+                "pictureLate": late, "noPicture": noPicture, "pans": pans]
     }
 
     /// The next card: a revealed orb (reveal ≥ 0.5, the stills' own rule from the model) nearest the centre, else the nearest.
@@ -512,6 +542,9 @@ final class MapPhoneDrive: NSObject {
     }
 
     private static let dirs = [CGPoint(x: 1, y: 0), CGPoint(x: -1, y: 0), CGPoint(x: 0, y: 1), CGPoint(x: 0, y: -1)]
+    /// 7.6 — the cards case's pans between opens: a slow spiral (right, down, left, left, up, up, right, right, …)
+    private static let cardPans = [CGPoint(x: -1, y: 0), CGPoint(x: 0, y: -1), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 0),
+                                   CGPoint(x: 0, y: 1), CGPoint(x: 0, y: 1), CGPoint(x: -1, y: 0), CGPoint(x: -1, y: 0), CGPoint(x: -1, y: 0)]
 
     /// One flick: 0.22 s drag at `speed` from the centre side opposite its direction, release, 1.4 s settle.
     private func flick(_ dir: CGPoint, n: Int) async -> CGPoint {

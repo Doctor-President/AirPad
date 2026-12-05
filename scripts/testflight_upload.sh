@@ -8,6 +8,7 @@
 #
 # Usage:  ~/Developer/AirPad/scripts/testflight_upload.sh
 #
+#   AIRPAD_MARKETING_VERSION=1.2 — TestFlight-only marketing version (MARKETING_VERSION on the command line)
 #   AIRPAD_TF_DEV_TUNERS=1  — compile the `#if DEBUG` dev tuners INTO the Release archive
 #   (SWIFT_ACTIVE_COMPILATION_CONDITIONS gains DEBUG, still -O). This is how T dials a spike
 #   on TestFlight, where neither print() nor os_log reaches him. It is deliberately a FLAG and
@@ -83,6 +84,13 @@ fi
 if [[ "${AIRPAD_TF_DEV_TUNERS:-0}" == "1" ]]; then
   say "dev tuners: ON — DEBUG code compiled into the Release archive"
   DEV_TUNER_ARGS+=("SWIFT_ACTIVE_COMPILATION_CONDITIONS=\$(inherited) DEBUG")
+fi
+# A TestFlight-only marketing version (project.yml's note: pass MARKETING_VERSION on the command line, never edit
+# plists). Needed when App Store Connect has approved a higher version than project.yml's (2d stage 8: 1.1 approved).
+if [[ -n "${AIRPAD_MARKETING_VERSION:-}" ]]; then
+  [[ "$AIRPAD_MARKETING_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || die "AIRPAD_MARKETING_VERSION must look like 1.2 or 1.2.3"
+  say "Marketing version: $AIRPAD_MARKETING_VERSION (overrides project.yml for this archive only)"
+  DEV_TUNER_ARGS+=("MARKETING_VERSION=$AIRPAD_MARKETING_VERSION")
 fi
 say "Archiving…"
 xcodebuild \

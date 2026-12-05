@@ -99,6 +99,8 @@ on_exit() {
   trap - EXIT INT TERM
   stop_bg
   (( INSTALL_TRIED && ! CLEANED )) && cleanup
+  local left=($TMP/*.trace(N))   # complete traces not read yet (an interrupted reading): kept, said
+  (( ${#left} )) && say "${#left} complete trace(s) left unread in $TMP (read with xctrace export, or rm -rf $TMP/*.trace)"
   say "exit $rc"
   exit $rc
 }
@@ -394,3 +396,4 @@ for d in p0-seed p1-base p2-new-light p3-today-dark p4-heat; do
   [[ -f $OUT/$d/phone-drive.json ]] && say "  $d: $(python3 -I -c "import json,sys; print(' '.join(l['case']+':'+l['status'] for l in map(json.loads,open(sys.argv[1])) if 'case' in l))" $OUT/$d/phone-drive.json)"
 done
 say "done: $OUT"
+(( SRC == 0 || SRC == 9 )) || exit 3   # a stopped scripted part: the exit says so (the reading still ran)

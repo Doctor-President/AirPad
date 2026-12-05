@@ -13,7 +13,8 @@ Rows:
               (a trackpad hold — fingers still — is not one): presented frames, median and lowest
   main / frame  vitals (the recorder's 1 s samples): main-thread CPU in the sample ÷ frames presented in it, over the
               samples lying inside full input seconds: p50 / p95 across samples. Same measure for both Maps. The trial
-              also writes its own per frame row (code 37, link callback → commit incl. the drawable wait; 37 − 19 = work)
+              also writes its own per frame row (code 37, link callback → commit incl. the drawable wait; 37 − 19 = work,
+              each 37 paired with the 19 inside its own tick; a guard row FAILs when < 95 % of the 37s pair, 2d stage 8)
   GPU / frame the trial's command buffer GPU time (code 38) per repeat; both Maps from the Metal System Trace run (gpu-summary.txt)
   drawable wait  code 19 (nextDrawable on the Map's layer), inside the block, p50 / p95
   rest        from 0.5 s after the last input, 10 s: frames presented, link ticks (1), scene updates (3), process CPU %
@@ -29,6 +30,26 @@ import json, sys, re, os, collections, bisect
 def pct(a, p):
     a = sorted(a)
     return a[min(len(a) - 1, int((len(a) - 1) * p + 0.5))] if a else None
+
+# 2d stage 8 · 8.0 — pair each code 37 (New's tick, wall ms, stamped at the tick's END) with the code 19 stamped inside
+# that same tick: the latest one with t37 − v37 ≤ t19 − v19 and t19 ≤ t37 (the whole wait inside the tick), ±Q for the
+# recorder's 0.1 ms stamps. Same rule as scripts/map/phone/read_phone.py. Returns (one 19 per 37, 0 where none; paired).
+# PAIR37=stamp brings back the old join (round(t, 4) equality) — the control the guard must FAIL; never for a reading.
+Q = 1e-4
+def pair37(m37, waits):
+    if os.environ.get("PAIR37") == "stamp":
+        j = {round(t, 4): v for t, v in waits}
+        vals = [j.get(round(t, 4)) for t, _ in m37]
+        return [v or 0 for v in vals], sum(1 for v in vals if v is not None)
+    ws = sorted(waits); tw = [t for t, _ in ws]
+    vals, n = [], 0
+    for t, v in m37:
+        s = t - v / 1000
+        i = bisect.bisect_right(tw, t + Q) - 1
+        if i >= 0 and tw[i] >= s - Q and tw[i] - ws[i][1] / 1000 >= s - Q:
+            vals.append(ws[i][1]); n += 1
+        else: vals.append(0)
+    return vals, n
 
 def read(run):
     d = json.load(open(os.path.join(run, "recording.json")))
@@ -107,12 +128,18 @@ def read(run):
         if fr >= 30: mpf.append(c[3] / 100 * (t1 - t0) * 1000 / fr)
     out["main_vitals_n"] = len(mpf)
     out["main_vitals_p50_p95"] = [round(pct(mpf, .5), 2), round(pct(mpf, .95), 2)] if mpf else None
-    m37 = [v for t, v in by[37] if a0 <= t <= a1]
+    t37 = sorted((t, v) for t, v in by[37] if a0 <= t <= a1)
+    m37 = [v for _, v in t37]
     if m37:
-        w19 = {round(t, 4): v for t, v in by[19]}
-        work = [v - w19.get(round(t, 4), 0) for t, v in by[37] if a0 <= t <= a1]
+        # 2d stage 8 · 8.0: each 37 with the 19 stamped inside its own tick (the old join on round(t, 4) never matched:
+        # 37 is stamped at the tick's end, 19 when nextDrawable returns; it subtracted 0). The bar stays on 37 as read
+        # (amend c; stage8-design §7); 37 − 19 is printed beside it, void when the guard fails.
+        p19, n19 = pair37(t37, by[19])
+        work = [v - w for v, w in zip(m37, p19)]
         out["main37_p50_p95"] = [round(pct(m37, .5), 2), round(pct(m37, .95), 2)]
-        out["work37_p50_p95"] = [round(pct(work, .5), 2), round(pct(work, .95), 2)]
+        out["pair37_19"] = [n19, len(m37)]
+        out["pair37_ok"] = 100 * n19 / len(m37) >= 95
+        out["work37_p50_p95"] = [round(pct(work, .5), 2), round(pct(work, .95), 2)] if out["pair37_ok"] else None
     gp = [v for t, v in by[38] if a0 <= t <= a1]
     if gp: out["gpu38_p50_p95"] = [round(pct(gp, .5), 2), round(pct(gp, .95), 2)]
     # 2d stage 3 — Good Flow's fills (codes 43–45), inside the block
@@ -182,6 +209,8 @@ def table(runs):
         ("  pauses inside the input · wake → next frame max (ms)", "–", lambda o: f"{o.get('pauses_in_block')} · {o.get('wake_to_frame_ms_max')}"),
         ("main thread per frame, vitals p50 / p95 (ms)", "p95 ≤ 2.0", lambda o: f2(o.get("main_vitals_p50_p95"))),
         ("main per frame, trial code 37 (incl. wait) p50 / p95", "p95 ≤ 2.0", lambda o: f2(o.get("main37_p50_p95"))),
+        ("  37 ↔ 19 paired in its tick (guard)", "≥ 95 %", lambda o: "{} / {} ({:.1f} %) {}".format(*o["pair37_19"], 100 * o["pair37_19"][0] / o["pair37_19"][1], "PASS" if o["pair37_ok"] else "FAIL") if o.get("pair37_19") else "–"),
+        ("  37 − 19 (the tick's work, no drawable wait) p50 / p95", "beside 37 (no bar)", lambda o: f2(o["work37_p50_p95"]) if o.get("work37_p50_p95") else ("void (guard)" if o.get("pair37_19") else "–")),
         ("GPU per frame, command buffer (code 38) p50 / p95", "p95 ≤ 4.0", lambda o: f2(o.get("gpu38_p50_p95"))),
         ("GPU per frame, Metal System Trace p50 / p95", "p95 ≤ 4.0", lambda o: f"{o['gpu_trace']['p50']:.2f} / {o['gpu_trace']['p95']:.2f}" if o.get("gpu_trace") else "–"),
         ("drawable wait p50 / p95 (ms)", "p95 ≤ 1", lambda o: f2(o.get("drawable_wait_p50_p95"))),

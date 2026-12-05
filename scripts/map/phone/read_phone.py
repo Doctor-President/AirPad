@@ -16,7 +16,8 @@ Rows (bench_1439_read.py's, per case, plus the phone's):
   on time       gaps < 1.38 vsyncs (11.5 ms at 120 Hz; the display's top rate from the recording) inside the case, not crossing a pause / wake (7 / 8); gaps > 25 ms
   per second    frames in each whole second of the case: median · lowest
   main / frame  vitals main CPU ÷ frames in each 1 s sample (p50 / p95); New's code 37 whole, 37 − 19 (minus the drawable
-                wait), 37 − 19 − 46 (minus both waits = the work)
+                wait), 37 − 19 − 46 (minus both waits = the work); each 37 paired with the 19 / 46 stamped inside its own
+                tick (2d stage 8 · 8.0); guard: < 95 % of the 37s paired with a 19 → FAIL and the 37 − … cells read void
   waits         19 drawable wait p95; 46 in-flight wait p95; 47 skips in the case
   stills        48 tier fallbacks in the case (a fill made below the tier it aimed at for lack of room, k.4f; New only — the
                 counter is in New's stills step, DEBUG || PANBENCH); the session's total in the header line
@@ -36,6 +37,31 @@ def pct(a, p):
     return a[min(len(a) - 1, int((len(a) - 1) * p + 0.5))] if a else None
 
 def r2(x): return None if x is None else round(x, 2)
+
+# 2d stage 8 · 8.0 — pair each code 37 (New's tick, wall ms, stamped at the tick's END) with the wait row stamped inside
+# that same tick: the latest one with t37 − v37 ≤ t_w − v_w and t_w ≤ t37 (the whole wait lies inside the tick), ±Q for the
+# recorder's 0.1 ms stamps. Returns (one wait value per 37, 0 where none paired; how many paired).
+# PAIR37=stamp brings back the old join (round(t, 4) equality) — the control the guard must FAIL; never for a reading.
+Q = 1e-4
+def pair37(m37, waits):
+    if os.environ.get("PAIR37") == "stamp":
+        j = {round(t, 4): v for t, v in waits}
+        vals = [j.get(round(t, 4)) for t, _ in m37]
+        return [v or 0 for v in vals], sum(1 for v in vals if v is not None)
+    ws = sorted(waits); tw = [t for t, _ in ws]
+    vals, n = [], 0
+    for t, v in m37:
+        s = t - v / 1000
+        i = bisect.bisect_right(tw, t + Q) - 1
+        if i >= 0 and tw[i] >= s - Q and tw[i] - ws[i][1] / 1000 >= s - Q:
+            vals.append(ws[i][1]); n += 1
+        else: vals.append(0)
+    return vals, n
+
+# the pairing guard: ≥ 95 % of the 37s must find their 19, else every "37 − 19" cell is void
+def guard37(n, total):
+    share = 100 * n / total if total else 0
+    return f"{n} / {total} ({share:.1f} %) {'PASS' if share >= 95 else 'FAIL'}"
 
 def load(run):
     d = json.load(open(os.path.join(run, "recording.json")))
@@ -113,14 +139,19 @@ def read(run):
         if mpf: o["main_vitals_p50_p95"] = [r2(pct(mpf, .5)), r2(pct(mpf, .95))]
         m37 = [(t3, v) for t3, v in by[37] if a0 <= t3 <= a1]
         if m37:
-            w19 = {round(t3, 4): v for t3, v in by[19]}
-            w46 = {round(t3, 4): v for t3, v in by[46]}
+            # 2d stage 8 · 8.0: each 37 with the 19 / 46 stamped inside its own tick (was a join on round(t, 4), which
+            # never matched: 37 is stamped at the tick's end, 19 when nextDrawable returns, so it subtracted 0)
+            p19, n19 = pair37(m37, by[19])
+            p46, n46 = pair37(m37, by[46])
             whole = [v for _, v in m37]
-            less19 = [v - w19.get(round(t3, 4), 0) for t3, v in m37]
-            less_both = [v - w19.get(round(t3, 4), 0) - w46.get(round(t3, 4), 0) for t3, v in m37]
+            less19 = [v - w for (_, v), w in zip(m37, p19)]
+            less_both = [v - w - x for (_, v), w, x in zip(m37, p19, p46)]
             o["main37_p50_p95"] = [r2(pct(whole, .5)), r2(pct(whole, .95))]
-            o["main37_less19_p95"] = r2(pct(less19, .95))
-            o["main37_less_both_p95"] = r2(pct(less_both, .95))
+            o["pair37_19"] = guard37(n19, len(m37))
+            o["pair37_46"] = f"{n46} / {len(m37)}"
+            void = not o["pair37_19"].endswith("PASS")
+            o["main37_less19_p95"] = "void (guard)" if void else r2(pct(less19, .95))
+            o["main37_less_both_p95"] = "void (guard)" if void else r2(pct(less_both, .95))
         for code, k in ((19, "drawable_wait_p95"), (46, "inflight_wait_p95"), (38, "gpu38_p95"), (43, "fill_gpu_p95")):
             vs = [v for t3, v in by[code] if a0 <= t3 <= a1]
             if vs: o[k] = r2(pct(vs, .95))
@@ -192,7 +223,8 @@ def fmt(c, k):
 
 ROWS = [("seconds", "s"), ("frames", "frames"), ("on_time_pct", "on time % (< 1.38 vsync: 11.5 ms at 120) ≥ 95"), ("gaps_over_25", "gaps > 25 ms"),
         ("per_second_median_min", "frames / s median · lowest ≥ ~115"), ("main_vitals_p50_p95", "main / frame vitals p50 / p95"),
-        ("main37_p50_p95", "main 37 p50 / p95"), ("main37_less19_p95", "main 37 − 19 p95"),
+        ("main37_p50_p95", "main 37 p50 / p95"), ("pair37_19", "37 ↔ 19 paired in its tick (guard ≥ 95 %)"),
+        ("pair37_46", "37 ↔ 46 paired in its tick"), ("main37_less19_p95", "main 37 − 19 p95"),
         ("main37_less_both_p95", "main 37 − 19 − 46 p95 ≤ 2.0"), ("drawable_wait_p95", "drawable wait 19 p95 ≤ 1"),
         ("inflight_wait_p95", "in-flight wait 46 p95 ≤ 1"), ("skips", "skips (47)"), ("stills_fallbacks", "stills tier fallbacks (48)"), ("gpu38_p50", "GPU 38 p50"),
         ("gpu38_p95", "GPU 38 p95 ≤ 4.0"), ("fill_gpu_p95", "fill GPU 43 p95"), ("pool_mb_max", "pool MB max"),

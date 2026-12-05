@@ -8,6 +8,23 @@ import simd
 /// `lightGlassExtras`). Pure: the tuning, the appearance and the values the scene read from its own uniforms in; the
 /// numbers out. Today's scene calls these where its code was (same call order, same style keys); the DEBUG `[STRENGTH]`
 /// log stays in the scene's `mapTuning` wrapper (the drivers' Today / New tell). The new Map calls the same functions.
+/// 2d · stage 7 · 7.1 — Glass's tilt state (was today's `smoothedGlassTilt`, `drawnGlassHC` / `AD`, `drawnLightGlassOff`,
+/// `maxOrbDiameterKey`, `maxOrbOnScreenPt`): what the shader was last given, and the drifting light. One per Map.
+struct MapGlassTilt {
+    var smoothed = SIMD2<Float>(0, 0)   // live-41 — the drifting light
+    var hc = SIMD2<Float>(-0.16, 0.19)  // live-43 — what the shader was last given
+    var ad = SIMD2<Float>(0, 1)
+    var lightOff = SIMD2<Float>(0, 0)   // live-50 — the study's Light Glass (DEBUG `-MapStudyLightGlass`)
+    private var maxOrbDiameterKey = SIMD2<Float>(-1, -1)
+    private var maxOrbOnScreenPt: CGFloat = 0
+    /// The largest on-screen orb in px, recomputed only when the zoom or the orb count changes (`diameters`: pt).
+    mutating func largestPx(cameraScale: CGFloat, measured: Int, contentScale: CGFloat, diameters: () -> [CGFloat]) -> Float {
+        let dk = SIMD2<Float>(Float(cameraScale), Float(measured))
+        if dk != maxOrbDiameterKey { maxOrbDiameterKey = dk; maxOrbOnScreenPt = diameters().max() ?? 0 }
+        return Float(maxOrbOnScreenPt * contentScale)
+    }
+}
+
 @MainActor
 enum MapLookInputs {
 
@@ -81,6 +98,56 @@ enum MapLookInputs {
         look.columns.2 = vector_float4(Float(gv.highlightSize), Float(gv.highlightIntensity), hc.x, hc.y)
         look.columns.3 = vector_float4(Float(gv.window), Float(gv.windowSize), Float(gv.windowSharpness), Float(gv.lens))   // live-52
         return look
+    }
+    /// 2d · stage 7 · 7.1 — the tilt Glass's light reads (moved TEXTUALLY out of today's `syncGlassOrbs`): the phone's, while
+    /// `FlutedGlass.tiltRunning` ("Move with tilt" on, a motion sensor, not Low Power, not Reduce Motion), else zero. DEBUG:
+    /// `MapGlassDebug.motion` is a stand-in sensor read through the same rule (the Simulator and the Mac have none:
+    /// `motionAvailable` is the only term it skips; `lowPower` / `reduceMotion` may be overridden by the rows), and
+    /// `MapGlassDebug.tilt` replaces the tilt outright (the stills).
+    static func glassTiltInput() -> SIMD2<Float> {
+        var tilt = FlutedGlass.shared.tiltRunning ? GlassMotion.shared.tilt : .zero
+        #if DEBUG
+        if let f = MapGlassDebug.motion {
+            let g = FlutedGlass.shared
+            let running = g.tiltOn && !(MapGlassDebug.lowPower ?? g.lowPower) && !(MapGlassDebug.reduceMotion ?? g.reduceMotion)
+            tilt = running ? f : .zero
+        }
+        if let t = MapGlassDebug.tilt { tilt = t }
+        #endif
+        return tilt
+    }
+    /// 2d · stage 7 · 7.1 — Glass's light along the phone's tilt, one frame (moved TEXTUALLY out of today's `syncGlassOrbs`;
+    /// both Maps call it once a frame while Glass is the look). live-41: "Tilt light" off → no tilt; otherwise the light DRIFTS
+    /// toward the tilt (one-pole smoothing, time constant `tiltSmoothing`), × `tiltResponse` × 0.16. live-43: the drawn light
+    /// (`hc`, `ad`; DEBUG `-MapStudyLightGlass`: the study's Light Glass offset) moves only by a VISIBLE step: Δ × the largest
+    /// on-screen orb (px) > 0.5. Returns true on a visible step (the Map keeps awake at 30 fps while those come).
+    /// `maxOrbPx`: the largest on-screen orb in px (`MapGlassTilt.largestPx`).
+    static func glassTiltStep(_ s: inout MapGlassTilt, tilt t0: SIMD2<Float>, dt frameDT: TimeInterval, glass g: GlassLook,
+                              lightStudy: Bool, maxOrbPx px: Float) -> Bool {
+        var tilt = t0
+        // live-41 — calmer light: "Tilt light" off → static; otherwise the light DRIFTS toward the tilt (one-pole smoothing,
+        // time constant tiltSmoothing) instead of tracking it. One light direction for every orb.
+        if !g.tiltLight { tilt = .zero }
+        let tau = max(0.01, g.tiltSmoothing)
+        let a = Float(1 - exp(-max(frameDT, 0) / tau))
+        s.smoothed += (tilt - s.smoothed) * a
+        let k = Float(g.tiltResponse) * 0.16
+        let off = s.smoothed * k
+        if lightStudy {
+            // DEBUG A/B — the study's Light Glass: the glint + arcs lean with the same offset; syncStudy2 pushes u_s2b.
+            // a visible step: Δoffset (radii) × the largest orb's radius in px
+            if simd_distance(off, s.lightOff) * px / 2 > 0.5 { s.lightOff = off; return true }
+            return false
+        }
+        var hc = SIMD2<Float>(-0.16 + off.x, 0.19 + off.y)
+        let hl = simd_length(hc); if hl > 0.33 { hc *= 0.33 / hl }   // keep it on the bead
+        let ad = simd_normalize(SIMD2<Float>(off.x * 4, 1 + off.y * 4))   // up, leaning with the (subtle) light
+        let step = max(simd_distance(hc, s.hc), 0.5 * simd_distance(ad, s.ad)) * px   // rim = radius × Δangle
+        if step > 0.5 {
+            s.hc = hc; s.ad = ad
+            return true
+        }
+        return false
     }
     /// `u_gl_arc`: the rim arcs (direction `ad`) and the lens lattice (`lensLattice`, zero when the lens is off).
     static func glassArc(_ g: GlassLook, ad: SIMD2<Float>, lens: (vector_float4, vector_float4)) -> simd_float4x4 {

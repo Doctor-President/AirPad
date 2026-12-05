@@ -2162,7 +2162,14 @@ struct MapDarkTuning: Codable, Equatable {
 
 #if DEBUG
 /// live-40 stills — a simulated tilt for the Glass highlight (the Simulator has no gyro). nil = the real tilt.
-enum MapGlassDebug { static var tilt: SIMD2<Float>? }
+enum MapGlassDebug {
+    static var tilt: SIMD2<Float>?
+    /// 2d · stage 7 · 7.1 — a stand-in motion sensor (read through `FlutedGlass.tiltRunning`'s rule) and that rule's Low
+    /// Power / Reduce Motion read overridden (nil = the system's): `-MapGlassTiltSelfTest`.
+    static var motion: SIMD2<Float>?
+    static var lowPower: Bool?
+    static var reduceMotion: Bool?
+}
 #endif
 
 #if DEBUG || TESTFLIGHT

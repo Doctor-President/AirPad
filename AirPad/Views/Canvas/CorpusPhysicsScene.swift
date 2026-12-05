@@ -946,47 +946,24 @@ final class CorpusPhysicsScene: SKScene {
         // live-50: on the light Map too (Light Glass), with the same shared tilt settings and the same visible-step wake.
         guard let m = mapTuning, m.orbLook == .glass else { return }
         func o(_ n: String) -> SKUniform? { orbSpriteShader.uniforms.first { $0.name == n } }
-        var tilt = FlutedGlass.shared.tiltRunning ? GlassMotion.shared.tilt : .zero
-        #if DEBUG
-        if let t = MapGlassDebug.tilt { tilt = t }
-        #endif
-        // live-41 — calmer light: "Tilt light" off → static; otherwise the light DRIFTS toward the tilt (one-pole smoothing,
-        // time constant tiltSmoothing) instead of tracking it. One light direction for every orb.
-        if !m.glass.tiltLight { tilt = .zero }
-        let tau = max(0.01, m.glass.tiltSmoothing)
-        let a = Float(1 - exp(-max(frameDT, 0) / tau))
-        smoothedGlassTilt += (tilt - smoothedGlassTilt) * a
-        let k = Float(m.glass.tiltResponse) * 0.16
-        let off = smoothedGlassTilt * k
-        if currentIsLight && Self.studyLightGlassDebug {
-            // DEBUG A/B — the study's Light Glass: the glint + arcs lean with the same offset; syncStudy2 pushes u_s2b.
-            let dk = SIMD2<Float>(Float(model.camera.scale), Float(model.orbs.measuredCount))
-            if dk != maxOrbDiameterKey { maxOrbDiameterKey = dk; maxOrbOnScreenPt = nodeOnScreenDiameter.values.max() ?? 0 }
-            let px = Float(maxOrbOnScreenPt * glyphContentScale)
-            // a visible step: Δoffset (radii) × the largest orb's radius in px
-            if simd_distance(off, drawnLightGlassOff) * px / 2 > 0.5 { drawnLightGlassOff = off; glassTiltMoved = true }
-            return
-        }
-        var hc = SIMD2<Float>(-0.16 + off.x, 0.19 + off.y)
-        let hl = simd_length(hc); if hl > 0.33 { hc *= 0.33 / hl }   // keep it on the bead
-        let ad = simd_normalize(SIMD2<Float>(off.x * 4, 1 + off.y * 4))   // up, leaning with the (subtle) light
-        // The largest on-screen orb, recomputed only when the zoom or the orb count changes.
-        let dk = SIMD2<Float>(Float(model.camera.scale), Float(model.orbs.measuredCount))
-        if dk != maxOrbDiameterKey { maxOrbDiameterKey = dk; maxOrbOnScreenPt = nodeOnScreenDiameter.values.max() ?? 0 }
-        let px = Float(maxOrbOnScreenPt * glyphContentScale)
-        let step = max(simd_distance(hc, drawnGlassHC), 0.5 * simd_distance(ad, drawnGlassAD)) * px   // rim = radius × Δangle
-        if step > 0.5 {
-            drawnGlassHC = hc; drawnGlassAD = ad
+        let tilt = MapLookInputs.glassTiltInput()   // 2d · stage 7 · 7.1 — shared with the new Map
+        // 2d · stage 7 · 7.1 — the step is MapLookInputs' (shared with the new Map): the smoothing, the offset, the visible
+        // step; the largest on-screen orb recomputed only when the zoom or the orb count changes.
+        let lightStudy = currentIsLight && Self.studyLightGlassDebug
+        let px = glassTilt.largestPx(cameraScale: model.camera.scale, measured: model.orbs.measuredCount,
+                                     contentScale: glyphContentScale, diameters: { nodeOnScreenDiameter.values })
+        if MapLookInputs.glassTiltStep(&glassTilt, tilt: tilt, dt: frameDT, glass: m.glass, lightStudy: lightStudy, maxOrbPx: px) {
             glassTiltMoved = true
         }
+        if lightStudy { return }
         if let u = o("u_gl_look") {   // 2d · 5.0 — the numbers are MapLookInputs'
-            let look = MapLookInputs.glassHighlight(u.matrixFloat4x4Value, gv: m.glassFor(light: currentIsLight), hc: drawnGlassHC)   // live-50c
+            let look = MapLookInputs.glassHighlight(u.matrixFloat4x4Value, gv: m.glassFor(light: currentIsLight), hc: glassTilt.hc)   // live-50c
             if look != u.matrixFloat4x4Value { u.matrixFloat4x4Value = look }
         }
         if let u = o("u_gl_arc") {
             let g = m.glassFor(light: currentIsLight)   // live-50c
             let lens = g.lens > 0 ? lensLattice(magnification: g.lensMagnification) : (vector_float4(0, 0, 0, 0), vector_float4(0, 0, 0, 0))
-            let arc = MapLookInputs.glassArc(g, ad: drawnGlassAD, lens: lens)
+            let arc = MapLookInputs.glassArc(g, ad: glassTilt.ad, lens: lens)
             if arc != u.matrixFloat4x4Value { u.matrixFloat4x4Value = arc }
         }
     }
@@ -1002,11 +979,8 @@ final class CorpusPhysicsScene: SKScene {
                                          dotRadiusPt: gu("u_dot_base_px")?.floatValue ?? 1.5,
                                          dotRGB: gu("u_dot_color")?.vectorFloat3Value ?? vector_float3(1, 1, 1))
     }
-    private var smoothedGlassTilt = SIMD2<Float>(0, 0)   // live-41 — the drifting light
-    private var drawnGlassHC = SIMD2<Float>(-0.16, 0.19)  // live-43 — what the shader was last given
-    private var drawnGlassAD = SIMD2<Float>(0, 1)
-    private var maxOrbDiameterKey = SIMD2<Float>(-1, -1)
-    private var maxOrbOnScreenPt: CGFloat = 0
+    /// live-41 / 43 — the drifting light, what the shader was last given, the largest orb (2d · 7.1: `MapGlassTilt`).
+    private(set) var glassTilt = MapGlassTilt()
     private var outlineLookOn = false
     /// live-43 — the Glass light moved VISIBLY with the tilt this frame → keep the map awake at 30 fps (it idles at 8).
     private var glassTiltMoved = false
@@ -4681,7 +4655,7 @@ final class CorpusPhysicsScene: SKScene {
                                       lodRadiusPt: Self.lodRadiusPt, ground: MapLookInputs.studyGround(m, light: currentIsLight))   // 2d · 5.0
         if let uu = study2Shader.uniforms.first, uu.matrixFloat4x4Value != u { uu.matrixFloat4x4Value = u }
         if kind == .lightGlass, let ub = study2Shader.uniforms.first(where: { $0.name == "u_s2b" }) {   // live-50
-            let b = MapLookInputs.lightGlassExtras(m.lightGlass, tilt: drawnLightGlassOff)
+            let b = MapLookInputs.lightGlassExtras(m.lightGlass, tilt: glassTilt.lightOff)
             if ub.matrixFloat4x4Value != b { ub.matrixFloat4x4Value = b }
         }
         let ext = v.spriteExtent
@@ -4787,8 +4761,7 @@ final class CorpusPhysicsScene: SKScene {
     #endif
     private var groundGridU: [String: SKUniform] = [:]
 
-    /// live-50 — the Light Glass light offset last pushed (moves only by a visible step, as dark Glass's).
-    private var drawnLightGlassOff = SIMD2<Float>(0, 0)
+    // live-50 — the Light Glass light offset last pushed: `glassTilt.lightOff` (2d · 7.1).
 
     private func unstyleStudy2Sprite(_ sp: SKSpriteNode, nodeID: String) {
         applyOrbSpriteSize(sp, nodeID: nodeID, extent: 1)
@@ -6921,7 +6894,7 @@ extension CorpusPhysicsScene {
         heldInputs = []
         model.resetOrbsHome(); drawOrbs()   // 2d · 1.5 — the model's places (the sprites draw them)
         model.resetLabelFades()   // 2d · 1.7 — the model's
-        smoothedGlassTilt = .zero
+        glassTilt.smoothed = .zero
         model.invalidateGrowing(all: true)   // 2d · 1.4 — the growing pass's camera-still skip
         fieldBuiltOnce = false
         orbsMovedLastFrame = false; animatingThisFrame = false

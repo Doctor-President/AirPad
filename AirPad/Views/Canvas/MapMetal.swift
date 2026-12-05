@@ -1444,7 +1444,8 @@ final class MapMetalView: UIView {
     }
     private func applyLinkRate() {
         guard let l = link else { return }
-        let rate: Float = driftOn && restReason == "drift" ? 30 : activeRate
+        let why = restReason
+        let rate: Float = (driftOn && why == "drift") || why == "tilt" ? Self.tiltMapFPS : activeRate   // 7.1 — the tilt alone: 30
         guard rate != linkRate else { return }
         linkRate = rate
         l.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
@@ -1528,6 +1529,14 @@ final class MapMetalView: UIView {
                 MainActor.assumeIsolated { self?.wakeFromRest(reason) }
             })
         }
+        // 2d · stage 7 · 7.1 — the tilt moved the glass a visible step: wake a resting Map under Glass (today's observer)
+        observers.append(nc.addObserver(forName: .glassTiltStep, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                let m = MapLookInputs.tuning()
+                guard let self, self.restPaused, m.orbLook == .glass, m.glass.tiltLight else { return }
+                self.wakeFromRest("tilt")
+            }
+        })
         for (name, hidden) in [(UIScene.didEnterBackgroundNotification, true), (UIScene.willEnterForegroundNotification, false)] {
             observers.append(nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
                 MainActor.assumeIsolated {
@@ -1891,6 +1900,7 @@ final class MapMetalView: UIView {
         if model.hover.id != nil { updateHoverOverlay() }
         let groundEdit = noteGroundForInk()
         noteLook()   // 2d · stage 5 · 5.2
+        stepGlassTilt()   // 2d · stage 7 · 7.1
         syncInstances()
         drainGroundInk(queueAll: groundEdit)
         stepWells()   // 2d · stage 3 · 3.1 — after the frame's grow, push-apart and settle: no one-frame lag
@@ -2421,10 +2431,32 @@ final class MapMetalView: UIView {
     /// u_gl_look's value at today's shader init (Outline reads col 0 only; Glass sets all four).
     private static let glLookInit = simd_float4x4(columns: (SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(1, 0, 0, 0),
                                                             SIMD4<Float>(0.2, 0, -0.16, 0.19), SIMD4<Float>(1, 1, 1, 0)))
-    /// Glass's light with the tilt at zero (today's `syncGlassOrbs`: hc = (−0.16, 0.19) + offset, ad = normalize(4·off.x, 1 + 4·off.y));
-    /// the Mac has no tilt; the phone's tilt feel is stage 7.
-    private static let glassHC = SIMD2<Float>(-0.16, 0.19)
-    private static let glassAD = simd_normalize(SIMD2<Float>(0, 1))
+    /// 2d · stage 7 · 7.1 — Glass's light along the phone's tilt (today's `syncGlassOrbs`, through the shared
+    /// `MapLookInputs.glassTiltStep`): the drifting light and what the frame was last given (`hc`, `ad`); centred while the
+    /// tilt is zero (the Mac, the Simulator, "Move with tilt" off, Reduce Motion, Low Power, "Tilt light" off).
+    private(set) var glassTilt = MapGlassTilt()
+    /// The last frame whose tilt moved the drawn light a visible step: the Map keeps awake at 30 for `idleDelay` after it
+    /// (today's `lastTiltActivityTime` / `tiltMapFPS`).
+    private var lastTiltStepTime: TimeInterval = -.infinity
+    private static let tiltMapFPS: Float = 30
+    private func stepGlassTilt() {
+        guard let s = lookState, s.look == .glass else { return }
+        let px = glassTilt.largestPx(cameraScale: model.camera.scale, measured: model.orbs.measuredCount,
+                                     contentScale: contentScaleFactor,
+                                     diameters: { MapOrbColumn(library: model.library, values: model.orbs.onScreenDiameter,
+                                                               count: model.orbs.measuredCount).values })
+        if MapLookInputs.glassTiltStep(&glassTilt, tilt: MapLookInputs.glassTiltInput(), dt: frameDT, glass: lookTuning.glass,
+                                       lightStudy: false, maxOrbPx: px) {
+            lastTiltStepTime = CACurrentMediaTime()   // the rest rule's clock (not the harness's)
+            #if DEBUG
+            debugTiltSteps &+= 1
+            #endif
+        }
+    }
+    #if DEBUG
+    /// 7.1 — the visible tilt steps (the rows).
+    private(set) var debugTiltSteps = 0
+    #endif
     /// This frame's look uniforms (Flat: nothing to set: mode 0, the orb opacity as 2.4).
     /// 5.4 — Riso's / Wash's ground variant as of this frame's wells (-1: neither shows). Today's title-ink key carries their
     /// style key, and the style key the variant: a variant change (the wells' mode as the zoom crosses it) re-inks every
@@ -2497,12 +2529,12 @@ final class MapMetalView: UIView {
         var lk = MapLookInputs.lookCols01(Self.glLookInit, look: s.look, m: m, light: light)
         if s.look == .glass {
             let gv = m.glassFor(light: light)
-            lk = MapLookInputs.glassHighlight(lk, gv: gv, hc: Self.glassHC)
+            lk = MapLookInputs.glassHighlight(lk, gv: gv, hc: glassTilt.hc)
             let lens = gv.lens > 0 ? MapLookInputs.lensLattice(magnification: gv.lensMagnification, cameraScale: F.cam.x,
                                                                 period1: F.grid.x, ratio: F.grid.y, dotOpacity: F.ground.w,
                                                                 dotRadiusPt: F.dot.w, dotRGB: SIMD3(F.dot.x, F.dot.y, F.dot.z))
                 : (SIMD4<Float>(0, 0, 0, 0), SIMD4<Float>(0, 0, 0, 0))
-            let arc = MapLookInputs.glassArc(gv, ad: Self.glassAD, lens: lens)
+            let arc = MapLookInputs.glassArc(gv, ad: glassTilt.ad, lens: lens)
             F.ga0 = arc.columns.0; F.ga1 = arc.columns.1; F.ga2 = arc.columns.2; F.ga3 = arc.columns.3
         }
         F.gl0 = lk.columns.0; F.gl1 = lk.columns.1; F.gl2 = lk.columns.2; F.gl3 = lk.columns.3
@@ -2629,6 +2661,7 @@ final class MapMetalView: UIView {
         if let st = stills, st.tierFadingCount > 0 { return "still" }   // k.4h (review S1) — a tier cross-fade (0.12 s, pruned per frame)
         if frameAsked { return "frame" }
         if driftOn { return "drift" }   // 5.5 — today's Aura drift (tuner only): ≥ 30 a second
+        if now - lastTiltStepTime < Self.idleDelay { return "tilt" }   // 7.1 — the Glass light moved a visible step: 30 a second
         return nil
     }
     private func decideRest(now: TimeInterval) {
@@ -3234,6 +3267,7 @@ extension MapMetalView: MapDebugHooks {
         orbsMovedLastFrame = false; animatingThisFrame = false
         model.resetRelax()
         model.resetCardClock()
+        glassTilt.smoothed = .zero   // 7.1 — as today's proofBegin
         MapProofClock.events = []
         MapProofClock.t = MapProofClock.origin + 100
         lastUpdateTime = MapProofClock.t

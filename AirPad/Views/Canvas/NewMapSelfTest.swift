@@ -2353,4 +2353,277 @@ enum BandLookProbe {
     }
 }
 #endif
-#endif
+
+// MARK: - 2d · stage 7 · 7.1 — the Glass tilt on New
+
+/// `-MapGlassTiltSelfTest` (with `-OpenMap -UITestLibraryFresh -MapRenderer today -ProUnlocked YES -mapLook.v1 glass
+/// -AppearanceTuner YES -AppearanceTunerReset YES`, dark or light; Mac and iPhone Simulator). The tuner's "Tilt light" is
+/// turned on for the run (the stored tuner state is put back after). A scripted tilt (`MapGlassDebug.tilt`: a 4 s sweep, a
+/// sub-pixel drift, a still) on the harness clock, on Today, then a live flip to New:
+///  (1) each frame's drawn light (`hc`, `ad`) New = Today (≤ 1e-6) and both = an oracle written here apart from
+///      `MapLookInputs.glassTiltStep` (the smoothing, the 0.16 × response, the 0.33 clamp, the arc direction, the visible step
+///      against the largest on-screen orb); the visible steps on the same frames; the drawn still moves with the tilt on both
+///      Maps (control: the still at a held tilt differs from the centred one);
+///  (2) live, New: a visible sweep (`.glassTiltStep` posted as `GlassMotion` posts it) keeps the Map awake at the link's 30
+///      ("tilt"); a drift whose light moves less than a visible step never holds 30 and steps nothing;
+///  (3) a still tilt: the Map rests, 0 link ticks in 5 s;
+///  (4) the input rule (`MapLookInputs.glassTiltInput`, a stand-in sensor through `FlutedGlass.tiltRunning`'s rule): "Move
+///      with tilt" off, Reduce Motion, Low Power → centred on both Maps; control: all on → the light leaves the centre;
+///      "Tilt light" off → centred.
+@MainActor
+enum MapGlassTiltSelfTest {
+    /// The oracle: today's live-41 / 43 arithmetic, written out again (not `MapLookInputs`).
+    struct Oracle {
+        var sm = SIMD2<Double>(0, 0), hc = SIMD2<Double>(-0.16, 0.19), ad = SIMD2<Double>(0, 1), lightOff = SIMD2<Double>(0, 0)
+        mutating func step(tilt t: SIMD2<Double>, dt: Double, on: Bool, tau: Double, response: Double, px: Double) -> Bool {
+            let tilt = on ? t : .zero
+            let a = 1 - exp(-max(dt, 0) / max(0.01, tau))
+            sm = sm + (tilt - sm) * a
+            let off = sm * (response * 0.16)
+            var h = SIMD2<Double>(-0.16 + off.x, 0.19 + off.y)
+            let l = (h.x * h.x + h.y * h.y).squareRoot(); if l > 0.33 { h = h * (0.33 / l) }
+            let raw = SIMD2<Double>(off.x * 4, 1 + off.y * 4), rl = (raw.x * raw.x + raw.y * raw.y).squareRoot()
+            let d = raw / rl
+            let dh = ((h.x - hc.x) * (h.x - hc.x) + (h.y - hc.y) * (h.y - hc.y)).squareRoot()
+            let da = ((d.x - ad.x) * (d.x - ad.x) + (d.y - ad.y) * (d.y - ad.y)).squareRoot()
+            if max(dh, 0.5 * da) * px > 0.5 { hc = h; ad = d; return true }
+            return false
+        }
+    }
+    /// The scripted tilt, frame `i` at 120 a second: a 4 s sweep, then 1 s of sub-pixel drift, then 1 s still.
+    static func series(_ i: Int) -> SIMD2<Float> {
+        let t = Double(i) / 120
+        if t < 4 { return SIMD2(Float(0.8 * sin(2 * .pi * t / 4)), Float(0.6 * sin(2 * .pi * t / 2))) }
+        if t < 5 { return SIMD2(Float(0.0004 * (t - 4)), 0) }
+        return SIMD2(0.0004, 0)
+    }
+    static let frames = 720
+
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        func f6(_ v: Float) -> String { String(format: "%.6f", v) }
+        guard let scene0 = MapHost.debugCurrent as? CorpusPhysicsScene, let c = scene0.controller, !c.model.library.isEmpty else {
+            return "[MapGlassTiltSelfTest] FAIL — not on today's Map (launch with -MapRenderer today)"
+        }
+        // The tuner's "Tilt light" on for the run; the stored tuner state, "Move with tilt" and the renderer choice put back.
+        let tuner = AppearanceTuner.shared
+        let storedTuner = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[AppearanceTuning.storageKey]
+        let stateBefore = tuner.state
+        let fg = FlutedGlass.shared, tiltOnBefore = fg.tiltOn
+        let tiltKeyStored = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[FlutedGlass.Key.tilt]
+        let storedChoice = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[MapRendererChoice.key]
+        defer {
+            MapGlassDebug.tilt = nil; MapGlassDebug.motion = nil; MapGlassDebug.lowPower = nil; MapGlassDebug.reduceMotion = nil
+            tuner.state = stateBefore
+            if let storedTuner { UserDefaults.standard.set(storedTuner, forKey: AppearanceTuning.storageKey) }
+            else { UserDefaults.standard.removeObject(forKey: AppearanceTuning.storageKey) }
+            if fg.tiltOn != tiltOnBefore { fg.tiltOn = tiltOnBefore }
+            if let tiltKeyStored { UserDefaults.standard.set(tiltKeyStored, forKey: FlutedGlass.Key.tilt) }
+            else { UserDefaults.standard.removeObject(forKey: FlutedGlass.Key.tilt) }
+            c.switchRenderer(to: .today)
+            MapRendererSwitch.shared.set(.today)
+            if let storedChoice { UserDefaults.standard.set(storedChoice, forKey: MapRendererChoice.key) }
+            else { UserDefaults.standard.removeObject(forKey: MapRendererChoice.key) }
+        }
+        tuner.state.mapDark.glass.tiltLight = true
+        if !fg.tiltOn { fg.tiltOn = true }
+        let g0 = MapLookInputs.tuning()
+        guard g0.orbLook == .glass, g0.glass.tiltLight else {
+            return MapNewMapSelfTest.head("MapGlassTiltSelfTest", ["INVALID the drawn look is \(g0.orbLook), Tilt light \(g0.glass.tiltLight) (launch with -ProUnlocked YES -mapLook.v1 glass -AppearanceTuner YES)"])
+        }
+        let gl = g0.glass
+        lines.append("INFO light \(scene0.appearanceIsLight) · tiltSmoothing \(gl.tiltSmoothing) · tiltResponse \(gl.tiltResponse) · motion sensor \(fg.motionAvailable)")
+        // The framing: the titled orb nearest the layout's centre, at the card-hover scale.
+        let homes = scene0.proofHomes, titled = scene0.proofTitledIDs
+        let n = CGFloat(max(homes.count, 1))
+        let mid = CGPoint(x: homes.values.map(\.x).reduce(0, +) / n, y: homes.values.map(\.y).reduce(0, +) / n)
+        guard let x = titled.filter({ homes[$0] != nil }).sorted().min(by: {
+            hypot(homes[$0]!.x - mid.x, homes[$0]!.y - mid.y) < hypot(homes[$1]!.x - mid.x, homes[$1]!.y - mid.y) }),
+              let hx = homes[x] else { return "[MapGlassTiltSelfTest] FAIL — no titled orb" }
+        let scale: CGFloat = 1.185
+
+        struct Trace { var hc: [SIMD2<Float>] = []; var ad: [SIMD2<Float>] = []; var steps: [Bool] = []; var px: [Double] = [] }
+        /// The series on one Map, harness clock; `read` gives that Map's tilt state after each frame.
+        func sequence(_ h: any MapDebugHooks, read: () -> MapGlassTilt) -> Trace {
+            var t = Trace()
+            MapGlassDebug.tilt = .zero
+            h.proofBegin(); h.proofSetCamera(hx, scale: scale)
+            for _ in 0..<60 { h.proofStep(dt: MapProofHarness.dt) }
+            var last = read()
+            for i in 0..<frames {
+                MapGlassDebug.tilt = series(i)
+                h.proofStep(dt: MapProofHarness.dt)
+                let s = read()
+                t.hc.append(s.hc); t.ad.append(s.ad); t.steps.append(s.hc != last.hc || s.ad != last.ad)
+                t.px.append(Double((MapOrbColumn(library: h.model.library, values: h.model.orbs.onScreenDiameter,
+                                                 count: h.model.orbs.measuredCount).values.max() ?? 0) * (h.hookView?.contentScaleFactor ?? 1)))
+                last = s
+            }
+            MapGlassDebug.tilt = .zero
+            h.proofEnd()
+            return t
+        }
+        /// The input rule's cases on one Map: hc after 240 frames of a stand-in sensor at (0.8, 0.5).
+        func inputCase(_ h: any MapDebugHooks, read: () -> MapGlassTilt, tiltOn: Bool, reduceMotion: Bool?, lowPower: Bool?,
+                       tiltLight: Bool = true) -> SIMD2<Float> {
+            MapGlassDebug.tilt = nil; MapGlassDebug.motion = SIMD2(0.8, 0.5)
+            MapGlassDebug.reduceMotion = reduceMotion; MapGlassDebug.lowPower = lowPower
+            if fg.tiltOn != tiltOn { fg.tiltOn = tiltOn }
+            if tuner.state.mapDark.glass.tiltLight != tiltLight { tuner.state.mapDark.glass.tiltLight = tiltLight }
+            h.proofBegin(); h.proofSetCamera(hx, scale: scale)
+            for _ in 0..<240 { h.proofStep(dt: MapProofHarness.dt) }
+            let hc = read().hc
+            h.proofEnd()
+            MapGlassDebug.motion = nil; MapGlassDebug.reduceMotion = nil; MapGlassDebug.lowPower = nil
+            if !fg.tiltOn { fg.tiltOn = true }
+            if !tuner.state.mapDark.glass.tiltLight { tuner.state.mapDark.glass.tiltLight = true }
+            return hc
+        }
+        let cases: [(String, Bool, Bool?, Bool?, Bool)] = [("all on (control)", true, false, false, true),
+                                                           ("Move with tilt off", false, false, false, true),
+                                                           ("Reduce Motion", true, true, false, true),
+                                                           ("Low Power", true, false, true, true),
+                                                           ("Tilt light off", true, false, false, false)]
+        let centre = SIMD2<Float>(-0.16, 0.19)
+
+        // Today.
+        let today = sequence(scene0, read: { scene0.glassTilt })
+        let todayCases = cases.map { inputCase(scene0, read: { scene0.glassTilt }, tiltOn: $0.1, reduceMotion: $0.2, lowPower: $0.3, tiltLight: $0.4) }
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return "[MapGlassTiltSelfTest] FAIL — no Metal" }
+        let skr = SKRenderer(device: device)
+        let k: CGFloat = 2
+        func todayStill(_ tilt: SIMD2<Float>) -> CGImage? {
+            MapGlassDebug.tilt = tilt
+            scene0.proofBegin(); scene0.proofSetCamera(hx, scale: scale)
+            for _ in 0..<600 { scene0.proofStep(dt: MapProofHarness.dt) }   // the light settled (τ ≤ 0.8 s)
+            let img = scene0.proofRender(scale: k, clear: MapProofHarness.groundRGB(dark: !scene0.appearanceIsLight), renderer: skr, device: device, queue: queue)
+            scene0.proofEnd(); MapGlassDebug.tilt = .zero
+            return img
+        }
+        let tz = todayStill(.zero), tt = todayStill(SIMD2(1, 1))
+
+        // The live flip to New.
+        c.switchRenderer(to: .new)
+        MapRendererSwitch.shared.set(.new)
+        for _ in 0..<40 where !(MapHost.debugCurrent is MapMetalView) { await sleep(0.25) }
+        await sleep(1.0)
+        guard let v = c.metalView, MapHost.debugCurrent === v else { return MapNewMapSelfTest.head("MapGlassTiltSelfTest", lines + ["FAIL no new Map after the flip"]) }
+        let new = sequence(v, read: { v.glassTilt })
+        let newCases = cases.map { inputCase(v, read: { v.glassTilt }, tiltOn: $0.1, reduceMotion: $0.2, lowPower: $0.3, tiltLight: $0.4) }
+        func newStill(_ tilt: SIMD2<Float>) -> CGImage? {
+            MapGlassDebug.tilt = tilt
+            v.proofBegin(); v.proofSetCamera(hx, scale: scale)
+            for _ in 0..<600 { v.proofStep(dt: MapProofHarness.dt) }
+            let img = v.proofRender(scale: k, clear: MapProofHarness.groundRGB(dark: !v.appearanceIsLight))
+            v.proofEnd(); MapGlassDebug.tilt = .zero
+            return img
+        }
+        let nz = newStill(.zero), nt = newStill(SIMD2(1, 1))
+
+        // (1) New = Today = the oracle, frame by frame
+        var oracle = Oracle(), oh: [SIMD2<Double>] = [], oa: [SIMD2<Double>] = [], os: [Bool] = []
+        for i in 0..<frames {
+            let t = series(i)
+            os.append(oracle.step(tilt: SIMD2(Double(t.x), Double(t.y)), dt: MapProofHarness.dt, on: true, tau: gl.tiltSmoothing,
+                                  response: gl.tiltResponse, px: today.px[i]))
+            oh.append(oracle.hc); oa.append(oracle.ad)
+        }
+        var dTN: Float = 0, dTO = 0.0, dNO = 0.0
+        for i in 0..<frames {
+            dTN = max(dTN, simd_length(today.hc[i] - new.hc[i]), simd_length(today.ad[i] - new.ad[i]))
+            dTO = max(dTO, simd_length(SIMD2<Double>(Double(today.hc[i].x), Double(today.hc[i].y)) - oh[i]),
+                      simd_length(SIMD2<Double>(Double(today.ad[i].x), Double(today.ad[i].y)) - oa[i]))
+            dNO = max(dNO, simd_length(SIMD2<Double>(Double(new.hc[i].x), Double(new.hc[i].y)) - oh[i]),
+                      simd_length(SIMD2<Double>(Double(new.ad[i].x), Double(new.ad[i].y)) - oa[i]))
+        }
+        let stepsT = today.steps.filter { $0 }.count, stepsN = new.steps.filter { $0 }.count, stepsO = os.filter { $0 }.count
+        let sweepSteps = new.steps[0..<480].filter { $0 }.count, driftSteps = new.steps[480..<720].filter { $0 }.count
+        let pxSame = zip(today.px, new.px).allSatisfy { abs($0 - $1) < 1e-6 }
+        let moved = today.hc.map { simd_length($0 - centre) }.max() ?? 0
+        row("(1) the drawn light (hc, ad) every frame of the series: New = Today (≤ 1e-6), both = the oracle (≤ 1e-5); the visible steps on the same frames",
+            dTN <= 1e-6 && dTO <= 1e-5 && dNO <= 1e-5 && today.steps == new.steps && stepsT == stepsO && moved > 0.01 && pxSame,
+            "max |New − Today| \(String(format: "%.2e", dTN)) · |Today − oracle| \(String(format: "%.2e", dTO)) · |New − oracle| \(String(format: "%.2e", dNO)) · visible steps Today \(stepsT) New \(stepsN) oracle \(stepsO) (sweep \(sweepSteps), drift + still \(driftSteps)) · largest orb px \(String(format: "%.1f", today.px.last ?? 0)) (same on both \(pxSame)) · light moved up to \(String(format: "%.3f", moved))")
+        func diff(_ a: CGImage?, _ b: CGImage?) -> Int {
+            guard let A = MapCardMorphSelfTest.rgbx(a), let B = MapCardMorphSelfTest.rgbx(b), A.w == B.w, A.h == B.h else { return -1 }
+            var n = 0; for j in stride(from: 0, to: A.px.count, by: 4) where A.px[j] != B.px[j] || A.px[j + 1] != B.px[j + 1] || A.px[j + 2] != B.px[j + 2] { n += 1 }
+            return n
+        }
+        let dToday = diff(tz, tt), dNew = diff(nz, nt)
+        row("(1) the drawn still follows the tilt on both Maps (control: tilt (1, 1) settled vs centred: pixels differ)",
+            dToday > 0 && dNew > 0, "pixels changed: Today \(dToday) · New \(dNew)")
+
+        // (4) the input rule, both Maps
+        var caseLines: [String] = [], caseOK = true
+        for (j, cse) in cases.enumerated() {
+            let tc = todayCases[j], nc = newCases[j]
+            let centred = cse.0 != "all on (control)"
+            let ok = simd_length(tc - nc) <= 1e-6 && (centred ? simd_length(nc - centre) <= 1e-6 : simd_length(nc - centre) > 0.01)
+            if !ok { caseOK = false }
+            caseLines.append("\(cse.0): Today (\(f6(tc.x)), \(f6(tc.y))) New (\(f6(nc.x)), \(f6(nc.y)))\(centred ? "" : " [must move]")")
+        }
+        row("(4) the input rule (a stand-in sensor through tiltRunning's rule): Move with tilt off / Reduce Motion / Low Power / Tilt light off → centred on both Maps; control: all on → moved, New = Today",
+            caseOK, caseLines.joined(separator: " · "))
+
+        // (2) and (3) live on New
+        func waitRest() async { for _ in 0..<60 where !v.restPaused { await sleep(0.1) }; await sleep(0.3) }
+        MapGlassDebug.tilt = .zero
+        await waitRest()
+        // (2a) a visible sweep: the tilt as GlassMotion reads it, a step posted whenever it moved > its visibleStep (30 Hz)
+        let t0 = v.ticks, s0 = v.debugTiltSteps
+        var rates: [Float] = [], reasons: [String: Int] = [:]
+        var lastPosted = SIMD2<Float>(0, 0)
+        for i in 0..<60 {   // 2 s at 30 Hz
+            let tt = Double(i) / 30
+            let tilt = SIMD2<Float>(Float(0.8 * sin(2 * .pi * tt / 2)), Float(0.4 * sin(2 * .pi * tt)))
+            MapGlassDebug.tilt = tilt
+            if simd_distance(tilt, lastPosted) > GlassMotion.visibleStep { lastPosted = tilt; NotificationCenter.default.post(name: .glassTiltStep, object: nil) }
+            await sleep(1.0 / 30)
+            rates.append(v.linkRate)
+            if let r = v.restReason { reasons[r, default: 0] += 1 }
+        }
+        let sweepTicks = v.ticks - t0, sweepVis = v.debugTiltSteps - s0
+        let tiltShare = Double(reasons["tilt"] ?? 0) / 60
+        row("(2) live, New: a visible sweep keeps the Map awake at the link's 30 (rest reason \"tilt\"), stepping the light",
+            sweepVis > 10 && rates.suffix(30).allSatisfy { $0 == 30 } && sweepTicks >= 40 && sweepTicks <= 90 && tiltShare > 0.8,
+            "2 s: ticks \(sweepTicks) · visible steps \(sweepVis) · link rate (last 1 s) \(Set(rates.suffix(30)).sorted()) · reasons \(reasons.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))")
+        // (3) a still tilt: rest, 0 ticks in 5 s — from a light that has caught up with the held tilt (6 s on the harness
+        // clock; after a sweep the drifting light still owes a visible step, which the next wake of any kind would draw)
+        let held = MapGlassDebug.tilt ?? SIMD2(0.5, 0.3)
+        MapGlassDebug.tilt = held
+        v.proofBegin(); for _ in 0..<720 { v.proofStep(dt: MapProofHarness.dt) }; v.proofEnd()
+        await waitRest()
+        let t1 = v.ticks
+        _ = v.debugTakeWakes()
+        await sleep(5)
+        let wakes = v.debugTakeWakes(), halo = wakes.filter { $0 == "haloStep" }.count, other = wakes.filter { $0 != "haloStep" }
+        row("(3) a still tilt: the Map rests, nothing wakes it in 5 s (the newcomer halo's own 2 s step, today's rule, counted apart)",
+            v.restPaused && other.isEmpty && v.ticks - t1 <= 2 * halo,
+            "rest \(v.restPaused) · ticks +\(v.ticks - t1) · wakes: halo steps \(halo), other \(other)")
+        // (2b) a drift below a visible step: steps posted (as a sensor would at 30 Hz) but the light moves < 0.5 px a frame.
+        // From a settled light (the harness's reset: the drifting light at the centre, tilt zero), so no catch-up of an
+        // earlier tilt counts.
+        MapGlassDebug.tilt = .zero
+        v.proofBegin(); for _ in 0..<10 { v.proofStep(dt: MapProofHarness.dt) }; v.proofEnd()
+        await waitRest()
+        let base = SIMD2<Float>(0, 0)
+        let t2 = v.ticks, s2 = v.debugTiltSteps
+        var held30 = 0
+        for i in 0..<60 {
+            MapGlassDebug.tilt = base + SIMD2<Float>(Float(i) * 0.00002, 0)
+            NotificationCenter.default.post(name: .glassTiltStep, object: nil)
+            await sleep(1.0 / 30)
+            if v.restReason == "tilt" { held30 += 1 }
+        }
+        await waitRest()
+        let drift = simd_length((MapGlassDebug.tilt ?? .zero) - base)
+        row("(2) live, New: a drift below a visible step (the light moves < 0.5 px): no step, never held at 30",
+            v.debugTiltSteps == s2 && held30 == 0 && v.restPaused,
+            "drift \(String(format: "%.4f", drift)) in 2 s · visible steps +\(v.debugTiltSteps - s2) · held at 30 \(held30) of 60 reads · ticks +\(v.ticks - t2) (one per wake) · rest \(v.restPaused)")
+        MapGlassDebug.tilt = nil
+        return MapNewMapSelfTest.head("MapGlassTiltSelfTest", lines)
+    }
+}
+
+#endif   // DEBUG

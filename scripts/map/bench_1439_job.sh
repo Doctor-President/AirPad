@@ -16,18 +16,27 @@ STEPS=${STEPS:-${0:A:h}/bench_1439.steps}
 for t in rclick rperf locked; do [[ -x $B/$t ]] || { echo "missing $B/$t (bench_1439.sh compiles the tools)"; exit 2 }; done
 [[ -x $K/axfullscreen ]] || { echo "missing $K/axfullscreen"; exit 2 }
 R=$B/rclick
-[[ $($B/locked) == "locked 1"* ]] && { echo "LOCKED: not running" | tee $OUT/setup.txt; exit 3 }
+[[ ${DRY:-0} != 1 && $($B/locked) == "locked 1"* ]] && { echo "LOCKED: not running" | tee $OUT/setup.txt; exit 3 }
 # The layout the Map's size follows: sidebar shown at $SB, Librarian closed and docked (not floating), callouts seen.
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do defaults write $PREF com.airpad.callouts.$k -bool true; done
 defaults write $PREF mac.layout.sidebar.v1 -bool true
 defaults write $PREF mac.layout.sidebarWidth.v1 -int ${SB:-288}
 defaults write $PREF mac.layout.librarian.v1 -bool false
 defaults write $PREF mac.layout.librarianFloat.v1 -bool false
-pkill -f "AirPadMacA.app/Contents/MacOS/AirPad"; sleep 1
-rm -rf $C/Library/Caches/PerfRecordings
 # the Map's launch arguments (bench_1439.sh's map_args: stage 3 passes MAP_ARGS for every Map; the stage-0 form NEW_ARGS
 # for the trial still works)
 X=(${=MAP_ARGS:-}); [[ -z ${MAP_ARGS:-} && $MAP == trial ]] && X=(${=NEW_ARGS:--LivingTrial map})
+# 2d stage 8 · 8.1: no stored `goodflow.map.*` key may outlive an earlier run (a stored "Orbs" or dial would override the
+# launch's Map and T's defaults; clear_map_keys.sh: the isolated copy's container only). After the kill, before the launch.
+# DRY=1: the clear and the launch line only (no kill, no launch), for the check before a reading.
+[[ ${DRY:-0} == 1 ]] || { pkill -f "AirPadMacA.app/Contents/MacOS/AirPad"; sleep 1 }
+CLR=$(zsh $ROOT/scripts/map/clear_map_keys.sh mac); echo "${CLR:-clear_map_keys mac: none stored}" > $OUT/clear-keys.txt
+if [[ ${DRY:-0} == 1 ]]; then
+  cat $OUT/clear-keys.txt
+  echo "DRY job: would launch openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES -PerfRecorder YES -PerfRecorderSeconds 900 $X ${EXTRA:-}"
+  exit 0
+fi
+rm -rf $C/Library/Caches/PerfRecordings
 P=$(zsh $ROOT/scripts/mac/kit/openapp.sh $APP $OUT/app.log -ApplePersistenceIgnoreState YES -PerfRecorder YES -PerfRecorderSeconds 900 $X ${=EXTRA:-}) || exit 1
 trap "kill $P 2>/dev/null" EXIT
 sleep 8; for i in $(seq 1 30); do [[ $($R winpos $P) != *"0×0"* ]] && break; sleep 1; done
@@ -49,7 +58,7 @@ else
   FS="$($K/axfullscreen $P get)"
 fi
 $R click $P sidebar.library >/dev/null; sleep 3
-echo "nodes $(ls $C/Documents/AirPad/nodes | wc -l | tr -d ' ') · $FS · map $MAP · sidebar ${SB:-288} · app $(git -C ${APP:h:h:h:h} rev-parse --short HEAD 2>/dev/null) · kit $(git -C $ROOT rev-parse --short HEAD)$(git -C $ROOT diff --quiet || echo +dirty) · powermode $(pmset -g | awk '/powermode/ {print $2}') · EXTRA $X ${EXTRA:-} · mode ${MODE:-measure}" > $OUT/setup.txt
+echo "nodes $(ls $C/Documents/AirPad/nodes | wc -l | tr -d ' ') · $FS · map $MAP · sidebar ${SB:-288} · app $(git -C ${APP:h:h:h:h} rev-parse --short HEAD 2>/dev/null) · kit $(git -C $ROOT rev-parse --short HEAD)$(git -C $ROOT diff --quiet || echo +dirty) · powermode $(pmset -g | awk '/powermode/ {print $2}') · EXTRA $X ${EXTRA:-} · mode ${MODE:-measure} · keys cleared $(grep -c '^clear_map_keys mac: goodflow' $OUT/clear-keys.txt)" > $OUT/setup.txt
 # the two parts of the steps file
 awk '/^#-- map/ {exit} !/^#/' $STEPS > $OUT/steps-pre.steps
 awk 'f && !/^#/; /^#-- map/ {f=1}' $STEPS > $OUT/steps-map.steps

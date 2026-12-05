@@ -64,6 +64,7 @@ if [[ ${DRY:-0} == 1 ]]; then   # the argument assembly only: what each run woul
   for m in $MAPS; do
     echo "== $m · app $(map_app $m) ($(git -C ${$(map_app $m):h:h:h:h} rev-parse --short HEAD 2>/dev/null))"
     echo "   job: $(job_line $m $OUT/$m-1)"
+    echo "   the job first clears the copy's stored goodflow.map.* keys (clear_map_keys.sh mac; 8.1), after its kill"
     echo "   the job launches: openapp.sh $(map_app $m) <out>/app.log -ApplePersistenceIgnoreState YES -PerfRecorder YES -PerfRecorderSeconds 900 $(map_args $m) ${EXTRA:-}"
   done
   echo "   order: $( [[ ${CONFIRM:-1} == 1 ]] && for m in $MAPS; do echo -n "$m-confirm(shot) "; done)$(for i in $(seq 1 $REPEATS); do for m in $MAPS; do echo -n "$m-$i "; done; done)$( [[ ${GPU:-1} == 1 ]] && for m in $MAPS; do echo -n "$m-gpu(trace) "; done)"

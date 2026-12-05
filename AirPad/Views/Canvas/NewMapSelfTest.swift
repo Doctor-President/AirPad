@@ -2815,4 +2815,222 @@ enum MapPresentedStampSelfTest {
         return MapNewMapSelfTest.head("MapPresentedStampSelfTest", lines)
     }
 }
+// MARK: - 2d · stage 8 · 8.9 — P7 "vary tint by recency" on both Maps
+
+@MainActor
+enum MapRecencyTintSelfTest {
+    /// `-MapRecencyTintSelfTest` (with `-OpenMap -MapRenderer today -UITestLibraryFresh`; Mac and iPhone), on the harness
+    /// clock. Plan §2 P7: each orb's tint within its region varies with how recently the entry was edited (CanvasView's
+    /// `map.tintByRecency`, on by default; the shade is pushed to the shared controller, so New has it by construction —
+    /// this reads it in the pixels). Per appearance (light, dark), at the overview and the zoom framing, an offscreen still
+    /// of each Map (Today's SKRenderer, then a live flip to New): each on-screen orb's colour = the per-channel median of 16
+    /// pixels on a circle at 0.72 of its drawn radius (off its title; points inside another orb's disc or under a region pill skipped). Per region on screen, the oldest and newest entry
+    /// (by `updatedAt`, read from the library, apart from the code under test). Rows:
+    ///  - positive control (light; Today's dark Map clamps the shade to nothing visible, said as INFO): on Today the pair it
+    ///    draws most apart differs (the reading sees the tint);
+    ///  - New: the same pair differs, and every sampled orb's colour on New equals Today's (max channel Δ ≤ 12/255);
+    ///  - order: in each pair the newer is brighter (HSB brightness) or, where brightness is clamped, less saturated
+    ///    (CanvasView's `familyTint`: brightness × (0.78 + 0.44 t), saturation × (1.05 − 0.15 t)); both ends clamped →
+    ///    "same"; never reversed, and each pair's verdict on New = Today's;
+    ///  - control on New: `map.tintByRecency` off (the shade from the id's hash instead) moves the pair's colours; on again
+    ///    → back to the first reading (≤ 1/255).
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func sleep(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+        guard let scene0 = MapHost.debugCurrent as? CorpusPhysicsScene, let c = scene0.controller, !c.model.library.isEmpty else {
+            return "[MapRecencyTintSelfTest] FAIL — not on today's Map (launch with -MapRenderer today)"
+        }
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return "[MapRecencyTintSelfTest] FAIL — no Metal" }
+        let skr = SKRenderer(device: device)
+        let px: CGFloat = 2
+        let startDark = !scene0.appearanceIsLight
+        let nodes = scene0.proofLibrary.nodes
+        let updated = Dictionary(nodes.map { ($0.id, $0.updatedAt.timeIntervalSince1970) }, uniquingKeysWith: { a, _ in a })
+        let region = MapColorProbe.territoryOfNode
+        let framings = MapProofHarness.framings(scene0)
+        lines.append("INFO library \(nodes.count) · regions \(Set(region.values).count) · updatedAt span \(String(format: "%.1f", ((updated.values.max() ?? 0) - (updated.values.min() ?? 0)) / 86400)) days · tintByRecency \(UserDefaults.standard.object(forKey: "map.tintByRecency") as? Bool ?? true)")
+
+        let shotDir = MapProofHarness.dir("recency-tint")
+        /// Per framing: the pills' boxes (both Maps' frames; the same pills, the same places).
+        var pillBoxes: [String: [CGRect]] = [:]
+        /// The proof frame's orb (x, y, scale, alpha, diameter) per framing, per Map (for the INFO on outliers).
+        var frameInfo: [String: [String: String]] = [:]
+        /// Per framing: orb id → its drawn colour (0…255) in an offscreen still of `h`.
+        func read(_ h: any MapDebugHooks) -> [String: [String: SIMD3<Float>]] {
+            var out: [String: [String: SIMD3<Float>]] = [:]
+            for fr in framings {
+                h.proofBegin(); h.proofSetCamera(fr.position, scale: fr.scale); _ = MapProofHarness.stepToRest(h)
+                let tag = (h is MapMetalView ? "N:" : "T:") + fr.name
+                let pf = h.proofFrame()
+                // the region pills (New draws them into its still; Today's are a SwiftUI overlay its SKRenderer still leaves
+                // out): a sample point under a pill's box (generous: 75 × 18 pt half-sizes) is skipped on both Maps
+                for l in pf.pills where l.alpha > 0.05 { pillBoxes[fr.name, default: []].append(CGRect(x: l.x - 75, y: l.y - 18, width: 150, height: 36)) }
+                for o in pf.orbs {
+                    let vp = h.debugOrbViewPoint(o.id) ?? .zero
+                    frameInfo[tag, default: [:]][o.id] = String(format: "view %.0f,%.0f s %.2f a %.2f d %.0f", vp.x, vp.y, o.scale, o.alpha, o.diameter)
+                }
+                let clear = MapProofHarness.groundRGB(dark: !h.appearanceIsLight)
+                let img: CGImage?
+                if let sc = h as? CorpusPhysicsScene { img = sc.proofRender(scale: px, clear: clear, renderer: skr, device: device, queue: queue) }
+                else if let v = h as? MapMetalView { img = v.proofRender(scale: px, clear: clear) }
+                else { img = nil }
+                let size = h.hookSize
+                var got: [String: SIMD3<Float>] = [:]
+                if let img, let png = UIImage(cgImage: img).pngData() {   // the stills, for the log's sheet (tmp/mapproof/recency-tint/)
+                    try? png.write(to: shotDir.appendingPathComponent("\(tag)-\(h.appearanceIsLight ? "light" : "dark").png".replacingOccurrences(of: ":", with: "-")))
+                }
+                if let img {
+                    let w = img.width, hh = img.height
+                    var buf = [UInt8](repeating: 0, count: w * hh * 4)
+                    let ok = buf.withUnsafeMutableBytes { b -> Bool in
+                        guard let ctx = CGContext(data: b.baseAddress, width: w, height: hh, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: hh)); return true
+                    }
+                    let lib = c.model.library
+                    // every drawn disc on screen (for the overlap rule: a sample point inside another orb's disc is skipped,
+                    // since the two Maps need not stack overlapping orbs in the same order)
+                    var discs: [(id: String, p: CGPoint, r: CGFloat)] = []
+                    for (i, id) in lib.ids.enumerated() {
+                        if let p = h.debugOrbViewPoint(id), let d = c.model.orbs.onScreenDiameter[i], d > 0 { discs.append((id, p, d / 2)) }
+                    }
+                    for (i, id) in lib.ids.enumerated() where ok && region[id] != nil {
+                        guard let p = h.debugOrbViewPoint(id), let d = c.model.orbs.onScreenDiameter[i], d >= 14,
+                              p.x > d, p.y > d, p.x < size.width - d, p.y < size.height - d else { continue }
+                        var rs: [Float] = [], gs: [Float] = [], bs: [Float] = []
+                        for k in 0..<16 {
+                            let a = Double(k) * .pi / 8, r = 0.72 * d / 2
+                            let q = CGPoint(x: p.x + CGFloat(cos(a)) * r, y: p.y + CGFloat(sin(a)) * r)
+                            if discs.contains(where: { $0.id != id && hypot(q.x - $0.p.x, q.y - $0.p.y) < $0.r + 2 }) { continue }
+                            if (pillBoxes[fr.name] ?? []).contains(where: { $0.contains(q) }) { continue }
+                            let x = Int((q.x * px).rounded(.down)), y = Int((q.y * px).rounded(.down))
+                            guard x >= 0, y >= 0, x < w, y < hh else { continue }
+                            let o = (y * w + x) * 4
+                            rs.append(Float(buf[o])); gs.append(Float(buf[o + 1])); bs.append(Float(buf[o + 2]))
+                        }
+                        guard rs.count >= 6 else { continue }
+                        let m = rs.count / 2
+                        got[id] = SIMD3(rs.sorted()[m], gs.sorted()[m], bs.sorted()[m])
+                    }
+                }
+                h.proofEnd()
+                out[fr.name] = got
+            }
+            return out
+        }
+        func dmax(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { let d = abs(a - b); return max(d.x, max(d.y, d.z)) }
+        func hsb(_ v: SIMD3<Float>) -> (s: Float, b: Float) {
+            let mx = max(v.x, max(v.y, v.z)), mn = min(v.x, min(v.y, v.z))
+            return (mx > 0 ? (mx - mn) / mx : 0, mx / 255)
+        }
+        /// Per region on screen (per framing): (oldest, newest) by updatedAt, when the two differ.
+        func pairs(_ r: [String: [String: SIMD3<Float>]]) -> [(fr: String, old: String, new: String, days: Double)] {
+            var out: [(String, String, String, Double)] = []
+            for (fr, got) in r.sorted(by: { $0.key < $1.key }) {
+                for key in Set(got.keys.compactMap { region[$0] }).sorted() {
+                    let m = got.keys.filter { region[$0] == key && updated[$0] != nil }.sorted { updated[$0]! != updated[$1]! ? updated[$0]! < updated[$1]! : $0 < $1 }
+                    guard let a = m.first, let b = m.last, a != b, updated[b]! - updated[a]! > 60 else { continue }
+                    out.append((fr, a, b, (updated[b]! - updated[a]!) / 86400))
+                }
+            }
+            return out
+        }
+        func ordered(_ o: SIMD3<Float>, _ n: SIMD3<Float>) -> Bool {
+            let a = hsb(o), b = hsb(n)
+            return b.b > a.b + 1.0 / 255 || (abs(b.b - a.b) <= 1.0 / 255 && b.s < a.s - 0.004)
+        }
+        func fmt(_ v: SIMD3<Float>?) -> String { v.map { "(\(Int($0.x)),\(Int($0.y)),\(Int($0.z)))" } ?? "nil" }
+
+        // Today, both appearances
+        var today: [Bool: [String: [String: SIMD3<Float>]]] = [:]
+        for dark in [startDark, !startDark] {
+            await MapProofHarness.setAppearance(scene0, dark: dark); await sleep(0.4)
+            today[dark] = read(scene0)
+        }
+        // the live flip to New (CanvasView mounts the controller's Metal view), restored after
+        let storedChoice = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?[MapRendererChoice.key]
+        let storedTint = UserDefaults.standard.object(forKey: "map.tintByRecency")
+        defer {
+            if let storedTint { UserDefaults.standard.set(storedTint, forKey: "map.tintByRecency") } else { UserDefaults.standard.removeObject(forKey: "map.tintByRecency") }
+            c.switchRenderer(to: .today)
+            MapRendererSwitch.shared.set(.today)
+            if let storedChoice { UserDefaults.standard.set(storedChoice, forKey: MapRendererChoice.key) }
+            else { UserDefaults.standard.removeObject(forKey: MapRendererChoice.key) }
+        }
+        c.switchRenderer(to: .new)
+        MapRendererSwitch.shared.set(.new)
+        for _ in 0..<40 where !(MapHost.debugCurrent is MapMetalView) { await sleep(0.25) }
+        await sleep(1.0)
+        guard let v = c.metalView, MapHost.debugCurrent === v else { return MapNewMapSelfTest.head("MapRecencyTintSelfTest", lines + ["FAIL no new Map after the flip"]) }
+        var new: [Bool: [String: [String: SIMD3<Float>]]] = [:]
+        for dark in [startDark, !startDark] {
+            await MapProofHarness.setAppearance(v, dark: dark); await sleep(0.4)
+            new[dark] = read(v)
+        }
+        var widest: (fr: String, old: String, new: String, days: Double)?
+        /// A pair's verdict from its two drawn colours: newer brighter (or, brightness clamped, less saturated) = "ordered";
+        /// both within 2/255 = "same" (the rule clamped at both ends: no visible shade); else "reversed".
+        func verdict(_ o: SIMD3<Float>, _ n: SIMD3<Float>) -> String { dmax(o, n) <= 2 ? "same" : ordered(o, n) ? "ordered" : "reversed" }
+        for dark in [false, true] {
+            guard let t = today[dark], let n = new[dark] else { continue }
+            let side = dark ? "dark" : "light"
+            let ps = pairs(t)
+            guard !ps.isEmpty else { row("\(side) a region with two ages on screen", false, "pairs 0"); continue }
+            // the pair Today shows most differently (the positive control: the reading sees the tint)
+            let w = ps.max { a, b in
+                let da = t[a.fr].flatMap { g in g[a.old].flatMap { x in g[a.new].map { dmax(x, $0) } } } ?? 0
+                let db = t[b.fr].flatMap { g in g[b.old].flatMap { x in g[b.new].map { dmax(x, $0) } } } ?? 0
+                return da != db ? da < db : a.old > b.old
+            }!
+            if dark == startDark { widest = w }
+            let to = t[w.fr]![w.old]!, tn = t[w.fr]![w.new]!
+            let no = n[w.fr]?[w.old], nn = n[w.fr]?[w.new]
+            lines.append("INFO \(side) pair Today shows most apart (\(w.fr)): \(w.old.prefix(8)) → \(w.new.prefix(8)), \(String(format: "%.1f", w.days)) days · Today \(fmt(to)) → \(fmt(tn)) · New \(fmt(no)) → \(fmt(nn))")
+            let nd = no.flatMap { a in nn.map { dmax(a, $0) } }
+            if dark && dmax(to, tn) < 6 {
+                // Today's own dark Map shows no shade here (the dark look clamps it): no positive control in dark; rows 3–4 still compare
+                lines.append("INFO dark: Today draws no visible recency shade (most-apart pair Δ \(Int(dmax(to, tn)))); New Δ \(nd.map { String(Int($0)) } ?? "nil")")
+            } else {
+                row("\(side) 1 positive control: Today draws a region's oldest and newest entry in different tints (max channel Δ ≥ 6)", dmax(to, tn) >= 6, "Δ \(Int(dmax(to, tn)))")
+                row("\(side) 2 New draws the same pair in different tints too (Δ ≥ 6)", (nd ?? 0) >= 6, "Δ \(nd.map { String(Int($0)) } ?? "nil")")
+            }
+            var ds: [(Float, String)] = [], missing = 0
+            for (fr, got) in t { for (id, a) in got { if let b = n[fr]?[id] { ds.append((dmax(a, b), "\(fr):\(id.prefix(8)) T\(fmt(a)) [\(frameInfo["T:" + fr]?[id] ?? "-")] N\(fmt(b)) [\(frameInfo["N:" + fr]?[id] ?? "-")]")) } else { missing += 1 } } }
+            ds.sort { $0.0 > $1.0 }
+            let within = ds.filter { $0.0 <= 12 }.count
+            row("\(side) 3 every sampled orb: New's colour = Today's (max channel Δ ≤ 12)", !ds.isEmpty && within == ds.count && missing == 0,
+                "\(within)/\(ds.count) within · worst Δ \(Int(ds.first?.0 ?? 0)) · missing on New \(missing)")
+            for fr in framings.map(\.name) {
+                let f = ds.filter { $0.1.hasPrefix(fr + ":") }
+                lines.append("INFO \(side) \(fr): \(f.filter { $0.0 <= 12 }.count)/\(f.count) within 12")
+            }
+            if within < ds.count { lines.append("INFO \(side) worst: " + ds.prefix(6).map { "Δ\(Int($0.0)) \($0.1)" }.joined(separator: " · ")) }
+            func tally(_ g: [String: [String: SIMD3<Float>]]) -> [String: Int] {
+                var c: [String: Int] = [:]
+                for p in ps { if let a = g[p.fr]?[p.old], let b = g[p.fr]?[p.new] { c[verdict(a, b), default: 0] += 1 } else { c["missing", default: 0] += 1 } }
+                return c
+            }
+            let vt = tally(t), vn = tally(n)
+            let both = ps.filter { p in t[p.fr].flatMap { g in g[p.old].flatMap { a in g[p.new].map { verdict(a, $0) } } } == n[p.fr].flatMap { g in g[p.old].flatMap { a in g[p.new].map { verdict(a, $0) } } } }.count
+            row("\(side) 4 the order: no region pair drawn newer-darker (reversed 0) on either Map, and each pair's verdict on New = Today's",
+                (vt["reversed"] ?? 0) == 0 && (vn["reversed"] ?? 0) == 0 && both == ps.count,
+                "\(ps.count) pairs · Today \(vt.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")) · New \(vn.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")) · same verdict \(both)/\(ps.count)")
+        }
+        // control on New, in the starting appearance: the tint follows the recency switch
+        await MapProofHarness.setAppearance(v, dark: startDark); await sleep(0.4)
+        if let w = widest, let before = new[startDark]?[w.fr] {
+            UserDefaults.standard.set(false, forKey: "map.tintByRecency"); await sleep(1.5)
+            let off = read(v)[w.fr] ?? [:]
+            UserDefaults.standard.set(true, forKey: "map.tintByRecency"); await sleep(1.5)
+            let back = read(v)[w.fr] ?? [:]
+            let moved = [w.old, w.new].map { id in before[id].flatMap { a in off[id].map { dmax(a, $0) } } ?? 0 }
+            let ret = before.keys.map { id in before[id].flatMap { a in back[id].map { dmax(a, $0) } } ?? 99 }.max() ?? 99
+            let movedAll = before.keys.filter { id in before[id].flatMap { a in off[id].map { dmax(a, $0) >= 3 } } ?? false }.count
+            row("5 control (New): tintByRecency off → the pair's colours move (one of the two by ≥ 3); on again → back (≤ 1)", (moved.max() ?? 0) >= 3 && ret <= 1,
+                "off Δ old \(Int(moved[0])) new \(Int(moved[1])) · \(movedAll)/\(before.count) orbs moved ≥ 3 · on again worst Δ \(Int(ret))")
+        } else { row("5 control (New): a widest pair to read", false, "none") }
+        return MapNewMapSelfTest.head("MapRecencyTintSelfTest", lines)
+    }
+}
 #endif   // DEBUG

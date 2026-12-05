@@ -243,12 +243,14 @@ extension GFUniforms {
 
 /// The still pool of one new Map: three tiers of `texture2DArray` (bgra8, mipmapped), 128 / 256 / 512 px, sliced and
 /// least-recently-wanted. Capped by the app's still budget (24 MB, `GoodFlowStillCache`'s) through the slice counts
-/// (24 / 16 / 4 ≈ 13 MB with mips). Fills are encoded into a command buffer the caller commits right after its frame's.
+/// (24 / 16 / 6 ≈ 16.1 MB with mips; amend k · k.4f: the 512 tier 4 → 6). Fills are encoded into a command buffer the caller commits right after its frame's.
 /// A memory warning purges; "Orbs" → Flat frees the pool (the Map drops it).
 @MainActor
 final class MapOrbStills {
     static let tierPx = [128, 256, 512]
-    static let defaultSlices = [24, 16, 4]
+    /// 2d · amend k · k.4f — the 512 tier 4 → 6 slices: at T's Sharpness 1.5 the alias sweep found 9 of 133 revealed orb-steps
+    /// showing a lower tier because the 512 tier was full (C1, its error 1.12 vs 0.99); with 6, none (+2.8 MB, under 24 MB).
+    static let defaultSlices = [24, 16, 6]
     /// The Good Flow slot is 1.5 D; a slice holds its centre, `tierPx` of `slotPx` pixels (an even crop, the same for every
     /// tier: 128 of 154) = `cover` D, about the 1.25 D the Map draws.
     static func slotPx(_ t: Int) -> Int { t * 154 / 128 }

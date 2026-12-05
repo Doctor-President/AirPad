@@ -700,7 +700,7 @@ enum MapAliasSweep {
         let passes = (UserDefaults.standard.string(forKey: "MapAliasSweepPasses") ?? "rest,ship").split(separator: ",").map(String.init)
         set.resetDials()   // T's values (k.1)
         // `-MapAliasSweepAll YES`: every orb on screen shows its still (Debug's "all": the same tiers and sampling, more sizes
-        // per step; the 512 tier's 4 slices overflow sooner, so its fallbacks are logged and read apart)
+        // per step; the 512 tier's slices overflow sooner, so its fallbacks are logged and read apart)
         let allOrbs = UserDefaults.standard.bool(forKey: "MapAliasSweepAll")
         set.orbs = allOrbs ? .all : .reveal
         MapMetalRenderer.debugBare = true

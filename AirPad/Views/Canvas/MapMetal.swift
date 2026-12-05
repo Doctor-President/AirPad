@@ -2098,7 +2098,7 @@ final class MapMetalView: UIView {
         // 3.6 — under input a lower tier now: the next above what the orb shows (128 px when it shows nothing), the smallest
         // tier first; the sharper one fills at rest
         let lower = stillsInput
-        // 3.3 — a tier with no room (the 512 px tier has 4 slices) falls back to the sharpest lower tier that has room and is
+        // 3.3 — a tier with no room (the 512 px tier has 6 slices: k.4f) falls back to the sharpest lower tier that has room and is
         // sharper than what the orb shows; an orb with a fill in flight at that tier waits for it.
         for w in wants {
             var t = lower ? min(w.tier, w.shown + 1) : w.tier

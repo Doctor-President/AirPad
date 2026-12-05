@@ -132,8 +132,51 @@ struct MMPill {
 /// tint (`materialTint`). Both are for T's eye (stage 3) and the stage-5 pixel gate.
 enum MapPillStyle {
     static let tracking: CGFloat = 1.5
-    /// The system material's stand-in over the blurred Map: tint (hex) and how much of it.
-    static func materialTint(light: Bool) -> (hex: String, amount: Float) { light ? ("FFFFFF", 0.34) : ("1C1C20", 0.34) }
+    /// The system material's stand-in over the blurred Map: tint (hex) and how much of it (amend k · k.3: `Blur.tint`).
+    static func materialTint(light: Bool) -> (hex: String, amount: Float) { light ? ("FFFFFF", glass.tint) : ("1C1C20", glass.tint) }
+    /// 2d · amend k · k.3 — the pills' glass in one place: `levels` = the dual-Kawase depth (down passes from the half-size
+    /// copy; as many up, less one, back to ½), `offset` = the taps' offset in destination texels, `tint` = the material
+    /// tint's amount. `before` is 2.5–6.4's (½ ¼ ⅛ ¼ ½, half a texel, 0.34); `shipped` is the candidate the pill self-test
+    /// chose (amendk-log; the design: the smallest of A / B / C that passes its radius and legibility bars).
+    struct Blur: Equatable {
+        var levels: Int
+        var offset: Float
+        var tint: Float
+        /// The chain's texture divisors of the target (levels 3: 2, 4, 8, 4, 2; levels 4: 2, 4, 8, 16, 8, 4, 2).
+        var divisors: [Int] { (1...max(1, levels)).map { 1 << $0 } + (1..<max(1, levels)).reversed().map { 1 << $0 } }
+    }
+    static let before = Blur(levels: 3, offset: 0.5, tint: 0.34)
+    static let candidateA = Blur(levels: 4, offset: 1.0, tint: 0.34)
+    static let candidateB = Blur(levels: 4, offset: 1.5, tint: 0.34)
+    static let candidateC = Blur(levels: 4, offset: 1.0, tint: 0.45)
+    /// Not one of the design's: today's 3 levels with the taps 1.5 texels out (no extra passes), measured because A / B / C's
+    /// fourth level costs ~+0.06 ms GPU p95 against the design's +0.03 bar (amendk-log). INFO for the lead.
+    static let candidateD = Blur(levels: 3, offset: 1.5, tint: 0.34)
+    /// k.3 — B: the self-test (amendk-log) found no candidate reaching p5 4.5 on every dark pill drawn in full; A misses on 6 of
+    /// 42, B and C on the same 2 (one pill over a bright orb: 3.64 / 3.75); B has the calmest backdrop (σ median 0.12 × before,
+    /// C 0.21) and is blur only, as T asked, so the extra tint (C) did not earn its place. Light passes with all three.
+    static let shipped = candidateB
+    /// The glass the Map draws: `shipped`; DEBUG `-MapPillBlurLevels` / `-MapPillBlurOffset` / `-MapPillTintAmount` (the
+    /// sweep) and the self-test's `debugGlass` override it.
+    static var glass: Blur {
+        #if DEBUG
+        if let g = debugGlass { return g }
+        return launchGlass
+        #else
+        return shipped
+        #endif
+    }
+    #if DEBUG
+    static var debugGlass: Blur?
+    private static let launchGlass: Blur = {
+        let d = UserDefaults.standard
+        var b = shipped
+        if d.object(forKey: "MapPillBlurLevels") != nil { b.levels = min(6, max(1, d.integer(forKey: "MapPillBlurLevels"))) }
+        if d.object(forKey: "MapPillBlurOffset") != nil { b.offset = d.float(forKey: "MapPillBlurOffset") }
+        if d.object(forKey: "MapPillTintAmount") != nil { b.tint = d.float(forKey: "MapPillTintAmount") }
+        return b
+    }()
+    #endif
     struct Look { var textOpacity: Double; var tint: SIMD3<Float>?; var tintAmount: Double
                   var outline: SIMD3<Float>?; var outlineOpacity: Double; var outlineWidth: CGFloat }
     /// `TerritoryLabelPill.look`'s values.
@@ -448,6 +491,9 @@ final class MapMetalRenderer {
     /// 6.3 — the pills' blur passes encoded (rows: none under a solid pill), and the last encoded frame's uniforms.
     private(set) var debugBlurPasses = 0
     private(set) var debugLastFrame: MMFrame?
+    /// k.3 — `-MapPillGlyphs off` (and the pill self-test): the pills drawn without their text (the legibility rows read the
+    /// backdrop inside the text box).
+    var debugHidePillGlyphs = UserDefaults.standard.string(forKey: "MapPillGlyphs") == "off"
     #endif
     /// How many times the over list (selection, focus) was built anew (DEBUG rows: not once a frame). 4.1: the under list
     /// (halos, ripples) changes while one fades or plays, as today's nodes do every frame; it is not counted.
@@ -1165,34 +1211,20 @@ final class MapMetalRenderer {
         // 2.5 — the pills: with the blur, end the pass, blur a half-size copy of it, draw them over it in a second pass
         // (the target must be readable: a drawable with framebufferOnly off, or a shader-readable texture).
         let readable = !texture.isFramebufferOnly && texture.usage.contains(.shaderRead)
-        if pillBlur, !a11y.solidPills, readable, makeBlurTextures(for: texture) {   // 6.3 — a solid pill has no blur pass
+        let glass = MapPillStyle.glass
+        if pillBlur, !a11y.solidPills, readable, makeBlurTextures(for: texture, glass), let blurOut = blurTex.last {   // 6.3 — a solid pill has no blur pass
             #if DEBUG
             debugBlurPasses += 1
             #endif
             enc.endEncoding()
-            let chain: [(MTLTexture, MTLTexture, Bool)] = [(texture, blurTex[0], true), (blurTex[0], blurTex[1], true),
-                                                           (blurTex[1], blurTex[2], true), (blurTex[2], blurTex[3], false),
-                                                           (blurTex[3], blurTex[4], false)]
-            for (src, dst, down) in chain {
-                let bp = MTLRenderPassDescriptor()
-                bp.colorAttachments[0].texture = dst
-                bp.colorAttachments[0].loadAction = .dontCare
-                bp.colorAttachments[0].storeAction = .store
-                guard let be = cb.makeRenderCommandEncoder(descriptor: bp) else { continue }
-                be.setRenderPipelineState(down ? blurDownPipe : blurUpPipe)
-                var half = SIMD2<Float>(0.5 / Float(dst.width), 0.5 / Float(dst.height))
-                be.setFragmentTexture(src, index: 0)
-                be.setFragmentBytes(&half, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
-                be.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                be.endEncoding()
-            }
+            encodeBlur(cb, from: texture, through: blurTex, glass)
             let pp = MTLRenderPassDescriptor()
             pp.colorAttachments[0].texture = texture
             pp.colorAttachments[0].loadAction = .load
             pp.colorAttachments[0].storeAction = .store
             guard let pe = cb.makeRenderCommandEncoder(descriptor: pp) else { return }
             F.pillMisc.w = 1
-            encodePills(pe, &F, blur: blurTex[4])
+            encodePills(pe, &F, blur: blurOut)
             encodeBubble(pe)   // 4.4 — last: over the pills, as the SwiftUI bubble is
             pe.endEncoding()
         } else {
@@ -1240,7 +1272,12 @@ final class MapMetalRenderer {
         enc.setRenderPipelineState(pillPipe)
         enc.setFragmentTexture(blur, index: 0)
         enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: pills.count)
-        if !pillGlyphs.isEmpty, let pillAtlas {
+        #if DEBUG
+        let hideGlyphs = debugHidePillGlyphs
+        #else
+        let hideGlyphs = false
+        #endif
+        if !pillGlyphs.isEmpty, let pillAtlas, !hideGlyphs {
             bind(pillGlyphs, 2, offset: glyphOffset)
             enc.setRenderPipelineState(pillTextPipe)
             enc.setFragmentTexture(pillAtlas, index: 0)
@@ -1248,16 +1285,60 @@ final class MapMetalRenderer {
         }
     }
 
-    private func makeBlurTextures(for target: MTLTexture) -> Bool {
-        let w = target.width, h = target.height
-        if blurTex.count == 5, blurTex[0].width == max(1, w / 2), blurTex[0].height == max(1, h / 2) { return true }
-        blurTex = [2, 4, 8, 4, 2].compactMap { k in
+    /// The chain's textures for the target and the glass (k.3: `glass.divisors`; made again when either changes).
+    private func makeBlurTextures(for target: MTLTexture, _ glass: MapPillStyle.Blur) -> Bool {
+        let w = target.width, h = target.height, ks = glass.divisors
+        if blurTex.count == ks.count, zip(blurTex, ks).allSatisfy({ $0.width == max(1, w / $1) && $0.height == max(1, h / $1) }) { return true }
+        blurTex = makeChain(w, h, ks, storage: .private)
+        return blurTex.count == ks.count
+    }
+    private func makeChain(_ w: Int, _ h: Int, _ ks: [Int], storage: MTLStorageMode) -> [MTLTexture] {
+        ks.compactMap { k in
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.pixelFormat, width: max(1, w / k), height: max(1, h / k), mipmapped: false)
-            d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+            d.usage = [.renderTarget, .shaderRead]; d.storageMode = storage
             return device.makeTexture(descriptor: d)
         }
-        return blurTex.count == 5
     }
+    /// 2.5 / k.3 — dual Kawase: `levels` down passes (the target → ½ → …), then back up to ½; each pass's taps sit
+    /// `offset` destination texels out (2.5–6.4: 3 levels, half a texel).
+    private func encodeBlur(_ cb: MTLCommandBuffer, from target: MTLTexture, through tex: [MTLTexture], _ glass: MapPillStyle.Blur) {
+        let L = max(1, glass.levels)
+        for i in tex.indices {
+            let src = i == 0 ? target : tex[i - 1], dst = tex[i], down = i < L
+            let bp = MTLRenderPassDescriptor()
+            bp.colorAttachments[0].texture = dst
+            bp.colorAttachments[0].loadAction = .dontCare
+            bp.colorAttachments[0].storeAction = .store
+            guard let be = cb.makeRenderCommandEncoder(descriptor: bp) else { continue }
+            be.setRenderPipelineState(down ? blurDownPipe : blurUpPipe)
+            var half = SIMD2<Float>(glass.offset / Float(dst.width), glass.offset / Float(dst.height))
+            be.setFragmentTexture(src, index: 0)
+            be.setFragmentBytes(&half, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
+            be.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            be.endEncoding()
+        }
+    }
+    #if DEBUG
+    /// k.3 — the blur's reach on a hard edge: a `w`×`h` px target, black left of the middle and white right of it, through
+    /// the Map's own chain for `glass`; returns the last texture's middle row (its own pixels, ½ the target's width) as
+    /// luminance 0…1. The rise width is measured by the self-test, not here.
+    func debugBlurStepRow(_ glass: MapPillStyle.Blur, w: Int = 1024, h: Int = 256) -> [Double] {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.pixelFormat, width: w, height: h, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]; d.storageMode = .shared
+        guard let src = device.makeTexture(descriptor: d) else { return [] }
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h { for x in (w / 2)..<w { let o = (y * w + x) * 4; px[o] = 255; px[o + 1] = 255; px[o + 2] = 255; px[o + 3] = 255 } }
+        for y in 0..<h { for x in 0..<(w / 2) { px[(y * w + x) * 4 + 3] = 255 } }
+        src.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: px, bytesPerRow: w * 4)
+        let tex = makeChain(w, h, glass.divisors, storage: .shared)
+        guard tex.count == glass.divisors.count, let cb = queue.makeCommandBuffer(), let out = tex.last else { return [] }
+        encodeBlur(cb, from: src, through: tex, glass)
+        cb.commit(); cb.waitUntilCompleted()
+        var row = [UInt8](repeating: 0, count: out.width * 4)
+        out.getBytes(&row, bytesPerRow: out.width * 4, from: MTLRegionMake2D(0, out.height / 2, out.width, 1), mipmapLevel: 0)
+        return (0..<out.width).map { Double(row[$0 * 4 + 1]) / 255 }
+    }
+    #endif
     /// Bytes held by the renderer's buffers and textures (the bench's memory row).
     var memoryBytes: Int {
         var n = (ring.compactMap { $0?.length }.reduce(0, +)) + (glyphBuffer?.length ?? 0) + pillRing.compactMap { $0?.length }.reduce(0, +)

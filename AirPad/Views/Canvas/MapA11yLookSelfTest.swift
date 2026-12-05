@@ -222,3 +222,196 @@ enum MapA11yLookSelfTest {
     }
 }
 #endif
+
+#if DEBUG
+/// 2d · amend k · k.3 — `-MapPillBlurSelfTest` (with `-OpenMap -UITestLibraryFresh -MapRenderer new`; Mac + iPhone Simulator;
+/// light, and dark with `-appearance.override dark`; design `sweep-2d/amendk-design.md` §2c). Offscreen through the Map's own
+/// render (`proofRender`, scale 2), the glass switched in-process (`MapPillStyle.debugGlass`): before (3, 0.5, 0.34) and
+/// candidates A (4, 1.0), B (4, 1.5), C (A + tint 0.45).
+///   (R) the reach: a hard black / white edge through the Map's own chain (`debugBlurStepRow`); the 10–90 % rise width, read
+///       from the pixels here, in pt (target px ÷ the display scale). Bar: ≥ 2 × before.
+///   (L) legibility per drawn pill (text and material alpha ≥ 0.5; the ink at the pill's own text alpha) at "zoom", "overview" and "busy" (the zoom framing's centre at the zoom × 1–4 where a
+///       fully drawn pill overlaps the largest drawn orb ≥ 40 pt, picked from the model), in Flat and in Reveal at T's values: two renders, with and without the pills' text; the text box = where they
+///       differ inside the pill; inside it, on the textless render, the backdrop's luminance σ and the text-vs-backdrop
+///       contrast per pixel (WCAG, the ink composited at its own alpha over that pixel), its 5th percentile.
+///       Bar: p5 ≥ 4.5 on every pill; median σ ≤ 0.6 × before's.
+///   The sheet: 2× crops of each pill, before | candidate, under Caches/MapPillBlur/ (copied out by the runner).
+@MainActor
+enum MapPillBlurSelfTest {
+    struct PillStat { var key: String; var sigma: Double; var p5: Double; var box: CGRect; var alpha: Float }
+    static func run() async -> String {
+        var lines: [String] = []
+        func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
+        func info(_ s: String) { lines.append("INFO " + s) }
+        guard let v = MapHost.debugCurrent as? MapMetalView, !v.model.library.isEmpty else { return "[MapPillBlurSelfTest] FAIL — no New Map" }
+        let r = v.renderer, m = v.model, dark = !v.appearanceIsLight
+        let ds = Double(v.traitCollection.displayScale)
+        defer {
+            MapPillStyle.debugGlass = nil; r.debugHidePillGlyphs = false; GoodFlowMapSettings.shared.orbs = .flat
+            let K = GoodFlowMapSettings.K.self   // the test wrote these (Reset, Orbs): the isolated container is left as found
+            for k in [K.orbs, K.size, K.sizeLinked, K.ring, K.ringLinked, K.soft, K.sharp, K.regionRing] { UserDefaults.standard.removeObject(forKey: k) }
+        }
+        let glasses: [(String, MapPillStyle.Blur)] = [("before", MapPillStyle.before), ("A", MapPillStyle.candidateA),
+                                                       ("B", MapPillStyle.candidateB), ("C", MapPillStyle.candidateC),
+                                                       ("D", MapPillStyle.candidateD)]   // D: INFO, not the design's (3 levels, offset 1.5)
+        info("library \(m.library.count) · \(dark ? "dark" : "light") · view \(Int(v.bounds.width))×\(Int(v.bounds.height)) pt · display scale \(ds) · shipped \(MapPillStyle.shipped)")
+
+        // (R) the reach
+        var rise: [String: Double] = [:]
+        for (name, g) in glasses {
+            let row = r.debugBlurStepRow(g)
+            guard row.count > 4 else { continue }
+            func cross(_ t: Double) -> Double? {
+                for i in 1..<row.count where row[i - 1] < t && row[i] >= t { return Double(i - 1) + (t - row[i - 1]) / (row[i] - row[i - 1]) }
+                return nil
+            }
+            if let a = cross(0.1), let b = cross(0.9) { rise[name] = (b - a) * 2 / ds }   // the last texture is ½ the target
+        }
+        let rb = rise["before"] ?? 0
+        info("(R) 10–90 % rise in pt: " + glasses.map { String(format: "%@ %.2f", $0.0, rise[$0.0] ?? -1) }.joined(separator: " · "))
+        row("(R) the reach: candidate A's rise ≥ 2 × before's (B, C listed)", rb > 0 && (rise["A"] ?? 0) >= 2 * rb,
+            String(format: "before %.2f pt · A %.2f (×%.2f) · B %.2f (×%.2f) · C %.2f · D %.2f (×%.2f)", rb, rise["A"] ?? 0, (rise["A"] ?? 0) / max(rb, 1e-9),
+                   rise["B"] ?? 0, (rise["B"] ?? 0) / max(rb, 1e-9), rise["C"] ?? 0, rise["D"] ?? 0, (rise["D"] ?? 0) / max(rb, 1e-9)))
+
+        // (L) legibility
+        let frs = MapProofHarness.framings(v)
+        guard let over = frs.first(where: { $0.name == "overview" }), let zoom = frs.first(where: { $0.name == "zoom" }) else { return "[MapPillBlurSelfTest] FAIL — no framing" }
+        let clear = MapProofHarness.groundRGB(dark: dark)
+        let look = MapPillStyle.look(light: !dark)
+        let ink: SIMD3<Float> = dark ? SIMD3(1, 1, 1) : MapA11yLookSelfTest.hex("232A2E")
+        let inkA = Float(dark ? look.textOpacity : 1)
+        func place(_ pos: CGPoint, _ scale: CGFloat) { v.proofBegin(); v.proofSetCamera(pos, scale: scale); _ = MapProofHarness.stepToRest(v); v.proofEnd() }
+        func bytes(_ img: CGImage?) -> (UnsafePointer<UInt8>, Int, Int, Int, CFData)? {
+            guard let img, let data = img.dataProvider?.data, let p = CFDataGetBytePtr(data) else { return nil }
+            return (p, img.width, img.height, img.bytesPerRow, data)
+        }
+        func px(_ b: (UnsafePointer<UInt8>, Int, Int, Int, CFData), _ x: Int, _ y: Int) -> SIMD3<Float> {
+            let o = y * b.3 + x * 4
+            return SIMD3(Float(b.0[o + 2]) / 255, Float(b.0[o + 1]) / 255, Float(b.0[o]) / 255)
+        }
+        /// The drawn pills at least half faded in (text and material alpha ≥ 0.5), inside the view: (pt box, text alpha).
+        func pillList() -> [(box: CGRect, text: Float, alpha: Float)] {
+            r.pills.filter { $0.p1.x >= 0.5 && $0.p1.y >= 0.5 }.map {
+                (CGRect(x: CGFloat($0.p0.x - $0.p0.z), y: CGFloat($0.p0.y - $0.p0.w), width: CGFloat(2 * $0.p0.z), height: CGFloat(2 * $0.p0.w)), $0.p1.x, min($0.p1.x, $0.p1.y))
+            }.filter { v.bounds.contains($0.box) }
+        }
+        /// The pills drawn in full (alpha ≥ 0.95): the glass is judged on these; half-faded ones are listed apart.
+        func pillBoxes() -> [CGRect] { pillList().filter { $0.alpha >= 0.95 }.map(\.box) }
+        /// One glass at the current camera: per pill, σ and p5 (and the two images for the sheet).
+        func measure(_ g: MapPillStyle.Blur) -> (stats: [PillStat], text: CGImage?, bare: CGImage?) {
+            MapPillStyle.debugGlass = g
+            r.debugHidePillGlyphs = false
+            let withText = v.proofRender(scale: 2, clear: clear)
+            let list = pillList()
+            r.debugHidePillGlyphs = true
+            let bare = v.proofRender(scale: 2, clear: clear)
+            r.debugHidePillGlyphs = false
+            guard let a = bytes(withText), let b = bytes(bare) else { return ([], withText, bare) }
+            var out: [PillStat] = []
+            for (k, item) in list.enumerated() {
+                let box = item.box, textA = inkA * item.text   // the text as drawn: its ink at the pill's text alpha
+                let x0 = max(0, Int(box.minX * 2)), x1 = min(a.1 - 1, Int(box.maxX * 2)), y0 = max(0, Int(box.minY * 2)), y1 = min(a.2 - 1, Int(box.maxY * 2))
+                var tx0 = Int.max, tx1 = -1, ty0 = Int.max, ty1 = -1
+                for y in y0...y1 { for x in x0...x1 {
+                    let p = px(a, x, y), q = px(b, x, y)
+                    if max(abs(p.x - q.x), abs(p.y - q.y), abs(p.z - q.z)) > 8.0 / 255 { tx0 = min(tx0, x); tx1 = max(tx1, x); ty0 = min(ty0, y); ty1 = max(ty1, y) }
+                } }
+                guard tx1 > tx0, ty1 > ty0 else { continue }
+                var Ys: [Double] = [], Cs: [Double] = []
+                for y in ty0...ty1 { for x in tx0...tx1 {
+                    let bg = px(b, x, y)
+                    let fg = bg + (ink - bg) * textA
+                    Ys.append(MapA11yLookSelfTest.lum(bg)); Cs.append(MapA11yLookSelfTest.contrast(fg, bg))
+                } }
+                let mean = Ys.reduce(0, +) / Double(Ys.count)
+                let sigma = (Ys.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(Ys.count)).squareRoot()
+                Cs.sort()
+                out.append(PillStat(key: "\(k)", sigma: sigma, p5: Cs[Int(Double(Cs.count - 1) * 0.05)], box: box, alpha: item.alpha))
+            }
+            return (out, withText, bare)
+        }
+        // "busy": from the model, in Reveal at T's values — the pill that overlaps the largest drawn orb (D ≥ 60 pt), over
+        // a few zooms round the zoom framing (the pills and orbs keep their screen offsets under a pan)
+        let set = GoodFlowMapSettings.shared
+        set.resetDials()   // T's values (k.1)
+        set.orbs = .reveal
+        var busy: (CGFloat, CGPoint, Double)?
+        var scan: [String] = []
+        for k in [2.0, 2.5, 3.0, 3.5, 4.0, 5.0] as [CGFloat] {
+            place(zoom.position, zoom.scale * k)
+            MapPillStyle.debugGlass = MapPillStyle.before
+            _ = v.proofRender(scale: 1, clear: clear)   // the pills as drawn at this camera
+            let boxes = pillBoxes()
+            var best = 0.0
+            for box in boxes {
+                for i in 0..<m.library.count {
+                    guard let d = m.drawnDisc(slot: i), d.radius * 2 >= 24 else { continue }
+                    let nx = min(max(d.centre.x, box.minX), box.maxX), ny = min(max(d.centre.y, box.minY), box.maxY)
+                    guard hypot(d.centre.x - nx, d.centre.y - ny) < d.radius * 0.8 else { continue }
+                    best = max(best, Double(d.radius))
+                    if busy == nil || Double(d.radius) > busy!.2 { busy = (zoom.scale * k, m.camera.position, Double(d.radius)) }
+                }
+            }
+            let a = r.pills.map { min($0.p1.x, $0.p1.y) }
+            scan.append(String(format: "×%.1f: %d pills (%d drawn in full, alpha max %.2f), over an orb r %.0f", Double(k), r.pills.count, boxes.count, a.max() ?? 0, best))
+        }
+        info("busy scan (zoom framing's centre): " + scan.joined(separator: " · "))
+        let busyF = busy.map { MapProofHarness.Framing(name: "busy", position: $0.1, scale: $0.0) }
+        info(busy.map { String(format: "busy: camera scale %.3f (zoom × %.2f), a pill over an orb of r %.1f pt", Double($0.0), Double($0.0 / zoom.scale), $0.2) } ?? "busy: no pill drawn in full over an orb ≥ 24 pt at zoom × 2–5; zoom stands in")
+        let faded = MapProofHarness.Framing(name: "faded", position: zoom.position, scale: zoom.scale * 2)   // INFO: half-faded pills over orbs
+        let framings = [zoom, over, busyF ?? zoom, faded]
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("MapPillBlur", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func save(_ img: CGImage?, _ name: String) {
+            guard let img, let dst = CGImageDestinationCreateWithURL(dir.appendingPathComponent(name) as CFURL, "public.png" as CFString, 1, nil) else { return }
+            CGImageDestinationAddImage(dst, img, nil); CGImageDestinationFinalize(dst)
+        }
+        func median(_ a: [Double]) -> Double { let s = a.sorted(); return s.isEmpty ? 0 : s[s.count / 2] }
+        // per glass: every pill's (σ, p5) over the framings × Flat / Reveal
+        var all: [String: [PillStat]] = [:]
+        for (mode, orbs) in [("flat", GoodFlowMapOrbs.flat), ("reveal", GoodFlowMapOrbs.reveal)] {
+            set.orbs = orbs
+            for (fi, f) in framings.enumerated() {
+                let fname = fi == 2 ? "busy" : fi == 3 ? "faded" : f.name
+                place(f.position, f.scale)
+                for (name, g) in glasses {
+                    let res = measure(g)
+                    all[name, default: []] += res.stats.map { var s = $0; s.key = "\(mode)/\(fname)/\($0.key)"; return s }
+                    save(res.text, "\(dark ? "dark" : "light")-\(mode)-\(fname)-\(name).png")
+                    if name == "before" || name == "A" {
+                        let p5s = res.stats.map(\.p5), sg = res.stats.map(\.sigma)
+                        info(String(format: "%@ %@ %@: %d pills · p5 min %.2f · σ median %.4f", mode, fname, name, res.stats.count, p5s.min() ?? 0,
+                                    sg.sorted().dropFirst(sg.count / 2).first ?? 0))
+                    }
+                }
+            }
+        }
+        let full = { (a: [PillStat]) in a.filter { $0.alpha >= 0.95 } }
+        let before = full(all["before"] ?? [])
+        for (name, _) in glasses {
+            let f = (all[name] ?? []).filter { $0.alpha < 0.95 }
+            info(String(format: "(L, INFO) half-faded pills (alpha 0.5–0.95, ink at the pill's text alpha) %@: %d · p5 min %.2f · σ median %.4f", name, f.count,
+                        f.map(\.p5).min() ?? 0, median(f.map(\.sigma))))
+        }
+        var verdict: [String: Bool] = [:]
+        for (name, _) in glasses where name != "before" {
+            let c = full(all[name] ?? [])
+            guard c.count == before.count, !c.isEmpty else { continue }
+            let ratios = zip(c, before).map { $0.sigma / max($1.sigma, 1e-9) }
+            let p5min = c.map(\.p5).min() ?? 0, under = c.filter { $0.p5 < 4.5 }
+            let ok = p5min >= 4.5 && median(ratios) <= 0.6
+            verdict[name] = ok
+            info(String(format: "(L) %@: %d pills · p5 min %.2f (before %.2f) · under 4.5: %d %@ · σ ratio median %.2f max %.2f", name, c.count, p5min,
+                        before.map(\.p5).min() ?? 0, under.count, under.prefix(4).map(\.key).joined(separator: ","), median(ratios), ratios.max() ?? 0))
+        }
+        let shippedName = glasses.first { $0.1 == MapPillStyle.shipped }?.0 ?? "?"
+        let chosen = ["A", "B", "C"].first { verdict[$0] == true }
+        info("(L, INFO) D (3 levels, offset 1.5; not the design's): \(verdict["D"].map { $0 ? "pass" : "fail" } ?? "-") · rise \(String(format: "%.2f", rise["D"] ?? 0)) pt")
+        info("(L) the smallest candidate that passes: \(chosen ?? "none") · shipped \(shippedName)")
+        row("(L) legibility of the shipped glass (\(shippedName)): p5 contrast ≥ 4.5 on every pill drawn in full (\(dark ? "dark" : "light"), zoom / overview / busy × Flat / Reveal), median σ ≤ 0.6 × before",
+            verdict[shippedName] == true, "pills \(before.count) · verdicts A \(verdict["A"].map { $0 ? "pass" : "fail" } ?? "-") · B \(verdict["B"].map { $0 ? "pass" : "fail" } ?? "-") · C \(verdict["C"].map { $0 ? "pass" : "fail" } ?? "-")")
+        info("sheets: \(dir.path)")
+        return MapNewMapSelfTest.head("MapPillBlurSelfTest", lines)
+    }
+}
+#endif

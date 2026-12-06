@@ -1500,8 +1500,19 @@ final class MapMetalView: UIView {
         linkTarget.view = self
         accessibilityIdentifier = "mapMetal"
         // 2d · stage 6 · 6.0 — an accessibility container (its children: `axTree`, built only when a client asks)
+        #if targetEnvironment(macCatalyst)
+        // 2d close-out · outcome 3 (T, 12-06: ruling "A") — no label and no group type on the Mac: Mac VoiceOver stops on a
+        // labelled group ("Map, group") and needs "interact" (VO-⇧-↓) to go in, so VO-→ stepped over the whole Map. As an
+        // unlabelled container it is walked through like the sidebar's groups: VO-→ goes region heading → its orbs → the
+        // next region. Machine-read with real VoiceOver (`-MapAXFocusLog`, Ops `design-refs/sweep-2d/closeout-log.md`).
+        accessibilityContainerType = .none
+        #else
         accessibilityLabel = "Map"
         accessibilityContainerType = .semanticGroup
+        #endif
+        #if DEBUG
+        MapAXFocusLog.installIfAsked()
+        #endif
     }
 
     // MARK: 2d · stage 6 · 6.0 — the accessibility tree (MapAccessibility.swift)

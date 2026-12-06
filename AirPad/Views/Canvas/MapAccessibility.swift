@@ -439,3 +439,23 @@ extension MapAXTree {
         }
     }
 }
+
+#if DEBUG
+/// 2d close-out · outcome 3 — `-MapAXFocusLog YES`: one NSLog line per element an assistive technology (VoiceOver) moves its
+/// cursor to (`UIAccessibility.elementFocusedNotification`): its class, label and identifier. How a machine reads VoiceOver's
+/// path through the window without hearing it.
+@MainActor
+enum MapAXFocusLog {
+    private static var token: NSObjectProtocol?
+    static func installIfAsked() {
+        guard token == nil, UserDefaults.standard.bool(forKey: "MapAXFocusLog") else { return }
+        token = NotificationCenter.default.addObserver(forName: UIAccessibility.elementFocusedNotification, object: nil,
+                                                       queue: .main) { n in
+            let e = n.userInfo?[UIAccessibility.focusedElementUserInfoKey] as AnyObject?
+            let label = (e as? NSObject)?.accessibilityLabel ?? "-"
+            let ident = (e as? UIAccessibilityIdentification)?.accessibilityIdentifier ?? "-"
+            NSLog("[AXFOCUS] %@ · %@ · %@", e.map { String(describing: type(of: $0)) } ?? "nil", label, ident)
+        }
+    }
+}
+#endif

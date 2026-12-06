@@ -1160,6 +1160,9 @@ struct SelectionHeader: View {
                 .background(AppearancePalette.bgElevated)
                 .clipShape(Capsule())
             Spacer()
+            #if !targetEnvironment(macCatalyst)
+            // 2d close-out · ruling 12 — on the Mac the toolbar's Select button reads "Done" in the mode: one "Done",
+            // the toolbar's (T, 12-06 "as recommended"). The iPhone and iPad keep this one (no toolbar button there).
             Button(action: onDone) {
                 Text("Done")
                     .font(appFont.font(size: 15, weight: .semibold, relativeTo: .subheadline))
@@ -1170,6 +1173,7 @@ struct SelectionHeader: View {
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
+            #endif
         }
     }
 }
@@ -1269,6 +1273,7 @@ struct BatchActionBar: View {
                 .background(AppearancePalette.bgElevated)
                 .clipShape(Capsule())
             }
+            .buttonStyle(.plain)   // 2d close-out · ruling 12 — a plain "Tag": Catalyst's default style drew a grey square bezel behind the capsule
             .disabled(count == 0)
             .opacity(count == 0 ? 0.5 : 1.0)
 

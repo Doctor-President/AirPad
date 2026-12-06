@@ -678,12 +678,14 @@ fragment float4 mm_ring_f(MMRingOut in [[stage_in]], constant MMFrame &F [[buffe
 // (SpriteKit multiplies a parent's alpha into its children). A world ring (owner −1: the landing ripple) has its centre,
 // radius and width in world points.
 
+// 2d close-out · ruling 6 — the halo's edge ramp, in pixels of the orb's own space (fitted to today's halo; see mm_rings_v).
+constant float MM_HALO_FEATHER = 2.0;
 struct MMRing {
     float4 p0;       // owner instance (−1 = a world ring), kind (0 sel, 1 focus, 2 halo, 3 ripple), radius, stroke width (the orb's space; world: world pt)
     float4 color;    // straight rgba
     float4 w;        // a world ring's centre x, y (world), 0, 0
 };
-struct MMRingIOut { float4 pos [[position]]; float2 lp; float r; float hw; float4 color; };
+struct MMRingIOut { float4 pos [[position]]; float2 lp; float r; float hw; float4 color; float fe; };
 vertex MMRingIOut mm_rings_v(uint vid [[vertex_id]], uint iid [[instance_id]], constant MMFrame &F [[buffer(0)]],
                              const device MMOrb *orbs [[buffer(1)]], const device MMRing *rings [[buffer(3)]]) {
     MMRing g = rings[iid];
@@ -700,9 +702,16 @@ vertex MMRingIOut mm_rings_v(uint vid [[vertex_id]], uint iid [[instance_id]], c
     }
     float r = g.p0.z * s, hw = 0.5 * g.p0.w * s;
     if (g.p0.y > 3.5) { hw = 0.5 * g.p0.w; r -= hw; }   // 2d · stage 6 · 6.3 — the contrast stroke: width in screen pt, inside the edge
-    float ext = r + hw + 2.0;
+    // 2d close-out · ruling 6 (T, 12-06: the newcomer halo takes today's soft edge) — today's halo is an SKShapeNode stroke
+    // drawn inside the orb's sprite, so its anti-aliased edge (about one pixel of the orb's own space) is magnified with the
+    // orb: a ramp of ~1.5 pt on the iPhone Sim and ~2.5 pt on the Mac at the zoom cell (stage-7 log, `ring_fit.py`). The
+    // halo (kind 2) gets that ramp: MM_HALO_FEATHER pixels of the orb's space × the orb's on-screen scale; every other ring
+    // keeps the one-pixel edge.
+    float fe = (k >= 0 && g.p0.y > 1.5 && g.p0.y < 2.5) ? max(1.0, MM_HALO_FEATHER * s) / F.cam.y : 1.0 / F.cam.y;
+    float ext = r + hw + 2.0 + fe;
     float2 lp = kCorner[vid] * ext;
     MMRingIOut out;
+    out.fe = fe;
     out.pos = (a > 0.0 && g.color.a > 0.0) ? toClip(c + lp, F) : float4(-2.0, -2.0, 0.0, 1.0);
     out.lp = lp; out.r = r; out.hw = hw;
     out.color = float4(g.color.rgb, g.color.a * a);
@@ -710,7 +719,7 @@ vertex MMRingIOut mm_rings_v(uint vid [[vertex_id]], uint iid [[instance_id]], c
 }
 fragment float4 mm_rings_f(MMRingIOut in [[stage_in]], constant MMFrame &F [[buffer(0)]]) {
     float d = abs(length(in.lp) - in.r);                     // stroked centred on the path (SKShapeNode's)
-    float aa = 1.0 / F.cam.y;
+    float aa = in.fe;                                        // one pixel; a halo: today's magnified feather (close-out · 6)
     float k = 1.0 - smoothstep(in.hw - aa * 0.5, in.hw + aa * 0.5, d);
     float a = k * in.color.a;
     return float4(in.color.rgb * a, a);

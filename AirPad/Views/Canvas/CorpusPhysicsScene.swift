@@ -5840,6 +5840,7 @@ final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMen
         #if DEBUG
         let rawScale = g.scale
         defer { Self.debugPinchLog.append((g.state.rawValue, rawScale, scene.cameraScale)) }
+        Self.debugModLog("pinch", g)
         #endif
         // Mac fix-up X1 — on the Mac the recogniser's `scale` is CUMULATIVE and setting it back to 1 is ignored, so
         // applying it per event compounded (barely moving, then running away). Apply each event's own change instead:
@@ -5887,8 +5888,28 @@ final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMen
         if delta != 0 { scene.pointerZoom(by: exp(-delta), at: g.location(in: view)) }
     }
 
+    #if DEBUG
+    /// 2d close-out · stuck modifiers — `-MapModLog YES`: per scroll / pinch event (and each change on hover), the
+    /// recogniser's modifier keys beside AppKit's (`+[NSEvent modifierFlags]`) and the window server's
+    /// (`CGEventSource.flagsState(.combinedSessionState)`), as one NSLog line. The close-out's finding (Ops
+    /// `design-refs/sweep-2d/closeout-log.md`): the three always agree; the app keeps no record of its own.
+    static func debugModLog(_ kind: String, _ g: UIGestureRecognizer) {
+        guard UserDefaults.standard.bool(forKey: "MapModLog") else { return }
+        #if targetEnvironment(macCatalyst)
+        let hw = ((NSClassFromString("NSEvent") as AnyObject?)?.value(forKey: "modifierFlags") as? NSNumber)?.uintValue ?? 0
+        let comb = CGEventSource.flagsState(.combinedSessionState).rawValue   // (`.hidSystemState` / `.privateState` can hang the sandboxed app)
+        #else
+        let hw: UInt = 0, comb: UInt64 = 0
+        #endif
+        NSLog("[MAPMOD] %@ state %d recogniser %lx hardware %lx window-server %llx", kind, g.state.rawValue, g.modifierFlags.rawValue, hw, comb)
+    }
+    #endif
+
     @objc private func scrolled(_ g: UIPanGestureRecognizer) {
         guard let scene, let view = g.view else { return }
+        #if DEBUG
+        Self.debugModLog("scroll", g)
+        #endif
         #if DEBUG || DEVSWITCHES
         if Perf.isAvailable {
             let mode = RunLoop.current.currentMode
@@ -5930,8 +5951,14 @@ final class MapPointerInput: NSObject, UIGestureRecognizerDelegate, UIContextMen
     private var scrollStamps: [CFTimeInterval] = []
     #endif
 
+    #if DEBUG
+    private var debugHoverMods: Int = -1
+    #endif
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
         guard let scene, let view = g.view else { return }
+        #if DEBUG
+        if g.modifierFlags.rawValue != debugHoverMods { debugHoverMods = g.modifierFlags.rawValue; Self.debugModLog("hover", g) }
+        #endif
         switch g.state {
         case .began, .changed: scene.pointerHover(at: g.location(in: view))
         default: scene.pointerHover(at: nil)

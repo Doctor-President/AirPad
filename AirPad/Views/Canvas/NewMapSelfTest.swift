@@ -818,8 +818,11 @@ enum MapNewMapSelfTest {
                     let s = String(format: "first frame %.3f · crossings %d, max %.3f · frames that made a pipeline %d, max %.3f · other frames max %.3f p95 %.3f",
                                    firstFrameCPU, crossCPU.count, crossCPU.max() ?? 0, buildCPU.count, buildCPU.max() ?? 0,
                                    otherCPU.max() ?? 0, pct(otherCPU, 0.95))
-                    if round == 0 { firstUse[cs.name] = s } else {
-                        lines.append("   frame CPU ms (5.7c): r\(round) \(s)" + (round == 1 ? " · r0 (first use) \(firstUse[cs.name] ?? "-")" : ""))
+                    // 2d close-out · ruling 9 — each crossing's frame, in order (the first can be the look's own first frame)
+                    let s2 = s + " · each crossing " + crossCPU.map { String(format: "%.1f", $0) }.joined(separator: " / ")
+                        + " · re-inked in the crossing frame \(v.debugVariantInkNow)"
+                    if round == 0 { firstUse[cs.name] = s2 } else {
+                        lines.append("   frame CPU ms (5.7c): r\(round) \(s2)" + (round == 1 ? " · r0 (first use) \(firstUse[cs.name] ?? "-")" : ""))
                     }
                 }
                 if round == 0 { continue }

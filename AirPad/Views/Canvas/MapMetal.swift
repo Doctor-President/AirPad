@@ -1927,6 +1927,7 @@ final class MapMetalView: UIView {
         drainGroundInk(queueAll: groundEdit)
         stepWells()   // 2d · stage 3 · 3.1 — after the frame's grow, push-apart and settle: no one-frame lag
         noteLookGround()   // 2d · stage 5 · 5.4 — Riso / Wash: a ground-variant change re-inks the titles (today's ink key)
+        drainVariantInk()   // 2d close-out · ruling 9 — the off-screen rest of a crossing's re-ink, a few a frame
         // 3.2 — Good Flow's stills: what each orb shows and what to fill (the input state paces the fills)
         stillsInput = currentTime - stillsInputTime < Self.idleDelay || !controller.heldInputs.isEmpty
             || model.camera.coastVelocity != .zero || model.camera.pending.events > 0
@@ -2551,10 +2552,49 @@ final class MapMetalView: UIView {
     /// inputs stand, and the one input that moves with the orbs is a Pro gradient's ground under each title (`titleGroundFn`).
     /// Each title re-inked in place (`reinkTitle`: `buildTitles`' own pick, from the fills and families the last restyle
     /// kept). No gradient: every ink is what the last restyle made, so there is nothing to redo.
+    /// 2d close-out · ruling 9 (T, 12-06 "as recommended") — re-inking all 5,235 titles in the crossing frame cost ~80 ms
+    /// (stage 8 · 8.4, Wash on a Pro gradient). Now only the titles on screen (the view and 15 % around it, as
+    /// `drainGroundInk`) are re-inked in that frame; the rest go to `variantInkQueue`, `variantInkPerFrame` a frame, so
+    /// every title is right before it can come into view at any ordinary pan speed, and nothing is left stale.
     private func reinkForGroundVariant() {
-        guard let groundAt = titleGroundFn() else { return }
-        let lib = model.library
-        for i in 0..<lib.count where renderer.hasTitle(slot: i) { renderer.reinkTitle(lib, slot: i, ground: groundAt(i)) }
+        guard let groundAt = titleGroundFn() else { variantInkQueue = []; return }
+        let lib = model.library, cam = model.camera.position
+        let half = CGSize(width: mapSize.width / 2 * model.camera.scale * 1.15, height: mapSize.height / 2 * model.camera.scale * 1.15)
+        var later: [Int] = []
+        for i in 0..<lib.count where renderer.hasTitle(slot: i) {
+            let p = model.orbs.placePoint(i)
+            if Self.debugInkAllAtCrossing || (abs(p.x - cam.x) < half.width && abs(p.y - cam.y) < half.height) {
+                renderer.reinkTitle(lib, slot: i, ground: groundAt(i))
+            } else {
+                later.append(i)
+            }
+        }
+        variantInkQueue = later   // a second crossing before the queue empties starts it again (the newer variant)
+        #if DEBUG
+        debugVariantInkNow = lib.count - later.count
+        #endif
+        renderer.flushGlyphs()
+    }
+    /// Ruling 9 — the control: DEBUG `-MapInkAllAtCrossing YES` re-inks every title in the crossing frame (the old way).
+    #if DEBUG
+    private static let debugInkAllAtCrossing = UserDefaults.standard.bool(forKey: "MapInkAllAtCrossing")
+    #else
+    private static let debugInkAllAtCrossing = false
+    #endif
+    /// Ruling 9 — the off-screen titles a ground-variant change left to re-ink, a few a frame (`drainVariantInk`).
+    private var variantInkQueue: [Int] = []
+    private static let variantInkPerFrame = 48
+    #if DEBUG
+    /// Ruling 9 — how many slots the last crossing re-inked in its own frame (the bench's readout).
+    private(set) var debugVariantInkNow = 0
+    #endif
+    private func drainVariantInk() {
+        guard !variantInkQueue.isEmpty else { return }
+        guard let groundAt = titleGroundFn() else { variantInkQueue = []; return }
+        let n = min(Self.variantInkPerFrame, variantInkQueue.count)
+        let count = model.library.count
+        for i in variantInkQueue.suffix(n) where i < count { renderer.reinkTitle(model.library, slot: i, ground: groundAt(i)) }
+        variantInkQueue.removeLast(n)
         renderer.flushGlyphs()
     }
     private func applyLook(_ F: inout MMFrame) {

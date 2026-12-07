@@ -90,6 +90,9 @@ final class MapController {
     /// Make and attach the renderer for `c`: today's scene (as `CanvasView`'s `@State scene` made it; 2d · 2.0 moved
     /// here unchanged), or the Metal Map (2d · 2.3). No Metal device → Today, logged. The model's Config follows the Map.
     private func mount(_ c: MapRendererChoice) {
+        // 2d close-out · ruling 1 — one line per mount, in every build (App Store too): which Map this device drew. How
+        // a headless run tells the default (New on the Mac, Today elsewhere) without hooks.
+        defer { NSLog("[MapRenderer] mounted %@ (asked %@, default %@)", choice.rawValue, c.rawValue, MapRendererChoice.platformDefault.rawValue) }
         if c == .new, let v = MapMetalView.make() {
             choice = .new
             model.config = Self.config(for: .new)

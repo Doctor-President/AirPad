@@ -99,6 +99,10 @@ struct ContentView: View {
                 }
             }
             #endif
+            #if DEBUG || PERFLOG
+            // Hero theme fix · 3 — the Cards speed gate: `-HeroCardsBench grid2|grid3|carousel|vertical` (no-op without it)
+            Color.clear.frame(width: 0, height: 0).onAppear { HeroCardsBench.startIfAsked(store: store, router: router) }
+            #endif
             #if PANBENCH && targetEnvironment(macCatalyst)
             Color.clear.frame(width: 0, height: 0).onAppear {   // sweep 1 · 1.4 — `-MacSwitchBench <rounds>` (bench builds)
                 if let n = Int(UserDefaults.standard.string(forKey: "MacSwitchBench") ?? "") {

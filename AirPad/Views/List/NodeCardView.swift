@@ -107,6 +107,8 @@ struct NodeCardView: View {
     @State private var appeared = false
     /// 2d · amend k · k.5 — the Map card's Good Flow picture (set by the Map's card overlay only; nil everywhere else).
     @Environment(\.mapCardGoodFlow) private var mapCardGoodFlow
+    @Environment(\.mapCardHost) private var mapCardHost
+    @Environment(\.displayScale) private var displayScale
     /// k.5 — the picture this face draws in its hero zone: the Map's, for this entry, and only without a photo (a photo entry
     /// keeps its photo, as the entry view does).
     static func goodFlowHero(_ p: MapFocalPicture?, nodeID: String, hasCover: Bool) -> MapFocalPicture? {
@@ -223,7 +225,10 @@ struct NodeCardView: View {
         HStack(spacing: 12) {
             GeometryReader { geo in
                 let hasHero = node.coverImageRelativePath != nil
-                let gfHero = Self.goodFlowHero(mapCardGoodFlow, nodeID: node.id, hasCover: hasHero)   // k.5
+                // Hero theme fix · 3 — the Map's card draws the Map's decision; every other card (carousel, vertical) asks
+                // the Hero theme itself, at its own hero zone.
+                let gfHero = Self.goodFlowHero(mapCardGoodFlow, nodeID: node.id, hasCover: hasHero)
+                    ?? (mapCardHost ? nil : ownGoodFlowPicture(size: geo.size, hasCover: hasHero))
                 // Anchor the color blobs to the hero zone when no cover exists
                 // so a gradient-only card and a hero card share the same
                 // silhouette: color form on top, dark text band below. Mirrors
@@ -310,8 +315,10 @@ struct NodeCardView: View {
                 let heroWidth = geo.size.width * CGFloat(heroLeftWidthFrac)
                 let textWidth = geo.size.width - heroWidth
                 let hasHero = node.coverImageRelativePath != nil
+                // Hero theme fix · 3 — the Hero theme's Good Flow picture sits where the photo would: the left column.
+                let gfColumn = mapCardHost ? nil : ownGoodFlowColumnPicture(cardWidth: geo.size.width, height: geo.size.height, hasCover: hasHero)
                 ZStack(alignment: .topLeading) {
-                    if hasHero {
+                    if hasHero || gfColumn != nil {
                         // COVER card: image confined to the LEFT, its right edge easing into the card body between
                         // the two fade positions. live-23 (2) — the body is the gradient card's own layers with no
                         // colour field (was `paper` = the FIELD token `CardSurfaceResolved.ground(dark: true)`,
@@ -328,8 +335,14 @@ struct NodeCardView: View {
                             blobExpr: 0,
                             glassSurface: .list,
                             showsBlobs: false)
-                        heroCoverColumn(cardWidth: geo.size.width, height: geo.size.height)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        Group {
+                            if let gfColumn {
+                                goodFlowCoverColumn(gfColumn, cardWidth: geo.size.width, height: geo.size.height)
+                            } else {
+                                heroCoverColumn(cardWidth: geo.size.width, height: geo.size.height)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     } else {
                         // GRADIENT-only card: the pigment fills the WHOLE face, but its
                         // three blobs are placed relative to the left COLUMN and stacked
@@ -408,6 +421,23 @@ struct NodeCardView: View {
             )
     }
 
+    /// Hero theme fix · 3 — the vertical card's Good Flow picture: the column a cover would fill (to `fadeEnd`), full height.
+    private func ownGoodFlowColumnPicture(cardWidth: CGFloat, height: CGFloat, hasCover: Bool) -> MapFocalPicture? {
+        guard HeroResolver.fill(hasPhoto: hasCover) == .goodFlow else { return nil }
+        let endF = CGFloat(max(heroLeftFadeEnd, heroLeftFadeStart + 0.01))
+        return GoodFlowCardPicture.picture(node: node, store: store, dark: colorScheme == .dark,
+                                           heroSize: CGSize(width: cardWidth * endF, height: height), displayScale: Double(displayScale))
+    }
+    /// The same column and right-edge fade as the cover's (`heroCoverColumn`), with Good Flow's still in it.
+    private func goodFlowCoverColumn(_ p: MapFocalPicture, cardWidth: CGFloat, height: CGFloat) -> some View {
+        let startF = CGFloat(min(heroLeftFadeStart, heroLeftFadeEnd - 0.01))
+        let endF   = CGFloat(max(heroLeftFadeEnd, heroLeftFadeStart + 0.01))
+        return GoodFlowCardStill(picture: p)
+            .frame(width: cardWidth * endF, height: height)
+            .clipped()
+            .mask(LinearGradient(stops: Self.easedEdgeStops(innerStart: endF > 0 ? startF / endF : 1), startPoint: .leading, endPoint: .trailing))
+    }
+
     /// Smoothstep (ease-in-out) alpha stops for a right-edge fade. `innerStart` is
     /// the fraction of the image frame that stays fully opaque before the ease —
     /// reads as a gradual melt instead of the hard corners of a linear ramp.
@@ -439,13 +469,22 @@ struct NodeCardView: View {
         }
     }
 
+    /// Hero theme fix · 3 — a card's own Good Flow picture (outside the Map): the Hero theme decides (photo › Hero theme), the
+    /// picture is the Map card's (the entry view's picture in the hero zone), at this card's hero-zone frame.
+    private func ownGoodFlowPicture(size: CGSize, hasCover: Bool) -> MapFocalPicture? {
+        guard HeroResolver.fill(hasPhoto: hasCover) == .goodFlow, size.width > 1, size.height > 1 else { return nil }
+        let heroHeight = CardHeroFade.frameHeight(zone: size.height * hero, CardHeroFade.current(dark: colorScheme == .dark))
+        return GoodFlowCardPicture.picture(node: node, store: store, dark: colorScheme == .dark,
+                                           heroSize: CGSize(width: size.width, height: heroHeight), displayScale: Double(displayScale))
+    }
+
     /// 2d · amend k · k.5 — the Map card's Good Flow picture where a photo would sit (the same frame and fade into the body).
     @ViewBuilder
     private func goodFlowHeroOverlay(_ p: MapFocalPicture, width: CGFloat, height: CGFloat) -> some View {
         let fade = CardHeroFade.current(dark: colorScheme == .dark)
         let heroHeight = CardHeroFade.frameHeight(zone: height * hero, fade)
         VStack(spacing: 0) {
-            GoodFlowCardStill(picture: p)
+            GoodFlowCardStill(picture: p, cancelKept: mapCardHost)
                 .frame(width: width, height: heroHeight)
                 .clipped()
                 .mask(LinearGradient(stops: CardHeroFade.stops(fade), startPoint: .top, endPoint: .bottom))

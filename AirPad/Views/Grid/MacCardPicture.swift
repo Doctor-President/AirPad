@@ -23,6 +23,49 @@ import UIKit
 //
 // iPhone and iPad: none of this file is compiled; their cards keep the animated shader, unchanged.
 
+// Hero theme fix · 3 — the card's Good Flow picture (`GFUniforms.card`) and its held signals are shared with the iPhone and
+// iPad cards (`GoodFlowCardFill`, the shared still cache): one card picture on every platform.
+extension GFUniforms {
+    /// A card (the spike's card case, `Look.swift` `GFUniforms.make` `.card`, value for value): the field centred on the
+    /// card's image zone (the top `heroFrac` of its height), fading out down the card (`fadeV`), the card's rounded
+    /// corners masked, the surface the card's body. Built on `detail` (look dials, entry signals, pool table, housing,
+    /// tint), with frame-fit off and the bench's scale (1): frame-fit and the Mac's 1.5× are the entry view's.
+    static func card(widthPx w: Int, heightPx h: Int, scale: Double, signals: GoodFlowSignals, theme: GoodFlowTheme,
+                     page: SIMD3<Double>, framing F: GoodFlowFraming, heroFrac: Double, cornerPt: Double) -> GFUniforms {
+        var f = F
+        f.zoom = 1; f.posX = 0; f.posY = 0; f.fit = 0
+        var u = GFUniforms.detail(widthPx: w, heightPx: h, scale: scale, signals: signals, theme: theme, page: page,
+                                  framing: f, fadeFoot: false)
+        let W = Double(w), H = Double(h), hh = max(1, H * heroFrac)
+        u.ctr = SIMD2(0, Float((H - hh) / 2))                    // the image zone's centre, y up, pixels
+        let hmn = min(W, hh)
+        u.tankH = SIMD2(Float(W / hmn), Float(hh / hmn))
+        u.mask = 1; u.maskR = Float(cornerPt * scale)
+        u.fadeV = SIMD2(Float(heroFrac * 0.62), Float(heroFrac))
+        // The surface: the bench's card at tint 1, the card's own body at 0 (as `detail` does with the band).
+        let benchCard: SIMD3<Double> = theme == .light ? SIMD3(0.94, 0.93, 0.90) : SIMD3(0, 0, 0)
+        let pageLin = GoodFlowPaper.lin(page)
+        let t = min(max(F.tint, 0), 1)
+        let s = t >= 1 ? benchCard : pageLin + (benchCard - pageLin) * t
+        u.surf = SIMD3(Float(s.x), Float(s.y), Float(s.z))
+        return u
+    }
+}
+
+/// The Good Flow signals of a card, worked out once per entry version and held (the entry view holds its own per visit:
+/// `GoodFlowHeld`). An edit (updatedAt) or a new parts floor works them out again, and the card redraws.
+@MainActor
+enum MacCardGoodFlowSignals {
+    private static var held: [String: (updated: Date, floor: Double, signals: GoodFlowSignals)] = [:]
+    static func signals(for node: Node, store: CorpusStore, partsFloor: Double) -> GoodFlowSignals {
+        if let h = held[node.id], h.updated == node.updatedAt, h.floor == partsFloor { return h.signals }
+        let slot = GoodFlowRegion.slot(for: node, store: store)
+        let s = GoodFlowSignals.make(for: node, regionSlot: slot, now: Date(), partsFloor: partsFloor)
+        held[node.id] = (node.updatedAt, partsFloor, s)
+        return s
+    }
+}
+
 #if targetEnvironment(macCatalyst)
 
 /// The one seam: what fills a card's background.
@@ -77,33 +120,6 @@ struct MacCardPictureGoodFlow: Hashable {
 enum MacCardLook: Hashable {
     case today(id: String, MacCardPictureToday)
     case goodFlow(MacCardPictureGoodFlow)
-}
-
-extension GFUniforms {
-    /// A card (the spike's card case, `Look.swift` `GFUniforms.make` `.card`, value for value): the field centred on the
-    /// card's image zone (the top `heroFrac` of its height), fading out down the card (`fadeV`), the card's rounded
-    /// corners masked, the surface the card's body. Built on `detail` (look dials, entry signals, pool table, housing,
-    /// tint), with frame-fit off and the bench's scale (1): frame-fit and the Mac's 1.5× are the entry view's.
-    static func card(widthPx w: Int, heightPx h: Int, scale: Double, signals: GoodFlowSignals, theme: GoodFlowTheme,
-                     page: SIMD3<Double>, framing F: GoodFlowFraming, heroFrac: Double, cornerPt: Double) -> GFUniforms {
-        var f = F
-        f.zoom = 1; f.posX = 0; f.posY = 0; f.fit = 0
-        var u = GFUniforms.detail(widthPx: w, heightPx: h, scale: scale, signals: signals, theme: theme, page: page,
-                                  framing: f, fadeFoot: false)
-        let W = Double(w), H = Double(h), hh = max(1, H * heroFrac)
-        u.ctr = SIMD2(0, Float((H - hh) / 2))                    // the image zone's centre, y up, pixels
-        let hmn = min(W, hh)
-        u.tankH = SIMD2(Float(W / hmn), Float(hh / hmn))
-        u.mask = 1; u.maskR = Float(cornerPt * scale)
-        u.fadeV = SIMD2(Float(heroFrac * 0.62), Float(heroFrac))
-        // The surface: the bench's card at tint 1, the card's own body at 0 (as `detail` does with the band).
-        let benchCard: SIMD3<Double> = theme == .light ? SIMD3(0.94, 0.93, 0.90) : SIMD3(0, 0, 0)
-        let pageLin = GoodFlowPaper.lin(page)
-        let t = min(max(F.tint, 0), 1)
-        let s = t >= 1 ? benchCard : pageLin + (benchCard - pageLin) * t
-        u.surf = SIMD3(Float(s.x), Float(s.y), Float(s.z))
-        return u
-    }
 }
 
 // MARK: - the cache and the draw queue
@@ -349,20 +365,6 @@ final class MacCardPictures {
     /// The cache's size (the bench, the recorder; 6 fix SF3: the release reads it in every build).
     var cachedCount: Int { images.count }
     var cachedMB: Double { Double(bytes) / 1_048_576 }
-}
-
-/// The Good Flow signals of a card, worked out once per entry version and held (the entry view holds its own per visit:
-/// `GoodFlowHeld`). An edit (updatedAt) or a new parts floor works them out again, and the card redraws.
-@MainActor
-enum MacCardGoodFlowSignals {
-    private static var held: [String: (updated: Date, floor: Double, signals: GoodFlowSignals)] = [:]
-    static func signals(for node: Node, store: CorpusStore, partsFloor: Double) -> GoodFlowSignals {
-        if let h = held[node.id], h.updated == node.updatedAt, h.floor == partsFloor { return h.signals }
-        let slot = GoodFlowRegion.slot(for: node, store: store)
-        let s = GoodFlowSignals.make(for: node, regionSlot: slot, now: Date(), partsFloor: partsFloor)
-        held[node.id] = (node.updatedAt, partsFloor, s)
-        return s
-    }
 }
 
 // MARK: - the card's picture view

@@ -15,11 +15,24 @@ struct GoodFlowPictureSpec: Hashable {
     var framing: GoodFlowFraming
     var fadeFoot: Bool
     var variant: GoodFlowVariant
+    /// Hero theme fix · 3 — a whole card (`GFUniforms.card`: the field on the card's image zone, fading down the card, its
+    /// corners masked), as the Mac's Cards grid draws it; nil = the entry view's picture (`GFUniforms.detail`).
+    var card: GoodFlowCardShape? = nil
 
     func uniforms(wPx: Int, hPx: Int, scale: Double) -> GFUniforms {
-        GFUniforms.detail(widthPx: wPx, heightPx: hPx, scale: scale, signals: signals, theme: theme, page: page,
-                          framing: framing, fadeFoot: fadeFoot)
+        if let card {
+            return GFUniforms.card(widthPx: wPx, heightPx: hPx, scale: scale, signals: signals, theme: theme, page: page,
+                                   framing: framing, heroFrac: card.heroFrac, cornerPt: card.cornerPt)
+        }
+        return GFUniforms.detail(widthPx: wPx, heightPx: hPx, scale: scale, signals: signals, theme: theme, page: page,
+                                 framing: framing, fadeFoot: fadeFoot)
     }
+}
+
+/// Hero theme fix · 3 — a card picture's shape: the image zone's share of the card's height, the corner radius (pt).
+struct GoodFlowCardShape: Hashable {
+    var heroFrac: Double
+    var cornerPt: Double
 }
 
 extension Color {
@@ -182,28 +195,48 @@ final class GoodFlowStillCache {
     struct Result { let image: CGImage; let leftLuminance: Double; let gpuMs: Double }
 
     private var results: [Key: Result] = [:]
+    /// Bumped by every purge (memory warning, the Hero theme back to Today): a card on screen asks for its still again.
+    private(set) var generation = 0
     @ObservationIgnored private var order: [Key] = []               // least recently used first
     @ObservationIgnored private(set) var inFlight: Set<Key> = []
-    @ObservationIgnored private var pending: [(Key, GoodFlowPictureSpec, Double)] = []
+    @ObservationIgnored private var pending: [(key: Key, spec: GoodFlowPictureSpec, scale: Double, sticky: Bool)] = []
     @ObservationIgnored private var working = false
     @ObservationIgnored private let worker = DispatchQueue(label: "goodflow.stills", qos: .userInitiated)
     @ObservationIgnored private let renderer = GoodFlowStillRenderer()
-    /// About 24 MB of stills (a band is ~2–4 MB).
-    @ObservationIgnored var budgetBytes = 24 << 20
+    /// Hero theme fix · 3 — about 40 MB of stills: two screens of cards (an iPhone grid card ~0.8 MB at its 2× still) plus
+    /// the entry view's band (~2–4 MB) and the Map card. A card on screen asks again if its still was trimmed (`generation`).
+    @ObservationIgnored var budgetBytes = 40 << 20
+    /// Counters for the speed gate (never entry text): stills drawn, their summed GPU ms, requests cancelled before a draw.
+    @ObservationIgnored private(set) var drawn = 0
+    @ObservationIgnored private(set) var gpuMsTotal = 0.0
+    @ObservationIgnored private(set) var cancelledBeforeDraw = 0
 
     func result(_ k: Key) -> Result? { results[k] }
 
-    func request(_ k: Key, spec: GoodFlowPictureSpec, scale: Double) {
+    /// Ask for a still. A plain request (the entry view's band, a dial drag) replaces the other plain requests still
+    /// waiting: only the newest wanted still waits. A STICKY request (a card: Cards, the Map card) is never dropped by
+    /// another request; its card withdraws it with `cancel` when it leaves the screen.
+    func request(_ k: Key, spec: GoodFlowPictureSpec, scale: Double, sticky: Bool = false) {
         guard k.wPx > 1, k.hPx > 1 else { return }
         if results[k] != nil { touch(k); return }
-        guard !inFlight.contains(k) else { return }
-        dropPending()                                               // only the newest wanted still waits (a dial drag)
+        if inFlight.contains(k) {
+            if sticky, let i = pending.firstIndex(where: { $0.key == k }) {   // wanted again: to the front, and kept
+                var e = pending.remove(at: i); e.sticky = true; pending.append(e)
+            }
+            return
+        }
+        if !sticky { dropPending() }
         inFlight.insert(k)
-        pending.append((k, spec, scale))
+        pending.append((k, spec, scale, sticky))
         pump()
     }
+    /// A card left the screen: its still is no longer wanted unless it is already drawing.
+    func cancel(_ k: Key) {
+        guard let i = pending.firstIndex(where: { $0.key == k }) else { return }
+        pending.remove(at: i); inFlight.remove(k); cancelledBeforeDraw += 1
+    }
     /// Memory warning, or the look turned off.
-    func purge() { results.removeAll(); order.removeAll(); dropPending() }
+    func purge() { results.removeAll(); order.removeAll(); dropPending(sticky: true); generation &+= 1 }
     @ObservationIgnored private var memoryObserver: NSObjectProtocol?
     private init() {
         memoryObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -211,18 +244,22 @@ final class GoodFlowStillCache {
             MainActor.assumeIsolated { GoodFlowStillCache.shared.purge() }
         }
     }
-    /// Drop the queued requests not in `keep` (a screen went away). Each dropped one leaves in-flight.
-    func dropPending(keeping keep: Set<Key> = []) {
-        let dropped = pending.filter { !keep.contains($0.0) }
-        pending.removeAll { !keep.contains($0.0) }
-        for d in dropped { inFlight.remove(d.0) }
+    /// Drop the queued plain requests not in `keep` (a screen went away); `sticky: true` drops the cards' too. Each dropped
+    /// one leaves in-flight.
+    func dropPending(keeping keep: Set<Key> = [], sticky: Bool = false) {
+        let drop: ((key: Key, spec: GoodFlowPictureSpec, scale: Double, sticky: Bool)) -> Bool = { !keep.contains($0.key) && (sticky || !$0.sticky) }
+        let dropped = pending.filter(drop)
+        pending.removeAll(where: drop)
+        for d in dropped { inFlight.remove(d.key) }
     }
     var pendingCount: Int { pending.count }
+    /// The stills' bytes (the speed gate).
+    var cachedBytes: Int { results.values.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height } }
 
     private func pump() {
         guard !working, !pending.isEmpty else { return }
         working = true
-        let (k, spec, scale) = pending.removeLast()                  // the newest request first
+        let (k, spec, scale, _) = pending.removeLast()               // the newest request first
         let r = renderer
         worker.async { [weak self] in
             let u = spec.uniforms(wPx: k.wPx, hPx: k.hPx, scale: scale)
@@ -232,7 +269,10 @@ final class GoodFlowStillCache {
                 guard let self else { return }
                 self.working = false
                 self.inFlight.remove(k)
-                if let out { self.store(k, Result(image: out.image, leftLuminance: lum, gpuMs: out.gpuMs)) }
+                if let out {
+                    self.drawn += 1; self.gpuMsTotal += out.gpuMs
+                    self.store(k, Result(image: out.image, leftLuminance: lum, gpuMs: out.gpuMs))
+                }
                 self.pump()
             }
         }
@@ -269,6 +309,9 @@ struct MapFocalPicture: Equatable {
 extension EnvironmentValues {
     /// k.5 — set by the Map's card overlay only (`MapFocalOverlay`); nil for every other `NodeCardView` caller.
     @Entry var mapCardGoodFlow: MapFocalPicture? = nil
+    /// Hero theme fix · 3 — true for the Map's card (`CanvasView`): its picture is the Map's decision (`mapCardGoodFlow`),
+    /// never the card's own (the iPhone's card relays itself out through the morph).
+    @Entry var mapCardHost: Bool = false
 }
 
 /// k.5 — the Map card's Good Flow picture: the ENTRY VIEW's spec (`GoodFlowDetailHero`: its framing with frame-fit, the foot
@@ -302,13 +345,29 @@ enum GoodFlowCardPicture {
                                          hPx: Int((size.height * displayScale).rounded()))
         return MapFocalPicture(id: node.id, key: key, scale: displayScale)
     }
-    /// Ask the cache for it (one draw on its worker; a landed still is touched, an in-flight one is left).
-    static func request(_ p: MapFocalPicture) { GoodFlowStillCache.shared.request(p.key, spec: p.key.spec, scale: p.scale) }
+    /// Hero theme fix · 3 — the same picture for a card whose hero zone (the photo's frame) is `heroSize` pt: the carousel and
+    /// vertical cards outside the Map (`NodeCardView`). Their signals are the cards' (held per entry version).
+    static func picture(node: Node, store: CorpusStore, dark: Bool, heroSize: CGSize, displayScale: Double) -> MapFocalPicture? {
+        guard heroSize.width > 1, heroSize.height > 1 else { return nil }
+        let gf = GoodFlowSettings.shared
+        let sig = MacCardGoodFlowSignals.signals(for: node, store: store, partsFloor: gf.partsFloor)
+        let sc = stillScale(displayScale)
+        let key = GoodFlowStillCache.Key(spec: spec(signals: sig, dark: dark, settings: gf), wPx: Int((heroSize.width * sc).rounded()),
+                                         hPx: Int((heroSize.height * sc).rounded()))
+        return MapFocalPicture(id: node.id, key: key, scale: sc)
+    }
+    /// Hero theme fix · 3 (speed gate) — card stills are drawn at most at 2× (a soft field; at 3× an iPhone screen of cards
+    /// cost ~2.25× the memory for no visible gain).
+    static func stillScale(_ displayScale: Double) -> Double { min(displayScale, 2) }
+    /// Ask the cache for it (one draw on its worker; a landed still is touched, an in-flight one is left). Sticky: a card's.
+    static func request(_ p: MapFocalPicture) { GoodFlowStillCache.shared.request(p.key, spec: p.key.spec, scale: p.scale, sticky: true) }
 }
 
 /// k.5 — the card's hero picture: the still once it landed, else nothing (the card's ground shows; never the gradient).
 struct GoodFlowCardStill: View {
     let picture: MapFocalPicture
+    /// The Map card keeps its request when it goes (its close morph; a reopen finds it drawn); a card in Cards withdraws it.
+    var cancelKept = false
     @State private var cache = GoodFlowStillCache.shared
     var body: some View {
         Group {
@@ -321,7 +380,19 @@ struct GoodFlowCardStill: View {
         #if DEBUG
         .onGeometryChange(for: CGSize.self) { $0.size } action: { Self.debugLaidOut[picture.id] = $0 }   // k.5c — the size oracle
         #endif
-        .onAppear { GoodFlowCardPicture.request(picture) }
+        .task(id: CardStillAsk(key: picture.key, generation: cache.generation)) { GoodFlowCardPicture.request(picture) }
+        .onDisappear { if !cancelKept { cache.cancel(picture.key) } }
+        .onChange(of: picture.key) { old, new in   // re-sized: the old size is no longer wanted
+            if !cancelKept { cache.cancel(old) }
+            #if DEBUG || PERFLOG
+            HeroCardsProbe.unmount(old); HeroCardsProbe.mount(new, id: picture.id)
+            HeroCardsProbe.rekey(old, new)
+            #endif
+        }
+        #if DEBUG || PERFLOG
+        .onAppear { HeroCardsProbe.mount(picture.key, id: picture.id) }
+        .onDisappear { HeroCardsProbe.unmount(picture.key) }
+        #endif
         .accessibilityHidden(true)
         .accessibilityIdentifier("mapCard.goodFlow")
     }
@@ -329,6 +400,66 @@ struct GoodFlowCardStill: View {
     /// k.5c (review L5) — the hero zone's laid-out size (pt) per entry, as SwiftUI laid the card out.
     static var debugLaidOut: [String: CGSize] = [:]
     #endif
+}
+
+/// What a card's still request depends on: its key, and the cache's purge count (a purged still is asked for again).
+struct CardStillAsk: Hashable { let key: GoodFlowStillCache.Key; let generation: Int }
+
+/// Hero theme fix · 3 — a whole card's Good Flow picture (iPhone and iPad Cards grid: `NodeGridTile`), the same picture the
+/// Mac's Cards grid draws (`GFUniforms.card` on the card's ground), from the shared still cache. Until it lands, the ground.
+struct GoodFlowCardFill: View {
+    let node: Node
+    let size: CGSize
+    let heroFrac: Double
+    var cornerPt: Double = 14
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.self) private var env
+    @Environment(CorpusStore.self) private var store
+    @State private var cache = GoodFlowStillCache.shared
+
+    /// The card's ground under the picture (today's tile ground): the dark ground, or the parchment.
+    static func ground(dark: Bool) -> Color {
+        dark ? AppearancePalette.mapBackground(dark: true)
+            : AppearancePalette.parchmentGround(AppearancePalette.cwParchmentHex, lightness: CardSurfaceResolved.baseLightness)
+    }
+    static func spec(node: Node, store: CorpusStore, dark: Bool, page: SIMD3<Double>, heroFrac: Double, cornerPt: Double) -> GoodFlowPictureSpec {
+        let gf = GoodFlowSettings.shared
+        let theme: GoodFlowTheme = dark ? .dark : .light
+        var f = gf.framing(theme)
+        f.zoom = 1; f.posX = 0; f.posY = 0; f.fit = 0; f.fitMargin = 0; f.fitPitch = 0   // the entry view's dials: not the card's
+        return GoodFlowPictureSpec(signals: MacCardGoodFlowSignals.signals(for: node, store: store, partsFloor: gf.partsFloor),
+                                   theme: theme, page: page, framing: f, fadeFoot: false, variant: gf.variant,
+                                   card: GoodFlowCardShape(heroFrac: heroFrac, cornerPt: cornerPt))
+    }
+
+    var body: some View {
+        let dark = scheme == .dark
+        let ground = Self.ground(dark: dark)
+        let spec = Self.spec(node: node, store: store, dark: dark, page: ground.goodFlowSRGB(in: env), heroFrac: heroFrac, cornerPt: cornerPt)
+        let sc = GoodFlowCardPicture.stillScale(Double(displayScale))
+        let key = GoodFlowStillCache.Key(spec: spec, wPx: Int((size.width * sc).rounded()), hPx: Int((size.height * sc).rounded()))
+        ZStack {
+            ground
+            if let img = cache.result(key)?.image { Image(decorative: img, scale: sc).resizable() }
+        }
+        .frame(width: size.width, height: size.height)
+        .task(id: CardStillAsk(key: key, generation: cache.generation)) { cache.request(key, spec: spec, scale: sc, sticky: true) }
+        .onDisappear { cache.cancel(key) }
+        .onChange(of: key) { old, new in
+            cache.cancel(old)
+            #if DEBUG || PERFLOG
+            HeroCardsProbe.unmount(old); HeroCardsProbe.mount(new, id: node.id)
+            HeroCardsProbe.rekey(old, new)
+            #endif
+        }
+        #if DEBUG || PERFLOG
+        .onAppear { HeroCardsProbe.mount(key, id: node.id) }
+        .onDisappear { HeroCardsProbe.unmount(key) }
+        #endif
+        .accessibilityHidden(true)
+        .accessibilityIdentifier("card.goodFlow")
+    }
 }
 
 // MARK: - the floating tuner (outcome 3: a tuner he can see while he looks; his 10-16 rule)
@@ -468,6 +599,161 @@ struct GoodFlowTestingPanel: View {
                 .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
         }
         .padding(.top, 8)
+    }
+}
+#endif
+
+#if DEBUG || PERFLOG
+// MARK: - Hero theme fix · 3 — the Cards speed gate (`-HeroCardsBench grid2|grid3|carousel|vertical`)
+
+/// The card stills on screen, and how the Cards scroll went: with `-HeroCardsBench`, a line every 0.25 s and one SUMMARY per
+/// run (`[HeroCards] …`): stills mounted / landed / pending, stills drawn and their mean GPU ms, the cache's MB, requests
+/// cancelled, the most keys one card asked for (a card that re-keys while it scrolls), frames during the flicks (fps, hitches
+/// over 1.5 frame intervals, the worst), the footprint, and after each flick whether every mounted card had its still 1 s
+/// after the scroll stopped. Counts only: no entry text.
+@MainActor
+enum HeroCardsProbe {
+    static let on = UserDefaults.standard.string(forKey: "HeroCardsBench") != nil
+    private static var mounted: [GoodFlowStillCache.Key: Int] = [:]
+    private static var keysPerCard: [String: Set<Int>] = [:]
+    static func mount(_ k: GoodFlowStillCache.Key, id: String) {
+        guard on else { return }
+        mounted[k, default: 0] += 1; keysPerCard[id, default: []].insert(k.hashValue)
+    }
+    static func unmount(_ k: GoodFlowStillCache.Key) {
+        guard on, let n = mounted[k] else { return }
+        if n <= 1 { mounted[k] = nil } else { mounted[k] = n - 1 }
+    }
+    static var counts: (mounted: Int, landed: Int) {
+        let c = GoodFlowStillCache.shared
+        return (mounted.count, mounted.keys.filter { c.result($0) != nil }.count)
+    }
+    static var maxKeysPerCard: Int { keysPerCard.values.map(\.count).max() ?? 0 }
+    private static var rekeys = 0
+    static func rekey(_ a: GoodFlowStillCache.Key, _ b: GoodFlowStillCache.Key) {
+        guard on else { return }
+        rekeys += 1
+        if rekeys <= 8 { NSLog("[HeroCards] rekey %dx%d -> %dx%d spec same %d", a.wPx, a.hPx, b.wPx, b.hPx, a.spec == b.spec ? 1 : 0) }
+    }
+    static func footprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+        return kr == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
+    }
+}
+
+/// Drives the Cards' scroll view by itself (no XCUITest: the Simulator and the phone bench alike): opens Cards at the asked
+/// layout, rests, then 6 flicks one way and 6 back (each starting at 4,000 pt/s and slowing as UIKit's normal deceleration,
+/// 1.5 s of rest after each), moving the scroll view's offset every display frame, as a finger's flick would.
+@MainActor
+final class HeroCardsBench: NSObject {
+    static var current: HeroCardsBench?
+    enum Layout: String { case grid2, grid3, carousel, vertical
+        var columns: Int { switch self { case .grid2: 2; case .grid3: 3; case .carousel: 1; case .vertical: 4 } }
+    }
+    let layout: Layout
+    private var link: CADisplayLink?
+    private weak var scroll: UIScrollView?
+    private var velocity: CGFloat = 0
+    private var direction: CGFloat = 1
+    private var last: CFTimeInterval = 0
+    private var flicking = false
+    // frames during the flicks
+    private var frames = 0, hitches = 0, worstMs = 0.0, flickTime = 0.0
+    private var peakMB = 0.0
+    private var settles: [(ok: Bool, mounted: Int, landed: Int)] = []
+    private var blankMs = 0.0, maxBlankMs = 0.0, blankSince: CFTimeInterval?
+    private var lines: Timer?
+
+    init(layout: Layout) { self.layout = layout }
+
+    static func startIfAsked(store: CorpusStore, router: AppRouter) {
+        guard let raw = UserDefaults.standard.string(forKey: "HeroCardsBench"), let l = Layout(rawValue: raw) else { return }
+        let b = HeroCardsBench(layout: l); current = b
+        Task { @MainActor in await b.run(store: store, router: router) }
+    }
+
+    private func log(_ s: String) { NSLog("[HeroCards] %@", s) }
+    private var head: String { "layout=\(layout.rawValue) theme=\(HeroResolver.theme.rawValue)" }
+
+    func run(store: CorpusStore, router: AppRouter) async {
+        UserDefaults.standard.set(layout.columns, forKey: "gridColumnCount")
+        for _ in 0..<160 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+        var s = store.filterState(for: .corpus); s.viewMode = .grid; store.setFilterState(s, for: .corpus)
+        router.entryMode = .canvas
+        try? await Task.sleep(nanoseconds: 5_000_000_000)
+        guard let sv = findScroll() else { log("\(head) FAIL no scroll view"); return }
+        scroll = sv
+        let restMB = HeroCardsProbe.footprintMB()
+        log("\(head) start entries=\(store.nodes.count) scroll=\(Int(sv.contentSize.width))x\(Int(sv.contentSize.height)) bounds=\(Int(sv.bounds.width))x\(Int(sv.bounds.height)) restMB=\(String(format: "%.0f", restMB))")
+        lines = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in MainActor.assumeIsolated { HeroCardsBench.current?.line() } }
+        let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        l.add(to: .main, forMode: .common); link = l
+        for k in 0..<12 {
+            if k == 6 { direction = -direction }
+            flicking = true; velocity = 4000; last = 0
+            while flicking { try? await Task.sleep(nanoseconds: 16_000_000) }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            let c = HeroCardsProbe.counts
+            settles.append((c.landed == c.mounted, c.mounted, c.landed))
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        link?.invalidate(); lines?.invalidate()
+        let c = GoodFlowStillCache.shared
+        let ok = settles.filter(\.ok).count
+        log(String(format: "SUMMARY %@ flicks=12 fps=%.1f frames=%d hitches=%d (%.1f%%) worstMs=%.1f settledWithAllStills=%d/12 maxBlankMs=%.0f restMB=%.0f peakMB=%.0f endMB=%.0f drawn=%d gpuAvgMs=%.2f cacheMB=%.1f cancelled=%d maxKeysPerCard=%d",
+                   head, flickTime > 0 ? Double(frames) / flickTime : 0, frames, hitches, frames > 0 ? 100 * Double(hitches) / Double(frames) : 0,
+                   worstMs, ok, maxBlankMs, restMB, peakMB, HeroCardsProbe.footprintMB(), c.drawn, c.drawn > 0 ? c.gpuMsTotal / Double(c.drawn) : 0,
+                   Double(c.cachedBytes) / 1_048_576, c.cancelledBeforeDraw, HeroCardsProbe.maxKeysPerCard))
+        log("\(head) DONE")
+    }
+
+    private func line() {
+        let c = HeroCardsProbe.counts, g = GoodFlowStillCache.shared
+        let mb = HeroCardsProbe.footprintMB(); peakMB = max(peakMB, mb)
+        let now = CACurrentMediaTime()
+        if c.landed < c.mounted { if blankSince == nil { blankSince = now } } else if let b = blankSince { maxBlankMs = max(maxBlankMs, (now - b) * 1000); blankSince = nil }
+        log(String(format: "%@ mounted=%d landed=%d pending=%d drawn=%d cacheMB=%.1f footprintMB=%.0f flicking=%d", head, c.mounted, c.landed, g.pendingCount, g.drawn,
+                   Double(g.cachedBytes) / 1_048_576, mb, flicking ? 1 : 0))
+    }
+
+    @objc private func tick(_ l: CADisplayLink) {
+        guard let sv = scroll else { return }
+        let now = l.timestamp
+        defer { last = now }
+        guard flicking, last > 0 else { return }
+        let dt = now - last
+        let expected = max(l.targetTimestamp - l.timestamp, 1.0 / 120)
+        frames += 1; flickTime += dt
+        if dt > expected * 1.5 { hitches += 1 }
+        worstMs = max(worstMs, dt * 1000)
+        let horizontal = layout == .carousel
+        let ms = dt * 1000
+        let step = velocity * CGFloat(dt) * direction
+        velocity *= CGFloat(pow(0.998, ms))
+        var o = sv.contentOffset
+        let maxX = max(0, sv.contentSize.width - sv.bounds.width), maxY = max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+        if horizontal { o.x = min(max(o.x + step, 0), maxX) } else { o.y = min(max(o.y + step, -sv.adjustedContentInset.top), maxY) }
+        sv.setContentOffset(o, animated: false)
+        let atEnd = horizontal ? (o.x <= 0 || o.x >= maxX) : (o.y <= -sv.adjustedContentInset.top || o.y >= maxY)
+        if velocity < 20 || atEnd { flicking = false }
+    }
+
+    /// The Cards' scroll view: the one with the most to scroll along the layout's axis.
+    private func findScroll() -> UIScrollView? {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        var best: (UIScrollView, CGFloat)?
+        func walk(_ v: UIView) {
+            if let s = v as? UIScrollView, s.window != nil, !s.isHidden {
+                let extent = layout == .carousel ? s.contentSize.width - s.bounds.width : s.contentSize.height - s.bounds.height
+                if extent > (best?.1 ?? 200) { best = (s, extent) }
+            }
+            v.subviews.forEach(walk)
+        }
+        windows.forEach(walk)
+        return best?.0
     }
 }
 #endif

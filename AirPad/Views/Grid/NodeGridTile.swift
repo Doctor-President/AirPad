@@ -271,6 +271,10 @@ struct NodeGridTile: View {
             #if targetEnvironment(macCatalyst)
             macCardBackground(gradientCenterY: gradientCenterY)   // sweep 2c · 1.1 — a still picture on the Mac (below)
             #else
+            if HeroResolver.fill(hasPhoto: hasHero) == .goodFlow {
+                // Hero theme fix · 3 — the Hero theme is Good Flow: the card's still (the Mac grid's picture), shared cache
+                GoodFlowCardFill(node: node, size: CGSize(width: cellWidth, height: cellHeight), heroFrac: Double(zoneFraction))
+            } else {
             NodeGradientLayer(
                 node: node,
                 circleScale:   tuning.gradientCircleScale,
@@ -296,6 +300,7 @@ struct NodeGridTile: View {
                 // (was: blobs anchored `.bottom`, pooling colour under the text).
                 showsBlobs: !hasHero
             )
+            }
             #endif
             if hasHero {
                 heroOverlay

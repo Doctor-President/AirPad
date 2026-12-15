@@ -402,6 +402,28 @@ struct GoodFlowCardStill: View {
     #endif
 }
 
+/// Hero theme fix · 4 — an entry's Good Flow picture filling whatever frame it is given (the Mac List's thumbnail, the
+/// Dashboard's pick-up tiles): the entry view's picture at that size, from the shared still cache, on `ground` until it lands.
+struct HeroThemeStill: View {
+    let node: Node
+    var ground: Color = .clear
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(CorpusStore.self) private var store
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                ground
+                if let p = GoodFlowCardPicture.picture(node: node, store: store, dark: scheme == .dark, heroSize: geo.size,
+                                                       displayScale: Double(displayScale)) {
+                    GoodFlowCardStill(picture: p)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// What a card's still request depends on: its key, and the cache's purge count (a purged still is asked for again).
 struct CardStillAsk: Hashable { let key: GoodFlowStillCache.Key; let generation: Int }
 
@@ -674,7 +696,14 @@ final class HeroCardsBench: NSObject {
         Task { @MainActor in await b.run(store: store, router: router) }
     }
 
-    private func log(_ s: String) { NSLog("[HeroCards] %@", s) }
+    /// Every line also goes to `Caches/herocards.txt` (the phone run copies it back: NSLog is not readable there).
+    private func log(_ s: String) {
+        NSLog("[HeroCards] %@", s)
+        guard s.contains("SUMMARY") || s.contains(" start ") || s.contains("FAIL") || s.contains("DONE") else { return }
+        let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("herocards.txt")
+        let line = Data(("[HeroCards] " + s + "\n").utf8)
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(line); try? h.close() } else { try? line.write(to: url) }
+    }
     private var head: String { "layout=\(layout.rawValue) theme=\(HeroResolver.theme.rawValue)" }
 
     func run(store: CorpusStore, router: AppRouter) async {

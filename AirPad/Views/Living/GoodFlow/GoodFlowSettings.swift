@@ -13,7 +13,7 @@ final class GoodFlowSettings {
     static let shared = GoodFlowSettings()
 
     static var available: Bool {
-        #if DEBUG || DEVSWITCHES
+        #if DEBUG || DEVSWITCHES || PHONEBENCH   // PHONEBENCH: the phone bench app (own bundle id, no iCloud; Hero theme fix · 3)
         true
         #else
         false

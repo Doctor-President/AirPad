@@ -1145,7 +1145,11 @@ struct MacPickUpTile: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 0) {
                 ZStack {
-                    NodeGradientLayer(node: node, animated: false)
+                    if HeroResolver.fill(for: node) == .goodFlow {   // Hero theme fix · 4
+                        HeroThemeStill(node: node)
+                    } else {
+                        NodeGradientLayer(node: node, animated: false)
+                    }
                     GridTileHeroImage(node: node)
                 }
                 // E fix-up 5 (L7) — 96 pt (was 64): T, "slightly taller to accommodate the hero images"; at the ~260 pt

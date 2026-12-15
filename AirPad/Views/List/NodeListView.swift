@@ -611,6 +611,7 @@ struct MacListRow: View, Equatable {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7, style: .continuous).fill(AppearancePalette.ink.opacity(0.07))
                     if let thumb = shownThumb { Image(uiImage: thumb).resizable().scaledToFill() }
+                    else if HeroResolver.fill(for: node) == .goodFlow { HeroThemeStill(node: node) }   // Hero theme fix · 4
                     else if let gradientThumb = shownGradientThumb { Image(uiImage: gradientThumb).resizable().scaledToFill() }
                 }
                 .frame(width: 40, height: 40)

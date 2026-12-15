@@ -610,7 +610,11 @@ struct QuikCaptureView: View {
     private func heroZone(node: Node, topInset: CGFloat, width: CGFloat) -> some View {
         // Compact banner — top full-bleeds under the status bar (y=0),
         // bottom is a defined edge via rounded corners.
-        if node.coverImageRelativePath == nil {
+        if HeroResolver.fill(for: node) == .goodFlow {
+            // Hero theme fix · 4 — the entry view's own picture (held for the visit: typing never moves it)
+            GoodFlowDetailHero(node: node, height: 200 + topInset, page: AppearancePalette.bgBase)
+                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 30, bottomTrailingRadius: 30, style: .continuous))
+        } else if node.coverImageRelativePath == nil {
             let totalHeight: CGFloat = 200 + topInset
             NodeGradientLayer(node: node, circleScale: 1.3, undulation: 1.0, blobSet: .hero,
                               glassSurface: .entry)

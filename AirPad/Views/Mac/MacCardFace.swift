@@ -270,8 +270,8 @@ final class MacCardFaces {
         var h = Hasher()
         h.combine(CardContentPresentation.isProposal)
         let gf = GoodFlowSettings.shared
-        h.combine(GoodFlowSettings.available); h.combine(gf.lookOn)
-        if gf.lookOn {
+        h.combine(HeroResolver.theme.rawValue)
+        if HeroResolver.goodFlow {
             h.combine(gf.framing(.dark)); h.combine(gf.framing(.light)); h.combine(gf.variant.rawValue); h.combine(gf.partsFloor)
         }
         h.combine(String(describing: FlutedGlass.shared.active(.grid)))

@@ -88,10 +88,10 @@ enum MacHoverAliveSelfTest {
             return "[MacHoverAliveSelfTest] \(fails == 0 ? "PASS" : "FAIL") — \(n - fails)/\(n)\n" + rows.joined(separator: "\n")
         }
         let d = UserDefaults.standard
-        let flagBefore = d.object(forKey: MacHoverAlive.key), lookBefore = GoodFlowSettings.shared.lookOnStored
+        let flagBefore = d.object(forKey: MacHoverAlive.key), lookBefore = GoodFlowSettings.shared.heroThemeStored
         defer {
             if let flagBefore { d.set(flagBefore, forKey: MacHoverAlive.key) } else { d.removeObject(forKey: MacHoverAlive.key) }
-            GoodFlowSettings.shared.lookOnStored = lookBefore
+            GoodFlowSettings.shared.heroThemeStored = lookBefore
             MacHoverAlive.simulateReduceMotion = false; MacHoverAlive.holdClock = false
         }
         for _ in 0..<240 where store.nodes.count < 10 { await P.settle(0.5) }
@@ -103,7 +103,7 @@ enum MacHoverAliveSelfTest {
         guard let (coord, cv) = P.collection() else { return "[MacHoverAliveSelfTest] FAIL — no collection view on screen" }
         cv.setContentOffset(CGPoint(x: 0, y: -cv.adjustedContentInset.top), animated: false)
         await P.settle(1.0)
-        GoodFlowSettings.shared.lookOnStored = false
+        GoodFlowSettings.shared.heroThemeStored = .today
         d.set(false, forKey: MacHoverAlive.key); MacHoverAlive.switchChanged()
         await P.settle(2.0)
 
@@ -117,7 +117,7 @@ enum MacHoverAliveSelfTest {
 
         for look in ["today", "goodflow"] {
             if look == "goodflow" {
-                GoodFlowSettings.shared.lookOnStored = true
+                GoodFlowSettings.shared.heroThemeStored = .goodFlow
                 for _ in 0..<40 {
                     await P.settle(0.25)
                     if MacCardPictures.shared.pending == 0 && MacCardCoverage.missing == 0 && P.stillCards(cv).count >= 2 { break }
@@ -297,7 +297,7 @@ enum MacHoverAliveBench {
         await P.settle(settle)
         guard let (coord, cv) = P.collection() else { log("FAIL no collection view"); return }
         let blocked = MacHoverAlive.blockedBy
-        log("start entries \(store.nodes.count) · look \(GoodFlowSettings.shared.lookOn ? "goodflow" : "today") · switch \(MacHoverAlive.switchOn) · blocked \(blocked ?? "no") · window \(Int(cv.window?.bounds.width ?? 0))×\(Int(cv.window?.bounds.height ?? 0)) · lowPower \(ProcessInfo.processInfo.isLowPowerModeEnabled)")
+        log("start entries \(store.nodes.count) · look \(HeroResolver.goodFlow ? "goodflow" : "today") · switch \(MacHoverAlive.switchOn) · blocked \(blocked ?? "no") · window \(Int(cv.window?.bounds.width ?? 0))×\(Int(cv.window?.bounds.height ?? 0)) · lowPower \(ProcessInfo.processInfo.isLowPowerModeEnabled)")
         let mid = CGPoint(x: cv.bounds.midX, y: cv.bounds.midY)
         guard let target = P.stillCards(cv).min(by: { hypot($0.center.x - mid.x, $0.center.y - mid.y) < hypot($1.center.x - mid.x, $1.center.y - mid.y) })?.node else {
             log("FAIL no visible card without a photo"); return

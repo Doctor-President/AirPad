@@ -770,7 +770,7 @@ extension MapRevealSelfTest {
 /// tests' own `defer`s remove every `goodflow.map.*` key; `resetDials`, "Orbs" writes) leaves the container as it found it,
 /// in whatever container it runs.
 struct MapLookKeysSnapshot {
-    static let prefixes = ["goodflow.", "mapLook.", "map.ground."]
+    static let prefixes = ["goodflow.", "hero.", "mapLook.", "map.ground."]
     static let names: Set<String> = ["MapRenderer"]
     static func isLookKey(_ k: String) -> Bool { names.contains(k) || prefixes.contains { k.hasPrefix($0) } }
     let defaults: UserDefaults

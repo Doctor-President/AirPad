@@ -1,8 +1,8 @@
 // Good Flow 1 · the testing switch and the live tuner's values (outcome 3).
 // Good Flow enters as a look behind the testing switches: nothing a user gets by default changes (decisions 11-28).
-// In builds with DEBUG or DEVSWITCHES (Xcode runs, TestFlight) the look can be turned on (Settings › About › Version ×5
-// › Good Flow (testing), or the floating tuner); an App Store archive compiles `lookOn` to false and reads no switch.
-// Every value is a UserDefaults key, so the same names work as launch arguments (`-goodflow.look YES`).
+// In builds with DEBUG or DEVSWITCHES (Xcode runs, TestFlight) the Hero theme can be set to Good Flow (Settings › About ›
+// Version ×5 › "Hero theme", or the floating tuner); an App Store archive compiles `heroTheme` to Today and reads no switch.
+// Every value is a UserDefaults key, so the same names work as launch arguments (`-hero.theme goodFlow`).
 // Copy values prints the spike's names (touch-spike-2-answers.md) so T's round-2 pastes map one to one.
 import Foundation
 import SwiftUI
@@ -23,6 +23,9 @@ final class GoodFlowSettings {
 
     // Keys (UserDefaults; also launch arguments).
     enum K {
+        /// The one Hero theme value (Hero theme fix, 2026-12-15). `goodflow.look` (the retired entry-only switch) is read
+        /// once, when no Hero theme is stored, so old copies and `-goodflow.look YES` launches keep their choice.
+        static let heroTheme = "hero.theme"
         static let look = "goodflow.look", tuner = "goodflow.tuner", zoom = "goodflow.zoom", posX = "goodflow.posX"
         static let posY = "goodflow.posY", fit = "goodflow.fit", tintDark = "goodflow.tintDark", tintLight = "goodflow.tintLight"
         static let glass = "goodflow.glass", bend = "goodflow.edgeBend", live = "goodflow.live", liveScale2 = "goodflow.liveScale2x"
@@ -42,14 +45,18 @@ final class GoodFlowSettings {
 
     @ObservationIgnored private let d = UserDefaults.standard
 
-    var lookOnStored: Bool {
+    /// The Hero theme as stored (`hero.theme`: today | goodFlow). Read it through `heroTheme` (or `HeroResolver`), which
+    /// is Today in App Store builds whatever is stored.
+    var heroThemeStored: HeroTheme {
         didSet {
-            d.set(lookOnStored, forKey: K.look)
-            if lookOnStored { GoodFlowRenderer.warmUp() } else { GoodFlowStillCache.shared.purge() }
+            guard heroThemeStored != oldValue else { return }
+            d.set(heroThemeStored.rawValue, forKey: K.heroTheme)
+            d.removeObject(forKey: K.look)                           // the retired switch's value never decides again
+            if heroThemeStored == .goodFlow { GoodFlowRenderer.warmUp() } else { GoodFlowStillCache.shared.purge() }
         }
     }
-    /// The look is shown (a testing build with the switch on).
-    var lookOn: Bool { Self.available && lookOnStored }
+    /// The Hero theme in force: the stored choice in testing builds, Today in App Store builds (Good Flow compiles out).
+    var heroTheme: HeroTheme { Self.available ? heroThemeStored : .today }
     var tunerOpen: Bool { didSet { d.set(tunerOpen, forKey: K.tuner) } }
     var zoom: Double { didSet { d.set(zoom, forKey: K.zoom) } }
     var posX: Double { didSet { d.set(posX, forKey: K.posX) } }
@@ -72,7 +79,8 @@ final class GoodFlowSettings {
         let d = UserDefaults.standard
         func dbl(_ k: String, _ def: Double) -> Double { d.object(forKey: k) != nil ? d.double(forKey: k) : def }
         func bool(_ k: String, _ def: Bool) -> Bool { d.object(forKey: k) != nil ? d.bool(forKey: k) : def }
-        lookOnStored = bool(K.look, false)
+        heroThemeStored = HeroTheme(rawValue: d.string(forKey: K.heroTheme) ?? "")
+            ?? (bool(K.look, false) ? .goodFlow : .today)
         tunerOpen = bool(K.tuner, false)
         zoom = dbl(K.zoom, D.zoom)
         posX = dbl(K.posX, 0); posY = dbl(K.posY, 0)
@@ -125,4 +133,35 @@ final class GoodFlowSettings {
         if let blocked = GoodFlowSurfaceView.liveBlockedBy { lines.append("live blocked by: \(blocked)") }
         return lines.joined(separator: "\n")
     }
+}
+
+// MARK: - the Hero theme (Hero theme fix, 2026-12-15)
+
+/// How an entry's picture is drawn, the same on every surface (T's vocabulary, 12-14): a **Hero theme**. The Map's ground
+/// is a Map theme (`GoodFlowMapOrbs`), never this.
+enum HeroTheme: String, CaseIterable, Sendable {
+    case today, goodFlow
+    /// The on-screen name (the testing Settings picker).
+    var label: String { self == .today ? "Today" : "Good Flow" }
+}
+
+/// What fills an entry's picture on any surface (entry view, cards, the Map card, List, Recents, Quick Capture).
+enum HeroFill: Equatable, Sendable {
+    /// The entry's photo (a photo always wins).
+    case photo
+    /// Good Flow's picture (testing builds with the Hero theme on Good Flow).
+    case goodFlow
+    /// Today's gradient.
+    case today
+}
+
+/// The ONE decision every surface asks: photo › Hero theme. A surface that draws an entry's picture switches on
+/// `fill(for:)`; nothing else reads the Hero theme's storage, so no surface can follow a different switch.
+@MainActor
+enum HeroResolver {
+    /// The Hero theme in force (observed: a SwiftUI body that asks redraws when it changes).
+    static var theme: HeroTheme { GoodFlowSettings.shared.heroTheme }
+    static var goodFlow: Bool { theme == .goodFlow }
+    static func fill(hasPhoto: Bool) -> HeroFill { hasPhoto ? .photo : (goodFlow ? .goodFlow : .today) }
+    static func fill(for node: Node) -> HeroFill { fill(hasPhoto: node.coverImageRelativePath != nil) }
 }

@@ -10,7 +10,7 @@ APP=${1:?app}; OUT=${2:?out}; WIN=${3:?WxH}; LOOK=${4:?today|goodflow}; shift 4
 KIT=${0:A:h}
 C=~/Library/Containers/com.doctorpresident.airpad.macA/Data; PREF=$C/Library/Preferences/com.doctorpresident.airpad.macA
 [[ $APP == *AirPadMacA.app ]] || { echo "not the isolated copy"; exit 2 }
-case $LOOK in today) L=(-goodflow.look NO) ;; goodflow) L=(-goodflow.look YES) ;; *) echo "look: today|goodflow"; exit 2 ;; esac
+case $LOOK in today) L=(-hero.theme today) ;; goodflow) L=(-hero.theme goodFlow) ;; *) echo "look: today|goodflow"; exit 2 ;; esac
 mkdir -p $OUT; OUT=${OUT:A}
 for k in view.buttons map.intro librarian.intro librarian.sample librarian.mode librarian.model entry.intro capture.title; do defaults write $PREF com.airpad.callouts.$k -bool true; done
 for p in $(pgrep -f "AirPadMacA.app/Contents/MacOS/AirPad"); do kill $p; done; sleep 1   # an isolated copy left running, by pid

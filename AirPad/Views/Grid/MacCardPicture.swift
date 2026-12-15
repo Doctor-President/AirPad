@@ -13,7 +13,7 @@ import UIKit
 // renderer-trial.md arm c) would be a new case here; it is not built.
 //
 // The picture's filling: Good Flow's still (Good Flow 1's core: the same draw as the entry view's image, the card case
-// of the spike, its defaults as they stand: amend e) when the Good Flow look is chosen (`GoodFlowSettings.lookOn`, the
+// of the spike, its defaults as they stand: amend e) when the Hero theme is Good Flow (`HeroResolver`, the
 // testing switch); otherwise today's tile gradient drawn once, at a phase fixed per entry.
 //
 // The queue does not lose cards (the Good Flow spike's round-1 failure): a request belongs to the card view that made it
@@ -451,7 +451,7 @@ struct MacCardPicture<Today: View>: View {
 
     private var look: MacCardLook {
         let gf = GoodFlowSettings.shared
-        guard GoodFlowSettings.available && gf.lookOn else { return .today(id: node.id, today) }
+        guard HeroResolver.fill(for: node) == .goodFlow else { return .today(id: node.id, today) }
         let theme: GoodFlowTheme = scheme == .dark ? .dark : .light
         var f = gf.framing(theme)
         f.zoom = 1; f.posX = 0; f.posY = 0; f.fit = 0; f.fitMargin = 0; f.fitPitch = 0   // the entry view's dials: not the card's
@@ -640,7 +640,7 @@ enum MacCardsCoverageBench {
         try? await Task.sleep(nanoseconds: 6_000_000_000)
         let P = MacCardPictures.shared
         let noPhoto = store.nodes.filter { $0.coverImageRelativePath == nil }.count
-        log("start entries=\(store.nodes.count) withoutPhoto=\(noPhoto) goodFlow=\(GoodFlowSettings.available && GoodFlowSettings.shared.lookOn)")
+        log("start entries=\(store.nodes.count) withoutPhoto=\(noPhoto) goodFlow=\(HeroResolver.goodFlow)")
         guard let sv = Self.gridScrollView() else { log("FAIL no grid scroll view"); return }
         let page = sv.bounds.height
         let maxY = max(0, sv.contentSize.height - page)

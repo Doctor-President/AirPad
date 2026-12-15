@@ -51,8 +51,8 @@ fi
 if [[ " $ONLY " == *" 2 "* ]]; then
   sess r2-cmds-1703 "1703 924" "-MacSelLog YES" $S/2c-b3-cmds.steps
   sess r3-places-1703 "1703 924" "-MacSelLog YES" $S/2c-b3-places.steps
-  sess r4-hover-today-1703 "1703 924" "-macFeelHoverAlive YES -goodflow.look NO" $S/2c-b3-hover.steps
-  sess r4-hover-gf-1703 "1703 924" "-macFeelHoverAlive YES -goodflow.look YES" $S/2c-b3-hover.steps
+  sess r4-hover-today-1703 "1703 924" "-macFeelHoverAlive YES -hero.theme today" $S/2c-b3-hover.steps
+  sess r4-hover-gf-1703 "1703 924" "-macFeelHoverAlive YES -hero.theme goodFlow" $S/2c-b3-hover.steps
 fi
 if [[ " $ONLY " == *" 5 "* ]]; then
   ROUNDS=5 sess r5-sess-c24 "1703 924" "" $S/2c-b3-session.steps
@@ -61,8 +61,8 @@ if [[ " $ONLY " == *" 5 "* ]]; then
   sess r5-map-sw1 "1703 924" "" $S/2c-b3-map.steps $SW1
 fi
 if [[ " $ONLY " == *" 6 "* ]]; then
-  sess r6-gf-1703 "1703 924" "-goodflow.look YES" $S/2c-b3-gf1.steps
-  sess r6-gf-1728 "1728 1028" "-goodflow.look YES" $S/2c-b3-gf1.steps
+  sess r6-gf-1703 "1703 924" "-hero.theme goodFlow" $S/2c-b3-gf1.steps
+  sess r6-gf-1728 "1728 1028" "-hero.theme goodFlow" $S/2c-b3-gf1.steps
   for k in live glass tuner zoom posX posY fit tintDark tintLight partsFloor; do defaults delete $PREFD/com.doctorpresident.airpad.macA goodflow.$k 2>/dev/null; done
 fi
 if [[ " $ONLY " == *" 7 "* ]]; then
@@ -70,8 +70,8 @@ if [[ " $ONLY " == *" 7 "* ]]; then
   sess r7-zoomcols-1703 "1703 924" "" $S/2c-13-zoomcols.steps
 fi
 if [[ " $ONLY " == *" 8 "* ]]; then
-  sess r8-gfpanel-1703 "1703 924" "-goodflow.look YES" $S/2c-b3-gf1panel.steps
-  sess r8-gf-1728 "1728 1028" "-goodflow.look YES -MacWindowSize 1728x1028" $S/2c-b3-gf1.steps
+  sess r8-gfpanel-1703 "1703 924" "-hero.theme goodFlow" $S/2c-b3-gf1panel.steps
+  sess r8-gf-1728 "1728 1028" "-hero.theme goodFlow -MacWindowSize 1728x1028" $S/2c-b3-gf1.steps
   for k in live glass tuner zoom posX posY fit tintDark tintLight partsFloor; do defaults delete $PREFD/com.doctorpresident.airpad.macA goodflow.$k 2>/dev/null; done
 fi
 width

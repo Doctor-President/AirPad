@@ -700,7 +700,7 @@ enum Sweep2cStep3SelfTest {
         router.pendingNodeNavigationID = blob
         for _ in 0..<24 where frameOf("macHeroBlobCentred") == nil { await settle(0.25) }
         await settle(1.2)
-        let goodFlowOn = GoodFlowSettings.available && GoodFlowSettings.shared.lookOn
+        let goodFlowOn = HeroResolver.goodFlow
         if goodFlowOn {
             info("3.4 the Good Flow look is on in this copy: the blob entry shows Good Flow's own (untouched) detail image")
         } else if let pane = frameOf("macHeroBlobCentred") {

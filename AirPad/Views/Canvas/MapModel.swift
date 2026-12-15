@@ -173,6 +173,10 @@ struct MapLibrary {
 /// would re-run SwiftUI bodies at 120 Hz); the SwiftUI bridge stays `CanvasState`.
 @MainActor
 final class MapModel {
+    /// Hero theme fix · 2 — who decides the card's picture (`MapController.cardPicture`), and for which card and size it was
+    /// last decided (`publish(to:)`).
+    var cardPictureDecider: ((_ id: String, _ finalDiameter: CGFloat) -> MapFocalPicture?)?
+    var cardPictureFor: (id: String, width: CGFloat)?
     /// What differs between today's Map and the new one (design §2a).
     struct Config {
         /// 2d · 1.7 — the region pills follow the frame's FINAL camera and places (published at the end of the frame,
@@ -1219,12 +1223,21 @@ extension MapModel {
         return .none
     }
 
+    /// Hero theme fix · 2 — the card's picture (`CanvasState.focalPicture`): asked of the controller once per card open and
+    /// size (`MapController.cardPicture`: photo › Hero theme), for BOTH Maps, and published with the card's values. The one
+    /// writer: no renderer and no Map theme decides it.
+    /// (The decider and the last decision are stored on the class: `cardPictureDecider`, `cardPictureFor`.)
+    /// Decide again at the next published frame (the appearance or the Hero theme changed under an open card).
+    func redecideCardPicture() { cardPictureFor = nil }
+
     /// The model's per-frame outputs → the SwiftUI bridge (synchronously, so the overlay commits in the same
     /// CATransaction as the SpriteKit render). 1.6: the card's 8 values.
     func publish(to s: CanvasState?) {
         switch card.out {
         case .none: break
         case .clear:
+            cardPictureFor = nil
+            if s?.focalPicture != nil { s?.focalPicture = nil }
             s?.currentFocalNodeID = nil
             s?.disengagingFocalNodeID = nil
             s?.focalScaleProgress = 0
@@ -1238,6 +1251,11 @@ extension MapModel {
             s?.focalScaleProgress = progress
             s?.focalMorph = morph
             if let shadeHex { s?.focalNodeShadeHex = shadeHex }
+            if let id = current ?? disengaging, cardPictureFor?.id != id || cardPictureFor?.width != finalDiameter {
+                cardPictureFor = (id, finalDiameter)
+                let p = cardPictureDecider?(id, finalDiameter)
+                if s?.focalPicture != p { s?.focalPicture = p }
+            }
         }
         card.out = .none
         if let out = labels.out {   // 2d · 1.7 — the pills (2d · 2.5: only where they are SwiftUI)

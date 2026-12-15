@@ -82,6 +82,7 @@ final class MapController {
 
     init() {
         mount(MapRendererChoice.current)
+        model.cardPictureDecider = { [weak self] id, width in self?.cardPicture(id, width: width) }   // Hero theme fix · 2
         #if (DEBUG || PANBENCH) && !targetEnvironment(macCatalyst)
         MapPhoneDrive.register(self)   // 2d · stage 7 · 7.4 — the phone driver (inert without -MapPhoneDrive / -MapPhoneDriveWatch)
         #endif
@@ -133,6 +134,20 @@ final class MapController {
         if let a = appearanceSet { renderer?.appearanceIsLight = a }
         if let f = firstRenderHandler { renderer?.onFirstRender = f }
     }
+    /// Hero theme fix · 2 — the Map card's picture for entry `id` in a card `width` pt wide, on either Map: the Good Flow
+    /// still where the Hero theme draws one (no photo, Hero theme Good Flow), its draw asked for at once; nil otherwise (the
+    /// card draws its photo, or Today's gradient). The Map's "Orbs" (a Map theme) plays no part.
+    func cardPicture(_ id: String, width: CGFloat) -> MapFocalPicture? {
+        guard width > 1, HeroResolver.goodFlow, let store,
+              let node = currentNodes.first(where: { $0.id == id }) ?? store.nodes.first(where: { $0.id == id }),
+              HeroResolver.fill(for: node) == .goodFlow else { return nil }
+        let scale = metalView?.traitCollection.displayScale ?? scene?.view?.traitCollection.displayScale ?? UITraitCollection.current.displayScale
+        guard let p = GoodFlowCardPicture.picture(node: node, store: store, dark: !appearanceIsLight, cardWidth: width,
+                                                  displayScale: Double(max(scale, 1))) else { return nil }
+        GoodFlowCardPicture.request(p)
+        return p
+    }
+
     /// What `CanvasView` set on the renderer, for the next one after a flip.
     private var appearanceSet: Bool?
     private var firstRenderHandler: (() -> Void)?
@@ -161,7 +176,10 @@ final class MapController {
     }
     var appearanceIsLight: Bool {
         get { renderer?.appearanceIsLight ?? true }
-        set { appearanceSet = newValue; renderer?.appearanceIsLight = newValue }
+        set {
+            appearanceSet = newValue; renderer?.appearanceIsLight = newValue
+            model.redecideCardPicture()   // Hero theme fix · 2 — an open card's picture is drawn on the new page
+        }
     }
     var spriteCount: Int { renderer?.drawnOrbCount ?? 0 }
 

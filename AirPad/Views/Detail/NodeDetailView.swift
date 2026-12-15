@@ -898,7 +898,7 @@ struct NodeDetailView: View {
         .overlay(alignment: .bottom) {
             // Shown while the look is on OR its panel is open, so turning the look off from the panel keeps the panel
             // (T compares on and off from it); hidden while the keyboard is up (it would sit over the text).
-            if GoodFlowSettings.available && (GoodFlowSettings.shared.lookOn || GoodFlowSettings.shared.tunerOpen)
+            if GoodFlowSettings.available && (HeroResolver.goodFlow || GoodFlowSettings.shared.tunerOpen)
                 && node.coverImageRelativePath == nil && !keyboardVisible {
                 GoodFlowTunerOverlay(node: node, bandSize: CGSize(width: proxy.size.width, height: 200 + topInset))
             }
@@ -936,7 +936,7 @@ struct NodeDetailView: View {
         } action: { _, offset in
             if perfAB("oldband") { heroScrollOffset = offset; return }
             bandOffset.value = offset
-            if GoodFlowSettings.available && GoodFlowSettings.shared.lookOn { GoodFlowLiveRegistry.reevaluateAll() }   // Good Flow 1: on screen again? (no draw)
+            if HeroResolver.goodFlow { GoodFlowLiveRegistry.reevaluateAll() }   // Good Flow 1: on screen again? (no draw)
             let denom = heroVisibleHeight * bandCollapseFraction
             let p = denom > 1 ? min(1, max(0, offset / denom)) : 0
             if p != bandProgressStored { bandProgressStored = p }
@@ -1248,7 +1248,7 @@ struct NodeDetailView: View {
     @ViewBuilder
     private func heroZone(node: Node, topInset: CGFloat, width: CGFloat,
                           onVisibleHeight: @escaping (CGFloat) -> Void) -> some View {
-        if GoodFlowSettings.available && GoodFlowSettings.shared.lookOn && node.coverImageRelativePath == nil {
+        if HeroResolver.fill(for: node) == .goodFlow {
             // Good Flow 1 — the Good Flow look (testing switch): full width, the field centred on the document column on
             // the Mac (not MacLeftHero's left anchor), square corners, the foot fading into this page. Off: today's hero.
             GoodFlowDetailHero(node: node, height: 200 + topInset, page: detailGround)
@@ -1330,8 +1330,7 @@ struct NodeDetailView: View {
         // blurred hero under the title; gradient nodes reuse the palette rule the
         // map orbs use. ONE rule (`legibleInk` @ 0.62), TWO luminance sources.
         // Computed once and HELD (static backdrop → no re-sample, no flicker).
-        let goodFlowBand = GoodFlowSettings.available && node.coverImageRelativePath == nil
-            && GoodFlowSettings.shared.lookOn && GoodFlowSettings.shared.scrolledBand
+        let goodFlowBand = HeroResolver.fill(for: node) == .goodFlow && GoodFlowSettings.shared.scrolledBand
         let bandLuminance: Double = goodFlowBand
             ? (bandTitleLuminance ?? NodeGradientLayer.representativeLuminance(for: node))   // Good Flow 1: the still's own
             : node.coverImageRelativePath == nil
@@ -1390,7 +1389,7 @@ struct NodeDetailView: View {
                                  height: height, blur: BandGradient.backdropBlur,
                                  sampleLeftFraction: bandInkSampleLeftFraction,
                                  onLuminance: { bandTitleLuminance = $0 })
-            } else if GoodFlowSettings.available && GoodFlowSettings.shared.lookOn && GoodFlowSettings.shared.scrolledBand {
+            } else if HeroResolver.goodFlow && GoodFlowSettings.shared.scrolledBand {
                 // Good Flow 1 — the scrolled band T kept (11-28): a Width still, its left luminance sets the title ink.
                 GoodFlowBandStill(node: node, width: width, height: height, page: detailGround,
                                   onLuminance: { bandTitleLuminance = $0 })

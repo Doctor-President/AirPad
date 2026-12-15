@@ -1,5 +1,5 @@
 // Good Flow 1 · outcome 2: the detail image for an entry with no photo (iPhone and Mac), the scrolled band, the still
-// cache, and outcome 3's floating tuner. Shown only when the Good Flow look is on (GoodFlowSettings.lookOn: testing
+// cache, and outcome 3's floating tuner. Shown only when the Hero theme is Good Flow (HeroResolver: testing
 // builds); with it off NodeDetailView draws exactly today's views.
 import SwiftUI
 import UIKit
@@ -393,8 +393,10 @@ struct GoodFlowTunerPanel: View {
                 Button { settings.tunerOpen = false } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 16)) }
                     .buttonStyle(.plain).accessibilityIdentifier("goodFlow.tunerClose")
             }
-            Toggle("Good Flow look", isOn: Binding(get: { settings.lookOnStored }, set: { settings.lookOnStored = $0 }))
-                .font(.system(size: 12)).accessibilityIdentifier("goodFlow.look")
+            Picker("Hero theme", selection: Binding(get: { settings.heroThemeStored }, set: { settings.heroThemeStored = $0 })) {
+                ForEach(HeroTheme.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented).font(.system(size: 12)).accessibilityIdentifier("goodFlow.look")
             row("Scale", Binding(get: { settings.zoom }, set: { settings.zoom = $0 }), 0.5...4, "%.2f×", id: "goodFlow.zoom")
             row("Position x", Binding(get: { settings.posX }, set: { settings.posX = $0 }), -0.5...0.5, "%.2f", id: "goodFlow.posX")
             row("Position y", Binding(get: { settings.posY }, set: { settings.posY = $0 }), -0.5...0.5, "%.2f", id: "goodFlow.posY")
@@ -451,16 +453,18 @@ struct GoodFlowTunerPanel: View {
 // MARK: - the testing switch (Settings › About › Version ×5)
 
 #if DEBUG || DEVSWITCHES
-/// Good Flow 1 — turns the Good Flow look on for entries with no photo (testing builds only; nothing changes by default).
-/// The dials live in the floating tuner over the detail view.
+/// The Hero theme (Hero theme fix, 2026-12-15): how every entry without a photo is drawn, on every surface (testing builds
+/// only; Today stays the default). The Good Flow dials live in the floating tuner over the entry view.
 struct GoodFlowTestingPanel: View {
     @State private var settings = GoodFlowSettings.shared
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Good Flow (testing)").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
-            Toggle("Good Flow look in the entry view", isOn: Binding(get: { settings.lookOnStored }, set: { settings.lookOnStored = $0 }))
-                .font(.system(size: 12)).accessibilityIdentifier("goodFlowTestingLook")
-            Text("Entries without a photo show Good Flow. Open one and tap \u{201C}Good Flow\u{201D} at the bottom for the dials.")
+            Text("Hero theme (testing)").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
+            Picker("Hero theme", selection: Binding(get: { settings.heroThemeStored }, set: { settings.heroThemeStored = $0 })) {
+                ForEach(HeroTheme.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented).font(.system(size: 12)).accessibilityIdentifier("goodFlowTestingLook")
+            Text("How entries without a photo are drawn everywhere: the entry view, Cards, the Map card, List, Recents and Quick Capture. With Good Flow, open an entry and tap \u{201C}Good Flow\u{201D} at the bottom for the dials.")
                 .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
         }
         .padding(.top, 8)

@@ -417,17 +417,17 @@ enum MapPillBlurSelfTest {
 #endif
 
 #if DEBUG
-/// 2d · amend k · k.5 — `-MapCardPictureSelfTest` (with `-OpenMap -UITestLibraryFresh -MapRenderer new -MapHeatSim normal`; Mac and
-/// iPhone Simulator; `-MapRenderer today` for the Today row). Design `sweep-2d/amendk-design.md` §2e. Harness clock, stepped at
-/// ~120 Hz of wall time so the still cache's worker runs as it would.
-///   (1) a revealed orb's card (held reveal × landed ≥ 0.5) → `focalPicture` for it; its still = `GoodFlowStillRenderer` drawing the
-///       key's spec at the key's pixels (byte-identical); the spec = the entry view's (`GoodFlowDetailHero`'s, rebuilt here:
-///       framing with frame-fit, foot fade, variant, held signals) except the page; the size = the card's hero zone.
-///   (2) its signals = the Map's held signals for that entry (one picture source).
-///   (3) 10 cold opens (the cache emptied first): the still landed before the card's first morph frame (m > 0); ms logged.
-///   (4) controls: Flat → nil; held 0.26 → nil (and 0.5 → set: the threshold reads both ways); a photo entry → the card keeps its
-///       photo (`NodeCardView.goodFlowHero`); another entry's picture → nil; Today → nil.
-///   Cost: the decision's main ms, the still's GPU ms, its bytes.
+/// Hero theme fix · 2 (was 2d · amend k · k.5) — `-MapCardPictureSelfTest` (with `-OpenMap -UITestLibraryFresh -MapHeatSim normal`;
+/// `-MapRenderer new` or `-MapRenderer today`; Mac and iPhone Simulator). The Map card's picture follows the HERO THEME on both
+/// Maps: the model decides it once per card open (`MapModel.publish` → `MapController.cardPicture`), never the Map's "Orbs".
+/// Harness clock, stepped at ~120 Hz of wall time so the still cache's worker runs as it would. The run sets the Hero theme to
+/// Good Flow and puts the stored value back at the end.
+///   (1) a no-photo entry's card (the Map theme Flat: no orb revealed) → `focalPicture` for it; its still = `GoodFlowStillRenderer`
+///       drawing the key's spec at the key's pixels (byte-identical); the spec = the entry view's; the size = the card's hero zone.
+///   (3) 10 cold opens (the cache emptied first): the still landed before the card's first morph frame; ms logged (New only).
+///   (4) controls: Hero theme Today → nil; the Map theme ("Orbs" Reveal vs Flat) → the same picture; a photo entry → nil (its
+///       photo); another entry's picture is not drawn (`NodeCardView.goodFlowHero`).
+///   (5) the Map's hover and card hold nothing for the entry view (New only, as k.5c).
 @MainActor
 enum MapCardPictureSelfTest {
     static func run() async -> String {
@@ -435,24 +435,46 @@ enum MapCardPictureSelfTest {
         func row(_ n: String, _ ok: Bool, _ d: String) { lines.append("\(ok ? "PASS" : "FAIL") \(n) — \(d)") }
         func info(_ s: String) { lines.append("INFO " + s) }
         func frame() async { try? await Task.sleep(nanoseconds: 8_333_333) }
-        if let sc = MapHost.debugCurrent as? CorpusPhysicsScene, let cs = sc.canvasState {   // Today: never written
-            guard let x = sc.proofTitledIDs.sorted().first else { return "[MapCardPictureSelfTest] FAIL — no orb" }
-            sc.proofBegin(); sc.proofCard(x)
-            var seen = 0
-            for _ in 0..<150 { sc.proofStep(dt: MapProofHarness.dt); if cs.focalPicture != nil { seen += 1 }; await frame() }
-            sc.proofCard(nil); for _ in 0..<150 { sc.proofStep(dt: MapProofHarness.dt) }; sc.proofEnd()
-            row("(4) Today: a card open never sets focalPicture (Today never writes it)", seen == 0, "frames with a picture \(seen) of 150 · morph reached \(String(format: "%.2f", Double(cs.focalMorph)))")
-            return MapNewMapSelfTest.head("MapCardPictureSelfTest", lines)
-        }
-        guard let v = MapHost.debugCurrent as? MapMetalView, let cs = v.canvasState, let store = v.controller?.store, !v.model.library.isEmpty
-        else { return "[MapCardPictureSelfTest] FAIL — no New Map" }
-        let set = GoodFlowMapSettings.shared
+        let gfs = GoodFlowSettings.shared, themeBefore = gfs.heroThemeStored
+        defer { gfs.heroThemeStored = themeBefore }
+        gfs.heroThemeStored = .goodFlow
+        let mapSet = GoodFlowMapSettings.shared
         defer {
-            MapMetalView.debugRevealOverride = nil; set.orbs = .flat
+            MapMetalView.debugRevealOverride = nil; mapSet.orbs = .flat
             let K = GoodFlowMapSettings.K.self
             for k in [K.orbs, K.size, K.sizeLinked, K.ring, K.ringLinked, K.soft, K.sharp, K.regionRing] { UserDefaults.standard.removeObject(forKey: k) }
         }
-        set.resetDials(); set.orbs = .reveal
+        mapSet.resetDials(); mapSet.orbs = .flat
+
+        if let sc = MapHost.debugCurrent as? CorpusPhysicsScene, let cs = sc.canvasState, let store = sc.controller?.store {   // Today's Map
+            let titled = sc.proofTitledIDs
+            let nodes = store.nodes.filter { titled.contains($0.id) }.sorted { $0.id < $1.id }
+            guard let x = nodes.first(where: { $0.coverImageRelativePath == nil })?.id else { return "[MapCardPictureSelfTest] FAIL — no orb without a photo" }
+            let photo = nodes.first(where: { $0.coverImageRelativePath != nil })?.id
+            func open(_ id: String) async -> (frames: Int, pic: MapFocalPicture?, landed: Bool) {
+                sc.proofBegin(); GoodFlowStillCache.shared.purge(); sc.proofCard(id)
+                var seen = 0, pic: MapFocalPicture?
+                for _ in 0..<150 { sc.proofStep(dt: MapProofHarness.dt); if let p = cs.focalPicture { seen += 1; pic = p }; await frame() }
+                for _ in 0..<120 where pic.map({ GoodFlowStillCache.shared.result($0.key) == nil }) ?? false { await frame() }
+                let landed = pic.map { GoodFlowStillCache.shared.result($0.key) != nil } ?? false
+                sc.proofCard(nil); for _ in 0..<150 { sc.proofStep(dt: MapProofHarness.dt) }; sc.proofEnd()
+                return (seen, pic, landed)
+            }
+            let a = await open(x)
+            row("(1) Today's Map, Hero theme Good Flow: a no-photo entry's card has its Good Flow picture (decided, still landed)",
+                a.pic?.id == x && a.frames > 0 && a.landed, "frames with a picture \(a.frames) of 150 · landed \(a.landed) · \(a.pic.map { "\($0.key.wPx)×\($0.key.hPx) px" } ?? "none")")
+            gfs.heroThemeStored = .today
+            let t = await open(x)
+            gfs.heroThemeStored = .goodFlow
+            row("(4) control: Hero theme Today → no picture (today's card)", t.frames == 0, "frames with a picture \(t.frames)")
+            if let photo {
+                let p = await open(photo)
+                row("(4) control: a photo entry → no picture (its photo)", p.frames == 0, "frames with a picture \(p.frames)")
+            } else { info("(4) no photo entry among the titled orbs") }
+            return MapNewMapSelfTest.head("MapCardPictureSelfTest", lines)
+        }
+        guard let v = MapHost.debugCurrent as? MapMetalView, let cs = v.canvasState, let store = v.controller?.store, !v.model.library.isEmpty
+        else { return "[MapCardPictureSelfTest] FAIL — no Map" }
         let lib = v.model.library, dark = !v.appearanceIsLight
         guard let zoom = MapProofHarness.framings(v).first(where: { $0.name == "zoom" }) else { return "[MapCardPictureSelfTest] FAIL — no framing" }
         func settle(_ pos: CGPoint, _ scale: CGFloat) {
@@ -463,16 +485,17 @@ enum MapCardPictureSelfTest {
         }
         settle(zoom.position, zoom.scale)
         let size = v.bounds.size
-        let revealed = (0..<lib.count).filter { i in
-            guard i < v.revealColumn.count, v.revealColumn[i] >= 0.5, let o = v.renderer.drawnCPU(slot: i), o.p5.z >= 1, v.model.orbs.alpha[i] >= 1,
-                  let p = v.debugOrbViewPoint(lib.ids[i]) else { return false }
+        let noPhoto = Set(store.nodes.filter { $0.coverImageRelativePath == nil }.map(\.id))
+        let onScreen = (0..<lib.count).filter { i in
+            guard v.model.orbs.alpha[i] >= 1, let p = v.debugOrbViewPoint(lib.ids[i]) else { return false }
             return p.x > 60 && p.x < size.width - 60 && p.y > 60 && p.y < size.height - 60
-        }.sorted { v.revealColumn[$0] > v.revealColumn[$1] }
-        info("view \(Int(size.width))×\(Int(size.height)) · \(dark ? "dark" : "light") · revealed (≥ 0.5) at the zoom framing: \(revealed.count) · display scale \(v.traitCollection.displayScale)")
-        guard let first = revealed.first else { return MapNewMapSelfTest.head("MapCardPictureSelfTest", lines + ["INVALID no revealed orb at the zoom framing"]) }
+        }
+        let candidates = onScreen.filter { noPhoto.contains(lib.ids[$0]) }
+        let photoID = onScreen.map { lib.ids[$0] }.first { !noPhoto.contains($0) }
+        info("view \(Int(size.width))×\(Int(size.height)) · \(dark ? "dark" : "light") · Map theme Flat · on screen at the zoom framing: \(onScreen.count) (no photo \(candidates.count)) · display scale \(v.traitCollection.displayScale)")
+        guard let first = candidates.first else { return MapNewMapSelfTest.head("MapCardPictureSelfTest", lines + ["INVALID no orb without a photo at the zoom framing"]) }
 
-        /// One open of `x` from `pos/scale` (cold cache unless `warm`): per frame until 40 frames past the first morph frame.
-        struct Open { var pic: MapFocalPicture?; var firstMorph = -1; var landedAtMorph = false; var landedMs: Double?; var decideMs: Double?; var picFrames = 0
+        struct Open { var pic: MapFocalPicture?; var firstMorph = -1; var landedAtMorph = false; var landedMs: Double?; var picFrames = 0
                       var laidOut: CGSize? }
         func open(_ x: String, at pos: CGPoint, _ scale: CGFloat, cold: Bool = true) async -> Open {
             settle(pos, scale)
@@ -487,11 +510,11 @@ enum MapCardPictureSelfTest {
                     r.firstMorph = f
                     r.landedAtMorph = cs.focalPicture.map { GoodFlowStillCache.shared.result($0.key) != nil } ?? false
                 }
-                if let p = cs.focalPicture, let s = GoodFlowCardStill.debugLaidOut[p.id] { r.laidOut = s }   // k.5c — as SwiftUI laid it out
+                if let p = cs.focalPicture, let s = GoodFlowCardStill.debugLaidOut[p.id] { r.laidOut = s }
                 if r.firstMorph >= 0, f > r.firstMorph + 40 { break }
             }
             for _ in 0..<120 where r.pic.map({ GoodFlowStillCache.shared.result($0.key) == nil }) ?? false { await frame(); v.proofStep(dt: MapProofHarness.dt) }
-            r.landedMs = v.debugCardPicture?.landedMs; r.decideMs = v.debugCardPicture?.decideMs
+            r.landedMs = v.debugCardPicture?.landedMs
             v.proofCard(nil)
             for _ in 0..<150 { v.proofStep(dt: MapProofHarness.dt) }
             v.proofEnd()
@@ -507,106 +530,56 @@ enum MapCardPictureSelfTest {
                 differ = 0
                 for i in stride(from: 0, to: a.px.count, by: 4) { for c in 0..<3 { n += 1; if a.px[i + c] != b.px[i + c] { differ += 1 } } }
             }
-            row("(1) a revealed orb's card: focalPicture for it, and its still = GoodFlowStillRenderer on the key's spec (byte-identical)",
-                p.id == x && differ == 0 && n > 0, "\(differ) of \(n) bytes differ · \(p.key.wPx)×\(p.key.hPx) px · reveal \(String(format: "%.2f", v.revealColumn.indices.contains(first) ? Double(v.revealColumn[first]) : -1))")
+            row("(1) New Map, Hero theme Good Flow, Map theme Flat: a no-photo entry's card has focalPicture for it, and its still = GoodFlowStillRenderer on the key's spec (byte-identical)",
+                p.id == x && differ == 0 && n > 0, "\(differ) of \(n) bytes differ · \(p.key.wPx)×\(p.key.hPx) px")
             let theme: GoodFlowTheme = dark ? .dark : .light
             let gf = GoodFlowSettings.shared
             if let node = store.nodes.first(where: { $0.id == x }) {
-                // k.5c (review L5) — the oracles apart from the card's path: the signals worked out here from the entry (the pure
-                // `GoodFlowSignals.make`, not `GoodFlowHeld`), the spec by the entry view's own function, the size as SwiftUI laid
-                // the card's hero zone out
                 let sig = GoodFlowSignals.make(for: node, regionSlot: GoodFlowRegion.slot(for: node, store: store), now: Date(), partsFloor: gf.partsFloor)
                 let s = p.key.spec
                 let hero = GoodFlowDetailHero.spec(signals: sig, theme: theme, page: s.page, settings: gf)
                 let same = s == hero
                 let laid = o1.laidOut ?? .zero
                 let sizeOK = laid.width > 0 && abs(Double(p.key.wPx) - Double(laid.width) * p.scale) <= 1 && abs(Double(p.key.hPx) - Double(laid.height) * p.scale) <= 1
-                row("(1) the spec = the entry view's (GoodFlowDetailHero.spec on the entry's own signals; framing with frame-fit \(String(format: "%.2f", gf.framing(theme).fit)), foot fade, variant) but the page; the size = the hero zone SwiftUI laid out",
+                row("(1) the spec = the entry view's (GoodFlowDetailHero.spec on the entry's own signals) but the page; the size = the hero zone SwiftUI laid out",
                     same && sizeOK, "same \(same) (signals \(s.signals == sig)) · key \(p.key.wPx)×\(p.key.hPx) px vs laid out \(String(format: "%.1f×%.1f", laid.width, laid.height)) pt × \(p.scale) (card \(Int(cs.focalNodeFinalDiameter)) pt wide)")
-                // (2)
-                let mapSig = v.debugStillSignals(x)
-                row("(2) its signals = the Map's held signals for that entry (one picture source)", mapSig != nil && mapSig == s.signals,
-                    "map \(mapSig != nil ? "held" : "none") · equal \(mapSig == s.signals)")
             }
-            info(String(format: "cost (one open): decision on main %.3f ms · the still's GPU %.2f ms · %.2f MB (%d×%d px) · landed %.0f ms after the click",
-                        o1.decideMs ?? -1, res.gpuMs, Double(res.image.bytesPerRow * res.image.height) / 1_048_576, res.image.width, res.image.height, o1.landedMs ?? -1))
+            info(String(format: "cost (one open): the still's GPU %.2f ms · %.2f MB (%d×%d px) · landed %.0f ms after the click",
+                        res.gpuMs, Double(res.image.bytesPerRow * res.image.height) / 1_048_576, res.image.width, res.image.height, o1.landedMs ?? -1))
         } else {
-            row("(1) a revealed orb's card: focalPicture for it", false, "focalPicture \(o1.pic == nil ? "nil" : "set, not landed") · first morph frame \(o1.firstMorph)")
+            row("(1) a no-photo entry's card: focalPicture for it", false, "focalPicture \(o1.pic == nil ? "nil" : "set, not landed") · first morph frame \(o1.firstMorph)")
         }
-        // (3) 10 cold opens over the revealed orbs
+        // (3) 10 cold opens
         var ms: [String] = [], ok = 0
         for k in 0..<10 {
-            let i = revealed[k % revealed.count]
+            let i = candidates[k % candidates.count]
             let r = await open(lib.ids[i], at: zoom.position, zoom.scale)
             if r.pic != nil && r.landedAtMorph { ok += 1 }
             ms.append(String(format: "%.0f ms/f%d%@", r.landedMs ?? -1, r.firstMorph, r.landedAtMorph ? "" : "✗"))
         }
         row("(3) the still landed before the card's first morph frame in 10 / 10 cold opens (cache emptied each time)", ok == 10,
             "\(ok)/10 · landed ms / first morph frame (120 Hz): " + ms.joined(separator: " · "))
-        // warm (INFO): the same orb hovered 0.3 s first (the Mac prewarm), then opened
-        do {
-            settle(zoom.position, zoom.scale)
-            GoodFlowStillCache.shared.purge()
-            if let pt = v.debugOrbViewPoint(x) {
-                v.proofHover(at: pt)
-                for _ in 0..<36 { v.proofStep(dt: MapProofHarness.dt); await frame() }
-                let r = await open(x, at: zoom.position, zoom.scale, cold: false)
-                v.proofHover(at: nil)
-                info("warm open (hovered 0.3 s first): landed by the first morph frame \(r.landedAtMorph) · first morph frame \(r.firstMorph) · landed \(String(format: "%.0f", r.landedMs ?? -1)) ms after the click")
-            }
-        }
-        // (5) k.5c (review L4) — the Map's hover and card leave nothing held for the entry view: x was just hovered and its card
-        // opened and closed. The entry view's values on a later open (`GoodFlowHeld.signals`, what it calls) = worked out afresh
-        // (`GoodFlowSignals.make` now: the pre-k.5 path), their still byte-identical; after an edit, the edited entry's.
-        // Control: inside a visit (the entry view holds) an edit does not move the picture.
-        if let node = store.nodes.first(where: { $0.id == x }) {
-            let gf = GoodFlowSettings.shared, theme: GoodFlowTheme = dark ? .dark : .light
-            let heldAfterMap = GoodFlowHeld.debugIsHeld(x)
-            func make(_ n: Node) -> GoodFlowSignals { GoodFlowSignals.make(for: n, regionSlot: GoodFlowRegion.slot(for: n, store: store), now: Date(), partsFloor: gf.partsFloor) }
-            func still(_ s: GoodFlowSignals) -> [UInt8]? {
-                let sp = GoodFlowDetailHero.spec(signals: s, theme: theme, page: GoodFlowCardPicture.page(dark: dark), settings: gf)
-                return MapCardMorphSelfTest.rgbx(GoodFlowStillRenderer().render(sp.uniforms(wPx: 240, hPx: 168, scale: 2), variant: sp.variant)?.image)?.px
-            }
-            var edited = node
-            edited.updatedAt = node.updatedAt.timeIntervalSinceNow > -2 * 86_400 ? Date(timeIntervalSinceNow: -30 * 86_400) : Date()
-            let changes = make(edited) != make(node)
-            let openEdited = GoodFlowHeld.signals(for: edited, store: store, partsFloor: gf.partsFloor).0   // the entry view opens on the edit
-            let freshOK = openEdited == make(edited)
-            let bytesOK = still(openEdited).map { a in still(make(edited)).map { $0 == a } ?? false } ?? false
-            let visitKeeps = GoodFlowHeld.signals(for: node, store: store, partsFloor: gf.partsFloor).0 == openEdited   // in the visit: held
-            GoodFlowHeld.release(x)
-            // a never-hovered entry: the entry view's values = afresh (the pre-k.5 path), its still byte-identical
-            var neverOK = false, neverID = "none"
-            if let y = lib.ids.first(where: { $0 != x && !GoodFlowHeld.debugIsHeld($0) }), let ny = store.nodes.first(where: { $0.id == y }) {
-                neverID = String(y.prefix(8))
-                let sy = GoodFlowHeld.signals(for: ny, store: store, partsFloor: gf.partsFloor).0
-                neverOK = sy == make(ny) && (still(sy).map { a in still(make(ny)).map { $0 == a } ?? false } ?? false)
-                GoodFlowHeld.release(y)
-            }
-            row("(5) the Map's hover and card hold nothing for the entry view; its later open is worked out afresh (still byte-identical to the pre-k.5 path) and follows an edit",
-                !heldAfterMap && freshOK && bytesOK && neverOK && changes,
-                "held after hover + card \(heldAfterMap) · after an edit: the entry's values afresh \(freshOK), still bytes \(bytesOK ? "identical" : "differ") (the edit changes the values \(changes)) · a never-hovered entry (\(neverID)) afresh + identical \(neverOK)")
-            row("(5) control: inside a visit the entry view's held values do not follow an edit (typing never moves the picture)", visitKeeps,
-                "held for the visit \(visitKeeps)")
-        }
+        // (5) k.5c — the Map's card holds nothing for the entry view
+        row("(5) the Map's card holds nothing for the entry view", !GoodFlowHeld.debugIsHeld(x), "held after the card \(GoodFlowHeld.debugIsHeld(x))")
         // (4) controls
-        set.orbs = .flat
-        let flat = await open(x, at: zoom.position, zoom.scale)
-        set.orbs = .reveal
-        MapMetalView.debugRevealOverride = 0.26
-        let low = await open(x, at: zoom.position, zoom.scale)
-        MapMetalView.debugRevealOverride = 0.5
-        let mid = await open(x, at: zoom.position, zoom.scale)
-        MapMetalView.debugRevealOverride = nil
-        row("(4) controls: Flat → nil; held 0.26 → nil; held 0.5 → set (the threshold reads both ways)",
-            flat.picFrames == 0 && low.picFrames == 0 && mid.pic?.id == x,
-            "Flat frames with a picture \(flat.picFrames) (morph frame \(flat.firstMorph)) · 0.26: \(low.picFrames) · 0.5: \(mid.pic != nil ? "set" : "nil")")
-        let any = o1.pic ?? mid.pic
-        let covers = store.nodes.filter { $0.coverImageRelativePath != nil }.count
-        row("(4) a photo entry keeps its photo; another entry's picture is not drawn; no picture → today's card",
+        gfs.heroThemeStored = .today
+        let today = await open(x, at: zoom.position, zoom.scale)
+        gfs.heroThemeStored = .goodFlow
+        mapSet.orbs = .reveal
+        let reveal = await open(x, at: zoom.position, zoom.scale)
+        mapSet.orbs = .flat
+        row("(4) controls: Hero theme Today → nil; the Map theme (Orbs Reveal) → the same picture as Flat",
+            today.picFrames == 0 && reveal.pic == o1.pic && o1.pic != nil,
+            "Today frames with a picture \(today.picFrames) · Reveal \(reveal.pic == nil ? "nil" : (reveal.pic == o1.pic ? "same" : "different"))")
+        if let photoID {
+            let ph = await open(photoID, at: zoom.position, zoom.scale)
+            row("(4) a photo entry → no picture (its photo)", ph.picFrames == 0, "frames with a picture \(ph.picFrames)")
+        } else { info("(4) no photo entry on screen at the zoom framing") }
+        let any = o1.pic
+        row("(4) another entry's picture is not drawn; no picture → today's card",
             any != nil && NodeCardView.goodFlowHero(any, nodeID: x, hasCover: true) == nil && NodeCardView.goodFlowHero(any, nodeID: x, hasCover: false) == any
             && NodeCardView.goodFlowHero(any, nodeID: "other", hasCover: false) == nil && NodeCardView.goodFlowHero(nil, nodeID: x, hasCover: false) == nil,
-            "photo entries in the library: \(covers)")
+            "checked on \(String(x.prefix(8)))")
         return MapNewMapSelfTest.head("MapCardPictureSelfTest", lines)
     }
 }

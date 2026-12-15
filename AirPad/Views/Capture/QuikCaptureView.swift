@@ -1174,7 +1174,8 @@ private struct QuikCaptureHeroImageBanner: View {
             // live-16 — display-size decode (ImageIO, off main) through the ONE shared cache.
             guard let key = DisplayImageCache.coverKey(node),
                   let url = await store.coverImageURL(for: node) else { return }
-            guard let decoded = await DisplayImageCache.shared.load(path: key, url: url, pixels: DisplaySize.hero),
+            // Hero theme fix · 5 — a file not downloaded yet is asked for now and decoded when it arrives.
+            guard let decoded = await DisplayImageCache.shared.loadWhenReady(path: key, url: url, pixels: DisplaySize.hero),
                   decoded.size.height > 0 else { return }
             image = decoded
             aspect = decoded.size.width / decoded.size.height

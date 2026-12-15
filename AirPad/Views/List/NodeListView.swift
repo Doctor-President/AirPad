@@ -661,7 +661,7 @@ struct MacListRow: View, Equatable {
         .task(id: node.coverImageRelativePath) {
             if Self.syncThumbs, thumb == nil, let c = cachedCover { kept.cover = c; return }   // already drawn from the cache
             guard let url = await store.coverImageURL(for: node), let key = DisplayImageCache.coverKey(node) else { return }
-            thumb = await DisplayImageCache.shared.load(path: key, url: url, pixels: Int(40 * DisplaySize.scale))
+            thumb = await DisplayImageCache.shared.loadWhenReady(path: key, url: url, pixels: Int(40 * DisplaySize.scale))   // Hero theme fix · 5
         }
         .task(id: node.coverImageRelativePath == nil ? ListGradientThumbs.key(node, dark: scheme == .dark) : "") {
             guard node.coverImageRelativePath == nil else { if gradientThumb != nil { gradientThumb = nil }; return }

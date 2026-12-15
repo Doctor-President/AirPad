@@ -1,5 +1,6 @@
 import UIKit
 import ImageIO
+import SwiftUI
 
 /// live-16 — ONE display-size image cache for every surface that shows a photo: the Card view's cards and tiles, the
 /// Map's card, the detail hero, the gallery tiles, Quick Capture's hero and the Librarian's thumbnails.
@@ -286,5 +287,205 @@ extension CorpusStore {
             print("[DisplayImage] open \(node.id): held \(ms) ms for its hero + first row (\(ready() ? "ready" : "not ready — placeholders show"))")
             push()
         }
+    }
+}
+
+// MARK: - Hero theme fix · 5: a photo whose file arrives later
+
+/// Hero theme fix · 5 (the cohesion check: "a photo that never retries") — a cover whose file isn't readable yet (iCloud
+/// hasn't downloaded it, or it isn't in the folder yet) is watched until it is, and whoever asked decodes it again then,
+/// without a relaunch. Before this, every surface tried once: a nil decode stayed a blank card until the next launch.
+///
+///   - On-screen first: only a surface that is showing the entry asks (its `.task`), and the ask goes to iCloud at once
+///     (`startDownloadingUbiquitousItem`), ahead of the Mac's bulk "Keep the library on this Mac" sweep.
+///   - One watcher for every file: a single loop checks the waiting files (a fresh resource-value read per file, no
+///     decode), each on its own back-off (0.5 s doubling to 8 s), and checks them all at once when the library folder
+///     reports a change (`.librarySyncChanged`). It stops when nothing waits.
+///   - A waiter leaving (its view scrolled away: the task is cancelled) stops waiting; the file stays on the list while
+///     another waiter or a `watch` callback wants it.
+///   - Never writes a library file or attribute (the format rule): reads resource values, calls the download request.
+final class MediaArrivals: @unchecked Sendable {
+    static let shared = MediaArrivals()
+
+    private struct Watched {
+        let url: URL
+        var waiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
+        var callbacks: [String: @Sendable () -> Void] = [:]
+        /// The display-cache keys (`<entry id>/<relative path>`) of this file: what a surface can look up in `body`.
+        var keys: Set<String> = []
+        var interval: Double = 0.5
+        var due: Date = .distantPast
+        let since = Date()
+    }
+    private let lock = NSLock()
+    private var watched: [String: Watched] = [:]     // file path → who waits for it
+    private var loop: Task<Void, Never>?
+    private var observer: NSObjectProtocol?
+    /// Report numbers (never entry text): files that arrived while watched, waits started, download requests sent.
+    private(set) var arrivals = 0, waits = 0, requests = 0
+
+    private init() {
+        observer = NotificationCenter.default.addObserver(forName: .librarySyncChanged, object: nil, queue: nil) { [weak self] _ in
+            self?.checkAllSoon()
+        }
+    }
+
+    /// Can the file at `url` be read now: there, and (an iCloud file) downloaded. A fresh URL: a URL caches its values.
+    static func readable(_ url: URL) -> Bool {
+        let u = URL(fileURLWithPath: url.path)
+        guard FileManager.default.fileExists(atPath: u.path) else { return false }
+        if let s = (try? u.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]))?.ubiquitousItemDownloadingStatus {
+            return s != .notDownloaded
+        }
+        return true
+    }
+
+    /// Is this file (by its display-cache key) on its way? Synchronous, safe in `body`: a surface drawn outside a `.task`
+    /// (the Mac's card faces) shows its quiet "downloading" state from it.
+    func isWaiting(key: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return watched.values.contains { $0.keys.contains(key) }
+    }
+
+    /// Wait until the file at `url` is readable: true when it arrived, false when the waiting task was cancelled.
+    func wait(for url: URL, key: String? = nil) async -> Bool {
+        if Self.readable(url) { return true }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                lock.lock()
+                if Task.isCancelled { lock.unlock(); c.resume(returning: false); return }
+                let fresh = watched[url.path] == nil
+                watched[url.path, default: Watched(url: url)].waiters[id] = c
+                if let key { watched[url.path]?.keys.insert(key) }
+                waits += 1
+                lock.unlock()
+                if fresh { Self.request(url, counter: self) }
+                startLoop()
+            }
+        } onCancel: {
+            lock.lock()
+            let c = watched[url.path]?.waiters.removeValue(forKey: id)
+            if let w = watched[url.path], w.waiters.isEmpty, w.callbacks.isEmpty { watched[url.path] = nil }
+            lock.unlock()
+            c?.resume(returning: false)
+        }
+    }
+
+    /// Call `then` once when the file at `url` becomes readable (the Mac's card faces, which are drawn outside SwiftUI).
+    /// One callback per `key`: asking again replaces it. Watch only a file that isn't readable now (one that is readable
+    /// but undecodable would call back at once, for ever).
+    func watch(_ url: URL, key: String, cacheKey: String? = nil, then: @escaping @Sendable () -> Void) {
+        lock.lock()
+        let fresh = watched[url.path] == nil
+        watched[url.path, default: Watched(url: url)].callbacks[key] = then
+        if let cacheKey { watched[url.path]?.keys.insert(cacheKey) }
+        lock.unlock()
+        if fresh { Self.request(url, counter: self) }
+        startLoop()
+    }
+
+    /// Ask iCloud for the file now (a no-op for a file that isn't an iCloud item).
+    private static func request(_ url: URL, counter: MediaArrivals) {
+        guard (try? FileManager.default.startDownloadingUbiquitousItem(at: url)) != nil else { return }
+        counter.lock.lock(); counter.requests += 1; counter.lock.unlock()
+    }
+
+    private func checkAllSoon() {
+        lock.lock()
+        for k in watched.keys { watched[k]?.due = .distantPast; watched[k]?.interval = 0.5 }
+        lock.unlock()
+    }
+
+    private func startLoop() {
+        lock.lock(); defer { lock.unlock() }
+        guard loop == nil else { return }
+        loop = Task.detached(priority: .utility) { [weak self] in
+            // Sleeps until the next file is due (0.25–2 s; a library change resets every file's due time).
+            while let self, let wait = await self.tick() { try? await Task.sleep(for: .seconds(wait)) }
+        }
+    }
+
+    /// One pass: check the files that are due; resume the waiters of those that arrived. The seconds until the next pass,
+    /// nil when nothing waits (the loop ends).
+    private func tick() async -> Double? {
+        let now = Date()
+        lock.lock()
+        let due = watched.filter { $0.value.due <= now }.map { ($0.key, $0.value.url) }
+        lock.unlock()
+        var landed: [(URL, [CheckedContinuation<Bool, Never>], [@Sendable () -> Void], Double)] = []
+        for (path, url) in due {
+            let ok = Self.readable(url)
+            lock.lock()
+            if ok, let w = watched.removeValue(forKey: path) {
+                arrivals += 1
+                landed.append((url, Array(w.waiters.values), Array(w.callbacks.values), Date().timeIntervalSince(w.since)))
+            } else if !ok, var w = watched[path] {
+                w.due = Date().addingTimeInterval(w.interval)
+                w.interval = min(w.interval * 2, 8)
+                watched[path] = w
+            }
+            lock.unlock()
+        }
+        for (url, waiters, callbacks, secs) in landed {
+            print(String(format: "[MediaArrivals] arrived %@ after %.1f s · waiters %d · faces %d",
+                         url.lastPathComponent, secs, waiters.count, callbacks.count))
+            waiters.forEach { $0.resume(returning: true) }
+            callbacks.forEach { $0() }
+        }
+        lock.lock(); defer { lock.unlock() }
+        if watched.isEmpty { loop = nil; return nil }
+        let next = watched.values.map(\.due).min() ?? Date()
+        return min(max(next.timeIntervalSinceNow, 0.25), 2)
+    }
+}
+
+extension DisplayImageCache {
+    /// Hero theme fix · 5 — `load`, and when the file isn't readable yet: ask iCloud for it now, report
+    /// `downloading(true)`, wait until it arrives (`MediaArrivals`), decode again, report `downloading(false)`. Nil only
+    /// when the waiting view went away (the task was cancelled) or the file is there but isn't a picture.
+    func loadWhenReady(path: String, url: URL, pixels: Int,
+                       downloading: @escaping @MainActor (Bool) -> Void = { _ in }) async -> UIImage? {
+        var retried = false
+        while !Task.isCancelled {
+            if let image = await load(path: path, url: url, pixels: pixels) { return image }
+            if MediaArrivals.readable(url) {
+                // There and readable, but no picture: once more (it may have landed between the decode and the check).
+                if retried { return nil }
+                retried = true
+                continue
+            }
+            await downloading(true)
+            let arrived = await MediaArrivals.shared.wait(for: url, key: path)
+            await downloading(false)
+            guard arrived else { return nil }
+        }
+        return nil
+    }
+}
+
+/// Hero theme fix · 5 — the quiet "downloading" state a photo's place shows while its file is on its way (in place of a
+/// blank card): a small cloud glyph, faded in after a moment (a photo that is only decoding never shows it). No endless
+/// animation (a never-ending one keeps the window drawing every frame). `still`: drawn at once (the Mac's card faces are
+/// pictures of the card).
+struct CoverDownloadingMark: View {
+    var size: CGFloat = 22
+    var still = false
+    @State private var shown = false
+
+    var body: some View {
+        Image(systemName: "icloud.and.arrow.down")
+            .font(.system(size: size, weight: .regular))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+            .opacity(still || shown ? 0.5 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .allowsHitTesting(false)
+            .accessibilityLabel("Downloading photo")
+            .task {
+                guard !still else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                withAnimation(.easeIn(duration: 0.4)) { shown = true }
+            }
     }
 }

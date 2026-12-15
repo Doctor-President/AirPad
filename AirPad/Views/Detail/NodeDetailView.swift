@@ -2476,7 +2476,7 @@ struct AsyncImageFromURL: View {
         .task(id: url) {
             // live-16 — display-size decode off the main thread through the ONE shared cache (was the full original,
             // read in a main-actor Task).
-            image = await DisplayImageCache.shared.load(path: url.path, url: url, pixels: DisplaySize.card)
+            image = await DisplayImageCache.shared.loadWhenReady(path: url.path, url: url, pixels: DisplaySize.card)   // Hero theme fix · 5
         }
     }
 }
@@ -2904,8 +2904,8 @@ private struct HeroPickerCell: View {
             fallbackParentItem: parentItem
         ) else { return }
         // live-16 — display-size decode through the ONE shared cache (was the full original).
-        image = await DisplayImageCache.shared.load(path: DisplayImageCache.key(nodeID: nodeID, relativePath: galleryItem.file),
-                                                    url: url, pixels: DisplaySize.galleryTile)
+        image = await DisplayImageCache.shared.loadWhenReady(path: DisplayImageCache.key(nodeID: nodeID, relativePath: galleryItem.file),
+                                                             url: url, pixels: DisplaySize.galleryTile)   // Hero theme fix · 5
     }
 }
 
@@ -3063,6 +3063,8 @@ private struct HeroImageBanner: View {
     @State private var aspect: CGFloat? = nil
     /// live-14 — the image could not be resolved or decoded (vs still loading). Only a failure shows the no-hero look.
     @State private var loadFailed = false
+    /// Hero theme fix · 5 — the photo's file is on its way (iCloud): the band shows the quiet downloading state.
+    @State private var downloading = false
     /// Detail-View pass — hero visible-height cap, dialed via the dev panel
     /// (default 420 = the prior literal). Gradient fallback keeps its fixed 200.
     @State private var visualSettings = EntryVisualSettings.shared
@@ -3273,6 +3275,7 @@ private struct HeroImageBanner: View {
                 // live-14 — LOADING: this entry HAS a hero (the node says so), so never the glass — the band without it,
                 // as before the glass became the header (T saw the glass flash before big photos decoded).
                 BandGradientExpanded(node: node, totalHeight: 200 + topInset, glass: false)
+                    .overlay { if downloading { CoverDownloadingMark().padding(.top, topInset) } }   // Hero theme fix · 5
             }
         }
         // live-16 — the header state as RENDERED: the first frame's state, then each change (`HeroHeaderFlash`).
@@ -3305,7 +3308,9 @@ private struct HeroImageBanner: View {
             if let hit = DisplayImageCache.shared.image(path: key, atLeast: maxPixel) {
                 decoded = hit
             } else if let url = await store.coverImageURL(for: node) {
-                decoded = await DisplayImageCache.shared.load(path: key, url: url, pixels: maxPixel)
+                // Hero theme fix · 5 — a file not downloaded yet is asked for now and decoded when it arrives (was: a
+                // permanent `loadFailed` until the entry was opened again).
+                decoded = await DisplayImageCache.shared.loadWhenReady(path: key, url: url, pixels: maxPixel) { downloading = $0 }
             } else {
                 decoded = nil
             }
@@ -3393,6 +3398,10 @@ private struct BandHeroBackdrop: View {
         .task(id: coverPath) {
             image = nil
             guard let url = await store.coverImageURL(for: node) else { return }
+            // Hero theme fix · 5 — a file not downloaded yet: decoded when it arrives (the band shows meanwhile).
+            if !(await Task.detached(priority: .userInitiated, operation: { MediaArrivals.readable(url) }).value) {   // off main
+                guard await MediaArrivals.shared.wait(for: url, key: DisplayImageCache.coverKey(node)) else { return }
+            }
             let scale = DisplaySize.scale
             // The band is short; downsample to its own pixel box (blurred anyway).
             let maxPixel = Int(max(width, height) * scale)
@@ -3564,6 +3573,8 @@ private struct MacPhotoHero: View {
     @State private var image: UIImage?
     @State private var pixels: CGSize = .zero
     @State private var failed = false
+    /// Hero theme fix · 5 — the photo's file is on its way (iCloud): the band shows the quiet downloading state.
+    @State private var downloading = false
     @State private var backdrop: UIImage?
     #if DEBUG || DEVSWITCHES
     @AppStorage(MacHeroPlacement.key) private var placementRaw = MacHeroPlacement.blur.rawValue
@@ -3607,9 +3618,10 @@ private struct MacPhotoHero: View {
                     .mask(fadeMask)
                     .offset(x: f.minX, y: total - f.height)
                     .accessibilityIdentifier("macHeroPhoto")
-            } else if failed {
+            } else if failed || downloading {
                 BandGradientExpanded(node: node, totalHeight: 200 + topInset, glass: false)
                     .frame(width: width)
+                    .overlay { if downloading { CoverDownloadingMark().padding(.top, topInset) } }   // Hero theme fix · 5
             }
         }
         .frame(width: width, height: total)
@@ -3620,6 +3632,14 @@ private struct MacPhotoHero: View {
             image = nil; failed = false; backdrop = nil   // a new cover never shows the old cover's blur
             if placement == .blur { MacHeroBlur.warm() }   // the blur's context builds beside the decode (first open only)
             guard let key = DisplayImageCache.coverKey(node), let url = await store.coverImageURL(for: node) else { failed = true; return }
+            // Hero theme fix · 5 — a file not downloaded yet: asked for now, the downloading state until it arrives (was:
+            // a permanent `failed` until the entry was opened again).
+            if !(await Task.detached(priority: .userInitiated, operation: { MediaArrivals.readable(url) }).value) {   // off main
+                downloading = true
+                let arrived = await MediaArrivals.shared.wait(for: url, key: key)
+                downloading = false
+                guard arrived else { return }
+            }
             let px = await Task.detached(priority: .userInitiated) { MacPhotoHero.pixelSize(url) }.value
             pixels = px
             // Decoded at the size it is shown at most (its own pixels, the band, the pane) — never upscaled.

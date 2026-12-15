@@ -62,6 +62,8 @@ struct GalleryItemTile: View {
     @State private var image: UIImage? = nil
     /// live-16 — the file couldn't be resolved or decoded: only then the media glyph (never while a local photo loads).
     @State private var loadFailed = false
+    /// Hero theme fix · 5 — the photo's file is on its way (iCloud): a cloud glyph, not the broken-photo one.
+    @State private var downloading = false
     /// live-16 — whether the tile's first frame already had its picture (from the cache); if not, it fades in.
     @State private var appearedWithImage = false
 
@@ -96,7 +98,10 @@ struct GalleryItemTile: View {
                 Rectangle()
                     .fill(AppearancePalette.ink.opacity(0.08))
                     .overlay {
-                        if loadFailed || galleryItem.mediaType == .video {
+                        if downloading {
+                            Image(systemName: "icloud.and.arrow.down")
+                                .foregroundStyle(AppearancePalette.ink.opacity(0.3))
+                        } else if loadFailed || galleryItem.mediaType == .video {
                             Image(systemName: galleryItem.mediaType == .video ? "video" : "photo")
                                 .foregroundStyle(AppearancePalette.ink.opacity(0.3))
                         }
@@ -161,7 +166,9 @@ struct GalleryItemTile: View {
         // Off-main decode, at gallery-tile size (live-16: ImageIO downsampling through the ONE shared cache — was the
         // full original via `UIImage(data:)`). Commit the @State write + aspect callback together on main so a
         // re-render can't observe an image without its aspect.
-        guard let decoded = await DisplayImageCache.shared.load(path: cacheKey, url: url, pixels: DisplaySize.galleryTile) else {
+        // Hero theme fix · 5 — a file not downloaded yet is asked for now and decoded when it arrives.
+        guard let decoded = await DisplayImageCache.shared.loadWhenReady(path: cacheKey, url: url, pixels: DisplaySize.galleryTile,
+                                                                         downloading: { downloading = $0 }) else {
             loadFailed = true
             return
         }

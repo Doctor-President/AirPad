@@ -683,6 +683,8 @@ struct GridTileHeroImage: View, Equatable {   // internal: the Mac Today tiles u
 
     @Environment(CorpusStore.self) private var store
     @State private var image: UIImage? = nil
+    /// Hero theme fix · 5 — the photo's file is on its way (iCloud): the quiet downloading state, not a blank tile.
+    @State private var downloading = false
     #if targetEnvironment(macCatalyst)
     /// Sweep 2c · 1.3 speed fix-up — set while a Mac card's face is rendered: a photo not yet decoded is noted there.
     @Environment(\.macCardFaceProbe) private var faceProbe
@@ -727,6 +729,10 @@ struct GridTileHeroImage: View, Equatable {   // internal: the Mac Today tiles u
                         .resizable()
                         .scaledToFill()
                 }
+            } else if downloading {
+                CoverDownloadingMark()
+            } else if faceWaiting {
+                CoverDownloadingMark(still: true)   // a Mac card face drawn while the file is on its way
             } else {
                 Color.clear
             }
@@ -738,19 +744,54 @@ struct GridTileHeroImage: View, Equatable {   // internal: the Mac Today tiles u
             // live-16 — decoded at display size through the ONE shared cache (was the full original via
             // `UIImage(data:)`); the detail hero opened from this card renders this decode on its first frame.
             guard let key = DisplayImageCache.coverKey(node) else { return }
-            let decoded = await DisplayImageCache.shared.load(path: key, url: url, pixels: DisplaySize.tile)
+            // Hero theme fix · 5 — a file not downloaded yet is asked for now and decoded when it arrives.
+            let decoded = await DisplayImageCache.shared.loadWhenReady(path: key, url: url, pixels: DisplaySize.tile) { downloading = $0 }
             if let decoded { image = decoded }
         }
+    }
+
+    /// Hero theme fix · 5 — a Mac card face (a picture, no `.task`) of a photo whose file is on its way.
+    private var faceWaiting: Bool {
+        #if targetEnvironment(macCatalyst)
+        guard faceProbe != nil, let key = DisplayImageCache.coverKey(node) else { return false }
+        return MediaArrivals.shared.isWaiting(key: key)
+        #else
+        return false
+        #endif
     }
 
     #if targetEnvironment(macCatalyst)
     /// A face render (the probe set) before this photo is decoded: note how to decode it (the `.task` below, once).
     private func noteMissing() {
         guard let probe = faceProbe, image == nil, shown == nil, node.coverImageRelativePath != nil else { return }
+        // Hero theme fix · 5 — its file is on its way: the face is drawn as it is (the downloading state) and drawn again
+        // when the file arrives (the watch below), instead of three tries and a photo-less face kept for ever.
+        // (Another surface may be the one waiting — a List row, the Librarian — so the face registers its own watch too.)
         let store = self.store, node = self.node
+        if faceWaiting {
+            Task { if let url = await store.coverImageURL(for: node) { Self.watchForFace(url, node: node, onlyIfAway: false) } }
+            return
+        }
         probe.loads.append {
             guard let url = await store.coverImageURL(for: node), let key = DisplayImageCache.coverKey(node) else { return }
-            _ = await DisplayImageCache.shared.load(path: key, url: url, pixels: DisplaySize.tile)
+            if await DisplayImageCache.shared.load(path: key, url: url, pixels: DisplaySize.tile) == nil {
+                Self.watchForFace(url, node: node, onlyIfAway: true)
+            }
+        }
+    }
+    #endif
+
+    #if targetEnvironment(macCatalyst)
+    /// Hero theme fix · 5 — the face is drawn again when the file arrives. Off the main thread (a file probe and the iCloud
+    /// request). `onlyIfAway`: only a file that isn't readable now (one readable but undecodable would call back at once).
+    nonisolated private static func watchForFace(_ url: URL, node: Node, onlyIfAway: Bool) {
+        guard let key = DisplayImageCache.coverKey(node) else { return }
+        let id = node.id
+        Task.detached(priority: .utility) {
+            if onlyIfAway, MediaArrivals.readable(url) { return }
+            MediaArrivals.shared.watch(url, key: "face:\(id)", cacheKey: key) {
+                Task { @MainActor in MacCardFaces.shared.refresh(id) }
+            }
         }
     }
     #endif

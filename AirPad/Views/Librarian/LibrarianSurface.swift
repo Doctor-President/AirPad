@@ -2881,7 +2881,7 @@ private struct SearchHeroRow: View {
             guard let url = await store.coverImageURL(for: node) else { return }
             // live-16 — a 52 pt thumbnail: decoded at that size through the ONE shared cache (was the full original).
             guard let key = DisplayImageCache.coverKey(node) else { return }
-            image = await DisplayImageCache.shared.load(path: key, url: url, pixels: Int(52 * DisplaySize.scale))
+            image = await DisplayImageCache.shared.loadWhenReady(path: key, url: url, pixels: Int(52 * DisplaySize.scale))   // Hero theme fix · 5
         }
     }
 }

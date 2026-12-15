@@ -194,6 +194,8 @@ final class MacCardFaces {
 
     /// Counters for the bench and the recorder (never entry text).
     private(set) var rendered = 0, renderedNow = 0, renderedQueued = 0, incomplete = 0, gaveUp = 0, hits = 0, standIns = 0
+    /// Hero theme fix · 5 — faces drawn again because their photo arrived.
+    private(set) var arrivals = 0
     private(set) var renderMs = 0.0, renderMsMax = 0.0
     var cachedCount: Int { faces.count }
     var cachedMB: Double { Double(bytes) / 1_048_576 }
@@ -225,6 +227,14 @@ final class MacCardFaces {
 
     /// An entry the view saw change: its faces are stale (a new generation in every key).
     func invalidate(_ id: String) { gens[id, default: 0] += 1 }
+
+    /// Hero theme fix · 5 — an entry's photo arrived (its file was on its way when the face was drawn): its faces are
+    /// stale, and the cells showing it pick their face again (drawn with the photo now).
+    func refresh(_ id: String) {
+        invalidate(id)
+        arrivals += 1
+        for case let c as MacEntryCollectionView.Coordinator in listeners.allObjects { c.entryChanged(id) }
+    }
 
     func key(_ n: Node, size: CGSize, dark: Bool, scale: CGFloat, font: EntryBodyFont) -> Key {
         Key(id: n.id, fields: Self.fields(n), gen: gens[n.id] ?? 0,

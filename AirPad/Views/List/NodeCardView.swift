@@ -1261,6 +1261,8 @@ private struct CardHeroImage: View, Equatable {
 
     @Environment(CorpusStore.self) private var store
     @State private var image: UIImage? = nil
+    /// Hero theme fix · 5 — the photo's file is on its way (iCloud): the quiet downloading state, not a blank card.
+    @State private var downloading = false
 
     // `Node.==` is id-only, so a heroCrop (or cover-path) change on the SAME node
     // wouldn't re-render this child — the framing only refreshed after navigating
@@ -1300,6 +1302,8 @@ private struct CardHeroImage: View, Equatable {
                         .resizable()
                         .scaledToFill()
                 }
+            } else if downloading {
+                CoverDownloadingMark()
             } else {
                 Color.clear
             }
@@ -1311,7 +1315,8 @@ private struct CardHeroImage: View, Equatable {
             // live-16 — decoded at display size through the ONE shared cache (was the full original via
             // `UIImage(data:)`); the detail hero opened from this card renders this decode on its first frame.
             guard let key = DisplayImageCache.coverKey(node) else { return }
-            let decoded = await DisplayImageCache.shared.load(path: key, url: url, pixels: DisplaySize.card)
+            // Hero theme fix · 5 — a file not downloaded yet is asked for now and decoded when it arrives.
+            let decoded = await DisplayImageCache.shared.loadWhenReady(path: key, url: url, pixels: DisplaySize.card) { downloading = $0 }
             if let decoded { image = decoded }
         }
     }

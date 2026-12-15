@@ -211,6 +211,11 @@ extension RunningOnMac {
         guard let name = d.string(forKey: "MacSnapshot"), !name.isEmpty else { return }
         let after = d.object(forKey: "MacSnapshotAfter") == nil ? 12 : d.double(forKey: "MacSnapshotAfter")
         DispatchQueue.main.asyncAfter(deadline: .now() + after) { snapshot(name) }
+        // Hero theme fix · 5 — a second still of the same launch (`-MacSnapshotAgainAfter <s>` → `<name>-2.png`): the
+        // before / after of the late-file proof.
+        if d.object(forKey: "MacSnapshotAgainAfter") != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + d.double(forKey: "MacSnapshotAgainAfter")) { snapshot(name + "-2") }
+        }
     }
 
     /// The window (and each sheet) drawn in-process to `<tmp>/macshots/<name>.png`; returns the main image's path.

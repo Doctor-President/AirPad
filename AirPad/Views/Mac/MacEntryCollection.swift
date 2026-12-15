@@ -1109,6 +1109,12 @@ struct MacEntryCollectionView: UIViewRepresentable {
             for case let cell as MacEntryCardCell in cv.subviews where cell.node?.id == f.key.id { cell.faceLanded(f) }
         }
 
+        /// Hero theme fix · 5 — one entry's face is stale (its photo arrived): its cells pick their face again.
+        func entryChanged(_ id: String) {
+            guard mode.isCards, let cv = collectionView else { return }
+            for case let cell as MacEntryCardCell in cv.subviews where cell.node?.id == id { cell.restyle() }
+        }
+
         /// A setting every card reads changed: every card picks its face again, then the scope is warmed again.
         func styleChanged() {
             guard mode.isCards, let cv = collectionView else { return }

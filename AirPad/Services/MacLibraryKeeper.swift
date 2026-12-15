@@ -139,7 +139,11 @@ actor MacLibraryKeeper {
         MacProofLog.note("4.6", "sweep \(reason): \(scan.line)\(fake ? " · FAKE (every 3rd file, no requests sent)" : "")")
         var requested = 0, batches = 0, stopped = false
         var pending: [URL] = []
-        var queue = scan.evicted[...]
+        // Hero theme fix · 5 — notes and pictures first, videos last (a video is the bulk of the bytes and no card waits on
+        // it). The covers on screen don't queue here: their surface asks iCloud for them at once (`MediaArrivals`).
+        let order = Self.ordered(scan.evicted)
+        MacProofLog.note("4.6", "order: \(order.count - order.filter(Self.isVideo).count) first · \(order.filter(Self.isVideo).count) videos last")
+        var queue = order[...]
         while !queue.isEmpty {
             guard MacKeepDownloaded.isOn, !Task.isCancelled else { stopped = true; break }
             let batch = queue.prefix(batchSize)
@@ -166,6 +170,11 @@ actor MacLibraryKeeper {
         MacProofLog.note("4.6", "sweep \(reason) end: \(summary) · main thread \(Thread.isMainThread ? "YES" : "no")")
         return summary
     }
+
+    static let videoExtensions: Set<String> = ["mov", "mp4", "m4v", "avi", "mkv", "webm", "3gp", "hevc"]
+    static func isVideo(_ url: URL) -> Bool { videoExtensions.contains(url.pathExtension.lowercased()) }
+    /// The sweep's order: everything that isn't a video (notes, pictures) in folder order, then the videos.
+    static func ordered(_ urls: [URL]) -> [URL] { urls.filter { !isVideo($0) } + urls.filter(isVideo) }
 
     /// Walks the library (hidden files too: an old-style placeholder is `.<name>.icloud`). Reads resource values only.
     static func scan(root: URL, fakeEvictedEvery: Int = 0) -> LibraryDownloadScan {

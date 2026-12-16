@@ -117,13 +117,21 @@ struct BlobLookInputs: Hashable, Sendable {
     }
 }
 
+/// What a blob picture's owner observes so a dial paste or an engine switch redraws it (bumped by BlobLookDials / the
+/// testing panel). One Int: reading it costs a body nothing.
+@Observable
+final class BlobLookState: @unchecked Sendable {
+    static let shared = BlobLookState()
+    var revision = 0
+}
+
 /// The DEBUG / TestFlight dials on top of the JSON (the Lab's copy-values text pastes here). Empty = the JSON's values.
 final class BlobLookDials: @unchecked Sendable {
     static let shared = BlobLookDials()
     private let lock = NSLock()
     /// Launch arguments `-lab.blobs.<key>[.light|.dark][@frame] <value>` (DEBUG / TestFlight) start the dials.
     private init() {
-        #if DEBUG || TESTFLIGHT
+        #if DEBUG || DEVSWITCHES
         var lines: [String] = []
         for (k, v) in UserDefaults.standard.dictionaryRepresentation() where k.hasPrefix("lab.blobs.") { lines.append("-\(k) \(v)") }
         if !lines.isEmpty { apply(text: lines.joined(separator: "\n")) }
@@ -155,19 +163,33 @@ final class BlobLookDials: @unchecked Sendable {
             if let x = Double(val) { t[key] = x }
             else if let i = BlobLookSpec.shared.blendModes.firstIndex(of: val) { t[key] = Double(i) }
         }
-        lock.lock(); table = t; revision &+= 1; lock.unlock()
+        lock.lock(); table = t; revision &+= 1; let r = revision; lock.unlock()
+        DispatchQueue.main.async { BlobLookState.shared.revision = r }
         return t.count
     }
-    func reset() { lock.lock(); table = [:]; revision &+= 1; lock.unlock() }
+    func reset() { lock.lock(); table = [:]; revision &+= 1; let r = revision; lock.unlock(); DispatchQueue.main.async { BlobLookState.shared.revision = r } }
+    /// The dials as the Lab's copy-values text (paste back here or into the Lab).
+    var text: String {
+        lock.lock(); defer { lock.unlock() }
+        return table.keys.sorted().map { k in
+            let x = table[k]!
+            let isBlend = k.hasPrefix("lobe") && k.contains(".blend")
+            let modes = BlobLookSpec.shared.blendModes
+            let val = isBlend && Int(x) >= 0 && Int(x) < modes.count ? modes[Int(x)] : String(format: "%g", x)
+            return "-lab.blobs.\(k) \(val)"
+        }.joined(separator: "\n")
+    }
+    var count: Int { lock.lock(); defer { lock.unlock() }; return table.count }
     var isEmpty: Bool { lock.lock(); defer { lock.unlock() }; return table.isEmpty }
 }
 
-/// Which engine draws the Today blobs. The shader (blobs.wgsl) everywhere; DEBUG and TestFlight builds can put the old
+/// Which engine draws the Today blobs. The shader (blobs.wgsl) everywhere; DEBUG and testing (DEVSWITCHES) builds can put the old
 /// SwiftUI field back for an A/B (`-blobs.engine swiftui`, or the testing switch) — App Store builds have no switch.
 enum BlobLookEngine {
     static let key = "blobs.engine"
     static var shader: Bool {
-        #if DEBUG || TESTFLIGHT
+        #if DEBUG || DEVSWITCHES
+        _ = BlobLookState.shared.revision   // observed: the testing switch redraws every owner
         return UserDefaults.standard.string(forKey: key) != "swiftui"
         #else
         return true

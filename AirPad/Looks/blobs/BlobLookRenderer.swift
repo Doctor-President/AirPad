@@ -14,7 +14,15 @@ final class BlobLookRenderer: @unchecked Sendable {
     let queue: MTLCommandQueue
     let pixelFormat: MTLPixelFormat = .bgra8Unorm      // the shader writes P3-encoded values; the layer / still is tagged P3
     let pipeline: MTLRenderPipelineState
-    static let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)!
+    /// Display P3 out (the default). DEBUG `-blobs.p3 NO`: sRGB out (the same colours, sRGB-encoded; for checking tools
+    /// that read a layer's bytes without colour management).
+    static let p3: Bool = {
+        #if DEBUG
+        if UserDefaults.standard.object(forKey: "blobs.p3") != nil { return UserDefaults.standard.bool(forKey: "blobs.p3") }
+        #endif
+        return true
+    }()
+    static let colorSpace = p3 ? CGColorSpace(name: CGColorSpace.displayP3)! : CGColorSpace(name: CGColorSpace.sRGB)!
 
     private init() {
         device = MTLCreateSystemDefaultDevice()!
@@ -47,7 +55,7 @@ final class BlobLookRenderer: @unchecked Sendable {
 
     /// The uniforms for one frame: the inputs' values plus the runtime ones.
     static func uniforms(_ inputs: BlobLookInputs, wPx: Int, hPx: Int, scale: Double, time: Double,
-                         tilt: SIMD2<Double> = .zero, origin: CGPoint = .zero, p3: Bool = true) -> [SIMD4<Float>] {
+                         tilt: SIMD2<Double> = .zero, origin: CGPoint = .zero, p3: Bool = BlobLookRenderer.p3) -> [SIMD4<Float>] {
         var v = inputs.values()
         v["resX"] = Double(wPx); v["resY"] = Double(hPx); v["scale"] = scale; v["time"] = time
         v["tiltX"] = tilt.x; v["tiltY"] = tilt.y; v["originX"] = Double(origin.x); v["originY"] = Double(origin.y)
@@ -57,7 +65,7 @@ final class BlobLookRenderer: @unchecked Sendable {
 
     /// Draw, wait, read back (any thread). `rgba` is top row first; the image is tagged Display P3 (sRGB with p3 off).
     struct Still { let image: CGImage; let rgba: [UInt8]; let gpuMs: Double }
-    func renderStill(_ u: [SIMD4<Float>], w: Int, h: Int, p3: Bool = true) -> Still? {
+    func renderStill(_ u: [SIMD4<Float>], w: Int, h: Int, p3: Bool = BlobLookRenderer.p3) -> Still? {
         guard w > 1, h > 1 else { return nil }
         let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pixelFormat, width: w, height: h, mipmapped: false)
         td.usage = [.renderTarget, .shaderRead]; td.storageMode = .private
@@ -118,8 +126,11 @@ final class BlobLookStillCache {
     @ObservationIgnored private var syncOrder: [Key] = []
     func renderNow(_ k: Key) -> CGImage? {
         if let r = syncResults[k] { return r }
-        let u = BlobLookRenderer.uniforms(k.inputs, wPx: k.wPx, hPx: k.hPx, scale: k.scale, time: k.time)
-        guard let s = BlobLookRenderer.shared.renderStill(u, w: k.wPx, h: k.hPx) else { return nil }
+        // sRGB-encoded and tagged sRGB: an ImageRenderer snapshot (the Mac card face) keeps the bytes it is given, and the
+        // in-process Mac snapshot read P3 bytes as sRGB (+47–70 red on saturated slivers, blob pilot); every lobe colour is
+        // inside sRGB, so the picture is the same.
+        let u = BlobLookRenderer.uniforms(k.inputs, wPx: k.wPx, hPx: k.hPx, scale: k.scale, time: k.time, p3: false)
+        guard let s = BlobLookRenderer.shared.renderStill(u, w: k.wPx, h: k.hPx, p3: false) else { return nil }
         drawn += 1; gpuMsTotal += s.gpuMs
         syncResults[k] = s.image; syncOrder.append(k)
         if syncOrder.count > 64 { syncResults[syncOrder.removeFirst()] = nil }

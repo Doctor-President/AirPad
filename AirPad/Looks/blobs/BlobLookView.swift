@@ -183,7 +183,7 @@ final class BlobLookSurfaceView: UIView {
         var v: [String: Double]
         if let c = cached, c.w == tex.width, c.h == tex.height, c.scale == scale { v = c.values } else {
             v = inputs.values()
-            v["resX"] = Double(tex.width); v["resY"] = Double(tex.height); v["scale"] = scale; v["p3"] = 1
+            v["resX"] = Double(tex.width); v["resY"] = Double(tex.height); v["scale"] = scale; v["p3"] = BlobLookRenderer.p3 ? 1 : 0
             cached = (tex.width, tex.height, scale, v)
         }
         v["time"] = timeSource?() ?? BlobLookClock.now()
@@ -205,3 +205,44 @@ enum BlobLookTilt {
         return SIMD2(Double(t.x * GlassRender.tiltX), Double(t.y * GlassRender.tiltY)) * glassWidth
     }
 }
+
+#if DEBUG || DEVSWITCHES
+/// Blob pilot — "Today blobs (testing)" (Settings › About, tap the version five times; under "Hero theme (testing)"):
+/// the engine A/B, and the Lab's copy-values text pasted in (every blob picture redraws with it).
+struct BlobLookTestingPanel: View {
+    @State private var state = BlobLookState.shared
+    @State private var note = ""
+    private var engine: Binding<String> {
+        Binding(get: { _ = state.revision; return UserDefaults.standard.string(forKey: BlobLookEngine.key) ?? "shader" },
+                set: { UserDefaults.standard.set($0, forKey: BlobLookEngine.key); BlobLookStillCache.shared.purge(); state.revision &+= 1 })
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Today blobs (testing)").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
+            Picker("Blob engine", selection: engine) {
+                Text("Shader").tag("shader")
+                Text("Old field").tag("swiftui")
+            }
+            .pickerStyle(.segmented).font(.system(size: 12)).accessibilityIdentifier("blobLookEngine")
+            HStack(spacing: 10) {
+                Button("Paste Lab values") {
+                    let n = BlobLookDials.shared.apply(text: UIPasteboard.general.string ?? "")
+                    BlobLookStillCache.shared.purge()
+                    note = n == 0 ? "No -lab.blobs lines on the clipboard" : "\(n) values in use"
+                }.accessibilityIdentifier("blobLookPaste")
+                Button("Copy values") {
+                    let t = BlobLookDials.shared.text
+                    UIPasteboard.general.string = t.isEmpty ? "(no values pasted: the approved look)" : t
+                    note = "Copied"
+                }.accessibilityIdentifier("blobLookCopy")
+                Button("Reset") { BlobLookDials.shared.reset(); BlobLookStillCache.shared.purge(); note = "The approved look" }
+                    .accessibilityIdentifier("blobLookReset")
+            }
+            .font(.system(size: 12)).buttonStyle(.bordered)
+            Text(note.isEmpty ? "Shader: the look from blobs.wgsl (the same file the Lab runs). Old field: the SwiftUI field it replaces, for comparing." : note)
+                .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
+        }
+        .padding(.top, 8)
+    }
+}
+#endif

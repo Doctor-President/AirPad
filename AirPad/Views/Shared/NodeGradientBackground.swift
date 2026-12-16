@@ -452,7 +452,7 @@ struct NodeGradientLayer: View {
                               centerYOffset: (Double(centerYOffset) * 4).rounded() / 4,
                               ground: SIMD3(q(r), q(g), q(b)), showsLobes: showsBlobs,
                               glassMode: glassMode, glassWidth: Double(geometry.width), glassRibs: ribs,
-                              dialRevision: BlobLookDials.shared.revision)
+                              dialRevision: BlobLookState.shared.revision)   // observed: a dial paste redraws
     }
 
     /// Solar Flare (dark) — the shipped recipe, byte-identical to main

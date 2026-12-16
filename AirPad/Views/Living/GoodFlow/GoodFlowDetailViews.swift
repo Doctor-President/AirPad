@@ -702,6 +702,7 @@ final class HeroCardsBench: NSObject {
     private var settles: [(ok: Bool, mounted: Int, landed: Int)] = []
     private var blankMs = 0.0, maxBlankMs = 0.0, blankSince: CFTimeInterval?
     private var lines: Timer?
+    private var blobPendingAtSettle = 0
 
     init(layout: Layout) { self.layout = layout }
 
@@ -714,7 +715,7 @@ final class HeroCardsBench: NSObject {
     /// Every line also goes to `Caches/herocards.txt` (the phone run copies it back: NSLog is not readable there).
     private func log(_ s: String) {
         NSLog("[HeroCards] %@", s)
-        guard s.contains("SUMMARY") || s.contains(" start ") || s.contains("FAIL") || s.contains("DONE") else { return }
+        guard s.contains("SUMMARY") || s.contains("BLOBS") || s.contains(" start ") || s.contains("FAIL") || s.contains("DONE") else { return }
         let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("herocards.txt")
         let line = Data(("[HeroCards] " + s + "\n").utf8)
         if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(line); try? h.close() } else { try? line.write(to: url) }
@@ -742,6 +743,7 @@ final class HeroCardsBench: NSObject {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             let c = HeroCardsProbe.counts
             settles.append((c.landed == c.mounted, c.mounted, c.landed))
+            blobPendingAtSettle = max(blobPendingAtSettle, BlobLookStillCache.shared.pendingCount)   // blob pilot: Today's stills
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
         link?.invalidate(); lines?.invalidate()
@@ -751,6 +753,9 @@ final class HeroCardsBench: NSObject {
                    head, flickTime > 0 ? Double(frames) / flickTime : 0, frames, hitches, frames > 0 ? 100 * Double(hitches) / Double(frames) : 0,
                    worstMs, ok, maxBlankMs, restMB, peakMB, HeroCardsProbe.footprintMB(), c.drawn, c.drawn > 0 ? c.gpuMsTotal / Double(c.drawn) : 0,
                    Double(c.cachedBytes) / 1_048_576, c.cancelledBeforeDraw, HeroCardsProbe.maxKeysPerCard))
+        let bl = BlobLookStillCache.shared
+        log(String(format: "BLOBS engine=%@ drawn=%d gpuAvgMs=%.2f cacheMB=%.1f maxPendingAtSettle=%d", BlobLookEngine.shader ? "shader" : "swiftui",
+                   bl.drawn, bl.drawn > 0 ? bl.gpuMsTotal / Double(bl.drawn) : 0, Double(bl.cachedBytes) / 1_048_576, blobPendingAtSettle))
         log("\(head) DONE")
     }
 

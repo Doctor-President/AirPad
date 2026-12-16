@@ -3398,15 +3398,11 @@ private struct BandHeroBackdrop: View {
         .task(id: coverPath) {
             image = nil
             guard let url = await store.coverImageURL(for: node) else { return }
-            // Hero theme fix · 5 — a file not downloaded yet: decoded when it arrives (the band shows meanwhile).
-            if !(await Task.detached(priority: .userInitiated, operation: { MediaArrivals.readable(url) }).value) {   // off main
-                guard await MediaArrivals.shared.wait(for: url, key: DisplayImageCache.coverKey(node)) else { return }
-            }
             let scale = DisplaySize.scale
             // The band is short; downsample to its own pixel box (blurred anyway).
             let maxPixel = Int(max(width, height) * scale)
             let leftFraction = sampleLeftFraction
-            let decoded: (UIImage, Double?)? = await Task.detached(priority: .userInitiated) {
+            let decode = { () async -> (UIImage, Double?)? in await Task.detached(priority: .userInitiated) {
                 guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
                 let opts: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -3418,7 +3414,15 @@ private struct BandHeroBackdrop: View {
                       cg.height > 0 else { return nil }
                 let lum = Self.averageLuminance(of: cg, leftFraction: leftFraction)
                 return (UIImage(cgImage: cg, scale: scale, orientation: .up), lum)
-            }.value
+            }.value }
+            // Photo hero speed (2026-12-16) — read first (an evicted iCloud file is fetched on demand by the read); only a
+            // file that can't be read now waits for its arrival (Hero theme fix · 5), then is decoded again.
+            var decoded = await decode()
+            if decoded == nil, !Task.isCancelled,
+               !(await Task.detached(priority: .userInitiated, operation: { MediaArrivals.readable(url) }).value) {
+                guard await MediaArrivals.shared.wait(for: url, key: DisplayImageCache.coverKey(node)) else { return }
+                decoded = await decode()
+            }
             guard let decoded else { return }
             image = decoded.0
             if let lum = decoded.1 { onLuminance(lum) }
@@ -3632,22 +3636,25 @@ private struct MacPhotoHero: View {
             image = nil; failed = false; backdrop = nil   // a new cover never shows the old cover's blur
             if placement == .blur { MacHeroBlur.warm() }   // the blur's context builds beside the decode (first open only)
             guard let key = DisplayImageCache.coverKey(node), let url = await store.coverImageURL(for: node) else { failed = true; return }
-            // Hero theme fix · 5 — a file not downloaded yet: asked for now, the downloading state until it arrives (was:
-            // a permanent `failed` until the entry was opened again).
-            if !(await Task.detached(priority: .userInitiated, operation: { MediaArrivals.readable(url) }).value) {   // off main
+            // Photo hero speed (2026-12-16) — read first, as before 98044b5b: a read of an evicted iCloud file makes macOS
+            // fetch it on demand, at once. Only a file that can't be read now waits (Hero theme fix · 5: the downloading
+            // state until it arrives, not a permanent `failed`). 98044b5b asked `readable` first, so an evicted file waited
+            // for a background download plus the arrivals poll.
+            var px = await Task.detached(priority: .userInitiated) { MacPhotoHero.pixelSize(url) }.value
+            if px == .zero, !(await Task.detached(priority: .userInitiated, operation: { MediaArrivals.readable(url) }).value) {
                 downloading = true
                 let arrived = await MediaArrivals.shared.wait(for: url, key: key)
                 downloading = false
                 guard arrived else { return }
+                px = await Task.detached(priority: .userInitiated) { MacPhotoHero.pixelSize(url) }.value
             }
-            let px = await Task.detached(priority: .userInitiated) { MacPhotoHero.pixelSize(url) }.value
             pixels = px
             // Decoded at the size it is shown at most (its own pixels, the band, the pane) — never upscaled.
             let want = Int(min(max(px.width, px.height), max(width, CGFloat(bandHeight) + topInset) * displayScale))
             let decoded: UIImage?
             if let hit = DisplayImageCache.shared.image(path: key, atLeast: want) { decoded = hit }
-            else { decoded = await DisplayImageCache.shared.load(path: key, url: url, pixels: max(want, 1)) }
-            guard let decoded, decoded.size.height > 0 else { failed = true; return }
+            else { decoded = await DisplayImageCache.shared.loadWhenReady(path: key, url: url, pixels: max(want, 1)) { downloading = $0 } }
+            guard let decoded, decoded.size.height > 0 else { if !Task.isCancelled { failed = true }; return }
             if px == .zero { pixels = CGSize(width: decoded.size.width * decoded.scale, height: decoded.size.height * decoded.scale) }
             // Blur: the backdrop first (a few ms, off the main thread), so the photo and its blurred copy land in one frame.
             if placement == .blur, backdrop == nil { backdrop = await MacHeroBlur.backdrop(key: key, from: decoded) }

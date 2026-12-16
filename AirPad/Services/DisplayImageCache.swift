@@ -296,11 +296,16 @@ extension CorpusStore {
 /// hasn't downloaded it, or it isn't in the folder yet) is watched until it is, and whoever asked decodes it again then,
 /// without a relaunch. Before this, every surface tried once: a nil decode stayed a blank card until the next launch.
 ///
+///   - Read first, wait second (photo hero speed, 2026-12-16): every surface reads the file before it asks here. On the
+///     Mac a read of an evicted (dataless) iCloud file makes macOS fetch it on demand, at once and ahead of background
+///     downloads, so a readable-on-demand file never waits on this list. (98044b5b gated the Mac entry hero and the band
+///     blur on `readable` BEFORE reading: an evicted file then waited for a background download plus this list's poll.)
 ///   - On-screen first: only a surface that is showing the entry asks (its `.task`), and the ask goes to iCloud at once
 ///     (`startDownloadingUbiquitousItem`), ahead of the Mac's bulk "Keep the library on this Mac" sweep.
 ///   - One watcher for every file: a single loop checks the waiting files (a fresh resource-value read per file, no
-///     decode), each on its own back-off (0.5 s doubling to 8 s), and checks them all at once when the library folder
-///     reports a change (`.librarySyncChanged`). It stops when nothing waits.
+///     decode), each on its own back-off (0.25 s doubling to 1 s: a file that lands is drawn within about a second; was
+///     0.5 s to 8 s), and checks them all at once when the library folder reports a change (`.librarySyncChanged`). It
+///     stops when nothing waits.
 ///   - A waiter leaving (its view scrolled away: the task is cancelled) stops waiting; the file stays on the list while
 ///     another waiter or a `watch` callback wants it.
 ///   - Never writes a library file or attribute (the format rule): reads resource values, calls the download request.
@@ -313,7 +318,7 @@ final class MediaArrivals: @unchecked Sendable {
         var callbacks: [String: @Sendable () -> Void] = [:]
         /// The display-cache keys (`<entry id>/<relative path>`) of this file: what a surface can look up in `body`.
         var keys: Set<String> = []
-        var interval: Double = 0.5
+        var interval: Double = 0.25
         var due: Date = .distantPast
         let since = Date()
     }
@@ -393,7 +398,7 @@ final class MediaArrivals: @unchecked Sendable {
 
     private func checkAllSoon() {
         lock.lock()
-        for k in watched.keys { watched[k]?.due = .distantPast; watched[k]?.interval = 0.5 }
+        for k in watched.keys { watched[k]?.due = .distantPast; watched[k]?.interval = 0.25 }
         lock.unlock()
     }
 
@@ -401,7 +406,7 @@ final class MediaArrivals: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard loop == nil else { return }
         loop = Task.detached(priority: .utility) { [weak self] in
-            // Sleeps until the next file is due (0.25–2 s; a library change resets every file's due time).
+            // Sleeps until the next file is due (0.1–1 s; a library change resets every file's due time).
             while let self, let wait = await self.tick() { try? await Task.sleep(for: .seconds(wait)) }
         }
     }
@@ -422,7 +427,7 @@ final class MediaArrivals: @unchecked Sendable {
                 landed.append((url, Array(w.waiters.values), Array(w.callbacks.values), Date().timeIntervalSince(w.since)))
             } else if !ok, var w = watched[path] {
                 w.due = Date().addingTimeInterval(w.interval)
-                w.interval = min(w.interval * 2, 8)
+                w.interval = min(w.interval * 2, 1)   // photo hero speed: capped at 1 s (was 8 s)
                 watched[path] = w
             }
             lock.unlock()
@@ -436,7 +441,7 @@ final class MediaArrivals: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if watched.isEmpty { loop = nil; return nil }
         let next = watched.values.map(\.due).min() ?? Date()
-        return min(max(next.timeIntervalSinceNow, 0.25), 2)
+        return min(max(next.timeIntervalSinceNow, 0.1), 1)
     }
 }
 

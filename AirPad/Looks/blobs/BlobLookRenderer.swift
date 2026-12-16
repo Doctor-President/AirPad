@@ -124,6 +124,9 @@ final class BlobLookStillCache {
     /// the observed results (no observed change during a body). A small LRU of their own.
     @ObservationIgnored private var syncResults: [Key: CGImage] = [:]
     @ObservationIgnored private var syncOrder: [Key] = []
+    /// Snapshot callers keep their own pictures (MacCardPictures, the List's thumbnail cache): only a few here, for the
+    /// repeated body evaluations of one ImageRenderer pass (review #4).
+    @ObservationIgnored private let syncKeep = 8
     func renderNow(_ k: Key) -> CGImage? {
         if let r = syncResults[k] { return r }
         // sRGB-encoded and tagged sRGB: an ImageRenderer snapshot (the Mac card face) keeps the bytes it is given, and the
@@ -133,13 +136,17 @@ final class BlobLookStillCache {
         guard let s = BlobLookRenderer.shared.renderStill(u, w: k.wPx, h: k.hPx, p3: false) else { return nil }
         drawn += 1; gpuMsTotal += s.gpuMs
         syncResults[k] = s.image; syncOrder.append(k)
-        if syncOrder.count > 64 { syncResults[syncOrder.removeFirst()] = nil }
+        if syncOrder.count > syncKeep { syncResults[syncOrder.removeFirst()] = nil }
         return s.image
     }
+
+    /// How many on-screen views wait for each pending key: a cancel drops the request only when none is left (review #6).
+    @ObservationIgnored private var waiters: [Key: Int] = [:]
 
     func request(_ k: Key) {
         guard k.wPx > 1, k.hPx > 1 else { return }
         if results[k] != nil { touch(k); return }
+        waiters[k, default: 0] += 1
         if inFlight.contains(k) {
             if let i = pending.firstIndex(of: k) { pending.remove(at: i); pending.append(k) }   // wanted again: to the front
             return
@@ -148,10 +155,11 @@ final class BlobLookStillCache {
         pump()
     }
     func cancel(_ k: Key) {
+        if let w = waiters[k] { if w > 1 { waiters[k] = w - 1; return }; waiters[k] = nil }
         guard let i = pending.firstIndex(of: k) else { return }
         pending.remove(at: i); inFlight.remove(k)
     }
-    func purge() { results.removeAll(); order.removeAll(); syncResults.removeAll(); syncOrder.removeAll(); for k in pending { inFlight.remove(k) }; pending.removeAll(); generation &+= 1 }
+    func purge() { results.removeAll(); order.removeAll(); syncResults.removeAll(); syncOrder.removeAll(); for k in pending { inFlight.remove(k) }; pending.removeAll(); waiters.removeAll(); generation &+= 1 }
     var pendingCount: Int { pending.count }
     var cachedBytes: Int { results.values.reduce(0) { $0 + $1.bytesPerRow * $1.height } }
 
@@ -164,7 +172,7 @@ final class BlobLookStillCache {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.working = false
-                self.inFlight.remove(k)
+                self.inFlight.remove(k); self.waiters[k] = nil
                 if let s { self.drawn += 1; self.gpuMsTotal += s.gpuMs; self.store(k, s.image) }
                 self.pump()
             }

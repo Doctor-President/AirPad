@@ -66,8 +66,14 @@ struct BlobParityRig: View {
                                   bloom: 0, undulation: GradientBake.bandAmplitude, warpScale: GradientBake.bandScale, animated: false,
                                   blobExpr: 3, glassSurface: nil, showsBlobs: false, engineOverride: e)
             }
+            let pinned: (Node, Bool) -> NodeGradientLayer = { n, e in   // BandGradientCollapsed's layer (before its blur)
+                NodeGradientLayer(node: n, circleScale: GradientBake.bandCircle, vignette: 0, glowStart: GradientBake.bandGlowStart,
+                                  glowEnd: GradientBake.bandGlowEnd, glowStrength: GradientBake.bandRadial, bloom: GradientBake.bandBloom,
+                                  undulation: GradientBake.bandAmplitude, warpScale: GradientBake.bandScale, animated: false, engineOverride: e)
+            }
             return [Cell(name: "glowTile", size: CGSize(width: 200, height: 200), make: bare),
-                    Cell(name: "glowBand", size: CGSize(width: 200, height: 200), make: band)]
+                    Cell(name: "glowBand", size: CGSize(width: 200, height: 200), make: band),
+                    Cell(name: "pinnedBand", size: CGSize(width: 205, height: 90), make: pinned)]
         }
         if page == 0 {
             return [Cell(name: "carousel", size: CGSize(width: 190, height: 260), make: card),

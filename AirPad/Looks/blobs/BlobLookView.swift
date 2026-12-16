@@ -46,12 +46,10 @@ struct BlobLookView: View {
     var body: some View {
         GeometryReader { geo in
             if let clock, !sync {
-                if clock.running {
-                    BlobLookLive(inputs: inputs, paused: paused, timeSource: { clock.source.time(at: Date(), running: true) })
-                } else {
-                    BlobLookStill(inputs: inputs, size: geo.size, scale: min(displayScale, 2),
-                                  time: clock.source.time(at: Date(), running: false), sync: false)
-                }
+                // One layer for the hovered card's whole visit: live while its clock runs, holding the last frame when it
+                // stops (review #10: swapping to a still flashed the ground until the still landed).
+                BlobLookLive(inputs: inputs, paused: paused || !clock.running,
+                             timeSource: { clock.source.time(at: Date(), running: clock.running) })
             } else if animated && inputs.frame.live && !sync {
                 BlobLookLive(inputs: inputs, paused: paused)
             } else {
@@ -75,15 +73,30 @@ struct BlobLookStill: View {
                                hPx: max(1, Int((size.height * scale).rounded())), scale: scale, time: time)
     }
 
+    /// The last picture shown: kept (stretched) while a changed key's still is drawn, so a size, appearance or dial change
+    /// never drops the card to its bare ground (review #3).
+    @State private var held: CGImage?
+
     var body: some View {
         let k = key
         let _ = cache.generation
-        if let img = cache.result(k) ?? (sync ? cache.renderNow(k) : nil) {
-            Image(decorative: img, scale: scale).resizable().interpolation(.high)
+        if sync {
+            // a snapshot: always the sRGB snapshot still, never the on-screen (P3) one (review #5)
+            if let img = cache.renderNow(k) { Image(decorative: img, scale: scale).resizable().interpolation(.high) }
         } else {
-            Color(red: inputs.ground.x, green: inputs.ground.y, blue: inputs.ground.z)
-                .task(id: k) { cache.request(k) }
-                .onDisappear { cache.cancel(k) }
+            let current = cache.result(k)
+            Group {
+                if let img = current ?? held {
+                    Image(decorative: img, scale: scale).resizable().interpolation(.high)
+                } else {
+                    Color(red: inputs.ground.x, green: inputs.ground.y, blue: inputs.ground.z)
+                }
+            }
+            .task(id: k) { if cache.result(k) == nil { cache.request(k) } }
+            .onChange(of: k) { old, _ in cache.cancel(old) }
+            .onChange(of: current.map(ObjectIdentifier.init)) { _, _ in if let current { held = current } }
+            .onAppear { if let current { held = current } }
+            .onDisappear { cache.cancel(k) }
         }
     }
 }

@@ -1,5 +1,6 @@
 // GENERATED — do not edit. Source: AirPad/Looks/blobs/blobs.wgsl, by scripts/looks/gen_msl.sh (naga 31.0.1,
-// --metal-version 2.4; [[user(fake0)]] → [[buffer(0)]]; 19 helpers made static).
+// --metal-version 2.4; [[user(fake0)]] → [[buffer(0)]]; 21 helpers made static).
+// wgsl-sha256: c4aad819206f559d90ce9a91bf1ced9105c73fefac2a497c68288dea6dd1be17
 // language: metal2.4
 #include <metal_stdlib>
 #include <simd/simd.h>
@@ -92,11 +93,11 @@ static float fbm2_(
     return _e31 / _e32;
 }
 
-int naga_f2i32(float value) {
+static int naga_f2i32(float value) {
     return static_cast<int>(metal::clamp(value, -2147483600.0, 2147483500.0));
 }
 
-int naga_mod(int lhs, int rhs) {
+static int naga_mod(int lhs, int rhs) {
     int divisor = metal::select(rhs, 1, (lhs == (-2147483647 - 1) & rhs == -1) | (rhs == 0));
     return lhs - (lhs / divisor) * divisor;
 }

@@ -162,19 +162,25 @@ targets:
         type: folder
         buildPhase: resources
     preBuildScripts:
-      # Blob pilot — the committed BlobsLook.generated.metal must be what the pinned naga makes from blobs.wgsl. With
-      # naga 31.0.1 installed a stale file fails the build; without it the committed file is used (and the log says so).
+      # Blob pilot — the committed BlobsLook.generated.metal must be what the pinned naga makes from blobs.wgsl. Everywhere:
+      # the .metal's recorded sha256 of blobs.wgsl must match the file (no naga needed). With naga 31.0.1 installed, the
+      # whole regeneration is compared too. Either mismatch fails the build.
       - name: "Blob look: generated Metal is current"
         basedOnDependencyAnalysis: false
         inputFiles:
           - $(SRCROOT)/AirPad/Looks/blobs/blobs.wgsl
           - $(SRCROOT)/AirPad/Looks/blobs/BlobsLook.generated.metal
+          - $(SRCROOT)/scripts/looks/gen_msl.sh
         script: |
           export PATH="/opt/homebrew/bin:$PATH"
+          L="$SRCROOT/AirPad/Looks/blobs"
+          want=$(shasum -a 256 "$L/blobs.wgsl" | awk '{print $1}')
+          have=$(sed -n 's|^// wgsl-sha256: ||p' "$L/BlobsLook.generated.metal")
+          [ "$want" = "$have" ] || { echo "error: BlobsLook.generated.metal was made from another blobs.wgsl: run scripts/looks/gen_msl.sh"; exit 1; }
           if command -v naga >/dev/null && [ "$(naga --version | awk '{print $NF}')" = "31.0.1" ]; then
             "$SRCROOT/scripts/looks/gen_msl.sh" --check || { echo "error: BlobsLook.generated.metal is stale: run scripts/looks/gen_msl.sh"; exit 1; }
           else
-            echo "note: naga 31.0.1 not installed; using the committed BlobsLook.generated.metal"
+            echo "note: naga 31.0.1 not installed; the sha256 check passed, using the committed BlobsLook.generated.metal"
           fi
     dependencies:
       - target: AirPadShare

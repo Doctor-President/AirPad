@@ -754,6 +754,7 @@ private struct MacListSelectionMark: ViewModifier {
         await Task.yield()
         if let i = memory.object(forKey: key as NSString) { return i }
         let renderer = ImageRenderer(content: Self.still(node).environment(\.blobLookSync, true)   // blob pilot
+            .environment(\.displayScale, 0.6 * DisplaySize.scale / 2)
             .frame(width: Self.renderSize.width, height: Self.renderSize.height)
             .environment(\.colorScheme, dark ? .dark : .light))
         renderer.scale = 0.6 * DisplaySize.scale / 2   // the row's 40 pt square ≈ the render's centre 120 pt

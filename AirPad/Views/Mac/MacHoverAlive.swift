@@ -185,7 +185,7 @@ extension MacCardPictures {
         switch drawer {
         case .view(let content):
             let t0 = CACurrentMediaTime()
-            let r = ImageRenderer(content: content.environment(\.blobLookSync, true).frame(width: size.width, height: size.height))   // blob pilot
+            let r = ImageRenderer(content: content.environment(\.blobLookSync, true).environment(\.displayScale, scale).frame(width: size.width, height: size.height))   // blob pilot
             r.scale = scale
             r.isOpaque = true
             let img = r.uiImage

@@ -16,17 +16,22 @@ V=$(naga --version | awk '{print $NF}')
 [[ $V == $PIN ]] || { echo "gen_msl: naga $V installed, $PIN pinned: not regenerating" >&2; exit 4 }
 TMP=$(mktemp -d); trap 'rm -rf $TMP' EXIT
 naga --metal-version 2.4 $SRC $TMP/raw.metal
-python3 - $TMP/raw.metal $TMP/out.metal $PIN <<'PY'
+python3 - $TMP/raw.metal $TMP/out.metal $PIN $SRC <<'PY'
 import re, sys, hashlib
-src, dst, pin = sys.argv[1:4]
+src, dst, pin, wgsl_path = sys.argv[1:5]
 s = open(src).read()
 n_fake = s.count('[[user(fake0)]]')
 assert n_fake == 1, f"expected one fake binding, found {n_fake}"
 s = s.replace('[[user(fake0)]]', '[[buffer(0)]]')
 # a top-level function: column 0, `<type> <name>(` at the end of the line, not an entry point
 s, n = re.subn(r'^(?!vertex |fragment |kernel |struct |static |using |#)([A-Za-z_][\w:<>]*) ([A-Za-z_]\w*)\(\n', r'static \1 \2(\n', s, flags=re.M)
+# naga's one-line helpers (`int naga_f2i32(float value) {`) too (fresh review #8)
+s, n2 = re.subn(r'^(?!vertex |fragment |kernel |struct |static |using |#)([A-Za-z_][\w:<>]*) ([A-Za-z_]\w*)\((.*)\) \{$', r'static \1 \2(\3) {', s, flags=re.M)
+n += n2
+sha = hashlib.sha256(open(wgsl_path, 'rb').read()).hexdigest()
 head = ("// GENERATED — do not edit. Source: AirPad/Looks/blobs/blobs.wgsl, by scripts/looks/gen_msl.sh (naga %s,\n"
-        "// --metal-version 2.4; [[user(fake0)]] → [[buffer(0)]]; %d helpers made static).\n" % (pin, n))
+        "// --metal-version 2.4; [[user(fake0)]] → [[buffer(0)]]; %d helpers made static).\n"
+        "// wgsl-sha256: %s\n" % (pin, n, sha))
 open(dst, 'w').write(head + s)
 PY
 if [[ ${1:-} == --check ]]; then

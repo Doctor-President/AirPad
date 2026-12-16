@@ -2378,6 +2378,7 @@
 			inputPaths = (
 				"$(SRCROOT)/AirPad/Looks/blobs/blobs.wgsl",
 				"$(SRCROOT)/AirPad/Looks/blobs/BlobsLook.generated.metal",
+				"$(SRCROOT)/scripts/looks/gen_msl.sh",
 			);
 			name = "Blob look: generated Metal is current";
 			outputFileListPaths = (
@@ -2386,7 +2387,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "export PATH=\"/opt/homebrew/bin:$PATH\"\nif command -v naga >/dev/null && [ \"$(naga --version | awk '{print $NF}')\" = \"31.0.1\" ]; then\n  \"$SRCROOT/scripts/looks/gen_msl.sh\" --check || { echo \"error: BlobsLook.generated.metal is stale: run scripts/looks/gen_msl.sh\"; exit 1; }\nelse\n  echo \"note: naga 31.0.1 not installed; using the committed BlobsLook.generated.metal\"\nfi\n";
+			shellScript = "export PATH=\"/opt/homebrew/bin:$PATH\"\nL=\"$SRCROOT/AirPad/Looks/blobs\"\nwant=$(shasum -a 256 \"$L/blobs.wgsl\" | awk '{print $1}')\nhave=$(sed -n 's|^// wgsl-sha256: ||p' \"$L/BlobsLook.generated.metal\")\n[ \"$want\" = \"$have\" ] || { echo \"error: BlobsLook.generated.metal was made from another blobs.wgsl: run scripts/looks/gen_msl.sh\"; exit 1; }\nif command -v naga >/dev/null && [ \"$(naga --version | awk '{print $NF}')\" = \"31.0.1\" ]; then\n  \"$SRCROOT/scripts/looks/gen_msl.sh\" --check || { echo \"error: BlobsLook.generated.metal is stale: run scripts/looks/gen_msl.sh\"; exit 1; }\nelse\n  echo \"note: naga 31.0.1 not installed; the sha256 check passed, using the committed BlobsLook.generated.metal\"\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

@@ -35,6 +35,7 @@ struct AirPadApp: App {
         Task { @MainActor in PerfRecorder.startIfEnabled() }   // Mac perf audit (P6) — off unless switched on
         Task { @MainActor in LibrarianRecorder.startIfEnabled() }   // sweep 2a — off unless switched on
         Task { @MainActor in if HeroResolver.goodFlow { GoodFlowRenderer.warmUp() } }   // Good Flow 1: pipelines off main
+        BlobLookRenderer.warmUp()   // blob pilot: the Today blobs' pipeline off the main thread (review #12)
         #endif
         // Step 1 — off the launch path. (The DEBUG self-test runs the migration itself, on an item it seeds: a launch
         // migration racing it could move that item first and fail the test falsely.)

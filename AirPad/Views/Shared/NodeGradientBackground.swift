@@ -421,6 +421,8 @@ struct NodeGradientLayer: View {
     /// Which preset in blobs.json this call site is (its blob expression, glass surface and blob set say it).
     var lookFrame: BlobLookFrame {
         if blobSet == .hero { return .quickCapture }
+        // the pinned (collapsed) band: no blob expression, the band's circle (BandGradientCollapsed, review #2)
+        if blobExpr < 0 && circleScale == GradientBake.bandCircle { return .entryCollapsed }
         switch blobExpr {
         case 3: return glassSurface == .entry ? .entry : (vignette == 0 ? .entryCollapsed : .entryPlain)
         case 1: return glassSurface == nil ? .listThumb : .carousel
@@ -428,6 +430,18 @@ struct NodeGradientLayer: View {
         case 2: return circleScale < 0.55 ? .grid3 : .grid2
         default: return .tile
         }
+    }
+
+    /// The shader's phase: per ENTRY (a stable hash), so a recycled card asks for the same still (review #1: the old field's
+    /// per-view random phase re-keyed every card on every rebuild). The still harness keeps its pinned 42; the Mac its own.
+    private var lookPhase: Double {
+        #if DEBUG
+        if UserDefaults.standard.object(forKey: "GlassFreezeTime") != nil { return 42 }
+        #endif
+        #if targetEnvironment(macCatalyst)
+        if let stillPhase { return stillPhase }
+        #endif
+        return Double(Self.stableHash(node.id) % 10_000) / 100
     }
 
     private var lookInputs: BlobLookInputs {
@@ -440,7 +454,7 @@ struct NodeGradientLayer: View {
         let q = { (x: CGFloat) in (Double(x) * 255).rounded() / 255 }
         var glassMode = 0, ribs = 0.0
         let geometry = GlassGeometry.current
-        if let gr = glass {
+        if let gr = glass, showsBlobs {   // a photo card's body draws no glass (the old path drew no field at all: review #12)
             glassMode = gr.ribbed ? 1 : 2
             let jsonRibs = BlobLookSpec.shared.values(frame: frame, dark: dark)["glassRibs"] ?? Double(gr.spec.ribs)
             ribs = Double(geometry.ribs(GlassSpec(ribs: Float(jsonRibs), refraction: gr.spec.refraction, followsCard: gr.spec.followsCard,
@@ -448,7 +462,7 @@ struct NodeGradientLayer: View {
         }
         let seedHash = Self.stableHash(node.primaryTag ?? node.id) % 1000
         return BlobLookInputs(frame: frame, dark: dark, slot: paletteIndex, seed: Double(seedHash) / 1000,
-                              phase: frame == .vertical ? phase : cardPhase,
+                              phase: lookPhase,
                               centerYOffset: (Double(centerYOffset) * 4).rounded() / 4,
                               ground: SIMD3(q(r), q(g), q(b)), showsLobes: showsBlobs,
                               glassMode: glassMode, glassWidth: Double(geometry.width), glassRibs: ribs,

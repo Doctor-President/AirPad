@@ -222,7 +222,10 @@ static Slot slotSetup(U, thread G& g, float2 fc, bool displace){
   if(u.slot==1){ hm = .5*min(u.res.x,u.res.y)*u.zoom; p = (fc-.5*u.res-u.ctr)/hm; g.hlf = .5*u.res/hm; g.px = 1./hm; }
   float lensK = 0.;
   if(u.slot==1 && u.tank>0 && u.lens>0.){
-    float2 ql = fc-.5*u.res; float band = 26.*u.pt; float2 m = max(abs(ql)-(.5*u.res-band), 0.);
+    // List seam (2026-12-16): the bend's band never reaches past the frame's centre. A frame under 2 × 26 pt (the Mac
+    // List's 40 pt thumbnail) put every pixel inside it: the bend pushed each quadrant toward its own edge, flipping at the
+    // centre lines (a cross-shaped seam). Frames of 52 pt and up are unchanged.
+    float2 ql = fc-.5*u.res; float band = min(26.*u.pt, .5*min(u.res.x,u.res.y)); float2 m = max(abs(ql)-(.5*u.res-band), 0.);
     if(u.fadeB>0. && ql.y<0.) m.y = 0.;
     lensK = clamp(length(m)/band, 0., 1.);
     if(displace) p -= sign(ql)*m/max(length(m),1e-4)*pow(lensK,2.5)*band*1.5*u.lens*g.px;

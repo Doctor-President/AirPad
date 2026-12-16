@@ -359,6 +359,17 @@ enum GoodFlowCardPicture {
     /// Hero theme fix · 3 (speed gate) — card stills are drawn at most at 2× (a soft field; at 3× an iPhone screen of cards
     /// cost ~2.25× the memory for no visible gain).
     static func stillScale(_ displayScale: Double) -> Double { min(displayScale, 2) }
+    /// List seam (2026-12-16) — a thumbnail (the Mac List's 40 pt square): the entry's picture with the entry view's band
+    /// edges taken off (no foot fade into the page, no edge bend), so the square is a clean crop of the field.
+    static func thumbnail(node: Node, store: CorpusStore, dark: Bool, size: CGSize, displayScale: Double) -> MapFocalPicture? {
+        guard size.width > 1, size.height > 1 else { return nil }
+        let gf = GoodFlowSettings.shared
+        var sp = spec(signals: MacCardGoodFlowSignals.signals(for: node, store: store, partsFloor: gf.partsFloor), dark: dark, settings: gf)
+        sp.fadeFoot = false; sp.framing.edgeBend = false
+        let sc = stillScale(displayScale)
+        let key = GoodFlowStillCache.Key(spec: sp, wPx: Int((size.width * sc).rounded()), hPx: Int((size.height * sc).rounded()))
+        return MapFocalPicture(id: node.id, key: key, scale: sc)
+    }
     /// Ask the cache for it (one draw on its worker; a landed still is touched, an in-flight one is left). Sticky: a card's.
     static func request(_ p: MapFocalPicture) { GoodFlowStillCache.shared.request(p.key, spec: p.key.spec, scale: p.scale, sticky: true) }
 }
@@ -407,6 +418,8 @@ struct GoodFlowCardStill: View {
 struct HeroThemeStill: View {
     let node: Node
     var ground: Color = .clear
+    /// List seam (2026-12-16) — a small square thumbnail: no foot fade, no edge bend (`GoodFlowCardPicture.thumbnail`).
+    var thumbnail = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var displayScale
     @Environment(CorpusStore.self) private var store
@@ -414,8 +427,10 @@ struct HeroThemeStill: View {
         GeometryReader { geo in
             ZStack {
                 ground
-                if let p = GoodFlowCardPicture.picture(node: node, store: store, dark: scheme == .dark, heroSize: geo.size,
-                                                       displayScale: Double(displayScale)) {
+                if let p = thumbnail
+                    ? GoodFlowCardPicture.thumbnail(node: node, store: store, dark: scheme == .dark, size: geo.size, displayScale: Double(displayScale))
+                    : GoodFlowCardPicture.picture(node: node, store: store, dark: scheme == .dark, heroSize: geo.size,
+                                                  displayScale: Double(displayScale)) {
                     GoodFlowCardStill(picture: p)
                 }
             }

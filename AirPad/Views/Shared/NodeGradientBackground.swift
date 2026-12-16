@@ -435,11 +435,11 @@ struct NodeGradientLayer: View {
     /// The shader's phase: per ENTRY (a stable hash), so a recycled card asks for the same still (review #1: the old field's
     /// per-view random phase re-keyed every card on every rebuild). The still harness keeps its pinned 42; the Mac its own.
     private var lookPhase: Double {
+        #if targetEnvironment(macCatalyst)
+        if let stillPhase { return stillPhase }   // the Mac card picture's own phase wins, as in the old path (cardPhase)
+        #endif
         #if DEBUG
         if UserDefaults.standard.object(forKey: "GlassFreezeTime") != nil { return 42 }
-        #endif
-        #if targetEnvironment(macCatalyst)
-        if let stillPhase { return stillPhase }
         #endif
         return Double(Self.stableHash(node.id) % 10_000) / 100
     }

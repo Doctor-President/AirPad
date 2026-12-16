@@ -928,8 +928,12 @@ struct CanvasView: View {
             .opacity(mapContentRevealed || map.choice == .new ? 1 : 0)
 
             if store.nodes(in: scope).isEmpty {
-                EmptyStateOverlay()
-                    .transition(.opacity)
+                if store.libraryOpening {
+                    LibraryOpeningNote().allowsHitTesting(false)   // library presence: not "Add one!" while it is read
+                } else {
+                    EmptyStateOverlay()
+                        .transition(.opacity)
+                }
             }
 
             // 2d · stage 3 · 3.8a — only where the Map writes the cluster centroids (today's); the new Map mounts none.

@@ -1058,12 +1058,15 @@ final class CorpusStore {
 
     func setup() async {
         reviewQueue = loadReviewQueue()
+        LaunchClock.mark("store.setup")
         await service.setup()
+        LaunchClock.mark("service.ready")
         let fallback = await service.usingLocalFallback
         let available = await service.isAvailable
         iCloudUnavailable = fallback
-        guard available else { return }
+        guard available else { libraryOpening = false; return }
         await load()
+        libraryOpening = false   // (load() clears it as the entries commit; this is the fallback)
         await startSyncWatching()   // Mac batch B1 — other devices' changes while the app runs
         await recoverDrafts()       // F2 — typing that never reached the library (a crash / force-quit)
         #if targetEnvironment(macCatalyst)
@@ -1102,7 +1105,9 @@ final class CorpusStore {
         await importFromAppGroupInbox()
         #endif
         do {
+            LaunchClock.mark("read.start")
             let loaded = try await service.loadAllNodes()
+            LaunchClock.mark("read.entries", "\(loaded.count) entries")
             let layout = try await service.loadCanvasLayout()
             let loadedTags = try await service.loadTags()
             noteNewerFormat(refused: false)   // 1.0r S0 — entries + canvas layout checked; the banner shows if newer
@@ -1189,6 +1194,8 @@ final class CorpusStore {
             }
             nodes = merged.sorted { $0.createdAt > $1.createdAt }
             libraryLoaded = true   // 1.1-C (C1) — share-sheet appends can find their entries now
+            libraryOpening = false   // library presence: the entries are in; an empty place is empty from here on
+            LaunchClock.mark("entries.committed", "\(nodes.count) entries")
             if seedsTier1Tags { await persistTags() }
             if let collectionsLoadError { throw collectionsLoadError }
             if loadedCollections == nil { await persistCollections() }
@@ -2282,6 +2289,7 @@ final class CorpusStore {
             #endif
         } catch {
             print("[CorpusStore] Load error: \(error)")
+            libraryOpening = false   // library presence: nothing more is coming from this load
         }
         // Load corpus index if available (graceful fallback to empty on first run)
         if let loadedIndex = try? await service.loadCorpusIndex() {
@@ -2350,6 +2358,10 @@ final class CorpusStore {
 
     /// 1.1-C (C1) — set once `load()` has the Library in memory; an append record waits for it.
     private var libraryLoaded = false
+    /// Library presence (2026-12-16) — true from launch until the first load of the library has finished (or failed):
+    /// an empty list in that time means "not read yet", not "no entries", so the empty states say the library is
+    /// opening instead of "Nothing yet" / "Add one!" (T: "are my entries ACTUALLY on my phone or not?").
+    private(set) var libraryOpening = true
 
     // MARK: - Brief BU2 — THE LIBRARIAN GAUNTLET (the standing gate)
 

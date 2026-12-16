@@ -67,7 +67,9 @@ struct RecentsView: View {
                     .padding(.top, 6)
                     .padding(.bottom, 12)
 
-                if userNodes.isEmpty {   // Brief Z — match the userNodes buckets (was store.nodes: never empty while a sample is seeded)
+                if userNodes.isEmpty && store.libraryOpening {
+                    LibraryOpeningNote()   // library presence: the library is still being read, not empty
+                } else if userNodes.isEmpty {   // Brief Z — match the userNodes buckets (was store.nodes: never empty while a sample is seeded)
                     emptyState
                 } else {
                     bucketList
@@ -406,6 +408,7 @@ struct RecentNodeRow: View, Equatable {
 
     var body: some View {
         let _ = Perf.body(Self.self)   // perf recorder (P6): counts this rebuild
+        let _ = LaunchClock.mark("first.entry", "Recents row")   // library presence: the launch clock
         HStack(spacing: 12) {
             Circle()
                 .fill(nodeColor ?? .gray)

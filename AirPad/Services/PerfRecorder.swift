@@ -891,3 +891,68 @@ struct RecordingsFolderPanel: View {
 }
 
 #endif
+
+// MARK: - Library presence (2026-12-16): the launch clock
+
+/// `-LaunchClock` (DEBUG and bench builds; nothing in App Store builds): one line per launch milestone, in ms since the
+/// process started — the app, the window, the library service ready, the entries read, the entries in the store, the
+/// first entry on screen, every visible entry drawn (its picture in). Counts only. T, 12-16: "every time I open the app
+/// there's a pause and there's no entries for a moment".
+enum LaunchClock {
+    #if DEBUG || PERFLOG
+    static let on = ProcessInfo.processInfo.arguments.contains("-LaunchClock")
+    private static let lock = NSLock()
+    private static var seen = Set<String>()
+    static let processStart: Double = {
+        var info = kinfo_proc(); var size = MemoryLayout<kinfo_proc>.size
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard Darwin.sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return Date().timeIntervalSince1970 }
+        let tv = info.kp_proc.p_starttime
+        return Double(tv.tv_sec) + Double(tv.tv_usec) / 1e6
+    }()
+    static var ms: Double { (Date().timeIntervalSince1970 - processStart) * 1000 }
+    /// The first time `name` happens this launch.
+    static func mark(_ name: String, _ detail: @autoclosure () -> String = "") {
+        guard on else { return }
+        lock.lock(); let fresh = seen.insert(name).inserted; lock.unlock()
+        guard fresh else { return }
+        NSLog("[LaunchClock] %@ %.0f ms %@", name, ms, detail())
+    }
+    /// What the first screen shows, every 16 ms until every visible entry is drawn (≤ 20 s): the first frame that shows an
+    /// entry, and the first in which every visible entry is drawn with its picture (Mac: the shared collection view's
+    /// cells; a card counts once its exact, complete face is in).
+    @MainActor static func watch() {
+        guard on else { return }
+        Task { @MainActor in
+            let t0 = ms
+            while ms - t0 < 20_000 {
+                #if targetEnvironment(macCatalyst)
+                let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+                var shown = 0, drawn = 0
+                func walk(_ v: UIView) {
+                    if let cv = v as? MacEntryUICollectionView, !cv.isHidden, cv.window != nil, cv.alpha > 0.01 {
+                        for cell in cv.visibleCells where !cell.isHidden && cell.frame.intersects(cv.bounds) {
+                            if let c = cell as? MacEntryCardCell, c.node != nil {
+                                shown += 1
+                                if let f = c.face, f.complete, f.key == c.wantKey, f.photo != .nothing { drawn += 1 }
+                            } else if let c = cell as? MacEntryListCell, c.node != nil { shown += 1; drawn += 1 }
+                            else if let c = cell as? MacEntryRecentsCell, c.node != nil { shown += 1; drawn += 1 }
+                        }
+                        return
+                    }
+                    for s in v.subviews { walk(s) }
+                }
+                windows.forEach(walk)
+                if shown > 0 { mark("first.entry", "\(shown) on screen") }
+                if shown > 0 && drawn == shown { mark("all.visible", "\(shown) drawn"); return }
+                #endif
+                try? await Task.sleep(nanoseconds: 16_000_000)
+            }
+            mark("watch.timeout")
+        }
+    }
+    #else
+    @inline(__always) static func mark(_ name: String, _ detail: @autoclosure () -> String = "") {}
+    @MainActor @inline(__always) static func watch() {}
+    #endif
+}

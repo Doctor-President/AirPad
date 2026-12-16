@@ -1597,6 +1597,21 @@ actor iCloudDriveService {
         catch { /* not ubiquitous (local / scratch): nothing to download */ }
     }
 
+    /// Library presence — could `otherVersions` find anything here (iCloud's conflict flag, a `node N.json` copy, the DEBUG
+    /// `.conflicts` folder)? Read-only and nonisolated: the launch read checks every entry at once across the cores.
+    nonisolated static func mayHaveOtherVersions(_ nodeDir: URL) -> Bool {
+        let file = nodeDir.appendingPathComponent("node.json")
+        if (try? file.resourceValues(forKeys: [.ubiquitousItemHasUnresolvedConflictsKey]))?.ubiquitousItemHasUnresolvedConflicts ?? false {
+            return true
+        }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: nodeDir.path)) ?? []
+        if names.contains(where: { $0 != "node.json" && $0.hasPrefix("node ") && $0.hasSuffix(".json") }) { return true }
+        #if DEBUG
+        if FileManager.default.fileExists(atPath: nodeDir.appendingPathComponent(".conflicts").path) { return true }
+        #endif
+        return false
+    }
+
     /// Every other version of an entry that iCloud (or a stand-in) kept beside the current one: NSFileVersion
     /// conflict versions, a renamed copy (`node 2.json`), and under DEBUG the harness's `.conflicts/*.json`.
     private func otherVersions(_ nodeDir: URL) -> [(data: Data, resolve: () -> Void)] {
@@ -1885,11 +1900,34 @@ actor iCloudDriveService {
                                                                   options: .skipsHiddenFiles)) ?? contents
         var decoded: [(node: Node, dir: String)] = []
         var waiting: Set<String> = []
-        for nodeDir in dirs {
-            let fileURL = nodeDir.appendingPathComponent("node.json")
+        #if DEBUG || PERFLOG
+        // Library presence — `-LaunchClock`: where the entries' read spends its time (ms per phase).
+        var ph = [0.0, 0.0, 0.0], pt = CFAbsoluteTimeGetCurrent()
+        func lap(_ i: Int) { let n = CFAbsoluteTimeGetCurrent(); ph[i] += (n - pt) * 1000; pt = n }
+        defer { if LaunchClock.on { LaunchClock.mark("read.phases", String(format: "state + conflicts %.0f · read + decode + base (parallel) %.0f · drop + collect %.0f ms", ph[0], ph[1], ph[2])) } }
+        #else
+        func lap(_ i: Int) {}
+        #endif
+        // 1 · what iCloud has of each entry and whether it has other versions: read-only checks, across the cores
+        // (library presence: one at a time they were 0.5–0.65 s of the iPhone Simulator's launch for 210–262 entries).
+        // Then in order: download requests, and the rare fold of another version (a write) where a check found one.
+        #if DEBUG || PERFLOG
+        let serialChecks = ProcessInfo.processInfo.arguments.contains("-LoadSerial")
+        #else
+        let serialChecks = false
+        #endif
+        final class Check: @unchecked Sendable { var state: EntryFileState = .missing; var others = false }
+        let checks = dirs.map { _ in Check() }
+        let probe: (Int) -> Void = { i in
+            checks[i].state = Self.entryFileState(dirs[i])
+            if checks[i].state == .current || checks[i].state == .notCurrent { checks[i].others = Self.mayHaveOtherVersions(dirs[i]) }
+        }
+        if serialChecks { for i in dirs.indices { probe(i) } } else { DispatchQueue.concurrentPerform(iterations: dirs.count, execute: probe) }
+        var ready: [URL] = []
+        for (nodeDir, check) in zip(dirs, checks) {
             // B1 — an entry iCloud hasn't downloaded yet is no longer skipped silently: ask for it, and the store
             // shows "Catching up…" until it lands (the watcher then loads it).
-            switch Self.entryFileState(nodeDir) {
+            switch check.state {
             case .missing: continue
             case .notDownloaded:
                 Self.startDownload(nodeDir); waiting.insert(nodeDir.lastPathComponent); continue
@@ -1897,16 +1935,50 @@ actor iCloudDriveService {
                 Self.startDownload(nodeDir); waiting.insert(nodeDir.lastPathComponent)
             case .current: break
             }
-            resolveConflicts(nodeDir)
-            let data = try Self.readLibraryFile(fileURL)
+            if check.others { resolveConflicts(nodeDir) }   // (no other version: resolveConflicts did nothing)
+            ready.append(nodeDir)
+        }
+        lap(0)
+        // 2 · Library presence (2026-12-16) — the read, the decode and the sync base of every entry, across the cores.
+        // One at a time they were ~0.85 s for 262 entries on the Mac (the base, a second parse and a hash of the whole
+        // entry, ~0.48 s of it), all of it before the first entry could be shown. Each is pure (a coordinated read, a
+        // decode, a hash of that entry's own bytes); the results are collected in order below, so the outcome is the
+        // same as the loop it replaces: the first read or decode error still fails the load, a tombstoned copy is
+        // still removed before its decode error could count.
+        final class Slot: @unchecked Sendable {
+            var data: Data?, node: Node?, base: EntryRevision?, readError: Error?, decodeError: Error?
+        }
+        let slots = ready.map { _ in Slot() }
+        let work: (Int) -> Void = { i in
+            let slot = slots[i]
+            do { slot.data = try Self.readLibraryFile(ready[i].appendingPathComponent("node.json")) }
+            catch { slot.readError = error; return }
+            guard let data = slot.data else { return }
+            let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601   // = JSONDecoder.airPad, one per entry
+            do { slot.node = try decoder.decode(Node.self, from: data) } catch { slot.decodeError = error; return }
+            slot.base = SyncJSON.object(data).map(EntryMerge.adopt)   // B1 — the version this copy came from
+        }
+        #if DEBUG || PERFLOG
+        let serial = ProcessInfo.processInfo.arguments.contains("-LoadSerial")   // the A/B: one entry at a time, as before
+        #else
+        let serial = false
+        #endif
+        if serial { for i in ready.indices { work(i) } } else { DispatchQueue.concurrentPerform(iterations: ready.count, execute: work) }
+        lap(1)
+        // 3 · in order, as before.
+        for (nodeDir, slot) in zip(ready, slots) {
+            if let e = slot.readError { throw e }
+            guard let data = slot.data else { continue }
             if dropIfDeleted(id: nodeDir.lastPathComponent, dir: nodeDir, data: data) { continue }   // F1
-            var node = try JSONDecoder.airPad.decode(Node.self, from: data)
-            node.syncBase = SyncJSON.object(data).map(EntryMerge.adopt)   // B1 — the version this copy came from
+            if let e = slot.decodeError { throw e }
+            guard var node = slot.node else { continue }
+            node.syncBase = slot.base
             if node.entrySchemaVersion > LibraryFormatGuard.entrySchemaVersion {   // 1.0r S0 forward-format guard
                 LibraryFormatGuard.markNewer("nodes/\(nodeDir.lastPathComponent)/node.json v\(node.entrySchemaVersion)")
             }
             decoded.append((node, nodeDir.lastPathComponent))
         }
+        lap(2)
         entriesScanned = true   // 1.0r S0 — every entry's version was just checked
         waitingForDownload = waiting
         if !waiting.isEmpty { print("[Sync] \(waiting.count) entr\(waiting.count == 1 ? "y" : "ies") still downloading from iCloud") }

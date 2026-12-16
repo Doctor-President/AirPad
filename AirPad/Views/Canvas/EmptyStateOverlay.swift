@@ -25,6 +25,37 @@ struct EmptyStateOverlay: View {
     }
 }
 
+// MARK: - Library presence: the library is still opening
+
+/// Library presence (2026-12-16) — what an empty place shows while the library is still being read at launch
+/// (`CorpusStore.libraryOpening`), in place of its "nothing here" state: entries on the device are never shown as
+/// absent. Faded in after 0.6 s, so a quick open (the Mac's ~0.6 s from window to entries) shows a calm, empty page
+/// instead of a flash of words; a slow one (a large library, iCloud) says what is happening.
+struct LibraryOpeningNote: View {
+    var compact = false
+    @Environment(\.appBodyFont) private var appFont
+    @State private var shown = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Opening your library…")
+                .font(appFont.font(size: compact ? 14 : 17, weight: compact ? .regular : .medium))
+                .foregroundStyle(AppearancePalette.ink.opacity(0.45))
+        }
+        .frame(maxWidth: compact ? nil : .infinity, maxHeight: compact ? nil : .infinity,
+               alignment: compact ? .leading : .center)
+        .padding(.vertical, compact ? 8 : 0)
+        .opacity(shown ? 1 : 0)
+        .task {
+            try? await Task.sleep(for: .milliseconds(600))
+            withAnimation(.easeIn(duration: 0.25)) { shown = true }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("libraryOpening")
+    }
+}
+
 // MARK: - Curved arrow
 
 private struct ArrowToAddButton: View {

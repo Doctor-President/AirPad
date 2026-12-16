@@ -161,6 +161,9 @@ struct NodeGridView: View {
                 BackgroundGridView()
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
+                if store.libraryOpening && nodes.isEmpty {
+                    LibraryOpeningNote().allowsHitTesting(false)   // library presence: still being read, not empty
+                }
 
                 if RunningOnMac.isMac && !perfAB("noisolate") {
                     // E fix-up 5 (L1) — not re-run by the stack's path (opening / closing an entry); the key is every

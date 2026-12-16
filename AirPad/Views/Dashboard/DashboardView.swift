@@ -266,7 +266,9 @@ struct DashboardView: View {
         let flagged = heldToday?.priority ?? store.priorityNodes
         return VStack(alignment: .leading, spacing: 4) {
             macPaneLabel("Priority").padding(.bottom, 4)
-            if flagged.isEmpty {
+            if flagged.isEmpty && store.libraryOpening {
+                LibraryOpeningNote(compact: true)   // library presence: not "Nothing flagged" while the library is read
+            } else if flagged.isEmpty {
                 Text("Nothing flagged").font(appFont.font(size: 14)).dashSecondaryInk(0.4).padding(.vertical, 8)
             } else {
                 ForEach(flagged.prefix(flagged.count > 3 ? 2 : 3)) { node in
@@ -301,7 +303,9 @@ struct DashboardView: View {
                     .accessibilityIdentifier("macTodayRecentSeeAll")
                 }
             }
-            if nodes.isEmpty {
+            if nodes.isEmpty && store.libraryOpening {
+                LibraryOpeningNote(compact: true)   // library presence: not "Nothing yet" while the library is read
+            } else if nodes.isEmpty {
                 Text("Nothing yet").font(appFont.font(size: 14)).dashSecondaryInk(0.4).padding(.vertical, 8)
             } else {
                 let rows = stride(from: 0, to: nodes.count, by: perRow).map { Array(nodes[$0..<min($0 + perRow, nodes.count)]) }
@@ -1174,6 +1178,7 @@ struct MacPickUpTile: View {
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity)
         .onHover { hovering = $0 }
+        .onAppear { LaunchClock.mark("first.entry", "Today tile") }   // library presence: the launch clock
         .accessibilityIdentifier("macTodayPickUpTile")
     }
 }

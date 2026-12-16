@@ -17,6 +17,7 @@ struct AirPadApp: App {
     private let router: AppRouter
 
     init() {
+        LaunchClock.mark("app.init")
         #if DEBUG
         GoodFlowSelfTest.runIfAsked()   // Good Flow 1 — `-GoodFlowSelfTest YES`: GPU checks, then exit (before any library work)
         #endif

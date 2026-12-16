@@ -68,7 +68,9 @@ struct NodeListView: View {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
 
-                if nodes.isEmpty {
+                if nodes.isEmpty && store.libraryOpening {
+                    LibraryOpeningNote()   // library presence: the library is still being read, not empty
+                } else if nodes.isEmpty {
                     emptyState
                 } else if RunningOnMac.isMac && !perfAB("noisolate") {
                     // E fix-up 5 (L1) — not re-run by the stack's path; the key is every value of this view the rows read.

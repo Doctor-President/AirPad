@@ -469,7 +469,7 @@ struct MacCardPicture<Today: View>: View {
         let key = MacCardPictures.Key(look: look, wPx: Int((size.width * displayScale).rounded()),
                                       hPx: Int((size.height * displayScale).rounded()), dark: dark)
         let _ = landed
-        let hit = MacCardPictures.shared.cached(key).map { keep(key, $0) }
+        let hit = (MacCardPictures.shared.cached(key) ?? faceProbe?.held.pictures[key]).map { keep(key, $0) }
         let _ = noteMissing(hit == nil, key)
         // The exact picture, else the previous one of the same look and appearance (a size change), else the ground.
         let shown: UIImage? = hit ?? (held.key == key || key.sameLook(held.key) ? held.image : nil)
@@ -563,10 +563,12 @@ struct MacCardPicture<Today: View>: View {
     /// A face render (the probe set) without this card's picture: note how to fetch it.
     private func noteMissing(_ missing: Bool, _ key: MacCardPictures.Key) {
         guard missing, let probe = faceProbe else { return }
-        let size = self.size, scale = displayScale, scheme = self.scheme, draw = drawToday
+        let size = self.size, scale = displayScale, scheme = self.scheme, draw = drawToday, held = probe.held
         probe.loads.append {
-            _ = await MacCardPictures.shared.picture(key, size: size, scale: scale) {
+            if let img = await MacCardPictures.shared.picture(key, size: size, scale: scale, drawer: {
                 Self.drawer(key, scheme: scheme, scale: scale, drawToday: draw)
+            }) {
+                held.pictures[key] = img   // library presence: kept for the face's next render
             }
         }
     }

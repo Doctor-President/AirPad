@@ -54,6 +54,9 @@ final class DisplayImageCache: NSObject, NSCacheDelegate, @unchecked Sendable {
     private(set) var peakCost = 0
     private(set) var decodes = 0
     private(set) var hits = 0
+    /// Library presence — decodes the cache let go of (cost limit or system pressure; not a replacement or a purge).
+    private(set) var evictions = 0
+    private var removingOurselves = false
 
     private override init() {
         super.init()
@@ -165,7 +168,9 @@ final class DisplayImageCache: NSObject, NSCacheDelegate, @unchecked Sendable {
         let bytes = image.cgImage.map { $0.bytesPerRow * $0.height } ?? Int(image.size.width * image.size.height * 4)
         lock.lock(); defer { lock.unlock() }
         let k = Self.cacheKey(path, bucket)
-        if let old = cache.object(forKey: k) { cost -= old.cost; cache.removeObject(forKey: k) }
+        // Library presence — the delegate's `willEvictObject` takes the old entry's cost off (and its bucket out of the
+        // index) when it is removed here; subtracting it here as well counted it twice (the self-test read −33 MB held).
+        if cache.object(forKey: k) != nil { removingOurselves = true; cache.removeObject(forKey: k); removingOurselves = false }
         cache.setObject(Entry(image: image, path: path, bucket: bucket, cost: bytes), forKey: k, cost: bytes)
         index[path, default: []].insert(bucket)
         cost += bytes
@@ -176,6 +181,7 @@ final class DisplayImageCache: NSObject, NSCacheDelegate, @unchecked Sendable {
     func cache(_ cache: NSCache<AnyObject, AnyObject>, willEvictObject obj: Any) {
         guard let e = obj as? Entry else { return }
         lock.lock(); defer { lock.unlock() }
+        if !removingOurselves { evictions += 1 }
         cost -= e.cost
         index[e.path]?.remove(e.bucket)
         if index[e.path]?.isEmpty == true { index[e.path] = nil }
@@ -185,7 +191,7 @@ final class DisplayImageCache: NSObject, NSCacheDelegate, @unchecked Sendable {
     func purge(reason: String) {
         lock.lock()
         let had = index.values.reduce(0) { $0 + $1.count }, bytes = cost
-        cache.removeAllObjects()
+        removingOurselves = true; cache.removeAllObjects(); removingOurselves = false
         index.removeAll()
         cost = 0
         lock.unlock()

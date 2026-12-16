@@ -703,13 +703,27 @@ struct GridTileHeroImage: View, Equatable {   // internal: the Mac Today tiles u
     /// live-16 — this frame's photo: its own decode, else one already in the shared cache at this size or larger
     /// (scrolling back to a card, or another surface showed it), so a recycled card never blinks empty.
     private var shown: UIImage? {
-        image ?? DisplayImageCache.coverKey(node).flatMap { DisplayImageCache.shared.image(path: $0, atLeast: DisplaySize.tile) }
+        image ?? heldForFace ?? DisplayImageCache.coverKey(node).flatMap { DisplayImageCache.shared.image(path: $0, atLeast: DisplaySize.tile) }
+    }
+
+    /// Library presence — in a Mac card face's render: the photo its last load fetched (held by the face's job, so the
+    /// shared cache can't have let it go since).
+    private var heldForFace: UIImage? {
+        #if targetEnvironment(macCatalyst)
+        guard let probe = faceProbe, let key = DisplayImageCache.coverKey(node) else { return nil }
+        return probe.held.photos[key]
+        #else
+        return nil
+        #endif
     }
 
     var body: some View {
         let _ = Perf.body(Self.self)   // perf recorder (P6): counts this rebuild
         #if targetEnvironment(macCatalyst)
         let _ = noteMissing()
+        let _ = notePhotoState()
+        #elseif DEBUG
+        let _ = PhonePresenceCheck.note(node.id, shown != nil ? "photo" : downloading ? "cloud" : "nothing")
         #endif
         Group {
             if let image = shown {
@@ -737,6 +751,9 @@ struct GridTileHeroImage: View, Equatable {   // internal: the Mac Today tiles u
                 Color.clear
             }
         }
+        #if DEBUG && !targetEnvironment(macCatalyst)
+        .onDisappear { PhonePresenceCheck.gone(node.id) }
+        #endif
         .task(id: node.coverImageRelativePath) {
             image = nil
             guard node.coverImageRelativePath != nil,
@@ -761,6 +778,12 @@ struct GridTileHeroImage: View, Equatable {   // internal: the Mac Today tiles u
     }
 
     #if targetEnvironment(macCatalyst)
+    /// Library presence — a face render records what this photo area holds (the presence self-test counts it per card).
+    private func notePhotoState() {
+        guard let probe = faceProbe else { return }
+        probe.photo = shown != nil ? .photo : (downloading || faceWaiting) ? .cloud : .nothing
+    }
+
     /// A face render (the probe set) before this photo is decoded: note how to decode it (the `.task` below, once).
     private func noteMissing() {
         guard let probe = faceProbe, image == nil, shown == nil, node.coverImageRelativePath != nil else { return }
@@ -772,9 +795,12 @@ struct GridTileHeroImage: View, Equatable {   // internal: the Mac Today tiles u
             Task { if let url = await store.coverImageURL(for: node) { Self.watchForFace(url, node: node, onlyIfAway: false) } }
             return
         }
+        let held = probe.held
         probe.loads.append {
             guard let url = await store.coverImageURL(for: node), let key = DisplayImageCache.coverKey(node) else { return }
-            if await DisplayImageCache.shared.load(path: key, url: url, pixels: DisplaySize.tile) == nil {
+            if let image = await DisplayImageCache.shared.load(path: key, url: url, pixels: DisplaySize.tile) {
+                held.photos[key] = image   // library presence: kept for the face's next render
+            } else {
                 Self.watchForFace(url, node: node, onlyIfAway: true)
             }
         }
@@ -909,3 +935,63 @@ enum HyphenatedTextCache {
         return result
     }
 }
+
+#if DEBUG && !targetEnvironment(macCatalyst)
+/// Library presence (2026-12-16) — `-PhonePresenceCheck` (iPhone / iPad Simulator, a seeded test library:
+/// `-UITestLibraryFresh -UITestSeedPerfLibrary`): the iPhone side of the Mac's `-MacCardPresenceSelfTest`. One collection of
+/// 24 photo entries (20 with a 4032 × 3024 cover only), half of them journal days; its Cards and the journal's, and at
+/// 0.5 s, 2 s and 10 s counts each mounted photo card: its photo, the cloud, or nothing. FAIL on nothing at 2 s or later.
+@MainActor
+enum PhonePresenceCheck {
+    private static var mounted: [String: String] = [:]   // card id → photo / cloud / nothing
+    static func note(_ id: String, _ state: String) { mounted[id] = state }
+    static func gone(_ id: String) { mounted[id] = nil }
+
+    static func run(store: CorpusStore, router: AppRouter) async -> String {
+        func settle(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+        for _ in 0..<240 where store.nodes.count < 10 { await settle(0.5) }
+        await settle(1.0)
+        let c = await store.createCollection(name: "Presence dense")
+        for node in store.nodes.filter({ $0.coverImageRelativePath != nil }).prefix(4) {
+            var m = node; m.collectionIDs.append(c.id); await store.updateNode(m)
+        }
+        for (k, node) in store.nodes.filter({ $0.coverImageRelativePath == nil && !$0.isMeta }).prefix(20).enumerated() {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("presence-cover-\(k).jpg")
+            var g = UInt64(k + 1) &* 0x9E3779B97F4A7C15
+            func r() -> CGFloat { g = g &* 6364136223846793005 &+ 1442695040888963407; return CGFloat((g >> 33) % 1000) / 1000 }
+            let f = UIGraphicsImageRendererFormat(); f.scale = 1
+            let img = UIGraphicsImageRenderer(size: CGSize(width: 4032, height: 3024), format: f).image { ctx in
+                for _ in 0..<40 {
+                    UIColor(hue: r(), saturation: 0.5 + r() / 2, brightness: 0.4 + r() / 2, alpha: 1).setFill()
+                    ctx.fill(CGRect(x: r() * 4032, y: r() * 3024, width: 200 + r() * 1800, height: 200 + r() * 1400))
+                }
+            }
+            try? img.jpegData(compressionQuality: 0.9)?.write(to: tmp)
+            await store.setCoverImageFromTempFile(sourceURL: tmp, fileExtension: "jpg", nodeID: node.id)
+            if var m = store.nodes.first(where: { $0.id == node.id }) {
+                m.collectionIDs.append(c.id)
+                if k % 2 == 0 { m.journalDate = m.createdAt }
+                await store.updateNode(m)
+            }
+        }
+        await settle(1.0)
+        var rows: [String] = [], fails = 0
+        for (label, id) in [("dense", c.id), ("journal", NodeCollection.journalID)] {
+            var fs = store.filterState(for: .collection(id)); fs.viewMode = .grid; store.setFilterState(fs, for: .collection(id))
+            router.entryMode = .collectionCanvas(id: id)
+            var line = label, t = 0.0
+            for at in [0.5, 2.0, 10.0] {
+                await settle(at - t); t = at
+                let v = Array(mounted.values)
+                let photo = v.filter { $0 == "photo" }.count, cloud = v.filter { $0 == "cloud" }.count
+                let nothing = v.filter { $0 == "nothing" }.count
+                line += " · \(at)s photo \(photo) cloud \(cloud) nothing \(nothing)"
+                if at >= 2 && nothing > 0 { fails += 1; line += " ✗" }
+            }
+            rows.append((line.contains("✗") ? "FAIL " : "PASS ") + line)
+            router.entryMode = .recents; await settle(1.0)
+        }
+        return "[PhonePresenceCheck] \(fails == 0 ? "PASS" : "FAIL") — \(rows.count - rows.filter { $0.hasPrefix("FAIL") }.count)/\(rows.count)\n" + rows.joined(separator: "\n")
+    }
+}
+#endif

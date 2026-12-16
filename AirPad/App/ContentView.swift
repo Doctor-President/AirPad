@@ -48,6 +48,10 @@ struct ContentView: View {
             // sheet and the Librarian panel (TestFlight only; in DEBUG only with `-AppearanceTuner YES`).
             if AppearanceTuning.isLive { AppearanceTunerInstaller().frame(width: 0, height: 0) }
             #endif
+            #if DEBUG || PERFLOG
+            // Library presence — `-LaunchClock`: the window, then what the first screen shows until every entry is drawn.
+            Color.clear.frame(width: 0, height: 0).onAppear { LaunchClock.mark("window"); LaunchClock.watch() }
+            #endif
             #if PANBENCH && !DEBUG
             Color.clear.frame(width: 0, height: 0).onAppear {   // bench builds: `-OpenMap` (DEBUG has its own)
                 if ProcessInfo.processInfo.arguments.contains("-OpenMap"), router.entryMode != .canvas { router.entryMode = .canvas }
@@ -116,6 +120,12 @@ struct ContentView: View {
             Color.clear.frame(width: 0, height: 0).onAppear {
                 if ProcessInfo.processInfo.arguments.contains("-OpenCardView") || ProcessInfo.processInfo.arguments.contains("-OpenListView"),
                    router.entryMode != .canvas { router.entryMode = .canvas }
+                #if !targetEnvironment(macCatalyst)
+                // Library presence — `-PhonePresenceCheck`: no photo card is empty in a collection / the journal (iPhone).
+                if ProcessInfo.processInfo.arguments.contains("-PhonePresenceCheck") {
+                    Task { @MainActor in NSLog("%@", await PhonePresenceCheck.run(store: store, router: router)) }
+                }
+                #endif
                 // Mac batch E6 stills — the Sample Library's own place (its Map forms collection regions).
                 if ProcessInfo.processInfo.arguments.contains("-OpenSampleCanvas") { router.entryMode = .sampleCanvas }
                 // live-19 (3a) — `-DebugFocusSweep`: once the library is up, fire the REAL focus request (the one a
@@ -525,6 +535,12 @@ struct ContentView: View {
                         try? await Task.sleep(nanoseconds: 4_000_000_000)
                         NSLog("%@", await MacCollectionSelfTest.run(store: store, router: router, selection: selection))
                     }
+                }
+                // Amend a (library presence run) — `-BlobDialsSelfTest`: the Lab paste's four forms and their precedence.
+                if ProcessInfo.processInfo.arguments.contains("-BlobDialsSelfTest") { NSLog("%@", BlobLookDials.selfTest()) }
+                // Library presence — `-MacCardPresenceSelfTest`: no photo card's picture area is empty in a collection / journal.
+                if ProcessInfo.processInfo.arguments.contains("-MacCardPresenceSelfTest") {
+                    Task { @MainActor in NSLog("%@", await MacCardPresenceSelfTest.run(store: store, router: router)) }
                 }
                 // Sweep 2c · 1.4 — `-MacSelectionSelfTest`: the selection proof table's rows, headless (MacSelectionSelfTest).
                 if ProcessInfo.processInfo.arguments.contains("-MacSelectionSelfTest") {

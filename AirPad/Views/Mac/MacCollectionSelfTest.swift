@@ -753,4 +753,149 @@ enum MacCollectionSelfTest {
         }
     }
 }
+
+/// Library presence (2026-12-16) — `-MacCardPresenceSelfTest`: what's on the device is on screen. Opens Cards in the
+/// journal and in every collection that holds a photo entry (on a seeded test library: `-UITestLibraryFresh
+/// -UITestSeedPerfLibrary`), and at 0.5 s, 2 s and 10 s after each arrival counts what each visible photo card's picture
+/// area holds: its photo, the cloud (the file is on its way) or NOTHING (the empty area T saw inside a collection, 12-16).
+/// Two readings per card: the face's own record (`MacCardPhotoState`, set while it was drawn) and, as a control that
+/// doesn't trust that record, the spread of the face's pixels across its photo area (a photo varies; the bare card ground
+/// is flat). FAIL on any empty picture area at 2 s or later. `-PresenceFrom library` visits Library › Cards first (the
+/// warm path T took); `-PresenceScopes <n>` limits the collections. Counts and synthetic ids only.
+@MainActor
+enum MacCardPresenceSelfTest {
+    static func run(store: CorpusStore, router: AppRouter) async -> String {
+        func settle(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+        for _ in 0..<240 where store.nodes.count < 10 { await settle(0.5) }
+        await settle(1.0)
+        var rows: [String] = [], fails = 0
+        let photoIDs = Set(store.nodes.filter { $0.coverImageRelativePath != nil }.map(\.id))
+        var scopes: [(String, String)] = []   // (label, collection id)
+        for (i, c) in store.collections.filter({ !$0.isSystem }).enumerated()
+        where store.filteredNodes(in: .collection(c.id)).contains(where: { photoIDs.contains($0.id) }) {
+            scopes.append(("collection \(i)", c.id))
+        }
+        if let n = Int(UserDefaults.standard.string(forKey: "PresenceScopes") ?? "") { scopes = Array(scopes.prefix(n)) }
+        // `-PresenceDense <n>`: one collection of n photo entries plus 4 entries whose photo is a cover only (no counted
+        // attachment, 4032 × 3024 like a phone photo), first in the visit order — the shape of the collection T opened.
+        if let n = Int(UserDefaults.standard.string(forKey: "PresenceDense") ?? "") {
+            let existing = store.collections.first { $0.name == "Presence dense" }
+            let c: NodeCollection
+            if let existing { c = existing } else { c = await store.createCollection(name: "Presence dense") }
+            if existing == nil {
+                for node in store.nodes.filter({ photoIDs.contains($0.id) }).prefix(n) {
+                    var m = node; m.collectionIDs.append(c.id); await store.updateNode(m)
+                }
+                let covers = Int(UserDefaults.standard.string(forKey: "PresenceCovers") ?? "") ?? 4
+                for (k, node) in store.nodes.filter({ $0.coverImageRelativePath == nil && !$0.isMeta }).prefix(covers).enumerated() {
+                    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("presence-cover-\(k).jpg")
+                    try? coverJPEG(seed: k).write(to: tmp)
+                    await store.setCoverImageFromTempFile(sourceURL: tmp, fileExtension: "jpg", nodeID: node.id)
+                    if var m = store.nodes.first(where: { $0.id == node.id }) {
+                        m.collectionIDs.append(c.id)
+                        if k % 2 == 0 { m.journalDate = m.createdAt }   // half of them are journal days too (the journal's Cards)
+                        await store.updateNode(m)
+                    }
+                }
+                await settle(1.0)
+            }
+            let dense = Set(store.filteredNodes(in: .collection(c.id)).filter { $0.coverImageRelativePath != nil }.map(\.id))
+            rows.append("INFO dense collection: \(dense.count) photo entries (\(UserDefaults.standard.string(forKey: "PresenceCovers") ?? "4") with a 4032 × 3024 cover only)")
+            scopes.insert(("dense", c.id), at: 0)
+        }
+        // The journal's Cards (after the dense setup: its cover-only entries are journal days too).
+        if store.filteredNodes(in: .collection(NodeCollection.journalID)).contains(where: { $0.coverImageRelativePath != nil }) {
+            scopes.insert(("journal", NodeCollection.journalID), at: min(1, scopes.count))
+        }
+        let from = UserDefaults.standard.string(forKey: "PresenceFrom") ?? "launch"
+        rows.append("INFO entries \(store.nodes.count), photo entries \(photoIDs.count), scopes \(scopes.count), from \(from), hero theme \(HeroResolver.theme.rawValue), tile px \(DisplaySize.tile)")
+        if from == "library" {
+            router.entryMode = .canvas; await settle(0.3); router.perform(.viewCards); await settle(4.0)
+            rows.append("INFO Library › Cards first: " + census().line)
+        }
+        let F = MacCardFaces.shared, D = DisplayImageCache.shared
+        for (label, id) in scopes {
+            let e0 = D.evictions, g0 = F.gaveUp, p0 = F.incomplete
+            router.entryMode = .collectionCanvas(id: id); await settle(0.05)
+            router.perform(.viewCards)
+            var line = "\(label) (\(store.filteredNodes(in: .collection(id)).filter { $0.coverImageRelativePath != nil }.count) photo entries)"
+            var t = 0.05
+            for at in [0.5, 2.0, 10.0] {
+                await settle(at - t); t = at
+                let c = census()
+                line += " · \(at)s " + c.line
+                if at >= 2.0 && c.nothing > 0 { fails += 1; line += " ✗ empty: " + c.emptyIDs.joined(separator: ",") }
+            }
+            line += " · evicted \(D.evictions - e0), drawn partial \(F.incomplete - p0), kept partial \(F.gaveUp - g0)"
+            rows.append((line.contains("✗") ? "FAIL " : "PASS ") + line)
+        }
+        rows.append("INFO image cache: decodes \(D.decodes), evictions \(D.evictions), held \(D.currentCost / 1_048_576) MB (limit \(DisplayImageCache.costLimit / 1_048_576) MB) · faces: made \(F.rendered), partial \(F.incomplete), kept partial \(F.gaveUp), arrivals \(F.arrivals) · render \(String(format: "%.1f", F.rendered > 0 ? F.renderMs / Double(F.rendered) : 0)) ms mean, \(String(format: "%.1f", F.renderMsMax)) max")
+        let n = rows.filter { !$0.hasPrefix("INFO") }.count
+        return "[MacCardPresenceSelfTest] \(fails == 0 ? "PASS" : "FAIL") — \(n - fails)/\(n)\n" + rows.joined(separator: "\n")
+    }
+
+    /// A phone-sized synthetic photo (4032 × 3024): soft colour fields and noise, so it decodes like a real one.
+    static func coverJPEG(seed: Int) -> Data {
+        var g = UInt64(seed + 1) &* 0x9E3779B97F4A7C15
+        func r() -> CGFloat { g = g &* 6364136223846793005 &+ 1442695040888963407; return CGFloat((g >> 33) % 1000) / 1000 }
+        let f = UIGraphicsImageRendererFormat(); f.scale = 1
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 4032, height: 3024), format: f).image { ctx in
+            for _ in 0..<40 {
+                UIColor(hue: r(), saturation: 0.5 + r() / 2, brightness: 0.4 + r() / 2, alpha: 1).setFill()
+                ctx.fill(CGRect(x: r() * 4032, y: r() * 3024, width: 200 + r() * 1800, height: 200 + r() * 1400))
+            }
+            for _ in 0..<4000 {
+                UIColor(white: r(), alpha: 0.3).setFill()
+                ctx.fill(CGRect(x: r() * 4032, y: r() * 3024, width: 6, height: 6))
+            }
+        }
+        return img.jpegData(compressionQuality: 0.9) ?? Data()
+    }
+
+    struct Census {
+        var photo = 0, cloud = 0, nothing = 0, noFace = 0, pixelFlat = 0, cards = 0
+        var emptyIDs: [String] = []
+        var line: String { "photo \(photo) cloud \(cloud) nothing \(nothing) noface \(noFace) (pixels flat \(pixelFlat) of \(cards))" }
+    }
+
+    /// The visible photo cards of the Cards view on screen.
+    static func census() -> Census {
+        var c = Census()
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        func find(_ v: UIView) -> MacEntryUICollectionView? {
+            if let cv = v as? MacEntryUICollectionView, cv.coordinator?.placeActive != false, !cv.isHidden, cv.window != nil { return cv }
+            for s in v.subviews { if let cv = find(s) { return cv } }
+            return nil
+        }
+        guard let cv = windows.lazy.compactMap({ find($0) }).first else { return c }
+        let visible = cv.bounds
+        for case let cell as MacEntryCardCell in cv.visibleCells where !cell.isHidden && cell.frame.intersects(visible) {
+            guard let node = cell.node, node.coverImageRelativePath != nil, !cell.live else { continue }
+            c.cards += 1
+            guard let f = cell.face else { c.noFace += 1; c.nothing += 1; c.emptyIDs.append(String(node.id.suffix(4))); continue }
+            if spread(f.image) < 4 { c.pixelFlat += 1 }
+            switch f.photo {
+            case .photo?: c.photo += 1
+            case .cloud?: c.cloud += 1
+            case .nothing?, nil: c.nothing += 1; c.emptyIDs.append(String(node.id.suffix(4)))
+            }
+        }
+        return c
+    }
+
+    /// The standard deviation (0–255) of the luminance across the top third of a face (its photo area), at 24 × 8 px.
+    static func spread(_ img: CGImage) -> Double {
+        let w = 24, h = 8
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let top = img.cropping(to: CGRect(x: img.width / 10, y: img.height / 20, width: img.width * 8 / 10, height: img.height / 4))
+        else { return 0 }
+        ctx.draw(top, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var ys: [Double] = []
+        for i in 0..<(w * h) { ys.append(0.299 * Double(px[i * 4]) + 0.587 * Double(px[i * 4 + 1]) + 0.114 * Double(px[i * 4 + 2])) }
+        let m = ys.reduce(0, +) / Double(ys.count)
+        return (ys.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(ys.count)).squareRoot()
+    }
+}
 #endif

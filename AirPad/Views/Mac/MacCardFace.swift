@@ -30,7 +30,27 @@ import UIKit
 @MainActor final class MacCardFaceProbe {
     var loads: [() async -> Void] = []
     var complete: Bool { loads.isEmpty }
+    /// Library presence — what the loads fetched, kept for this card's next render (below).
+    let held: MacCardFaceHeld
+    init(held: MacCardFaceHeld = MacCardFaceHeld()) { self.held = held }
+    /// Library presence (2026-12-16) — what the card's photo area held in this render (nil: the card has no photo).
+    var photo: MacCardPhotoState?
 }
+
+/// Library presence (2026-12-16) — the photo and picture a face's loads fetched, held by the face's job until its next
+/// render reads them. Before, a load only warmed the shared caches and the next render looked itself up there: with a
+/// screenful of cards loading at once, the display-image cache (150 MB, ~11 phone photos at a large Mac window's card
+/// decode) let a card's photo go before that card was drawn again; three misses and the face was kept without it (the
+/// empty picture areas T saw inside a collection). Held here, the photo can't be let go in between. Dropped with the job.
+@MainActor final class MacCardFaceHeld {
+    var photos: [String: UIImage] = [:]
+    var pictures: [MacCardPictures.Key: UIImage] = [:]
+    nonisolated init() {}
+}
+
+/// Library presence — what a photo card's picture area holds: its photo, the quiet cloud (the file is on its way), or
+/// nothing (the empty area T saw inside a collection). Counts only; the presence self-test reads it per card.
+enum MacCardPhotoState: String { case photo, cloud, nothing }
 
 private struct MacCardFaceProbeKey: EnvironmentKey { static let defaultValue: MacCardFaceProbe? = nil }
 extension EnvironmentValues {
@@ -145,7 +165,11 @@ final class MacCardFaces {
         let key: Key
         let image: CGImage
         let complete: Bool
-        init(key: Key, image: CGImage, complete: Bool) { self.key = key; self.image = image; self.complete = complete }
+        /// Library presence — what its photo area held when it was drawn (nil: no photo on this card).
+        let photo: MacCardPhotoState?
+        init(key: Key, image: CGImage, complete: Bool, photo: MacCardPhotoState? = nil) {
+            self.key = key; self.image = image; self.complete = complete; self.photo = photo
+        }
         var size: CGSize { key.size }
     }
 
@@ -179,7 +203,11 @@ final class MacCardFaces {
 
     /// `tries`: how many times it was drawn before its pictures were in. After `maxTries` it is taken as it is (a photo
     /// that never loads is not chased for ever).
-    private struct Job { let key: Key; let node: Node; let ctx: Context; var priority: Priority; let seq: Int; var tries = 0 }
+    private struct Job {
+        let key: Key; let node: Node; let ctx: Context; var priority: Priority; let seq: Int; var tries = 0
+        /// Library presence — what this face's loads fetched, for its next render.
+        var held = MacCardFaceHeld()
+    }
     private static let maxTries = 3
     /// At most this many faces wait for their pictures at once: the picture cache (~160 cards) must not evict one
     /// before its face is drawn again (a whole scope parked at once did: faces kept their bare ground).
@@ -325,9 +353,11 @@ final class MacCardFaces {
     /// shown) and drawn again, queued, once they land.
     func renderNow(_ k: Key, node: Node, ctx: Context) -> Face? {
         if let f = faces[k] { return f }
-        let (face, probe) = render(k, node: node, ctx: ctx)
+        let (face, probe) = render(k, node: node, ctx: ctx, held: MacCardFaceHeld())
         renderedNow += 1
-        if let face, !face.complete, let probe { park(k, node: node, ctx: ctx, priority: .visible, tries: 1, loads: probe.loads) }
+        if let face, !face.complete, let probe {
+            park(k, node: node, ctx: ctx, priority: .visible, tries: 1, loads: probe.loads, held: probe.held)
+        }
         return face
     }
 
@@ -352,7 +382,8 @@ final class MacCardFaces {
     /// Room for warm faces (the budget, less one face of slack).
     var warmRoom: Bool { bytes < budgetBytes - (2 << 20) }
 
-    private func park(_ k: Key, node: Node, ctx: Context, priority: Priority, tries: Int, loads: [() async -> Void]) {
+    private func park(_ k: Key, node: Node, ctx: Context, priority: Priority, tries: Int, loads: [() async -> Void],
+                      held: MacCardFaceHeld) {
         guard !parked.contains(k) else { return }
         parked.insert(k)
         Task { @MainActor in
@@ -362,7 +393,7 @@ final class MacCardFaces {
             // Drawn again with its pictures (once: a photo that never loads is not chased).
             // Drawn again at once (ahead of the queue): its pictures are in the caches now.
             s.seq += 1
-            s.jobs[k] = Job(key: k, node: node, ctx: ctx, priority: .visible, seq: s.seq, tries: tries)
+            s.jobs[k] = Job(key: k, node: node, ctx: ctx, priority: .visible, seq: s.seq, tries: tries, held: held)
             s.schedule()
         }
     }
@@ -397,11 +428,11 @@ final class MacCardFaces {
             if j.priority == .ahead && busy && did > 0 { break }
             jobs[j.key] = nil
             if let f = faces[j.key], f.complete { continue }
-            let (face, probe) = render(j.key, node: j.node, ctx: j.ctx, accept: j.tries >= Self.maxTries)
+            let (face, probe) = render(j.key, node: j.node, ctx: j.ctx, held: j.held, accept: j.tries >= Self.maxTries)
             renderedQueued += 1
             did += 1
             if let face, !face.complete, let probe {
-                park(j.key, node: j.node, ctx: j.ctx, priority: j.priority, tries: j.tries + 1, loads: probe.loads)
+                park(j.key, node: j.node, ctx: j.ctx, priority: j.priority, tries: j.tries + 1, loads: probe.loads, held: probe.held)
             }
             // Only a complete face is announced: a partial one (its picture or photo not in yet) would replace a cell's
             // scaled stand-in with the card's bare ground for a turn. It is drawn again once they land.
@@ -412,9 +443,10 @@ final class MacCardFaces {
     }
 
     /// One face: today's card SwiftUI through `ImageRenderer` at the key's pixel size.
-    private func render(_ k: Key, node: Node, ctx: Context, accept: Bool = false) -> (Face?, MacCardFaceProbe?) {
+    private func render(_ k: Key, node: Node, ctx: Context, held: MacCardFaceHeld,
+                        accept: Bool = false) -> (Face?, MacCardFaceProbe?) {
         let t0 = CACurrentMediaTime()
-        let probe = MacCardFaceProbe()
+        let probe = MacCardFaceProbe(held: held)
         let size = k.size, scale = CGFloat(k.scale100) / 100
         let content = MacCardFaceContent(node: node, size: size)
             .environment(ctx.store)
@@ -435,7 +467,7 @@ final class MacCardFaces {
         if !probe.complete { incomplete += 1; if accept { gaveUp += 1 } }
         Perf.mark(String(format: "cardface %@ %.1fms", probe.complete ? "made" : "made-partial", ms))
         guard let img else { return (nil, probe) }
-        let face = Face(key: k, image: img, complete: probe.complete || accept)
+        let face = Face(key: k, image: img, complete: probe.complete || accept, photo: probe.photo)
         if face.complete { store(face) }   // a partial face is only ever shown by `renderNow`'s cell, never kept
         return (face, probe)
     }

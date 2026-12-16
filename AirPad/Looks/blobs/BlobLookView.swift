@@ -241,7 +241,9 @@ struct BlobLookTestingPanel: View {
                 Button("Paste Lab values") {
                     let n = BlobLookDials.shared.apply(text: UIPasteboard.general.string ?? "")
                     BlobLookStillCache.shared.purge()
-                    note = n == 0 ? "No -lab.blobs lines on the clipboard" : "\(n) values in use"
+                    let skipped = BlobLookDials.shared.ignored
+                    note = n == 0 && skipped == 0 ? "No -lab.blobs lines on the clipboard"
+                        : "\(n) values in use" + (skipped > 0 ? " · \(skipped) ignored (unknown dial, appearance or frame)" : "")
                 }.accessibilityIdentifier("blobLookPaste")
                 Button("Copy values") {
                     let t = BlobLookDials.shared.text

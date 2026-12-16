@@ -426,7 +426,7 @@ final class MacCardFaces {
             .environment(\.blobFieldPaused, true)
             .environment(\.macCardFaceProbe, probe)
             .frame(width: size.width, height: size.height)
-        let r = ImageRenderer(content: content)
+        let r = ImageRenderer(content: content.environment(\.blobLookSync, true))   // blob pilot: the still in the snapshot
         r.scale = scale
         r.isOpaque = false
         let img = Perf.interval("cardFace.render") { r.cgImage }
@@ -494,7 +494,7 @@ final class MacCardFaces {
 
     private func sharedImage<V: View>(_ name: String, _ view: V, scale: CGFloat, dark: Bool) -> CGImage? {
         if let i = shared[name] { return i }
-        let r = ImageRenderer(content: view.environment(\.colorScheme, dark ? .dark : .light).environment(\.displayScale, scale))
+        let r = ImageRenderer(content: view.environment(\.colorScheme, dark ? .dark : .light).environment(\.displayScale, scale).environment(\.blobLookSync, true))
         r.scale = scale
         r.isOpaque = false
         guard let i = r.cgImage else { return nil }

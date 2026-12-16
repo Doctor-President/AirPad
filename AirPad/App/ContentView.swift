@@ -772,6 +772,9 @@ struct ContentView: View {
         #if targetEnvironment(macCatalyst)
         .overlay { MacDropNoteView() }   // sweep 1 · N5 — what a drop added where, with Undo
         #endif
+        #if DEBUG
+        .overlay { if BlobParityRig.requested { BlobParityRig() } }   // blob pilot — old | new, the looks guard's rig
+        #endif
         #if targetEnvironment(macCatalyst)
         // E fix-up 5 (L3) — T saw a blue outline round the whole window "appearing unpredictably": this highlight is
         // the only whole-window blue outline in the app, and SwiftUI's `isTargeted` can stay true after a drag that

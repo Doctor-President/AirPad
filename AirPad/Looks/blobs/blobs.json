@@ -1,0 +1,143 @@
+{
+  "look": "blobs",
+  "name": "Today blobs",
+  "family": "Hero theme",
+  "version": 1,
+  "source": "blobs.wgsl",
+  "naga": "31.0.1",
+  "about": "The Today look's gradient blobs: three soft lobes in one colour family per entry (four on Quick Capture), each with its own blend mode, over the card ground; dark adds a radial glow and a vignette, light lays the colour on the paper as pigment (plus-darker); the fluted glass on top. Values = T's approved look (10-18, pixel-equal to live-27).",
+  "blendModes": ["normal", "screen", "add", "multiply", "overlay", "softLight", "colorDodge", "difference"],
+  "shapes": ["card", "hero", "column"],
+  "glassModes": ["off", "ribs", "tiltOnly"],
+  "uniformCount": 16,
+  "uniforms": {
+    "resX": [0, 0], "resY": [0, 1], "scale": [0, 2], "time": [0, 3],
+    "dark": [1, 0], "shape": [1, 1], "lobeCount": [1, 2], "glassMode": [1, 3],
+    "slot": [2, 0], "seed": [2, 1], "phase": [2, 2], "familySpread": [2, 3],
+    "circleScale": [3, 0], "blurScale": [3, 1], "spread": [3, 2], "drift": [3, 3],
+    "undulation": [4, 0], "warpScale": [4, 1], "anchorX": [4, 2], "anchorY": [4, 3],
+    "centerYOffset": [5, 0], "bloom": [5, 1], "vignette": [5, 2], "glowStrength": [5, 3],
+    "groundR": [6, 0], "groundG": [6, 1], "groundB": [6, 2], "paperTransfer": [6, 3],
+    "glowStart": [7, 0], "glowEnd": [7, 1], "pigmentStrength": [7, 2],
+    "columnFrac": [8, 0], "columnBlobScale": [8, 1], "columnSpread": [8, 2], "columnOffset": [8, 3],
+    "columnOverlap": [9, 0], "glassWidth": [9, 1], "glassRibs": [9, 2], "glassRefraction": [9, 3],
+    "ribsFollowCard": [10, 0], "glassFadeStart": [10, 1], "glassFadeEnd": [10, 2], "glassFadeAcross": [10, 3],
+    "tiltX": [11, 0], "tiltY": [11, 1], "originX": [11, 2], "originY": [11, 3],
+    "glassVoid": [12, 0], "glassSlit": [12, 1], "glassGrain": [12, 2], "p3": [12, 3],
+    "lobe0.blend": [13, 0], "lobe1.blend": [13, 1], "lobe2.blend": [13, 2], "lobe3.blend": [13, 3],
+    "lobe0.opacity": [14, 0], "lobe1.opacity": [14, 1], "lobe2.opacity": [14, 2], "lobe3.opacity": [14, 3],
+    "lobe0.size": [15, 0], "lobe1.size": [15, 1], "lobe2.size": [15, 2], "lobe3.size": [15, 3]
+  },
+  "runtime": ["resX", "resY", "scale", "time", "dark", "slot", "seed", "phase", "centerYOffset", "glassWidth", "tiltX", "tiltY", "originX", "originY", "p3"],
+  "params": [
+    {"k": "familySpread", "l": "Colour family spread", "g": "Colour", "min": 0, "max": 1, "st": 0.01},
+    {"k": "pigmentStrength", "l": "Pigment strength (light)", "g": "Colour", "min": 0, "max": 1, "st": 0.01},
+    {"k": "paperTransfer", "l": "Light: colour on paper", "g": "Colour", "type": "seg", "opts": ["over", "pigment (plus-darker)"]},
+    {"k": "circleScale", "l": "Lobe size", "g": "Lobes", "min": 0.2, "max": 2.5, "st": 0.01},
+    {"k": "blurScale", "l": "Softness", "g": "Lobes", "min": 0.1, "max": 3, "st": 0.01},
+    {"k": "spread", "l": "Spread", "g": "Lobes", "min": 0, "max": 2.5, "st": 0.01},
+    {"k": "drift", "l": "Drift speed", "g": "Lobes", "min": 0, "max": 3, "st": 0.01},
+    {"k": "undulation", "l": "Edge warp", "g": "Lobes", "min": 0, "max": 2, "st": 0.01},
+    {"k": "warpScale", "l": "Warp wavelength", "g": "Lobes", "min": 0.2, "max": 4, "st": 0.01},
+    {"k": "lobe0.blend", "l": "Lobe 1 blend", "g": "Blend per lobe", "type": "seg", "opts": "blendModes"},
+    {"k": "lobe1.blend", "l": "Lobe 2 blend", "g": "Blend per lobe", "type": "seg", "opts": "blendModes"},
+    {"k": "lobe2.blend", "l": "Lobe 3 blend", "g": "Blend per lobe", "type": "seg", "opts": "blendModes"},
+    {"k": "lobe3.blend", "l": "Lobe 4 blend (Quick Capture)", "g": "Blend per lobe", "type": "seg", "opts": "blendModes"},
+    {"k": "lobe0.opacity", "l": "Lobe 1 opacity", "g": "Blend per lobe", "min": 0, "max": 1, "st": 0.01},
+    {"k": "lobe1.opacity", "l": "Lobe 2 opacity", "g": "Blend per lobe", "min": 0, "max": 1, "st": 0.01},
+    {"k": "lobe2.opacity", "l": "Lobe 3 opacity", "g": "Blend per lobe", "min": 0, "max": 1, "st": 0.01},
+    {"k": "lobe3.opacity", "l": "Lobe 4 opacity", "g": "Blend per lobe", "min": 0, "max": 1, "st": 0.01},
+    {"k": "lobe0.size", "l": "Lobe 1 size", "g": "Blend per lobe", "min": 0.3, "max": 2, "st": 0.01},
+    {"k": "lobe1.size", "l": "Lobe 2 size", "g": "Blend per lobe", "min": 0.3, "max": 2, "st": 0.01},
+    {"k": "lobe2.size", "l": "Lobe 3 size", "g": "Blend per lobe", "min": 0.3, "max": 2, "st": 0.01},
+    {"k": "lobe3.size", "l": "Lobe 4 size", "g": "Blend per lobe", "min": 0.3, "max": 2, "st": 0.01},
+    {"k": "glowStrength", "l": "Glow (dark)", "g": "Light", "min": 0, "max": 1, "st": 0.01},
+    {"k": "glowStart", "l": "Glow start × width", "g": "Light", "min": 0, "max": 1, "st": 0.01},
+    {"k": "glowEnd", "l": "Glow end × width", "g": "Light", "min": 0.2, "max": 2.5, "st": 0.01},
+    {"k": "bloom", "l": "Bloom (dark)", "g": "Light", "min": 0, "max": 1, "st": 0.01},
+    {"k": "vignette", "l": "Vignette (dark)", "g": "Light", "min": 0, "max": 1, "st": 0.01},
+    {"k": "glassMode", "l": "Fluted glass", "g": "Glass", "type": "seg", "opts": "glassModes"},
+    {"k": "glassRibs", "l": "Ribs per screen width", "g": "Glass", "min": 4, "max": 60, "st": 1},
+    {"k": "glassRefraction", "l": "Refraction", "g": "Glass", "min": 0, "max": 6, "st": 0.01},
+    {"k": "glassVoid", "l": "Void (dark rib interiors)", "g": "Glass", "min": 0, "max": 1, "st": 0.01},
+    {"k": "glassSlit", "l": "Sliver sharpness", "g": "Glass", "min": 1, "max": 12, "st": 0.01},
+    {"k": "glassGrain", "l": "Grain", "g": "Glass", "min": 0, "max": 0.2, "st": 0.001},
+    {"k": "glassFadeStart", "l": "Glass fade start", "g": "Glass", "min": 0, "max": 1, "st": 0.01},
+    {"k": "glassFadeEnd", "l": "Glass fade end", "g": "Glass", "min": 0, "max": 1, "st": 0.01}
+  ],
+  "appearances": {
+    "dark": {
+      "dark": 1, "groundHex": "1A1A1A", "paperTransfer": 0, "pigmentStrength": 1,
+      "lobe0.blend": 1, "lobe1.blend": 1, "lobe2.blend": 1, "lobe3.blend": 1
+    },
+    "light": {
+      "dark": 0, "groundHex": "FBF9F5", "paperTransfer": 1, "pigmentStrength": 1,
+      "lobe0.blend": 0, "lobe1.blend": 0, "lobe2.blend": 0, "lobe3.blend": 0
+    }
+  },
+  "defaults": {
+    "familySpread": 0.5,
+    "shape": 0, "lobeCount": 3,
+    "circleScale": 1, "blurScale": 1, "spread": 1, "drift": 1, "undulation": 0, "warpScale": 2,
+    "anchorX": 0.5, "anchorY": 0.5, "centerYOffset": 0,
+    "bloom": 0, "vignette": 0, "glowStrength": 1, "glowStart": 0.15, "glowEnd": 0.72,
+    "columnFrac": 0.37, "columnBlobScale": 0.56, "columnSpread": 0.41, "columnOffset": 0.58, "columnOverlap": 0.45,
+    "glassMode": 0, "glassRibs": 22, "glassRefraction": 3.155555486679077, "ribsFollowCard": 0,
+    "glassFadeStart": 1, "glassFadeEnd": 1, "glassFadeAcross": 0,
+    "glassVoid": 0.1433333456516266, "glassSlit": 5.175555542111397, "glassGrain": 0.035333333909511565,
+    "glassTiltRangeX": 0.05290258526802063, "glassTiltRangeY": 0.05533332824707031,
+    "lobe0.opacity": 1, "lobe1.opacity": 1, "lobe2.opacity": 1, "lobe3.opacity": 1,
+    "lobe0.size": 1, "lobe1.size": 1, "lobe2.size": 1, "lobe3.size": 1,
+    "p3": 1
+  },
+  "frames": {
+    "carousel": {
+      "l": "Carousel card (iPhone / iPad; the Map card)", "still": true,
+      "blurScale": 1.592, "spread": 0.669, "drift": 1.219, "undulation": 1.16, "warpScale": 1.34,
+      "glowStart": 0.07, "glowEnd": 1.6,
+      "glassMode": 1, "glassRibs": 30, "ribsFollowCard": 1, "glassFadeStart": 0.3555555582046509, "glassFadeEnd": 1
+    },
+    "vertical": {
+      "l": "Vertical card (iPhone)", "still": true, "shape": 2,
+      "blurScale": 1.833, "drift": 1.0, "undulation": 0.504, "warpScale": 1.34,
+      "glowStart": 0.07, "glowEnd": 1.6,
+      "glassMode": 1, "glassRibs": 20, "ribsFollowCard": 1, "glassFadeStart": 0, "glassFadeEnd": 0.46, "glassFadeAcross": 1
+    },
+    "grid2": {
+      "l": "Two-across card (iPhone / iPad; the Mac grid)", "still": true,
+      "circleScale": 0.64, "blurScale": 1.465, "spread": 0.231, "drift": 1.0, "undulation": 1.39, "warpScale": 2,
+      "vignette": 0.62, "glowStart": 0.22, "glowEnd": 1.6, "bloom": 0.02,
+      "glassMode": 1, "glassRibs": 29, "ribsFollowCard": 1, "glassFadeStart": 0.2333333343267441, "glassFadeEnd": 0.7111111283302307
+    },
+    "grid3": {
+      "l": "Three-across card (iPhone / iPad)", "still": true,
+      "circleScale": 0.46, "blurScale": 1.465, "spread": 0.231, "drift": 1.0, "undulation": 1.39, "warpScale": 2,
+      "vignette": 0.26, "glowStart": 0.22, "glowEnd": 1.6, "bloom": 0.02,
+      "glassMode": 1, "glassRibs": 29, "ribsFollowCard": 1, "glassFadeStart": 0.2333333343267441, "glassFadeEnd": 0.7111111283302307
+    },
+    "entry": {
+      "l": "Entry view hero (live)", "still": false,
+      "circleScale": 1.28, "blurScale": 1.204, "spread": 1.177, "drift": 1.075, "undulation": 1.5, "warpScale": 1.35,
+      "vignette": 0.64, "glowStart": 0.07, "glowEnd": 1.0,
+      "glassMode": 1, "glassRibs": 22, "ribsFollowCard": 0
+    },
+    "entryPlain": {
+      "l": "Entry view hero without the glass (a photo entry while its photo loads; the pinned band before its blur)", "still": true,
+      "circleScale": 1.28, "blurScale": 1.204, "spread": 1.177, "drift": 1.075, "undulation": 1.5, "warpScale": 1.35,
+      "vignette": 0.64, "glowStart": 0.07, "glowEnd": 1.0, "glassMode": 0
+    },
+    "quickCapture": {
+      "l": "Quick Capture hero (live, four morphing lobes)", "still": false, "shape": 1, "lobeCount": 4,
+      "circleScale": 1.3, "undulation": 1.0,
+      "glassMode": 1, "glassRibs": 22, "ribsFollowCard": 0
+    },
+    "listThumb": {
+      "l": "List thumbnail (still, no glass)", "still": true,
+      "blurScale": 1.592, "spread": 0.669, "drift": 1.219, "undulation": 1.16, "warpScale": 1.34,
+      "glowStart": 0.07, "glowEnd": 1.6, "glassMode": 0
+    },
+    "tile": {
+      "l": "Dashboard tile (still, the plain card field)", "still": true
+    }
+  }
+}

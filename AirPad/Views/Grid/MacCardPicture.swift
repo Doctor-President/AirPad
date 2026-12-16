@@ -289,7 +289,7 @@ final class MacCardPictures {
             guard case let .view(content) = j.drawer else { continue }
             j.started = true
             let s0 = CACurrentMediaTime()
-            let r = ImageRenderer(content: content.frame(width: j.size.width, height: j.size.height))
+            let r = ImageRenderer(content: content.environment(\.blobLookSync, true).frame(width: j.size.width, height: j.size.height))   // blob pilot: the still in the snapshot
             r.scale = j.scale
             r.isOpaque = true
             let img = r.uiImage

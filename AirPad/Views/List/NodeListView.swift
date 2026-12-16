@@ -753,7 +753,7 @@ private struct MacListSelectionMark: ViewModifier {
         if let data, let i = UIImage(data: data) { memory.setObject(i, forKey: key as NSString); return i }
         await Task.yield()
         if let i = memory.object(forKey: key as NSString) { return i }
-        let renderer = ImageRenderer(content: Self.still(node)
+        let renderer = ImageRenderer(content: Self.still(node).environment(\.blobLookSync, true)   // blob pilot
             .frame(width: Self.renderSize.width, height: Self.renderSize.height)
             .environment(\.colorScheme, dark ? .dark : .light))
         renderer.scale = 0.6 * DisplaySize.scale / 2   // the row's 40 pt square ≈ the render's centre 120 pt

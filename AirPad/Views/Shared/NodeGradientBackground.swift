@@ -175,6 +175,8 @@ struct NodeGradientLayer: View {
     /// call site, scrim) a gradient card's body renders, with no blobs. Hero (photo) cards use it so their body is the
     /// fluted cards' body by construction, and the photo fades straight into it (T: one body colour in every view).
     var showsBlobs: Bool = true
+    /// Blob pilot — DEBUG A/B (the parity rig): true = the shader, false = the old SwiftUI field, nil = `BlobLookEngine`.
+    var engineOverride: Bool? = nil
     #if targetEnvironment(macCatalyst)
     /// Sweep 2c · 1.1 — the Mac card picture (`MacCardPicture`) draws this layer ONCE as a still, at a phase fixed per
     /// entry (so the same entry, appearance and size always give the same picture). nil = the random per-instance phase
@@ -392,11 +394,62 @@ struct NodeGradientLayer: View {
 
     var body: some View {
         let _ = Perf.body(Self.self)   // perf recorder (P6): counts this rebuild
-        if colorScheme == .dark {
+        if engineOverride ?? BlobLookEngine.shader {
+            // Blob pilot (2026-12-16): the whole picture from blobs.wgsl on our Metal path (the values in blobs.json).
+            BlobLookView(inputs: lookInputs, animated: animated, stillTime: lookStillTime)
+        } else if colorScheme == .dark {
             darkBody
         } else {
             lightBody
         }
+    }
+
+    // MARK: - Blob pilot: this layer as the shared look's inputs
+
+    #if targetEnvironment(macCatalyst)
+    @Environment(\.blobFieldStillTime) private var macStillTime
+    /// The Mac draws its stills at the hand-back time (0 unless a hovered card was live), as the old field did.
+    private var lookStillTime: Double? { Double(macStillTime) }
+    #else
+    /// A field that animated before is a still now, at the harness's frozen time (else 0); a still before stays at 0.
+    private var lookStillTime: Double? { animated ? nil : 0 }
+    #endif
+
+    /// Which preset in blobs.json this call site is (its blob expression, glass surface and blob set say it).
+    var lookFrame: BlobLookFrame {
+        if blobSet == .hero { return .quickCapture }
+        switch blobExpr {
+        case 3: return glassSurface == .entry ? .entry : (vignette == 0 ? .entryCollapsed : .entryPlain)
+        case 1: return glassSurface == nil ? .listThumb : .carousel
+        case 0: return .vertical
+        case 2: return circleScale < 0.55 ? .grid3 : .grid2
+        default: return .tile
+        }
+    }
+
+    private var lookInputs: BlobLookInputs {
+        let dark = colorScheme == .dark
+        let frame = lookFrame
+        let groundColor = dark ? AppearancePalette.mapBackground(dark: true)
+                               : AppearancePalette.parchmentGround(AppearancePalette.cwParchmentHex, lightness: CardSurfaceResolved.baseLightness)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(groundColor).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let q = { (x: CGFloat) in (Double(x) * 255).rounded() / 255 }
+        var glassMode = 0, ribs = 0.0
+        let geometry = GlassGeometry.current
+        if let gr = glass {
+            glassMode = gr.ribbed ? 1 : 2
+            let jsonRibs = BlobLookSpec.shared.values(frame: frame, dark: dark)["glassRibs"] ?? Double(gr.spec.ribs)
+            ribs = Double(geometry.ribs(GlassSpec(ribs: Float(jsonRibs), refraction: gr.spec.refraction, followsCard: gr.spec.followsCard,
+                                                  fadeStart: gr.spec.fadeStart, fadeEnd: gr.spec.fadeEnd, fadeAcross: gr.spec.fadeAcross)))
+        }
+        let seedHash = Self.stableHash(node.primaryTag ?? node.id) % 1000
+        return BlobLookInputs(frame: frame, dark: dark, slot: paletteIndex, seed: Double(seedHash) / 1000,
+                              phase: frame == .vertical ? phase : cardPhase,
+                              centerYOffset: (Double(centerYOffset) * 4).rounded() / 4,
+                              ground: SIMD3(q(r), q(g), q(b)), showsLobes: showsBlobs,
+                              glassMode: glassMode, glassWidth: Double(geometry.width), glassRibs: ribs,
+                              dialRevision: BlobLookDials.shared.revision)
     }
 
     /// Solar Flare (dark) — the shipped recipe, byte-identical to main

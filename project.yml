@@ -144,6 +144,12 @@ targets:
           - "Resources/SampleLibrary/**"
           # Good Flow 1 — compiled below with its own Metal flags (BlobField.metal keeps the project's).
           - "Views/Living/GoodFlow/GoodFlow.metal"
+          # Blob pilot — compiled below with safe maths (the Lab's WebGPU runs the same WGSL without fast maths).
+          - "Looks/blobs/BlobsLook.generated.metal"
+      # Blob pilot (2026-12-16) — the Today blobs look, GENERATED from Looks/blobs/blobs.wgsl by naga 31.0.1
+      # (scripts/looks/gen_msl.sh). Safe maths: no fast-math reassociation, so the app and the Lab agree.
+      - path: AirPad/Looks/blobs/BlobsLook.generated.metal
+        compilerFlags: ["-fmetal-math-mode=safe"]
       # Good Flow 1 — safe maths with fast fp32 functions, for this file only: the spike measured it 6–7× cheaper than
       # precise functions with the same picture (Ops design-refs/good-flow-spike/good-flow-spike.md §2).
       - path: AirPad/Views/Living/GoodFlow/GoodFlow.metal
@@ -155,6 +161,21 @@ targets:
       - path: AirPad/Resources/SampleLibrary
         type: folder
         buildPhase: resources
+    preBuildScripts:
+      # Blob pilot — the committed BlobsLook.generated.metal must be what the pinned naga makes from blobs.wgsl. With
+      # naga 31.0.1 installed a stale file fails the build; without it the committed file is used (and the log says so).
+      - name: "Blob look: generated Metal is current"
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/AirPad/Looks/blobs/blobs.wgsl
+          - $(SRCROOT)/AirPad/Looks/blobs/BlobsLook.generated.metal
+        script: |
+          export PATH="/opt/homebrew/bin:$PATH"
+          if command -v naga >/dev/null && [ "$(naga --version | awk '{print $NF}')" = "31.0.1" ]; then
+            "$SRCROOT/scripts/looks/gen_msl.sh" --check || { echo "error: BlobsLook.generated.metal is stale: run scripts/looks/gen_msl.sh"; exit 1; }
+          else
+            echo "note: naga 31.0.1 not installed; using the committed BlobsLook.generated.metal"
+          fi
     dependencies:
       - target: AirPadShare
         embed: true

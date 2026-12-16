@@ -396,7 +396,7 @@ struct NodeGradientLayer: View {
         let _ = Perf.body(Self.self)   // perf recorder (P6): counts this rebuild
         if engineOverride ?? BlobLookEngine.shader {
             // Blob pilot (2026-12-16): the whole picture from blobs.wgsl on our Metal path (the values in blobs.json).
-            BlobLookView(inputs: lookInputs, animated: animated, stillTime: lookStillTime)
+            BlobLookView(inputs: lookInputs, animated: animated, stillTime: lookStillTime, clock: lookClock)
         } else if colorScheme == .dark {
             darkBody
         } else {
@@ -408,11 +408,14 @@ struct NodeGradientLayer: View {
 
     #if targetEnvironment(macCatalyst)
     @Environment(\.blobFieldStillTime) private var macStillTime
+    @Environment(\.blobFieldLiveClock) private var macLiveClock
+    private var lookClock: BlobFieldLiveClock? { macLiveClock }
     /// The Mac draws its stills at the hand-back time (0 unless a hovered card was live), as the old field did.
     private var lookStillTime: Double? { Double(macStillTime) }
     #else
     /// A field that animated before is a still now, at the harness's frozen time (else 0); a still before stays at 0.
     private var lookStillTime: Double? { animated ? nil : 0 }
+    private var lookClock: BlobFieldLiveClock? { nil }
     #endif
 
     /// Which preset in blobs.json this call site is (its blob expression, glass surface and blob set say it).

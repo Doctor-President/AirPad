@@ -37,13 +37,22 @@ struct BlobLookView: View {
     var animated = true
     /// The still's time (the Mac's hovered card hands back at its last frame).
     var stillTime: Double? = nil
+    /// The Mac's hovered card: its owner's clock (live while running, else a still at the clock's time).
+    var clock: BlobFieldLiveClock? = nil
     @Environment(\.displayScale) private var displayScale
     @Environment(\.blobLookSync) private var sync
     @Environment(\.blobFieldPaused) private var paused
 
     var body: some View {
         GeometryReader { geo in
-            if animated && inputs.frame.live && !sync {
+            if let clock, !sync {
+                if clock.running {
+                    BlobLookLive(inputs: inputs, paused: paused, timeSource: { clock.source.time(at: Date(), running: true) })
+                } else {
+                    BlobLookStill(inputs: inputs, size: geo.size, scale: min(displayScale, 2),
+                                  time: clock.source.time(at: Date(), running: false), sync: false)
+                }
+            } else if animated && inputs.frame.live && !sync {
                 BlobLookLive(inputs: inputs, paused: paused)
             } else {
                 BlobLookStill(inputs: inputs, size: geo.size, scale: min(displayScale, 2), time: stillTime ?? BlobLookClock.still, sync: sync)
@@ -83,8 +92,10 @@ struct BlobLookStill: View {
 struct BlobLookLive: UIViewRepresentable {
     let inputs: BlobLookInputs
     var paused = false
+    var timeSource: (@MainActor () -> Double)? = nil
     func makeUIView(context: Context) -> BlobLookSurfaceView { BlobLookSurfaceView() }
     func updateUIView(_ v: BlobLookSurfaceView, context: Context) {
+        v.timeSource = timeSource
         v.inputs = inputs
         v.paused = paused
     }
@@ -97,6 +108,8 @@ final class BlobLookSurfaceView: UIView {
 
     var inputs: BlobLookInputs? { didSet { if inputs != oldValue { cached = nil; needsStill() } } }
     var paused = false { didSet { if paused != oldValue { reevaluate() } } }
+    /// The owner's clock (the Mac's hovered card); nil = the wall clock (`BlobLookClock`).
+    var timeSource: (@MainActor () -> Double)?
     private(set) var frames = 0
     private(set) static var framesAll = 0
 
@@ -157,7 +170,7 @@ final class BlobLookSurfaceView: UIView {
     }
     private func needsStill() { stillPending = true; setNeedsLayout() }
 
-    private var liveAllowed: Bool { window != nil && !paused && appActive && !isHidden && BlobLookClock.frozen == nil }
+    private var liveAllowed: Bool { window != nil && !paused && appActive && !isHidden && (timeSource != nil || BlobLookClock.frozen == nil) }
     private func reevaluate() { link?.isPaused = !liveAllowed }
     private func tick() { guard liveAllowed else { link?.isPaused = true; return }; drawNow(sync: false) }
 
@@ -173,7 +186,7 @@ final class BlobLookSurfaceView: UIView {
             v["resX"] = Double(tex.width); v["resY"] = Double(tex.height); v["scale"] = scale; v["p3"] = 1
             cached = (tex.width, tex.height, scale, v)
         }
-        v["time"] = BlobLookClock.now()
+        v["time"] = timeSource?() ?? BlobLookClock.now()
         let tilt = BlobLookTilt.points(glassWidth: inputs.glassWidth)
         v["tiltX"] = tilt.x; v["tiltY"] = tilt.y
         cb.label = sync ? "BlobLook.still" : "BlobLook.live"

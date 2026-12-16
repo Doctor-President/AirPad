@@ -448,6 +448,7 @@
 		BDE1A97926919AFD785F9188 /* ChatTable.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1771D5B4CE8299489D6EDF3 /* ChatTable.swift */; };
 		BE627965C351C4931B1BB439 /* LibrarianSheetDetentState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7357D7DC38554C54BB982B6E /* LibrarianSheetDetentState.swift */; };
 		BE64A66D74375B372C7F4013 /* Lato-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = CAB00D11EDA08830EC33C8EC /* Lato-OFL.txt */; };
+		BF0C3AEC102B4DD206E2CF58 /* BlobLabExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29EB679B69BCAB773AC1B5F9 /* BlobLabExport.swift */; };
 		C04B73454671E6375E3F8B6A /* SampleLibrarySeeder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06B1768239F02E6846F26864 /* SampleLibrarySeeder.swift */; };
 		C05A8390C6BEC140591041B2 /* DocumentNamingInputSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = D64A6E1AD17AAB5CA64D4C88 /* DocumentNamingInputSelfTest.swift */; };
 		C07C4B4D2D95F767DD7C63E7 /* LiveVoiceEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2AD296B35A1F56E8CF30BCA /* LiveVoiceEngine.swift */; };
@@ -720,6 +721,7 @@
 		2862477F5C82A15C1E3883BA /* RunawayAnswerUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunawayAnswerUI.swift; sourceTree = "<group>"; };
 		2907A5F2E0E9E6DEA91AC112 /* LibrarianBench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarianBench.swift; sourceTree = "<group>"; };
 		296A6F341B3C366497500A55 /* LibrarianFloatingPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarianFloatingPanel.swift; sourceTree = "<group>"; };
+		29EB679B69BCAB773AC1B5F9 /* BlobLabExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlobLabExport.swift; sourceTree = "<group>"; };
 		2A1EEB4C2D26F752F843736C /* DocumentHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentHandoff.swift; sourceTree = "<group>"; };
 		2B07B6921A9D5459F484188F /* CustomServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomServerTests.swift; sourceTree = "<group>"; };
 		2B0CF01B79B484BE600C9E61 /* MapLookInputs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapLookInputs.swift; sourceTree = "<group>"; };
@@ -1904,6 +1906,7 @@
 		BC7F997E7EC72CDD82409D3E /* blobs */ = {
 			isa = PBXGroup;
 			children = (
+				29EB679B69BCAB773AC1B5F9 /* BlobLabExport.swift */,
 				0A9ACA42AACFB95AA7DAC122 /* BlobLook.swift */,
 				77927CA40F9718EF02DB1A17 /* BlobLookRenderer.swift */,
 				18B8C78C7C0915F170A2CC2D /* BlobLookView.swift */,
@@ -2509,6 +2512,7 @@
 				524632EA61033FFCA11734F8 /* BentoLayout.swift in Sources */,
 				50C127660FA44B5A72487C59 /* BlobField.metal in Sources */,
 				4AE2D248C48ADBF459F1048D /* BlobFieldView.swift in Sources */,
+				BF0C3AEC102B4DD206E2CF58 /* BlobLabExport.swift in Sources */,
 				BD1E22A497F298232CAB8ACC /* BlobLook.swift in Sources */,
 				F8C654B00D1D60CF063247FB /* BlobLookRenderer.swift in Sources */,
 				2FE31A606CE23C4EC950E8F9 /* BlobLookView.swift in Sources */,

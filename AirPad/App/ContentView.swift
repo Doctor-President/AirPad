@@ -774,6 +774,7 @@ struct ContentView: View {
         #endif
         #if DEBUG
         .overlay { if BlobParityRig.requested { BlobParityRig() } }   // blob pilot — old | new, the looks guard's rig
+        .task { if BlobLabExport.requested { await BlobLabExport.run(store: store) } }   // blob pilot — the Lab's app stills
         #endif
         #if targetEnvironment(macCatalyst)
         // E fix-up 5 (L3) — T saw a blue outline round the whole window "appearing unpredictably": this highlight is

@@ -255,6 +255,7 @@
 		6ABE6214365D588647344F6C /* MacFixupSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 370BA8F4AD4732AD0F6E1018 /* MacFixupSelfTest.swift */; };
 		6AD3038B45A504C93797875A /* KeychainHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = C729D9028EBF447A0241ABFD /* KeychainHelper.swift */; };
 		6AECB4ECB65870FC014F6158 /* DisplayImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBB2A18E9000A773611FC222 /* DisplayImageCache.swift */; };
+		6B276F34A4A7C7A4BA49615F /* LaunchHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = 176D14276F8E6B682E552EFB /* LaunchHandoff.swift */; };
 		6BAF912AA3AF57ED9A6F600B /* NodeGridTileTuning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62E2EC2958AAC24AD281B70D /* NodeGridTileTuning.swift */; };
 		6CEA0A9E6957A4D316649C54 /* LongPaste.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24A6A32F900316F628EEF046 /* LongPaste.swift */; };
 		6DA9E5E14E071618E0AEB602 /* PhotosUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0EAE9B78BB325C211A14551B /* PhotosUI.framework */; };
@@ -676,6 +677,7 @@
 		14A496221AE6C3413C97B757 /* WebEvidenceSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebEvidenceSelfTest.swift; sourceTree = "<group>"; };
 		14E0A70C721C874921860A43 /* HDBSCANSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HDBSCANSelfTest.swift; sourceTree = "<group>"; };
 		1652D343DDB50759748BDE8F /* CorpusPhysicsScene.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CorpusPhysicsScene.swift; sourceTree = "<group>"; };
+		176D14276F8E6B682E552EFB /* LaunchHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchHandoff.swift; sourceTree = "<group>"; };
 		17799E8F40CDD8B213E5B1B2 /* MapProofHarness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapProofHarness.swift; sourceTree = "<group>"; };
 		17C2D17C42C85D35B9E02685 /* VerifierFixSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerifierFixSelfTest.swift; sourceTree = "<group>"; };
 		1866B7173FCC4A9B1AE81AF1 /* Node.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Node.swift; sourceTree = "<group>"; };
@@ -1845,6 +1847,7 @@
 				3B1822A03D5407145464AB94 /* AppRouter.swift */,
 				194292F01A21193B880F16FA /* ContentView.swift */,
 				110A3E2E3A7FE4D20CCEA45E /* EntryMenuSelfTest.swift */,
+				176D14276F8E6B682E552EFB /* LaunchHandoff.swift */,
 				4AF71451D2C050C5BB0CCBA9 /* MacBatchESelfTest.swift */,
 				F6CE314B0C4F04E97ED96932 /* MacClickSelfTest.swift */,
 				4B75F1FFD1DCE98C8955DBFB /* MacDesktop.swift */,
@@ -2663,6 +2666,7 @@
 				5A4ACFE6BDA35A2F9B792DDD /* KeyboardDismissModifier.swift in Sources */,
 				6AD3038B45A504C93797875A /* KeychainHelper.swift in Sources */,
 				56FF31C7DDB4234E9A985259 /* LapackSVDSelfTest.swift in Sources */,
+				6B276F34A4A7C7A4BA49615F /* LaunchHandoff.swift in Sources */,
 				F80AAF8B81F515034F4CAE93 /* LayoutService.swift in Sources */,
 				514CFC25C6AAC1607E3E31E6 /* LeverButton.swift in Sources */,
 				DCBC7827653EB1DD100A5A46 /* LeverTray.swift in Sources */,

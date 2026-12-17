@@ -290,7 +290,11 @@ targets:
           - SourceSerif4-SemiboldItalic.ttf
           - SourceSerif4-Bold.ttf
           - SourceSerif4-BoldItalic.ttf
-        UILaunchScreen: {}
+        # Launch hand-off (2026-12-16): the launch ground + the AirPad mark (AirPad/Assets.xcassets LaunchGround /
+        # LaunchMark), matched pixel for pixel by the app's first frame (LaunchHandoff.swift) so nothing jumps.
+        UILaunchScreen:
+          UIColorName: LaunchGround
+          UIImageName: LaunchMark
         # Portrait-only, full screen. App has no rotation handling and opts out
         # of iPad multitasking; also required by App Store validation (90474)
         # since the target is Universal (iPhone+iPad).

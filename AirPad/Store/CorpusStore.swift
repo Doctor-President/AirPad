@@ -1064,9 +1064,9 @@ final class CorpusStore {
         let fallback = await service.usingLocalFallback
         let available = await service.isAvailable
         iCloudUnavailable = fallback
-        guard available else { libraryOpening = false; return }
+        guard available else { libraryOpened(); return }
         await load()
-        libraryOpening = false   // (load() clears it as the entries commit; this is the fallback)
+        libraryOpened()   // (load() clears it as the entries commit; this is the fallback)
         await startSyncWatching()   // Mac batch B1 — other devices' changes while the app runs
         await recoverDrafts()       // F2 — typing that never reached the library (a crash / force-quit)
         #if targetEnvironment(macCatalyst)
@@ -1200,7 +1200,7 @@ final class CorpusStore {
             if sampleRoot != nil { applySampleManifest(sampleManifest) }   // (same turn as the entries: no frame between)
             nodes = merged.sorted { $0.createdAt > $1.createdAt }
             libraryLoaded = true   // 1.1-C (C1) — share-sheet appends can find their entries now
-            libraryOpening = false   // library presence: the entries are in; an empty place is empty from here on
+            libraryOpened()   // library presence: the entries are in; an empty place is empty from here on
             LaunchClock.mark("entries.committed", "\(nodes.count) entries")
             if seedsTier1Tags { await persistTags() }
             if let collectionsLoadError { throw collectionsLoadError }
@@ -2295,7 +2295,7 @@ final class CorpusStore {
             #endif
         } catch {
             print("[CorpusStore] Load error: \(error)")
-            libraryOpening = false   // library presence: nothing more is coming from this load
+            libraryOpened()   // library presence: nothing more is coming from this load
         }
         // Load corpus index if available (graceful fallback to empty on first run)
         if let loadedIndex = try? await service.loadCorpusIndex() {
@@ -2368,6 +2368,12 @@ final class CorpusStore {
     /// an empty list in that time means "not read yet", not "no entries", so the empty states say the library is
     /// opening instead of "Nothing yet" / "Add one!" (T: "are my entries ACTUALLY on my phone or not?").
     private(set) var libraryOpening = true
+    /// The library has opened (its entries are in the store, or nothing is coming): the places stop saying "Opening your
+    /// library…", and the launch hand-off (2026-12-16) steps aside in the same turn.
+    private func libraryOpened() {
+        libraryOpening = false
+        LaunchHandoff.shared.libraryOpened()
+    }
 
     // MARK: - Brief BU2 — THE LIBRARIAN GAUNTLET (the standing gate)
 

@@ -843,6 +843,7 @@ struct SettingsView: View {
                 #if DEBUG || DEVSWITCHES
                 if perfRecorderShown { GoodFlowTestingPanel() }     // Good Flow 1 — the look's testing switch (both platforms)
                 if perfRecorderShown { BlobLookTestingPanel() }     // blob pilot — the Today blobs: engine A/B, Lab values
+                if perfRecorderShown && !RunningOnMac.isMac { LaunchHandoffTestingPanel() }   // launch hand-off — "Launch (testing)" (iPhone / iPad)
                 if perfRecorderShown { MapRendererTestingPanel() }  // 2d · stage 2 — "Map (testing)": Today | New (both platforms)
                 if perfRecorderShown { PerfRecorderPanel() }
                 if perfRecorderShown { LibrarianRecorderPanel() }   // sweep 2a — same hidden unlock

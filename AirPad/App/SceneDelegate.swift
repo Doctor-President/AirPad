@@ -9,6 +9,23 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
     ) {
         applyURLs(connectionOptions.urlContexts)
         consumeQuikCaptureHandoff(attempt: 0)   // Brief CE — COLD launch from the Control
+        // Launch hand-off (2026-12-16) — the mark covers the library opening, in the app's first frame (iPhone / iPad).
+        // After the two reads above, so a capture launch never shows it.
+        if let ws = scene as? UIWindowScene { LaunchHandoff.shared.install(in: ws) }
+        #if DEBUG || PERFLOG
+        // Launch hand-off · condition 2 — `-SimulateCaptureIntentAt <ms>`: the Control / Action button's intent arriving
+        // in the app <ms> after the scene connects (on a device, `perform()` runs in the app after launch; the Simulator
+        // can't press either), so the "mark already up, capture arrives" path can be timed.
+        if let ms = Double(UserDefaults.standard.string(forKey: "SimulateCaptureIntentAt") ?? "") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + ms / 1000) {
+                LaunchClock.mark("capture.intent", "simulated")
+                Task { @MainActor in
+                    _ = try? await CaptureIntent().perform()
+                    _ = QuikCaptureHandoff.consumePending()   // its backup flag must not open the NEXT launch in capture
+                }
+            }
+        }
+        #endif
         // Mac batch A — a minimum window: below ~900×640 the stretched phone layout's bars and sheets start to
         // collide, and the desktop layout (batch D) is planned at that size and up. No maximum.
         #if targetEnvironment(macCatalyst)

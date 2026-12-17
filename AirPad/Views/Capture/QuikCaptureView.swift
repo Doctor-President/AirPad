@@ -295,6 +295,7 @@ struct QuikCaptureView: View {
                 AppearancePalette.bgBase.ignoresSafeArea()
             }
         }
+        .onAppear { LaunchClock.mark("capture.shown"); LaunchHandoff.shared.captureShown() }   // launch hand-off · condition 2
         .task {
             #if DEBUG
             // Capture harness (`-Screen quikcapture`): adopt a pre-seeded capture

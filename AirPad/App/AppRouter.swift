@@ -41,7 +41,11 @@ final class AppRouter {
     /// (The Action Button runs warm → `shared` already set → the direct write works; this fixes cold.)
     static var pendingQuikCapture = false
 
-    var entryMode: EntryMode = .recents
+    var entryMode: EntryMode = .recents {
+        // Launch hand-off (2026-12-16) — every route into Quick Capture (the link, the Control / Action button's intent,
+        // the App Group hand-off) passes here: the launch mark never stands between capture and the keyboard.
+        didSet { if entryMode == .quikCapture { LaunchHandoff.shared.captureOpened() } }
+    }
 
     /// Mirror of the in-layout Librarian panel's detent — `true` when
     /// the panel is at peek (`.tip`), `false` at half / full / hidden.
@@ -255,6 +259,7 @@ final class AppRouter {
         if AppRouter.pendingQuikCapture {
             entryMode = .quikCapture
             AppRouter.pendingQuikCapture = false
+            LaunchHandoff.shared.captureOpened()   // (`didSet` doesn't run inside `init`)
         }
         // Wire the persistence seam once. ChatSession holds the store
         // weakly so the router stays the sole owner.

@@ -359,13 +359,24 @@ enum GoodFlowCardPicture {
     /// Hero theme fix · 3 (speed gate) — card stills are drawn at most at 2× (a soft field; at 3× an iPhone screen of cards
     /// cost ~2.25× the memory for no visible gain).
     static func stillScale(_ displayScale: Double) -> Double { min(displayScale, 2) }
-    /// List seam (2026-12-16) — a thumbnail (the Mac List's 40 pt square): the entry's picture with the entry view's band
-    /// edges taken off (no foot fade into the page, no edge bend), so the square is a clean crop of the field.
+    /// List seam (2026-12-16) + List thumb rim (2026-12-17) — the thumbnail's picture: the entry's, with the entry view's band
+    /// edges taken off: no foot fade into the page, no edge bend, and no glass. The glass's rim light (a ~3 pt highlight inside
+    /// the frame's top and side edges, `finish()` in GoodFlow.metal) is switched off by the foot fade, so the entry view never
+    /// shows it; with the fade gone it lit the thumbnail's edges. Cards keep their glass (their rounded edge, by design).
+    static func thumbnailSpec(signals: GoodFlowSignals, dark: Bool, settings: GoodFlowSettings = .shared) -> GoodFlowPictureSpec {
+        var sp = spec(signals: signals, dark: dark, settings: settings)
+        sp.fadeFoot = false; sp.framing.edgeBend = false; sp.framing.glass = false
+        #if DEBUG
+        // The before / after and the looks guard's positive control: `-GoodFlowThumbGlass YES` puts the glass back (the rim).
+        if UserDefaults.standard.bool(forKey: "GoodFlowThumbGlass") { sp.framing.glass = settings.glass }
+        #endif
+        return sp
+    }
+    /// List seam (2026-12-16) — a thumbnail (the Mac List's 40 pt square): `thumbnailSpec`, a clean crop of the field.
     static func thumbnail(node: Node, store: CorpusStore, dark: Bool, size: CGSize, displayScale: Double) -> MapFocalPicture? {
         guard size.width > 1, size.height > 1 else { return nil }
         let gf = GoodFlowSettings.shared
-        var sp = spec(signals: MacCardGoodFlowSignals.signals(for: node, store: store, partsFloor: gf.partsFloor), dark: dark, settings: gf)
-        sp.fadeFoot = false; sp.framing.edgeBend = false
+        let sp = thumbnailSpec(signals: MacCardGoodFlowSignals.signals(for: node, store: store, partsFloor: gf.partsFloor), dark: dark, settings: gf)
         let sc = stillScale(displayScale)
         let key = GoodFlowStillCache.Key(spec: sp, wPx: Int((size.width * sc).rounded()), hPx: Int((size.height * sc).rounded()))
         return MapFocalPicture(id: node.id, key: key, scale: sc)
@@ -461,12 +472,16 @@ struct GoodFlowCardFill: View {
             : AppearancePalette.parchmentGround(AppearancePalette.cwParchmentHex, lightness: CardSurfaceResolved.baseLightness)
     }
     static func spec(node: Node, store: CorpusStore, dark: Bool, page: SIMD3<Double>, heroFrac: Double, cornerPt: Double) -> GoodFlowPictureSpec {
+        spec(signals: MacCardGoodFlowSignals.signals(for: node, store: store, partsFloor: GoodFlowSettings.shared.partsFloor),
+             dark: dark, page: page, heroFrac: heroFrac, cornerPt: cornerPt)
+    }
+    /// The same from given signals (List thumb rim, 2026-12-17: the edge sweep and the looks guard's Good Flow card cell).
+    static func spec(signals: GoodFlowSignals, dark: Bool, page: SIMD3<Double>, heroFrac: Double, cornerPt: Double) -> GoodFlowPictureSpec {
         let gf = GoodFlowSettings.shared
         let theme: GoodFlowTheme = dark ? .dark : .light
         var f = gf.framing(theme)
         f.zoom = 1; f.posX = 0; f.posY = 0; f.fit = 0; f.fitMargin = 0; f.fitPitch = 0   // the entry view's dials: not the card's
-        return GoodFlowPictureSpec(signals: MacCardGoodFlowSignals.signals(for: node, store: store, partsFloor: gf.partsFloor),
-                                   theme: theme, page: page, framing: f, fadeFoot: false, variant: gf.variant,
+        return GoodFlowPictureSpec(signals: signals, theme: theme, page: page, framing: f, fadeFoot: false, variant: gf.variant,
                                    card: GoodFlowCardShape(heroFrac: heroFrac, cornerPt: cornerPt))
     }
 

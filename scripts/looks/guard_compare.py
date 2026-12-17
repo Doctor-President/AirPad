@@ -7,6 +7,7 @@ RIGHT column (the build's shader) with the approved references:
                                                      and pixels over 16/255 ≤ 0.5 %  (any unapproved drift fails)
   approved/old-engine/<…>.png                        T's approved look drawn by the old SwiftUI field (10-18 values) —
                                                      the port's distance, reported, LOOSE: mean ≤ 4.0/255, over 16 ≤ 2.5 %
+  Page 3 = Good Flow's cells (gfListThumb, gfCard; List thumb rim 2026-12-17): `current` only (no old engine).
 --write-refs current|old-engine: store this shot's LEFT column (an ENGINE=old or ENGINE=new run) as those references.
 Prints a table; exit 1 if any cell is over a threshold or a reference is missing.
 """
@@ -30,7 +31,7 @@ for p in sorted(glob.glob(os.path.join(shots, f'{tag}-*-p[0-9]*.png'))):
         if write:
             d = os.path.join(appr, write); os.makedirs(d, exist_ok=True)
             Image.fromarray(left.astype('uint8')).save(os.path.join(d, key)); continue
-        for ref in ('current', 'old-engine'):
+        for ref in (('current',) if name.startswith('gf') else ('current', 'old-engine')):   # Good Flow has no old engine
             rp = os.path.join(appr, ref, key)
             if not os.path.exists(rp):
                 rows.append((key, ref, None, None, 'MISSING')); bad += ref == 'current'; continue
@@ -46,7 +47,7 @@ print(f'{"cell":34s} {"reference":11s} {"mean|Δ|":>8s} {">16 %":>7s}')
 for k, ref, mean, over, st in rows:
     print(f'{k:34s} {ref:11s} {"-" if mean is None else f"{mean:8.2f}"} {"-" if over is None else f"{over:7.2f}"}  {st}')
 worst = {ref: max([r[2] for r in rows if r[1] == ref and r[2] is not None] or [0]) for ref in TH}
-summary = {'cells': len(rows) // 2, 'failures': bad, 'worstMean': worst, 'thresholds': TH}
+summary = {'cells': len({r[0] for r in rows}), 'failures': bad, 'worstMean': worst, 'thresholds': TH}
 json.dump({'summary': summary, 'rows': rows}, open(os.path.join(shots, f'{tag}-guard.json'), 'w'), indent=1)
 print(f'LOOKS GUARD: {"PASS" if bad == 0 else "FAIL"} · {summary["cells"]} cells · worst mean vs current {worst["current"]:.2f}/255 '
       f'(≤ {TH["current"][0]}), vs the old engine {worst["old-engine"]:.2f}/255 (≤ {TH["old-engine"][0]})')

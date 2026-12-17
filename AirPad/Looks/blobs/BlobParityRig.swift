@@ -1,7 +1,9 @@
 // Blob pilot (2026-12-16) · DEBUG parity rig: each Today blob frame drawn by the OLD SwiftUI field (left) and the shared
 // shader (right), the same call-site arguments, nothing on top. `-BlobParity` (+ `-BlobParityPage 0|1`,
 // `-BlobParityEntry <n>`: the n-th entry without a photo; `-BlobParityEngine old|new` draws one engine in both columns).
-// The looks guard (scripts/looks/guard.sh) shoots it.
+// The looks guard (scripts/looks/guard.sh) shoots it. Page 3 (List thumb rim, 2026-12-17): Good Flow's cells (no old engine:
+// the same picture in both columns), from the bench entries' fixed signals so the cells don't move with the clock or the
+// library: the Mac List's thumbnail as its row draws it (40 pt, 7 pt corners) and a Cards tile (the shared card picture).
 #if DEBUG
 import SwiftUI
 
@@ -91,7 +93,9 @@ struct BlobParityRig: View {
         let i = UserDefaults.standard.integer(forKey: "BlobParityEntry")
         ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
-            if i < nodes.count {
+            if page == 3 {
+                GoodFlowGuardCells(entry: i)   // List thumb rim (2026-12-17): Good Flow's cells, the same picture in both columns
+            } else if i < nodes.count {
                 VStack(spacing: 14) {
                     ForEach(cells, id: \.name) { c in
                         HStack(spacing: 12) {
@@ -105,6 +109,53 @@ struct BlobParityRig: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// The looks guard's Good Flow cells: the views' own drawing (`GoodFlowCardStill` + the shared still cache) of the pictures their
+/// surfaces ask for (`GoodFlowCardPicture.thumbnailSpec`, `GoodFlowCardFill.spec`), for bench entry `entry % 6`.
+/// `-GoodFlowThumbGlass YES` (the guard's positive control) puts the glass back on the thumbnail: the band the 12-17 fix removed.
+private struct GoodFlowGuardCells: View {
+    let entry: Int
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.self) private var env
+
+    private func picture(_ spec: GoodFlowPictureSpec, _ size: CGSize, id: String) -> MapFocalPicture {
+        let sc = GoodFlowCardPicture.stillScale(Double(displayScale))
+        return MapFocalPicture(id: id, key: GoodFlowStillCache.Key(spec: spec, wPx: Int((size.width * sc).rounded()), hPx: Int((size.height * sc).rounded())), scale: sc)
+    }
+
+    var body: some View {
+        let dark = scheme == .dark
+        let sig = GoodFlowSelfTest.bench[entry % GoodFlowSelfTest.bench.count].1
+        let thumbSpec = GoodFlowCardPicture.thumbnailSpec(signals: sig, dark: dark)
+        let thumbSize = CGSize(width: 40, height: 40), cardSize = CGSize(width: 150, height: 205)
+        let ground = GoodFlowCardFill.ground(dark: dark)
+        let cardSpec = GoodFlowCardFill.spec(signals: sig, dark: dark, page: ground.goodFlowSRGB(in: env), heroFrac: 0.6, cornerPt: 14)
+        let thumb = picture(thumbSpec, thumbSize, id: "gfGuard.thumb")
+        let card = picture(cardSpec, cardSize, id: "gfGuard.card")
+        VStack(spacing: 14) {
+            HStack(spacing: 12) {
+                ForEach(0..<2, id: \.self) { _ in
+                    ZStack {   // MacListRow's thumbnail: the ink wash, the picture, 7 pt continuous corners
+                        RoundedRectangle(cornerRadius: 7, style: .continuous).fill(AppearancePalette.ink.opacity(0.07))
+                        GoodFlowCardStill(picture: thumb, cancelKept: true)
+                    }
+                    .frame(width: thumbSize.width, height: thumbSize.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+            }
+            .accessibilityIdentifier("blobParity.gfListThumb")
+            HStack(spacing: 12) {
+                ForEach(0..<2, id: \.self) { _ in
+                    ZStack { ground; GoodFlowCardStill(picture: card, cancelKept: true) }
+                        .frame(width: cardSize.width, height: cardSize.height)
+                }
+            }
+            .accessibilityIdentifier("blobParity.gfCard")
+        }
+        .padding(.top, 70)
     }
 }
 #endif

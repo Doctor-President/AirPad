@@ -9,6 +9,7 @@ import Foundation
 import UIKit
 import ImageIO
 import simd
+import SwiftUI
 import UniformTypeIdentifiers
 
 enum GoodFlowSelfTest {
@@ -188,5 +189,119 @@ enum GoodFlowSelfTest {
         }
         return (fails.isEmpty ? "PASS" : "FAIL \(fails)") + " → " + out.path
     }
+}
+// List thumb rim (2026-12-17) · `-GoodFlowEdgeSweep YES` (DEBUG): every small and large Good Flow surface's picture, built by
+// the same spec function its view calls, at that surface's size (2 px/pt, the stills' cap), light and dark, three bench
+// entries; each drawn as built and with the glass layer off (`framing.glass = false`, the control). The difference is the
+// glass's own contribution: its rim light along the top and side edges (and its edge shade). Per surface: the band's peak
+// lift (/255, sRGB), its width (px over 4/255), top / left / right / bottom. Also the thumbnail as the seam fix left it
+// (glass on) = the band T saw. Writes Caches/gf-edge-sweep/<surface>__<entry>__<theme>__{built,noglass}.png + result.json.
+@MainActor
+enum GoodFlowEdgeSweep {
+    static func runIfAsked() {
+        guard UserDefaults.standard.bool(forKey: "GoodFlowEdgeSweep") else { return }
+        let r = run()
+        NSLog("GoodFlowEdgeSweep %@", r); print("GoodFlowEdgeSweep " + r)
+        exit(0)
+    }
+
+    private static func srgb(_ c: Color, dark: Bool) -> SIMD3<Double> {
+        var env = EnvironmentValues(); env.colorScheme = dark ? .dark : .light
+        return c.goodFlowSRGB(in: env)
+    }
+
+    /// (name, platform note, width pt, height pt, spec builder)
+    private static func surfaces() -> [(String, Double, Double, (GoodFlowSignals, Bool) -> GoodFlowPictureSpec)] {
+        let gf = GoodFlowSettings.shared
+        let entry: (GoodFlowSignals, Bool) -> GoodFlowPictureSpec = { s, d in GoodFlowCardPicture.spec(signals: s, dark: d, settings: gf) }
+        let detail: (GoodFlowSignals, Bool) -> GoodFlowPictureSpec = { s, d in
+            GoodFlowDetailHero.spec(signals: s, theme: d ? .dark : .light, page: srgb(AppearancePalette.bgBase, dark: d), settings: gf)
+        }
+        let beforeFix: (GoodFlowSignals, Bool) -> GoodFlowPictureSpec = { s, d in   // a5dab256's thumbnail: glass still on
+            var sp = GoodFlowCardPicture.thumbnailSpec(signals: s, dark: d, settings: gf); sp.framing.glass = gf.glass; return sp
+        }
+        let card: (Double, Double) -> (GoodFlowSignals, Bool) -> GoodFlowPictureSpec = { frac, corner in { s, d in
+            GoodFlowCardFill.spec(signals: s, dark: d, page: srgb(GoodFlowCardFill.ground(dark: d), dark: d), heroFrac: frac, cornerPt: corner) } }
+        let band: (Double, Double) -> (GoodFlowSignals, Bool) -> GoodFlowPictureSpec = { w, h in { s, d in   // GoodFlowBandStill.spec
+            var f = gf.framing(d ? .dark : .light); f.zoom = max(w, h) / max(min(w, h), 1); f.posX = 0; f.posY = 0; f.fit = 0
+            return GoodFlowPictureSpec(signals: s, theme: d ? .dark : .light, page: srgb(AppearancePalette.bgBase, dark: d), framing: f,
+                                       fadeFoot: false, variant: gf.variant) } }
+        let mapHero = GoodFlowCardPicture.heroSize(cardWidth: 280, dark: false)
+        let carHero = GoodFlowCardPicture.heroSize(cardWidth: 190, dark: false)
+        return [
+            ("listThumb-macList", 40, 40, { s, d in GoodFlowCardPicture.thumbnailSpec(signals: s, dark: d, settings: gf) }),
+            ("listThumb-beforeFix", 40, 40, beforeFix),
+            ("todayTile-macPickUp", 260, 96, entry),
+            ("mapCard-hero", Double(mapHero.width), Double(mapHero.height), entry),
+            ("carouselCard-hero", Double(carHero.width), Double(carHero.height), entry),
+            ("verticalCard-column", 120, 130, entry),
+            ("cardsGrid-iPhoneTile", 170, 236, card(0.6, 14)),
+            ("cardsGrid-macCard", 240, 336, card(0.6, 14)),
+            ("entryHero-iPhone", 402, 262, detail),
+            ("entryHero-mac", 900, 200, detail),
+            ("quickCapture-iPhone", 402, 262, detail),
+            ("scrolledBand-iPhone", 402, 110, band(402, 110)),
+        ]
+    }
+
+    /// The band: per side, the mean signed difference (built − control, sRGB /255) of each row / column inward from the edge,
+    /// over the middle half of that side; peak = the largest, width = px from the edge while the lift stays ≥ 4/255.
+    private static func band(_ a: [UInt8], _ b: [UInt8], _ w: Int, _ h: Int) -> [String: [String: Double]] {
+        func d(_ x: Int, _ y: Int) -> Double {
+            let i = (y * w + x) * 4
+            return (Double(a[i]) - Double(b[i]) + Double(a[i + 1]) - Double(b[i + 1]) + Double(a[i + 2]) - Double(b[i + 2])) / 3
+        }
+        let depth = min(16, min(w, h) / 2)
+        func side(_ prof: [Double]) -> [String: Double] {
+            var width = 0; for v in prof { if v >= 4 { width += 1 } else { break } }
+            return ["peak": (prof.max() ?? 0).rounded(toPlaces: 1), "widthPx": Double(width), "edge": (prof.first ?? 0).rounded(toPlaces: 1)]
+        }
+        let xs = (w / 4)..<(3 * w / 4), ys = (h / 4)..<(3 * h / 4)
+        let top = (0..<depth).map { y in xs.map { d($0, y) }.reduce(0, +) / Double(xs.count) }
+        let bottom = (0..<depth).map { k in xs.map { d($0, h - 1 - k) }.reduce(0, +) / Double(xs.count) }
+        let left = (0..<depth).map { x in ys.map { d(x, $0) }.reduce(0, +) / Double(ys.count) }
+        let right = (0..<depth).map { k in ys.map { d(w - 1 - k, $0) }.reduce(0, +) / Double(ys.count) }
+        return ["top": side(top), "left": side(left), "right": side(right), "bottom": side(bottom)]
+    }
+
+    static func run() -> String {
+        let fm = FileManager.default
+        let out = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("gf-edge-sweep")
+        try? fm.removeItem(at: out); try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+        let R = GoodFlowStillRenderer(), sc = 2.0
+        var rows: [[String: Any]] = []
+        var lines: [String] = []
+        for (name, wPt, hPt, make) in surfaces() {
+            let w = Int((wPt * sc).rounded()), h = Int((hPt * sc).rounded())
+            var worst = 0.0, worstW = 0.0
+            for dark in [false, true] {
+                for (id, sig, _) in [GoodFlowSelfTest.bench[0], GoodFlowSelfTest.bench[3], GoodFlowSelfTest.bench[5]] {
+                    let sp = make(sig, dark)
+                    var ctl = sp; ctl.framing.glass = false
+                    guard let a = R.render(sp.uniforms(wPx: w, hPx: h, scale: sc), variant: sp.variant),
+                          let b = R.render(ctl.uniforms(wPx: w, hPx: h, scale: sc), variant: ctl.variant) else { continue }
+                    let th = dark ? "dark" : "light"
+                    GoodFlowSelfTest.writePNG(a.image, out.appendingPathComponent("\(name)__\(id)__\(th)__built.png"))
+                    GoodFlowSelfTest.writePNG(b.image, out.appendingPathComponent("\(name)__\(id)__\(th)__noglass.png"))
+                    let bd = band(a.rgba, b.rgba, w, h)
+                    let peak = ["top", "left", "right"].map { bd[$0]!["peak"]! }.max()!
+                    let wid = ["top", "left", "right"].map { bd[$0]!["widthPx"]! }.max()!
+                    worst = max(worst, peak); worstW = max(worstW, wid)
+                    rows.append(["surface": name, "entry": id, "theme": th, "wPx": w, "hPx": h, "glass": sp.framing.glass,
+                                 "fadeFoot": sp.fadeFoot, "edgeBend": sp.framing.edgeBend, "card": sp.card != nil, "band": bd])
+                }
+            }
+            lines.append("\(name) \(Int(wPt))x\(Int(hPt))pt band=\(worst >= 8 ? "YES" : "no") peak=\(worst.rounded(toPlaces: 1))/255 width=\(Int(worstW))px")
+        }
+        let result: [String: Any] = ["scale": sc, "rows": rows, "summary": lines]
+        if let d = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
+            try? d.write(to: out.appendingPathComponent("result.json"))
+        }
+        return lines.joined(separator: " | ") + " → " + out.path
+    }
+}
+
+private extension Double {
+    func rounded(toPlaces p: Int) -> Double { let m = Foundation.pow(10.0, Double(p)); return (self * m).rounded() / m }
 }
 #endif

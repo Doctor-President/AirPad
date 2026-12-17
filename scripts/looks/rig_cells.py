@@ -4,7 +4,8 @@ and print, per row, old-vs-new: mean |Δ| (0–255), share of pixels over 16, si
 import sys, os
 from PIL import Image
 import numpy as np
-NAMES = {0: ["carousel", "grid2", "vertical"], 1: ["entry", "quickCapture", "listThumb", "tile"], 2: ["glowTile", "glowBand", "pinnedBand"]}
+NAMES = {0: ["carousel", "grid2", "vertical"], 1: ["entry", "quickCapture", "listThumb", "tile"], 2: ["glowTile", "glowBand", "pinnedBand"],
+         3: ["gfListThumb", "gfCard"]}   # Good Flow (List thumb rim, 2026-12-17): no old engine
 
 def cells(path):
     a = np.asarray(Image.open(path).convert("RGB")).astype(int)

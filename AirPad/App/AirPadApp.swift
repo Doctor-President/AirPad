@@ -19,6 +19,7 @@ struct AirPadApp: App {
     init() {
         LaunchClock.mark("app.init")
         #if DEBUG
+        GoodFlowEdgeSweep.runIfAsked()   // List thumb rim — `-GoodFlowEdgeSweep YES`: the edge band per surface, then exit
         GoodFlowSelfTest.runIfAsked()   // Good Flow 1 — `-GoodFlowSelfTest YES`: GPU checks, then exit (before any library work)
         #endif
         let appRouter = AppRouter()

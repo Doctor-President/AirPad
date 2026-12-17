@@ -1108,6 +1108,11 @@ final class CorpusStore {
             LaunchClock.mark("read.start")
             let loaded = try await service.loadAllNodes()
             LaunchClock.mark("read.entries", "\(loaded.count) entries")
+            // Launch hand-off (2026-12-16) — which of these are the Sample Library's, read BEFORE the entries are committed:
+            // committing first showed the sample entries in Recents for a frame, then "Nothing yet" once the manifest was
+            // read (in `seedSampleLibraryIfNeeded`), and the hand-off's cross-fade lands exactly on that frame.
+            let sampleRoot = await service.containerRootURL()
+            let sampleManifest = sampleRoot.flatMap { SampleLibrarySeeder.loadManifest(containerRoot: $0) }
             let layout = try await service.loadCanvasLayout()
             let loadedTags = try await service.loadTags()
             noteNewerFormat(refused: false)   // 1.0r S0 — entries + canvas layout checked; the banner shows if newer
@@ -1192,6 +1197,7 @@ final class CorpusStore {
                 print("[Store] A3 load merged into a live store: loaded=\(normalized.count) live=\(live.count) "
                       + "liveKept=\(live.keys.filter(loadedIDs.contains).count) createdDuringLoad=\(live.keys.filter { !loadedIDs.contains($0) }.count)")
             }
+            if sampleRoot != nil { applySampleManifest(sampleManifest) }   // (same turn as the entries: no frame between)
             nodes = merged.sorted { $0.createdAt > $1.createdAt }
             libraryLoaded = true   // 1.1-C (C1) — share-sheet appends can find their entries now
             libraryOpening = false   // library presence: the entries are in; an empty place is empty from here on

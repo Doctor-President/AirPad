@@ -202,8 +202,14 @@ final class LaunchMarkController: UIViewController {
         mark.accessibilityIdentifier = "launchHandoff.mark"
         if fadesIn { mark.alpha = 0 }
         view.addSubview(mark)
+        // The note is built only when a slow open needs it (0.6 s, as the places do): building a SwiftUI host at launch
+        // cost ~20 ms before the app's first frame (launch clock A/B), and a quick open never shows it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.addOpeningNote() }
+    }
 
-        let note = UIHostingController(rootView: LibraryOpeningNote(compact: true).provideAppBodyFont())
+    private func addOpeningNote() {
+        guard view.window != nil, !mark.isHidden else { return }
+        let note = UIHostingController(rootView: LibraryOpeningNote(compact: true, delay: .zero).provideAppBodyFont())
         note.view.backgroundColor = .clear
         note.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(note)

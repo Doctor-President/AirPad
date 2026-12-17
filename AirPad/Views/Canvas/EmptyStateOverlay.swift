@@ -33,6 +33,8 @@ struct EmptyStateOverlay: View {
 /// instead of a flash of words; a slow one (a large library, iCloud) says what is happening.
 struct LibraryOpeningNote: View {
     var compact = false
+    /// How long an open takes before it's worth saying so (the launch hand-off mounts it at that moment and passes 0).
+    var delay: Duration = .milliseconds(600)
     @Environment(\.appBodyFont) private var appFont
     @State private var shown = false
 
@@ -48,7 +50,7 @@ struct LibraryOpeningNote: View {
         .padding(.vertical, compact ? 8 : 0)
         .opacity(shown ? 1 : 0)
         .task {
-            try? await Task.sleep(for: .milliseconds(600))
+            if delay > .zero { try? await Task.sleep(for: delay) }
             withAnimation(.easeIn(duration: 0.25)) { shown = true }
         }
         .accessibilityElement(children: .combine)

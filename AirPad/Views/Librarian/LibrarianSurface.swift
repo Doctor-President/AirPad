@@ -394,10 +394,14 @@ struct LibrarianSurface: View {
             case "request"?: DispatchQueue.main.asyncAfter(deadline: .now() + 14.0) { CloudLastRequest.present() }
             default: break
             }
+            // Vision — stills: `-VisionStillAttach YES` attaches a test photo (a drawn landscape) before any auto-send.
+            if UserDefaults.standard.bool(forKey: "VisionStillAttach") {
+                Task { await librarian.attachPicture(VisionStills.photo()) }
+            }
             if let q = UserDefaults.standard.string(forKey: "AskAutoSend"), !q.isEmpty {
                 isViewingActiveChat = true
                 panelModel.expandToFull(animated: false)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + (UserDefaults.standard.bool(forKey: "VisionStillAttach") ? 1.5 : 0.6)) {
                     Task { await librarian.groundedSend(query: q, store: store, chat: router.chat) }
                 }
             }

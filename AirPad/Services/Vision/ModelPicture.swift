@@ -23,6 +23,9 @@ struct ModelPicture: Sendable, Hashable, Identifiable {
     let sourceHash: String
     /// SHA-256 of the bytes sent.
     let sentHash: String
+    /// A 64-bit difference hash of what the picture shows (survives re-encoding and resizing; nil for a near-blank
+    /// picture, which has too little in it to compare). The cloud boundary matches it against Private entries' pictures.
+    var dHash: UInt64? = nil
 
     var id: String { sentHash }
     var bytes: Int { data.count }
@@ -91,6 +94,33 @@ enum PictureKit {
         return CGImageDestinationFinalize(dest) ? out as Data : nil
     }
 
+    /// Difference hash: the picture at 9×8 in grey, each pixel compared with its right-hand neighbour (64 bits). Nil for
+    /// a near-blank picture (grey range under 8 of 255): too little in it to tell one from another.
+    static func dHash(_ src: CGImageSource) -> UInt64? {
+        guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                       kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                       kCGImageSourceThumbnailMaxPixelSize: 64] as CFDictionary) else { return nil }
+        var px = [UInt8](repeating: 0, count: 72)
+        let ok: Bool = px.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: 9, height: 8, bitsPerComponent: 8, bytesPerRow: 9,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(thumb, in: CGRect(x: 0, y: 0, width: 9, height: 8))
+            return true
+        }
+        guard ok, let lo = px.min(), let hi = px.max(), hi - lo >= 8 else { return nil }
+        var h: UInt64 = 0
+        for row in 0..<8 { for col in 0..<8 { h = (h << 1) | (px[row * 9 + col] < px[row * 9 + col + 1] ? 1 : 0) } }
+        return h
+    }
+    static func dHash(data: Data) -> UInt64? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return dHash(src)
+    }
+    /// Two pictures look the same: their difference hashes are at most this many bits apart.
+    static let sameLookBits = 8
+    static func looksSame(_ a: UInt64, _ b: UInt64) -> Bool { (a ^ b).nonzeroBitCount <= sameLookBits }
+
     static func sha256(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
 
     /// A picture from a file (an entry's hero, a gallery photo). Reading a not-yet-downloaded iCloud file fetches it.
@@ -108,13 +138,12 @@ enum PictureKit {
         let orientation = (props[kCGImagePropertyOrientation] as? Int) ?? 1
         let type = (CGImageSourceGetType(src) as String?).flatMap { UTType($0) }
         let sourceHash = sha256(data)
-        // Sent as it is when it already fits: a JPEG or PNG, upright, within the edge and the size.
-        let passType: String? = type == .jpeg ? "image/jpeg" : (type == .png ? "image/png" : nil)
-        if let passType, orientation == 1, max(pw, ph) <= limits.maxEdge, data.count <= limits.maxBytes {
-            return ModelPicture(origin: origin, nodeID: nodeID, label: label, mediaType: passType, data: data,
-                                width: pw, height: ph, sourceHash: sourceHash, sentHash: sourceHash)
-        }
-        // Otherwise: draw it upright at no more than the model's edge (never larger than it is) and encode a JPEG.
+        let dh = dHash(src)
+        _ = orientation
+        // Always redrawn (fresh-eyes review): upright, at no more than the model's edge (never larger than it is), and
+        // with NO metadata — a file sent as it was would carry its GPS, captions and keywords. A PNG stays a PNG (it may
+        // have transparency); everything else becomes a JPEG.
+        let png = type == .png
         var edge = min(limits.maxEdge, max(pw, ph))
         for quality in [0.82, 0.7, 0.6, 0.5] {
             let opts: [CFString: Any] = [
@@ -125,14 +154,14 @@ enum PictureKit {
             ]
             guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
             let out = NSMutableData()
-            guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-            CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: quality,
-                                                   kCGImageMetadataShouldExcludeGPS: true] as CFDictionary)
+            let utType = png ? UTType.png : UTType.jpeg
+            guard let dest = CGImageDestinationCreateWithData(out, utType.identifier as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(dest, img, (png ? [:] : [kCGImageDestinationLossyCompressionQuality: quality]) as CFDictionary)
             guard CGImageDestinationFinalize(dest) else { return nil }
             let d = out as Data
             if d.count <= limits.maxBytes {
-                return ModelPicture(origin: origin, nodeID: nodeID, label: label, mediaType: "image/jpeg", data: d,
-                                    width: img.width, height: img.height, sourceHash: sourceHash, sentHash: sha256(d))
+                return ModelPicture(origin: origin, nodeID: nodeID, label: label, mediaType: png ? "image/png" : "image/jpeg", data: d,
+                                    width: img.width, height: img.height, sourceHash: sourceHash, sentHash: sha256(d), dHash: dh)
             }
             edge = max(256, edge * 3 / 4)
         }

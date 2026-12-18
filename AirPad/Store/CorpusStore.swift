@@ -686,7 +686,7 @@ final class CorpusStore {
             }
             return out
         }
-        CloudBoundary.privatePictureHashes = { [weak self] in await self?.privatePictureHashes() ?? [] }
+        CloudBoundary.privatePictures = { [weak self] in await self?.privatePictureIndex() ?? CloudBoundary.PrivatePictures() }
     }
 
     /// Brief Z R1 — the CORPUS ROOM: what `.corpus` scope reads everywhere (Map,

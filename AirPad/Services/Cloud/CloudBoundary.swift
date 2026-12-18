@@ -44,9 +44,14 @@ enum CloudBoundary {
     }
     /// Registered by the store when it loads (`CorpusStore.registerCloudBoundary`). Returns every entry marked Private.
     @MainActor static var privateEntries: () async -> [PrivateMark] = { [] }
-    /// Vision — SHA-256 of every picture file in a Private entry (hero, gallery, inline, link images). Registered by the
-    /// store; read only when a request carries pictures (hashes are cached per file).
-    @MainActor static var privatePictureHashes: () async -> Set<String> = { [] }
+    /// Vision — the fingerprints of every picture file in a Private entry (hero, gallery, inline, link previews).
+    /// Registered by the store; read only when a request carries pictures (cached per file).
+    @MainActor static var privatePictures: () async -> PrivatePictures = { PrivatePictures() }
+    struct PrivatePictures: Sendable {
+        var sha: Set<String> = []          // the files' exact bytes
+        var looks: [UInt64] = []           // what they show (difference hashes): catches a re-encoded or resized copy
+        var unreadable = 0                 // files not on this device yet (asked for)
+    }
 
     /// The fingerprints of every private entry, precomputed for `seal`.
     struct Fingerprints: Sendable {
@@ -151,11 +156,22 @@ enum CloudBoundary {
                     throw CloudBoundaryError.privatePicture
                 }
             }
-            let hashes = await privatePictureHashes()
-            if let p = draft.pictures.first(where: { hashes.contains($0.sourceHash) || hashes.contains($0.sentHash) }) {
+            let index = await privatePictures()
+            // The same bytes, or the same picture re-encoded or resized (fresh-eyes review P1: the app stores a photo
+            // re-encoded, so the copy a user attaches from Photos is never byte-identical to the Private entry's file).
+            if let p = draft.pictures.first(where: { pic in
+                index.sha.contains(pic.sourceHash) || index.sha.contains(pic.sentHash)
+                    || (pic.dHash.map { d in index.looks.contains { PictureKit.looksSame($0, d) } } ?? false)
+            }) {
                 refusals += 1
                 NSLog("[CloudBoundary] REFUSED a request: a picture (%@) is a Private entry's picture", String(p.sourceHash.prefix(12)))
                 throw CloudBoundaryError.privatePicture
+            }
+            // A Private entry's picture that isn't on this device yet can't be compared: an attached picture waits.
+            if index.unreadable > 0, draft.pictures.contains(where: { $0.origin == .attached }) {
+                refusals += 1
+                NSLog("[CloudBoundary] REFUSED an attached picture: %d Private picture(s) not on this device yet", index.unreadable)
+                throw CloudBoundaryError.privatePicturesNotChecked
             }
         }
         return SealedCloudRequest(draft: draft, checkedPrivateEntries: marks.count)
@@ -173,12 +189,15 @@ enum CloudBoundaryError: LocalizedError, Equatable {
     case noConsent
     case privateContent(String)
     case privatePicture
+    case privatePicturesNotChecked
     case routeChanged
 
     var errorDescription: String? {
         switch self {
         case .noConsent: return "Claude hasn't been switched on yet. Pick Claude in the model menu and agree to what it sends."
         case .routeChanged: return "The model changed while this question was being prepared, so nothing was sent. Ask again."
+        case .privatePicturesNotChecked:
+            return "Nothing was sent: a picture in an entry marked Private is still downloading, so the attached picture can't be checked against it yet. Try again in a minute."
         case .privatePicture:
             return "Nothing was sent: a picture in this request belongs to an entry marked Private. Private entries' pictures never go to Claude."
         case .privateContent:

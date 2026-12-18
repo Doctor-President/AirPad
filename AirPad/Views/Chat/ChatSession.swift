@@ -913,13 +913,18 @@ final class ChatSession {
         let chat = withoutDeclined(msgs.filter { $0.role != .activity })
         var turns: [(role: String, content: String)] = []
         var tainted = false, dropped = 0
+        var lastUser: Message? = nil
         for m in chat {
+            if m.role == .user { lastUser = m }
             if !tainted {
                 if m.role == .user, m.modelText != nil {
                     guard let ids = ledger.packetIDs(m.id) else { tainted = true; dropped += 1; continue }
                     if ids.contains(where: privateIDs.contains) { tainted = true }
                 }
                 if m.role == .assistant {
+                    // Vision (fresh-eyes review P3) — an answer about an attached picture that Claude didn't see itself (a
+                    // local model's description) can't be checked: it goes, with everything after it.
+                    if lastUser?.pictures?.contains(where: { $0.origin == .attached }) == true, m.provenance?.isCloud != true { tainted = true }
                     if (m.citations ?? []).contains(where: { $0.nodeID.map(privateIDs.contains) == true }) { tainted = true }
                     if ledger.answerReadIDs(m.id).contains(where: privateIDs.contains) { tainted = true }
                     // The question that drew this answer goes with it.

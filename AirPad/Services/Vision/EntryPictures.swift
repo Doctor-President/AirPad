@@ -14,7 +14,13 @@ extension CorpusStore {
             }
         }
         if linkImages {
-            for item in node.items { if let u = await effectiveOGImageURL(for: item, nodeID: node.id) { urls.append(u) } }
+            // Every link preview (fresh-eyes review: not only the first).
+            for item in node.items {
+                for li in item.linkItems ?? [] {
+                    if let u = await resolveLinkItemImageURL(li, nodeID: node.id) { urls.append(u) }
+                }
+                if let u = await effectiveOGImageURL(for: item, nodeID: node.id) { urls.append(u) }
+            }
         }
         var seen = Set<String>()
         return urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
@@ -44,13 +50,14 @@ extension CorpusStore {
         return made
     }
 
-    /// SHA-256 of every picture file in an entry marked Private (cached per file by size and date, so a turn re-hashes
-    /// only what changed). Read by `CloudBoundary.seal` when a request carries pictures.
-    func privatePictureHashes() async -> Set<String> {
+    /// The fingerprints of every picture file in an entry marked Private: SHA-256 and the look (difference hash), cached
+    /// per file by size and date so a turn re-reads only what changed. Read by `CloudBoundary.seal` when a request
+    /// carries pictures. A file that can't be read yet (an iCloud download) is asked for and counted as `unreadable`.
+    func privatePictureIndex() async -> CloudBoundary.PrivatePictures {
         var urls: [URL] = []
         for n in nodes where n.isPrivate { urls += await pictureFileURLs(for: n, linkImages: true) }
         let list = urls
-        return await Task.detached(priority: .userInitiated) { PrivatePictureHashCache.shared.hashes(list) }.value
+        return await Task.detached(priority: .userInitiated) { PrivatePictureHashCache.shared.index(list) }.value
     }
 }
 
@@ -60,20 +67,32 @@ final class PrivatePictureHashCache: @unchecked Sendable {
     private let lock = NSLock()
     private var cache: [String: String] = [:]
 
-    func hashes(_ urls: [URL]) -> Set<String> {
-        var out = Set<String>()
+    private var looks: [String: UInt64] = [:]
+
+    func index(_ urls: [URL]) -> CloudBoundary.PrivatePictures {
+        var out = CloudBoundary.PrivatePictures()
         for u in urls {
             let attrs = try? FileManager.default.attributesOfItem(atPath: u.path)
             let size = (attrs?[.size] as? NSNumber)?.intValue ?? -1
             let date = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             let key = "\(u.path)|\(size)|\(date)"
-            if let h = lock.withLock({ cache[key] }) { out.insert(h); continue }
-            // A file that isn't on this device yet is fetched by the read (iCloud); one that can't be read can't be sent
-            // either (the same read feeds PictureKit).
-            guard let d = try? Data(contentsOf: u) else { continue }
+            if let h = lock.withLock({ cache[key] }) {
+                out.sha.insert(h)
+                if let l = lock.withLock({ looks[key] }) { out.looks.append(l) }
+                continue
+            }
+            // Not on this device yet (iCloud): ask for it, and count it — `seal` then refuses attached pictures, which
+            // can't be checked against it (fresh-eyes review P2).
+            guard let d = try? Data(contentsOf: u) else {
+                if FileManager.default.isUbiquitousItem(at: u) { try? FileManager.default.startDownloadingUbiquitousItem(at: u) }
+                if FileManager.default.fileExists(atPath: u.path) || FileManager.default.isUbiquitousItem(at: u) { out.unreadable += 1 }
+                continue
+            }
             let h = PictureKit.sha256(d)
-            lock.withLock { cache[key] = h }
-            out.insert(h)
+            let l = PictureKit.dHash(data: d)
+            lock.withLock { cache[key] = h; if let l { looks[key] = l } }
+            out.sha.insert(h)
+            if let l { out.looks.append(l) }
         }
         return out
     }

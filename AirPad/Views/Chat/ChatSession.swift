@@ -1767,16 +1767,21 @@ final class ChatSession {
     func clearError() {
         lastError = nil
         loadOfferTag = nil
+        claudeKeyError = false
     }
 
     /// ★ C4a — the model the banner offers to load ("Load and ask"), set only when the ask failed because
     /// that model isn't loaded and the app did NOT load it (Hands-on, or the load itself failed). nil for
     /// every other error. Read only while `lastError` is showing.
     private(set) var loadOfferTag: String? = nil
+    /// Vision amend (c) — the last error is a Claude key problem (the banner offers "Open Claude settings").
+    private(set) var claudeKeyError = false
 
     /// Show a failed ask in the banner, with the one-tap load offer when the failure was "not loaded".
     private func surface(_ error: Error) {
         lastError = Self.humanError(for: error)
+        // Vision amend (c) — a Claude key problem: the banner's button opens the key field instead of retrying.
+        claudeKeyError = (CloudError.wrap(error) as? CloudError)?.isKeyProblem == true
         if case ModelRouter.RouterError.modelNotLoaded(let tag, _) = error { loadOfferTag = tag } else { loadOfferTag = nil }
     }
 

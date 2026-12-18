@@ -1192,6 +1192,11 @@ struct LibrarianSurface: View {
         .appSheet(item: macSettingsAsPanel) { presentation in
             SettingsView(initialAnchor: presentation.anchor)
         }
+        // Vision amend (c) — a Claude key error's one tap: Settings at Claude (testing), the key field focused.
+        .onReceive(NotificationCenter.default.publisher(for: .openClaudeSettings)) { _ in
+            showModelPicker = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { settingsPresentation = .at(.claude) }
+        }
         #if targetEnvironment(macCatalyst)
         .onChange(of: settingsPresentation?.id) { _, id in
             guard id != nil, let p = settingsPresentation else { return }

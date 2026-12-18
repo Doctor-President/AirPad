@@ -838,8 +838,13 @@ struct ModelPickerSheet: View {
             HStack { ProgressView(); Text("Asking Anthropic for your models…").font(appFont.font(size: 13, relativeTo: .footnote)) }
                 .foregroundStyle(AppearancePalette.ink.opacity(0.6)).padding(.vertical, 12)
         case .failed(let why) where claude.models.isEmpty:
-            Text(why).font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.6))
-                .padding(.vertical, 12).accessibilityIdentifier("picker.claude.error")
+            VStack(alignment: .leading, spacing: 8) {
+                Text(why).font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.6))
+                    .accessibilityIdentifier("picker.claude.error")
+                // Vision amend (c) — the fix, one tap away (the menu closes; Settings opens on the key field).
+                OpenClaudeSettingsButton { dismiss() }
+            }
+            .padding(.vertical, 12)
         default:
             ForEach(Array(claude.models.enumerated()), id: \.element.id) { i, m in
                 if i > 0 { divider }

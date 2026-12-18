@@ -11,6 +11,17 @@ import Foundation
 /// arrive after a 200).
 enum AnthropicClient {
     static let keychainKey = "anthropicAPIKey"
+    /// Vision amend (c) — an organization-scoped key must name a workspace on every request (`anthropic-workspace-id`,
+    /// "wrkspc_…"; Anthropic's API-keys docs, read 2026-12-18). Optional: a workspace-scoped key needs none.
+    static let workspaceKeychainKey = "anthropicWorkspaceID"
+    static var workspaceID: String? {
+        #if DEBUG
+        if let w = debugWorkspaceOverride { return w.isEmpty ? nil : w }
+        #endif
+        guard FeatureFlags.cloudProviders else { return nil }
+        let w = (KeychainHelper.load(key: workspaceKeychainKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return w.isEmpty ? nil : w
+    }
     static let apiVersion = "2026-10-21"   // the docs' current version (read 2026-12-18); we send no temperature / top_p / document blocks
 
     /// api.anthropic.com. DEBUG `-DebugAnthropicBaseURL http://127.0.0.1:8790` points at the local stand-in
@@ -19,6 +30,7 @@ enum AnthropicClient {
     /// Self-test overrides (a launch argument outranks `UserDefaults.set`, so a test row can't change those).
     nonisolated(unsafe) static var debugBaseOverride: String?
     nonisolated(unsafe) static var debugKeyOverride: String?
+    nonisolated(unsafe) static var debugWorkspaceOverride: String?
     #endif
 
     static var baseURL: URL {
@@ -49,14 +61,14 @@ enum AnthropicClient {
         let imageInput: Bool?
     }
 
-    static func listModels(key: String) async throws -> [Model] {
+    static func listModels(key: String, workspace: String? = workspaceID) async throws -> [Model] {
         var out: [Model] = []
         var after: String? = nil
         for _ in 0..<5 {   // paged; a handful of pages is every model there is
             var comps = URLComponents(url: baseURL.appendingPathComponent("v1/models"), resolvingAgainstBaseURL: false)!
             comps.queryItems = [URLQueryItem(name: "limit", value: "100")] + (after.map { [URLQueryItem(name: "after_id", value: $0)] } ?? [])
             var req = URLRequest(url: comps.url!, timeoutInterval: 20)
-            headers(key: key).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+            headers(key: key, workspace: workspace).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
             let (data, resp) = try await data(for: req)
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else { throw CloudError.from(status: status, body: data) }
@@ -144,8 +156,30 @@ enum AnthropicClient {
         pictures.map { "\($0.label) · \($0.summary) · ~\($0.claudeTokens.formatted()) tokens" }
     }
 
-    static func headers(key: String) -> [String: String] {
-        ["authorization": "Bearer \(key)", "anthropic-version": apiVersion, "content-type": "application/json", "accept": "text/event-stream"]
+    static func headers(key: String, workspace: String? = workspaceID) -> [String: String] {
+        var h = ["authorization": "Bearer \(key)", "anthropic-version": apiVersion, "content-type": "application/json", "accept": "text/event-stream"]
+        if let workspace, !workspace.isEmpty { h["anthropic-workspace-id"] = workspace }
+        return h
+    }
+
+    /// Vision amend (c) — what a key check found (Settings › Claude (testing), as the key is typed).
+    enum KeyCheck: Equatable {
+        case accepted(models: Int)
+        case refused(String)        // Anthropic said no: the key, its workspace, or the account (words say which)
+        case couldNotCheck(String)  // offline, busy, a timeout: says nothing about the key
+    }
+    /// The model list for a typed key (and workspace): the same call the model menu makes. It sends the key only,
+    /// nothing from the library.
+    static func checkKey(_ key: String, workspace: String?) async -> KeyCheck {
+        do {
+            let models = try await listModels(key: key, workspace: workspace)
+            return .accepted(models: models.count)
+        } catch {
+            let e = CloudError.wrap(error)
+            let words = (e as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            if let ce = e as? CloudError, ce.couldNotCheck { return .couldNotCheck(ce.couldNotCheckWords) }
+            return .refused(words)
+        }
     }
 
     /// Streams the answer as `ModelRouter.ModelDelta`s (answer text; a `finished` with the stop reason). Usage lands in
@@ -287,17 +321,55 @@ enum CloudError: LocalizedError, Equatable {
         return CloudError.transport(error.localizedDescription)
     }
 
+    /// Vision amend (c) — the key (or its workspace) is the problem: the fix is in Settings › Claude (testing).
+    var isKeyProblem: Bool {
+        switch self {
+        case .noKey: return true
+        case .api(let type, let message, let status):
+            let m = (message ?? "").lowercased()
+            return status == 401 || status == 403 || type == "authentication_error" || type == "permission_error"
+                || m.contains("anthropic-workspace-id") || m.contains("valid workspace id") || (status == 404 && m.contains("workspace"))
+        default: return false
+        }
+    }
+    /// AirPad couldn't reach a verdict (offline, busy, a timeout): never a statement about the key.
+    var couldNotCheck: Bool {
+        switch self {
+        case .offline, .transport, .badResponse: return true
+        case .api(let type, _, let status):
+            return status == 429 || status >= 500 || type == "overloaded_error" || type == "api_error" || type == "rate_limit_error"
+        case .noKey: return false
+        }
+    }
+    var couldNotCheckWords: String {
+        switch self {
+        case .offline: return "AirPad couldn't check the key: you're offline. Your key may be fine; check again when you're connected."
+        default: return "AirPad couldn't check the key just now (Anthropic didn't answer in time or is busy). Your key may be fine; tap Check to try again."
+        }
+    }
+
     var errorDescription: String? {
         switch self {
-        case .noKey: return "Claude needs your Anthropic API key. Add it in Settings → Your own models."
+        case .noKey: return "Claude needs your Anthropic API key. Add it in Settings › Claude (testing)."
         case .offline: return "You're offline, so Claude can't answer. Connect and try again."
         case .badResponse: return "Anthropic sent an answer AirPad couldn't read. Try again."
         case .transport(let s): return "Couldn't reach Anthropic: \(s)"
         case .api(let type, let message, let status):
             let m = (message ?? "").lowercased()
+            // Vision amend (c) — an organization-scoped key without (or with a wrong) workspace (Anthropic's documented
+            // 400 / 404 words).
+            if m.contains("anthropic-workspace-id") && (m.contains("not scoped") || m.contains("must include")) {
+                return "This key belongs to your whole Anthropic organization, so Claude also needs a workspace. Paste the workspace's ID (it starts wrkspc_) under the key in Settings › Claude (testing), or make a key for one workspace in the Anthropic Console."
+            }
+            if m.contains("valid workspace id") {
+                return "That workspace ID isn't one Anthropic knows the shape of. It starts wrkspc_: copy it from the Anthropic Console into Settings › Claude (testing)."
+            }
+            if status == 404 && m.contains("workspace") && m.contains("not found") {
+                return "This key can't use that workspace. Check the workspace ID in Settings › Claude (testing)."
+            }
             switch (type, status) {
             case ("authentication_error", _), (_, 401):
-                return "Anthropic didn't accept this API key. Check it in Settings → Your own models."
+                return "Anthropic didn't accept this API key. Check it in Settings › Claude (testing)."
             case ("billing_error", _), (_, 402):
                 return "Your Anthropic account is out of credit. Add credit in the Anthropic Console, then try again."
             case ("permission_error", _), (_, 403):

@@ -38,6 +38,7 @@ enum VisionSelfTest {
         if wants("server") { await serverRoute(t, store: store) }
         if wants("host") { await hostRoute(t, store: store) }
         if only.contains("oldhost") { await oldHost(t) }   // only on request: needs -DebugHostURL at a Host 0.1.2
+        if wants("key") { await keyCheck(t) }
         if wants("cloud") { await cloud(t, store: store) }
         if wants("apple") { await apple(t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
@@ -399,6 +400,7 @@ enum VisionSelfTest {
                 let data = pattern(seed: UInt64(2000 + pub.count))
                 guard await setCover(data, node: n.id, store: store) != nil else { continue }
                 control.insert(PictureKit.sha256(data))
+                if let p = PictureKit.make(data: data, origin: .entry, nodeID: n.id, label: "", limits: .claude) { control.insert(p.sentHash) }
                 pub.append((n.id, n.title))
             }
         }
@@ -421,7 +423,7 @@ enum VisionSelfTest {
         func turn(_ q: String, library: Bool, attach: Data? = nil) async -> ChatSession {
             let c = await ask(q, library: library, attach: attach, store: store)
             if let b = AnthropicClient.lastRequest?.body, b != lastBody { sent += 1; lastBody = b }
-            if c.lastError != nil { failed += 1 }
+            if let e = c.lastError { failed += 1; NSLog("[VisionSelfTest] cloud turn failed: %@ → %@", String(q.prefix(40)), e) }
             return c
         }
         for revealed in [false, true] {
@@ -450,6 +452,44 @@ enum VisionSelfTest {
         t.info(line)
         NSLog("[VisionSelfTest] %@", line)
         for p in priv { if let k = store.nodes.firstIndex(where: { $0.id == p.id }) { store.nodes[k].isPrivate = false } }
+    }
+
+    // MARK: - key (vision amend (c): the key checked where it is typed)
+
+    static func keyCheck(_ t: Rec) async {
+        AnthropicClient.debugBaseOverride = "http://127.0.0.1:8790"
+        defer { AnthropicClient.debugBaseOverride = nil }
+        let ok = await AnthropicClient.checkKey("sk-ant-standin-ok", workspace: nil)
+        t.row("key check: a good key → Accepted · 3 models", ok == .accepted(models: 3), "\(ok)")
+        let bad = await AnthropicClient.checkKey("sk-ant-standin-bad", workspace: nil)
+        t.row("key check: a refused key says so, and names Settings › Claude (testing)",
+              { if case .refused(let w) = bad { return w.contains("didn't accept") && w.contains("Settings › Claude (testing)") }; return false }(), "\(bad)")
+        let org = await AnthropicClient.checkKey("sk-ant-standin-org", workspace: nil)
+        t.row("key check: an organization-scoped key with no workspace → asks for the workspace ID (wrkspc_)",
+              { if case .refused(let w) = org { return w.contains("whole Anthropic organization") && w.contains("wrkspc_") }; return false }(), "\(org)")
+        let orgWS = await AnthropicClient.checkKey("sk-ant-standin-org", workspace: "wrkspc_01AbCdEf")
+        t.row("key check: the same key with its workspace ID → Accepted (sent as anthropic-workspace-id)", orgWS == .accepted(models: 3), "\(orgWS)")
+        let badWS = await AnthropicClient.checkKey("sk-ant-standin-org", workspace: "my workspace")
+        t.row("key check: a malformed workspace ID says so", { if case .refused(let w) = badWS { return w.contains("wrkspc_") }; return false }(), "\(badWS)")
+        let unknownWS = await AnthropicClient.checkKey("sk-ant-standin-org", workspace: "wrkspc_unknown1")
+        t.row("key check: a workspace the key can't use says so", { if case .refused(let w) = unknownWS { return w.contains("can't use that workspace") }; return false }(), "\(unknownWS)")
+        let busy = await AnthropicClient.checkKey("sk-ant-standin-overloaded", workspace: nil)
+        t.row("key check: Anthropic busy → \"couldn't check\", never \"your key is wrong\"",
+              { if case .couldNotCheck(let w) = busy { return w.contains("may be fine") && !w.contains("didn't accept") }; return false }(), "\(busy)")
+        AnthropicClient.debugBaseOverride = "http://127.0.0.1:9"
+        let off = await AnthropicClient.checkKey("sk-ant-standin-ok", workspace: nil)
+        AnthropicClient.debugBaseOverride = "http://127.0.0.1:8790"
+        t.row("key check: can't connect → \"couldn't check\" (offline words), never \"your key is wrong\"",
+              { if case .couldNotCheck(let w) = off { return w.contains("offline") && !w.contains("didn't accept") }; return false }(), "\(off)")
+        // The words name the right place, everywhere (no more "Your own models" for the Claude key).
+        let words = [CloudError.noKey.errorDescription ?? "", CloudError.api(type: "authentication_error", message: nil, status: 401).errorDescription ?? ""]
+        t.row("words: the key's place is Settings › Claude (testing)", words.allSatisfy { $0.contains("Settings › Claude (testing)") && !$0.contains("Your own models") }, words.joined(separator: " | "))
+        // Every key error offers the one tap (the banner's button), and a could-not-check error doesn't.
+        t.row("one tap: key errors are key problems (the banner offers Open Claude settings); busy/offline aren't",
+              CloudError.noKey.isKeyProblem && CloudError.api(type: "authentication_error", message: nil, status: 401).isKeyProblem
+                && CloudError.api(type: "invalid_request_error", message: "This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header", status: 400).isKeyProblem
+                && !CloudError.offline.isKeyProblem && !CloudError.api(type: "overloaded_error", message: nil, status: 529).isKeyProblem)
+        t.row("one tap: Settings opened at Claude lands on Your own models (the Claude section)", SettingsView.debugSeededPath(.claude) == "models")
     }
 
     // MARK: - apple

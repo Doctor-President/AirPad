@@ -373,8 +373,14 @@ struct ChatTranscript: View {
         FMFailureBanner(
             message: message,
             retryDisabled: session.isStreaming,
-            retryTitle: session.loadOfferTag == nil ? "Retry" : "Load and ask",
+            retryTitle: session.claudeKeyError ? "Open Claude settings" : (session.loadOfferTag == nil ? "Retry" : "Load and ask"),
             onRetry: {
+                // Vision amend (c) — a key error: the one tap goes to the key field (a retry would fail the same way).
+                if session.claudeKeyError {
+                    session.clearError()
+                    NotificationCenter.default.post(name: .openClaudeSettings, object: nil)
+                    return
+                }
                 Task {
                     if session.loadOfferTag != nil { await session.loadAndAsk() } else { await session.retryLastUserTurn() }
                 }

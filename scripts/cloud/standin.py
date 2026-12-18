@@ -17,6 +17,8 @@ Keys (the `authorization: Bearer <key>` or `x-api-key` header) choose the behavi
   sk-ant-standin-spend       429 … "spend limit"
   sk-ant-standin-overloaded  529 overloaded_error
   sk-ant-standin-midstream   200, a few words, then an `error` event (overloaded)
+  sk-ant-standin-org         an organization-scoped key: 400 without an `anthropic-workspace-id` header (wrkspc_…);
+                             a malformed ID → 400, wrkspc_unknown… → 404 (Anthropic's documented words)
   anything else              401
 Model "claude-withdrawn-1" → 404 not_found_error.
 
@@ -163,6 +165,18 @@ class H(BaseHTTPRequestHandler):
             return None
         if k == "sk-ant-standin-overloaded":
             self.error(529, "overloaded_error", "Overloaded")
+            return None
+        # Vision amend (c) — an organization-scoped key: every request names a workspace (Anthropic's documented words).
+        ws = (self.headers.get("anthropic-workspace-id") or "").strip()
+        if k == "sk-ant-standin-org" and not ws:
+            self.error(400, "invalid_request_error", "This API key is not scoped to a workspace, so this request must include the "
+                       "anthropic-workspace-id header with the ID of the workspace to use. Add the header, or use an API key that is scoped to a workspace.")
+            return None
+        if ws and not re.match(r"^wrkspc_[A-Za-z0-9]+$", ws):
+            self.error(400, "invalid_request_error", "anthropic-workspace-id header must be a valid workspace ID.")
+            return None
+        if ws and ws.startswith("wrkspc_unknown"):
+            self.error(404, "not_found_error", f"Workspace `{ws}` not found.")
             return None
         return k if k in behaviours else "sk-ant-standin-ok"
 

@@ -5,7 +5,7 @@ struct SettingsView: View {
     /// Brief AF3 / AJ — a submenu Settings can open PUSHED-to on appear. `.webSearch`
     /// = the Librarian's no-Brave-key notice; `.models` = the model chip's "Manage
     /// models". (AJ2: the deep link now PUSHES the submenu, it no longer scrolls.)
-    enum Anchor: Hashable { case webSearch, models, library }   // library: sweep 2c · 2.5 (the self-test's deep link)
+    enum Anchor: Hashable { case webSearch, models, library, claude }   // claude: vision amend (c), a key error's one tap   // library: sweep 2c · 2.5 (the self-test's deep link)
 
     /// Brief AM3 — a value-identified presentation, so hosts present via `.sheet(item:)`
     /// instead of a `.sheet(isPresented:) { SettingsView(initialAnchor: separateState) }`
@@ -68,11 +68,15 @@ struct SettingsView: View {
     /// The initial `path` for a deep-link anchor. `.models` lands on the paired Mac screen
     /// when a Host is paired (`HostCatalog.shared.isPaired`, primed off-render before Settings
     /// opens), else on Models.
+    #if DEBUG
+    static func debugSeededPath(_ a: Anchor) -> String { seededPath(anchor: a).map { "\($0)" }.joined(separator: ",") }
+    #endif
     private static func seededPath(anchor: Anchor?) -> [Dest] {
         switch anchor {
         case .webSearch: return [.webSearch]
         case .models:    return HostCatalog.shared.isPaired ? [.models, .macModels] : [.models]
         case .library:   return [.library]
+        case .claude:    return [.models]
         case .none:      return []
         }
     }
@@ -86,6 +90,8 @@ struct SettingsView: View {
 
     // Frontier API keys (loaded from Keychain on appear)
     @State private var anthropicKey = ""
+    @State private var anthropicWorkspace = ""
+    @FocusState private var claudeKeyFocused: Bool
     @State private var showSpeechEngineTesting = false
     @State private var openAIKey = ""
     @State private var deepSeekKey = ""
@@ -516,7 +522,14 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     sectionHeader("Claude (testing)")
                     apiKeyField(label: "Anthropic API key", placeholder: "sk-ant-...", text: $anthropicKey)
-                    Text("With a key, Claude appears in the model menu. Entries marked Private are never sent to it.")
+                        .focused($claudeKeyFocused)
+                        .accessibilityIdentifier("settings.claude.key")
+                    apiKeyField(label: "Workspace ID (only for a key made for your whole organization)", placeholder: "wrkspc_...",
+                                text: $anthropicWorkspace)
+                        .accessibilityIdentifier("settings.claude.workspace")
+                    // Vision amend (c) — say at once whether the key works.
+                    ClaudeKeyStatusLine(key: anthropicKey, workspace: anthropicWorkspace)
+                    Text("With a key, Claude appears in the model menu. Entries marked Private are never sent to it. Checking the key sends only the key to Anthropic, nothing from your library; Claude still asks before your first question.")
                         .font(appFont.font(size: 11, relativeTo: .caption2)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
                 }
             }
@@ -534,6 +547,8 @@ struct SettingsView: View {
         .onAppear {
             HostCatalog.shared.refreshPaired()
             if hostPairing == nil { hostPairing = HostPairing.load() }
+            // Vision amend (c) — opened from a key error: the key field, ready to edit.
+            if initialAnchor == .claude { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { claudeKeyFocused = true } }
         }
         .appSheet(isPresented: $showPairingQR, onDismiss: {
             hostPairing = HostPairing.load()
@@ -1619,6 +1634,7 @@ struct SettingsView: View {
         // exactly as-is (never read back, never re-written, never deleted).
         if FeatureFlags.cloudProviders {
             anthropicKey   = KeychainHelper.load(key: "anthropicAPIKey")   ?? ""
+            anthropicWorkspace = KeychainHelper.load(key: AnthropicClient.workspaceKeychainKey) ?? ""
             openAIKey      = KeychainHelper.load(key: "openAIAPIKey")      ?? ""
             deepSeekKey    = KeychainHelper.load(key: "deepSeekAPIKey")    ?? ""
         }
@@ -1631,7 +1647,7 @@ struct SettingsView: View {
         #endif
         ollamaAPIToken = KeychainHelper.load(key: "ollamaAPIToken")    ?? ""
         hostPairing    = HostPairing.load()
-        loadedKeyValues = ["anthropicAPIKey": anthropicKey, "openAIAPIKey": openAIKey, "deepSeekAPIKey": deepSeekKey,
+        loadedKeyValues = ["anthropicAPIKey": anthropicKey, AnthropicClient.workspaceKeychainKey: anthropicWorkspace, "openAIAPIKey": openAIKey, "deepSeekAPIKey": deepSeekKey,
                            WebSearchBackend.keychainKey: braveSearchKey, WebSearchBackend.tavilyKeychainKey: tavilySearchKey,
                            "ollamaEndpoint": ollamaEndpoint, "ollamaAPIToken": ollamaAPIToken]
     }
@@ -1648,7 +1664,9 @@ struct SettingsView: View {
         }
         if FeatureFlags.cloudProviders {
             let claudeKeyChanged = loadedKeyValues["anthropicAPIKey"] != anthropicKey
+                || loadedKeyValues[AnthropicClient.workspaceKeychainKey] != anthropicWorkspace
             persistKey("anthropicAPIKey", value: anthropicKey)
+            persistKey(AnthropicClient.workspaceKeychainKey, value: anthropicWorkspace.trimmingCharacters(in: .whitespacesAndNewlines))
             persistKey("openAIAPIKey",    value: openAIKey)
             persistKey("deepSeekAPIKey",  value: deepSeekKey)
             // Cloud keys first cut — a new (or removed) key: list its models again, and re-derive who answers.

@@ -244,3 +244,88 @@ enum CloudStills {
     static var expandReads: Bool { UserDefaults.standard.bool(forKey: "CloudExpandReads") }
 }
 #endif
+
+
+// MARK: - Vision amend (c): the key, checked where it is typed
+
+extension Notification.Name {
+    /// Open Settings at Claude (testing) with the key field focused: the one tap from any key error.
+    static let openClaudeSettings = Notification.Name("airpad.openClaudeSettings")
+}
+
+/// Under the key field: checking… → "Accepted · N models" → or Anthropic's refusal in plain words → or "couldn't check"
+/// (which never says the key is wrong). Checked 0.8 s after the key or workspace stops changing, and on Check.
+struct ClaudeKeyStatusLine: View {
+    let key: String
+    let workspace: String
+    @State private var state: CheckState = .idle
+    @State private var serial = 0
+    @Environment(\.appBodyFont) private var appFont
+    enum CheckState: Equatable { case idle, checking, result(AnthropicClient.KeyCheck) }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            line
+            Spacer(minLength: 8)
+            if !trimmedKey.isEmpty {
+                Button("Check") { serial += 1 }
+                    .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                    .foregroundStyle(Color(hexString: "1B59C2"))
+                    .buttonStyle(.plain)
+                    .disabled(state == .checking)
+                    .accessibilityIdentifier("settings.claude.check")
+            }
+        }
+        .task(id: "\(trimmedKey)|\(workspace)|\(serial)") {
+            guard !trimmedKey.isEmpty else { state = .idle; return }
+            if serial == 0 || state != .checking { try? await Task.sleep(for: .milliseconds(800)) }
+            guard !Task.isCancelled else { return }
+            state = .checking
+            let ws = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+            let r = await AnthropicClient.checkKey(trimmedKey, workspace: ws.isEmpty ? nil : ws)
+            guard !Task.isCancelled else { return }
+            state = .result(r)
+            if case .accepted = r { await ClaudeCatalog.shared.refresh() }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("settings.claude.status")
+    }
+
+    private var trimmedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    @ViewBuilder private var line: some View {
+        switch state {
+        case .idle:
+            EmptyView()
+        case .checking:
+            Label("Checking the key…", systemImage: "hourglass").foregroundStyle(AppearancePalette.ink.opacity(0.55))
+                .font(appFont.font(size: 13, relativeTo: .footnote))
+        case .result(.accepted(let n)):
+            Label("Accepted · \(n) \(n == 1 ? "model" : "models")", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(Color(hexString: "2E9E4F")).font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+        case .result(.refused(let words)):
+            Label(words, systemImage: "xmark.octagon.fill").foregroundStyle(Color(hexString: "C2381B"))
+                .font(appFont.font(size: 13, relativeTo: .footnote)).fixedSize(horizontal: false, vertical: true)
+        case .result(.couldNotCheck(let words)):
+            Label(words, systemImage: "wifi.exclamationmark").foregroundStyle(AppearancePalette.ink.opacity(0.65))
+                .font(appFont.font(size: 13, relativeTo: .footnote)).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// The one tap from a key error to the field that fixes it.
+struct OpenClaudeSettingsButton: View {
+    var onTap: () -> Void = {}
+    @Environment(\.appBodyFont) private var appFont
+    var body: some View {
+        Button {
+            onTap()
+            NotificationCenter.default.post(name: .openClaudeSettings, object: nil)
+        } label: {
+            Label("Open Claude settings", systemImage: "key").font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                .foregroundStyle(Color(hexString: "1B59C2"))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("cloud.openClaudeSettings")
+    }
+}

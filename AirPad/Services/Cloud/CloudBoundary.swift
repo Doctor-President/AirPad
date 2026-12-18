@@ -59,8 +59,10 @@ enum CloudBoundary {
         for m in marks {
             f.ids.insert(m.id.lowercased())
             let t = m.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            // A one-word title shorter than 8 letters ("Notes") is too common to guard on its own; its text still is.
-            if t.count >= 8 || t.split(separator: " ").count >= 2 { f.titles.append((normalized(t), m.id)) }
+            // A short title ("Notes", "Meeting notes") is too common to guard on its own: it would block ordinary requests
+            // (fresh-eyes review). Titles of 3+ words or 16+ characters are guarded; every title's words still count
+            // toward the six-word text runs, and layer 1 keeps private entries out in the first place.
+            if t.count >= 16 || t.split(separator: " ").count >= 3 { f.titles.append((normalized(t), m.id)) }
             for n in m.fileNames where n.count >= 6 { f.fileNames.append((n.lowercased(), m.id)) }
             let w = words(m.title + "\n" + m.text)
             if w.count >= shingleWords {
@@ -81,7 +83,8 @@ enum CloudBoundary {
     static func findPrivate(in parts: [String], exempt: String?, fingerprints f: Fingerprints) -> String? {
         guard f.entryCount > 0 else { return nil }
         var text = parts.joined(separator: "\n")
-        if let exempt, !exempt.isEmpty { text = text.replacingOccurrences(of: exempt, with: " ") }
+        // Only a real question is exempt (a short one like "why" would cut words all over the packet).
+        if let exempt, exempt.count >= 12 { text = text.replacingOccurrences(of: exempt, with: " ") }
         let lower = text.lowercased()
         for id in f.ids where lower.contains(id) { return "the ID of a private entry (\(id.prefix(8))…)" }
         for (n, id) in f.fileNames where lower.contains(n) { return "a file name from a private entry (\(id.prefix(8))…)" }
@@ -115,7 +118,9 @@ enum CloudBoundary {
         guard hasConsent(draft.provider) else { throw CloudBoundaryError.noConsent }
         let marks = await privateEntries()
         let f = fingerprints(marks)
-        let parts = [draft.system] + draft.messages.map(\.content)
+        // The user's own earlier questions are theirs: left out of the scan (the history carries them verbatim).
+        let typed = Set(draft.userTypedHistory)
+        let parts = [draft.system] + draft.messages.filter { !($0.role == "user" && typed.contains($0.content)) }.map(\.content)
         if let hit = findPrivate(in: parts, exempt: draft.typedQuestion, fingerprints: f) {
             refusals += 1
             NSLog("[CloudBoundary] REFUSED a request: it held %@", hit)
@@ -141,10 +146,12 @@ enum CloudBoundary {
 enum CloudBoundaryError: LocalizedError, Equatable {
     case noConsent
     case privateContent(String)
+    case routeChanged
 
     var errorDescription: String? {
         switch self {
         case .noConsent: return "Claude hasn't been switched on yet. Pick Claude in the model menu and agree to what it sends."
+        case .routeChanged: return "The model changed while this question was being prepared, so nothing was sent. Ask again."
         case .privateContent:
             return "Nothing was sent: this request would have included something from an entry marked Private. Private entries never go to Claude."
         }
@@ -161,6 +168,9 @@ struct CloudDraft: Sendable {
     var maxTokens: Int
     /// The words the user typed for this turn (exempt from the title check: theirs to send).
     var typedQuestion: String?
+    /// Earlier questions as the user typed them (their own words: not scanned for titles, so a private title the user
+    /// once typed doesn't block the rest of the chat).
+    var userTypedHistory: [String] = []
     /// The entries whose words are in this request (this turn's packet + replayed packets): "What it read".
     var readEntries: [CloudReadEntry]
 

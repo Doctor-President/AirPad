@@ -14,7 +14,7 @@ struct CloudConsentSheet: View {
 
     static let title = "Send questions to Anthropic?"
     static let points: [String] = [
-        "When Claude answers, AirPad sends Anthropic your question, the earlier turns of this chat, and the entries the Librarian reads to answer it: their titles, text, dates and collection names.",
+        "When Claude answers, AirPad sends Anthropic your question, the earlier turns of this chat, and the entries the Librarian reads to answer it: their titles, text and dates.",
         "Entries marked Private are never sent, not even while Show private is on.",
         "Chat titles, Map labels and summaries are still written by your own models. Pictures aren't sent.",
         "Anthropic runs the model and bills your API key. Each answer shows what it read and what it cost.",

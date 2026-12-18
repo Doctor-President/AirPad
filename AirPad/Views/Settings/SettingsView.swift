@@ -511,6 +511,15 @@ struct SettingsView: View {
                 Text("Run Ollama or LM Studio on your own computer and point AirPad at it.")
                     .font(appFont.font(size: 11, relativeTo: .caption2)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
             }
+            // Cloud keys first cut — Claude with the user's own key (testing builds only; compiled out of App Store builds).
+            if FeatureFlags.cloudProviders {
+                VStack(alignment: .leading, spacing: 12) {
+                    sectionHeader("Claude (testing)")
+                    apiKeyField(label: "Anthropic API key", placeholder: "sk-ant-...", text: $anthropicKey)
+                    Text("With a key, Claude appears in the model menu. Entries marked Private are never sent to it.")
+                        .font(appFont.font(size: 11, relativeTo: .caption2)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
+                }
+            }
             // The hidden developer switch (About → tap the version 7 times) brings back T's own Mac.
             if hostAccessOn {
                 VStack(alignment: .leading, spacing: 12) {
@@ -629,10 +638,6 @@ struct SettingsView: View {
                 // In Release these fields never render; their Keychain entries are untouched.
                 if FeatureFlags.cloudProviders {
                     Divider().overlay(AppearancePalette.ink.opacity(0.1)).padding(.vertical, 4)
-                    Text("Claude (testing)").font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
-                    apiKeyField(label: "Anthropic API key", placeholder: "sk-ant-...", text: $anthropicKey)
-                    Text("With a key, Claude appears in the model menu. Entries marked Private are never sent to it.")
-                        .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.5))
                     #if DEBUG
                     // Cloud keys first cut — no route for these yet (developer builds only).
                     apiKeyField(label: "OpenAI API key", placeholder: "sk-...", text: $openAIKey)

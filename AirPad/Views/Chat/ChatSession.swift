@@ -571,11 +571,16 @@ final class ChatSession {
         do {
             let stream: AsyncThrowingStream<ModelRouter.ModelDelta, Error>
             if let cloudModel {
+                // Fresh-eyes review P1 #2 — the route is read again here; a Library packet built for a LOCAL model (with
+                // private entries possibly showing) must never go to Claude because the pick changed mid-turn. A packet
+                // reaches the cloud only if it was built inside `CloudBoundary.building`.
+                if packetTurn && !CloudBoundary.building { throw CloudBoundaryError.routeChanged }
                 cloudReads = packetTurn ? (packetReads ?? []) : []
-                let draft = CloudDraft(model: cloudModel, system: systemPrompt,
+                var draft = CloudDraft(model: cloudModel, system: systemPrompt,
                                        messages: CloudDraft.alternating(history.map { .init(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
                                                                         + [.init(role: "user", content: modelText)]),
                                        maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: cloudReads)
+                draft.userTypedHistory = history.filter { $0["role"] == "user" }.compactMap { $0["content"] }
                 let sealed = try await CloudBoundary.seal(draft)
                 let record = AnthropicClient.TurnRecord()
                 cloudRecord = record
@@ -1966,6 +1971,11 @@ final class ChatSession {
               messages.count >= 2,
               messages[messages.count - 2].role == .user else { return }
 
+        // Cloud keys first cut — Continue isn't wired for Claude (its untyped continuation would be refused): say so.
+        if case .anthropic = ModelRouter.active {
+            lastError = "Continue isn't available for Claude answers yet. Ask again to get a full answer."
+            return
+        }
         let head = last.text
         lastError = nil
         isStreaming = true

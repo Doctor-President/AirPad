@@ -82,10 +82,21 @@ enum FeatureFlags {
     /// stay DEBUG-only fields with no route. A COMPILE-TIME constant, not a UserDefault, so an App Store build can never
     /// be flipped on at runtime.
     static var cloudProviders: Bool {
-        #if DEBUG || TESTFLIGHT
+        #if DEBUG
         return true
+        #elseif TESTFLIGHT
+        // Fresh-eyes review — a TESTFLIGHT-flagged build submitted to the App Store as is must not offer Claude: an App
+        // Store install has a production receipt ("receipt"); TestFlight's is "sandboxReceipt"; a local build has none.
+        return isNotAppStoreInstall
         #else
         return false
         #endif
     }
+
+    #if TESTFLIGHT
+    private static let isNotAppStoreInstall: Bool = {
+        guard let url = Bundle.main.appStoreReceiptURL else { return true }
+        return url.lastPathComponent == "sandboxReceipt" || !FileManager.default.fileExists(atPath: url.path)
+    }()
+    #endif
 }

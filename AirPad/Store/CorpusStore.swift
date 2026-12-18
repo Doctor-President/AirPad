@@ -1002,7 +1002,9 @@ final class CorpusStore {
     func typedFieldsLine(nodeID: String) -> String? {
         guard let node = nodes.first(where: { $0.id == nodeID }) else { return nil }
         return ComputedFacts.fieldsLine(items: node.items, definition: { [self] in fieldDefinition(id: $0) },
-                                        resolveNodeTitle: { [nodes] id in nodes.first(where: { $0.id == id })?.title })
+                                        // Cloud keys first cut (fresh-eyes review P1 #1) — a field pointing at an entry that is
+                                        // hidden right now (private, or any cloud turn) doesn't name it.
+                                        resolveNodeTitle: { [self] id in nodes.first(where: { $0.id == id }).flatMap { isHidden($0) ? nil : $0.title } })
     }
 
     /// Brief S3 — every block of `nodeIDs` scored against `query`, regardless of

@@ -37,7 +37,7 @@ enum CloudKeysSelfTest {
             if let s = saved.stub { d.set(s, forKey: "StubAnswerModels") } else { d.removeObject(forKey: "StubAnswerModels") }
             PrivateEntries.shared.debugSetRevealed(false)
         }
-        if wants("pure") { pure(t) }
+        if wants("pure") { await pure(t); store.registerCloudBoundary() }
         if wants("net") { await net(t) }
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
@@ -46,7 +46,7 @@ enum CloudKeysSelfTest {
 
     // MARK: - pure
 
-    static func pure(_ t: Rec) {
+    static func pure(_ t: Rec) async {
         typealias T = CloudDraft.Turn
         let a = CloudDraft.alternating([T(role: "assistant", content: "hi"), T(role: "user", content: "a"), T(role: "user", content: "b"),
                                         T(role: "assistant", content: " "), T(role: "assistant", content: "c"), T(role: "user", content: "d")])
@@ -66,8 +66,10 @@ enum CloudKeysSelfTest {
         t.row("guard: a private file name is caught", CloudBoundary.findPrivate(in: ["photo img_4471-harbour.jpg"], exempt: nil, fingerprints: f) != nil)
         t.row("guard: the user's own typed words are theirs (title in the typed question passes)",
               CloudBoundary.findPrivate(in: ["Question: What's in my harbour tide notebook?"], exempt: "What's in my harbour tide notebook?", fingerprints: f) == nil)
-        t.row("guard: a short one-word title is not guarded on its own",
-              CloudBoundary.fingerprints([.init(id: "x-1", title: "Notes", fileNames: [], text: "")]).titles.isEmpty)
+        t.row("guard: a short title is not guarded on its own (\"Meeting notes\" would block ordinary requests)",
+              CloudBoundary.fingerprints([.init(id: "x-1", title: "Meeting notes", fileNames: [], text: "")]).titles.isEmpty)
+        t.row("guard: a short typed question is not exempt (it would cut words across the packet)",
+              CloudBoundary.findPrivate(in: ["[2] Harbour tide notebook · why"], exempt: "why", fingerprints: f) != nil)
 
         // The cloud history.
         let q1 = ChatSession.Message(role: .user, text: "q1", modelText: "packet1")
@@ -141,6 +143,17 @@ enum CloudKeysSelfTest {
         t.row("price table is dated", ClaudePrices.asOf == "2026-12-17")
         t.row("names: an unlisted id reads as a name", ClaudeCatalog.fallbackName("claude-sonnet-5-5") == "Claude Sonnet 5.5", ClaudeCatalog.fallbackName("claude-sonnet-5-5"))
 
+        // Fresh-eyes review — the user's own earlier question naming a private title doesn't block the rest of the chat.
+        do {
+            CloudBoundary.recordConsent(.anthropic)
+            CloudBoundary.privateEntries = { [mark] }
+            let draft = CloudDraft(model: "claude-sonnet-5-5", system: "s",
+                                   messages: [.init(role: "user", content: "What's in my harbour tide notebook?"), .init(role: "assistant", content: "I can't see it."),
+                                              .init(role: "user", content: "Something else entirely")],
+                                   maxTokens: 10, typedQuestion: "Something else entirely", userTypedHistory: ["What's in my harbour tide notebook?"], readEntries: [])
+            let sealed = try? await CloudBoundary.seal(draft)
+            t.row("guard: an earlier question the user typed (naming a private title) doesn't block later turns", sealed != nil)
+        }
         // Routing: Claude answers chats; everything else stays local.
         CloudBoundary.recordConsent(.anthropic)
         ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
@@ -149,6 +162,12 @@ enum CloudKeysSelfTest {
         let activeIsClaude: Bool = { if case .anthropic = active { return true } else { return false } }()
         let localIsClaude: Bool = { if case .anthropic = local { return true } else { return false } }()
         t.row("route: Claude chosen → chats go to Claude", activeIsClaude, "\(active)")
+        // Fresh-eyes review P1 #2 — a Library packet built OUTSIDE the boundary (the pick changed mid-turn) never goes.
+        let chat = ChatSession()
+        await chat.send(displayText: "What does it say?", modelText: "Some of your notes… [1] A title — read in full\nQuestion: What does it say?",
+                        systemPrompt: "s", packetReads: [])
+        t.row("route: a packet built for a local model is refused if the route flipped to Claude mid-turn",
+              chat.lastError?.contains("model changed") == true, chat.lastError ?? "sent")
         t.row("route: titles / labels / summaries / web wording (`localActive`) never resolve to Claude", !localIsClaude, "\(local)")
         t.row("caption: a Claude answer reads \"… · Anthropic\" (an older build: \"… · Server\")",
               ChatProvenance(route: .server, model: ChatProvenance.cloudTag("claude-sonnet-5-5"), name: "Claude Sonnet 5.5").caption == "Claude Sonnet 5.5 · Anthropic")

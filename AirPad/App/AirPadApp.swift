@@ -82,6 +82,7 @@ struct AirPadApp: App {
         HostPairing.debugPersistLANPairingIfRequested()
         // C4b2 device check — `-ResetLibrarianRoute YES` routes the Librarian back to the Mac (undoes a test's pick).
         if UserDefaults.standard.bool(forKey: "ResetLibrarianRoute") { ModelRouter.chosenRoute = nil }
+        MainActor.assumeIsolated { CloudStills.applyLaunchRoute() }   // cloud keys first cut — `-CloudStandinRoute YES`
         if UserDefaults.standard.bool(forKey: "KeychainMigrationSelfTest") { KeychainHelper.runMigrationSelfTest() }
         if UserDefaults.standard.bool(forKey: "AppLockSelfTest") { AppLock.runSelfTest() }   // 1.1-A (A6)
         EmbedDump.startIfRequested()   // sweep 2b · 3.2 — question vectors for the keyword-relevance spike, then exit

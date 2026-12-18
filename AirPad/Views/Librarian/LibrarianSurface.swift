@@ -386,6 +386,14 @@ struct LibrarianSurface: View {
                     panelModel.expandToFull(animated: false)
                 }
             }
+            // Cloud keys first cut — stills (`-CloudStill picker|consent|request`; with `-CloudStandinRoute YES` and the
+            // stand-in): the model menu, the one-time consent sheet, the last request after an `-AskAutoSend` answer.
+            switch UserDefaults.standard.string(forKey: "CloudStill") {
+            case "picker"?: DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { showModelPicker = true }
+            case "consent"?: DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { CloudStills.presentConsent() }
+            case "request"?: DispatchQueue.main.asyncAfter(deadline: .now() + 14.0) { CloudLastRequest.present() }
+            default: break
+            }
             if let q = UserDefaults.standard.string(forKey: "AskAutoSend"), !q.isEmpty {
                 isViewingActiveChat = true
                 panelModel.expandToFull(animated: false)

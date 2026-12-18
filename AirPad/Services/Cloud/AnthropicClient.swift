@@ -15,8 +15,15 @@ enum AnthropicClient {
 
     /// api.anthropic.com. DEBUG `-DebugAnthropicBaseURL http://127.0.0.1:8790` points at the local stand-in
     /// (`scripts/cloud/standin.py`); Release can't be pointed anywhere else.
+    #if DEBUG
+    /// Self-test overrides (a launch argument outranks `UserDefaults.set`, so a test row can't change those).
+    nonisolated(unsafe) static var debugBaseOverride: String?
+    nonisolated(unsafe) static var debugKeyOverride: String?
+    #endif
+
     static var baseURL: URL {
         #if DEBUG
+        if let s = debugBaseOverride, let u = URL(string: s) { return u }
         if let s = UserDefaults.standard.string(forKey: "DebugAnthropicBaseURL"), let u = URL(string: s) { return u }
         #endif
         return URL(string: "https://api.anthropic.com")!
@@ -25,6 +32,7 @@ enum AnthropicClient {
     /// The saved key (nil when none). DEBUG `-DebugAnthropicKey` stands in for the Keychain in tests (stand-in keys only).
     static var apiKey: String? {
         #if DEBUG
+        if let k = debugKeyOverride { return k }
         if let k = UserDefaults.standard.string(forKey: "DebugAnthropicKey"), !k.isEmpty { return k }
         #endif
         guard FeatureFlags.cloudProviders else { return nil }

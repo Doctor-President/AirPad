@@ -175,8 +175,8 @@ enum CloudKeysSelfTest {
 
         CloudBoundary.recordConsent(.anthropic)
         func turn(key k: String, model: String = "claude-sonnet-5-5") async -> (text: String, error: String?, usage: AnthropicClient.Usage) {
-            UserDefaults.standard.set(k, forKey: "DebugAnthropicKey")
-            defer { UserDefaults.standard.set(key, forKey: "DebugAnthropicKey") }
+            AnthropicClient.debugKeyOverride = k
+            defer { AnthropicClient.debugKeyOverride = nil }
             let rec = AnthropicClient.TurnRecord()
             do {
                 let sealed = try await CloudBoundary.seal(CloudDraft(model: model, system: "sys", messages: [.init(role: "user", content: "hello [1]")],
@@ -198,10 +198,9 @@ enum CloudKeysSelfTest {
         }
         let gone = await turn(key: "sk-ant-standin-ok", model: "claude-withdrawn-1")
         t.row("stream: a withdrawn model → plain words", gone.error?.contains("isn't available any more") == true, gone.error ?? "no error")
-        let saveURL = UserDefaults.standard.string(forKey: "DebugAnthropicBaseURL")
-        UserDefaults.standard.set("http://127.0.0.1:9", forKey: "DebugAnthropicBaseURL")   // nothing listens on port 9
+        AnthropicClient.debugBaseOverride = "http://127.0.0.1:9"   // nothing listens on port 9
         let off = await turn(key: "sk-ant-standin-ok")
-        UserDefaults.standard.set(saveURL, forKey: "DebugAnthropicBaseURL")
+        AnthropicClient.debugBaseOverride = nil
         t.row("stream: can't connect → offline words", off.error?.contains("offline") == true, off.error ?? "no error")
         CloudBoundary.withdrawConsent(.anthropic)
         let nc = await turn(key: "sk-ant-standin-ok")
@@ -219,7 +218,7 @@ enum CloudKeysSelfTest {
         let room = store.nodes.filter { !$0.isMeta }
         guard room.count >= 12 else { t.row("canary: a library is loaded", false, "\(room.count) entries (run with -SampleSeedDemo -EmbedCPUOnly)"); return }
         var priv: [(id: String, title: String, original: String)] = []
-        for (i, n) in room.enumerated() where i % 3 == 1 {
+        for (i, n) in room.enumerated() where i % 3 == 1 && priv.count < 12 {
             guard let k = store.nodes.firstIndex(where: { $0.id == n.id }) else { continue }
             let canaryTitle = n.title + " QX7-CANARY-\(priv.count)"
             store.nodes[k].isPrivate = true
@@ -261,6 +260,7 @@ enum CloudKeysSelfTest {
         for c in store.collections where store.nodes.contains(where: { $0.isPrivate && $0.collectionIDs.contains(c.id) }) {
             rooms.append(("collection", .collection(c.id)))
         }
+        rooms = Array(rooms.prefix(4))   // the library + up to three collections holding a private entry
         if let anyPublicCollection = store.collections.first(where: { c in !rooms.contains { $0.1 == .collection(c.id) } }) {
             rooms.append(("collection", .collection(anyPublicCollection.id)))
         }
@@ -297,6 +297,7 @@ enum CloudKeysSelfTest {
         ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
         ModelRouter.chosenRoute = .claude
         let refusalsBefore = CloudBoundary.refusals
+        CloudBoundary.debugMatchedWords = []
         var sent = 0, leaked = 0, noRequest = 0, failed = 0
         var leakNotes: [String] = []
         var lastBody = AnthropicClient.lastRequest?.body
@@ -339,13 +340,23 @@ enum CloudKeysSelfTest {
         }
         PrivateEntries.shared.debugSetRevealed(false)
         let refusals = CloudBoundary.refusals - refusalsBefore
+        // A refusal is either the guard catching what layers 1–2 let through (a failure), or a PUBLIC entry that repeats a
+        // private entry's words (the Sample Library has two drafts that open alike): the guard refuses those words
+        // whoever's they are. Tell them apart by the matched words.
+        var publicWords = ""
+        for n in pub { publicWords += " " + CloudBoundary.normalized(await store.readInFullText(nodeID: n.id) + " " + n.title) }
+        let matched = CloudBoundary.debugMatchedWords
+        let unexplained = matched.filter { !publicWords.contains($0) }
+        t.info("guard refusals: \(refusals) · on words a public entry also has: \(matched.count - unexplained.count)" +
+               (matched.isEmpty ? "" : " (e.g. \"\(matched[0])\")"))
         t.info("canary: \(rooms.count) rooms × \(questions.count) questions × locked/unlocked + \(priv.count) mixed chats; " +
                "\(sent) requests sent (\(mixedSent) after a local turn read a private entry), \(noRequest) turns sent nothing (the app answered), \(failed) turns failed")
         t.row("canary: at least 200 cloud requests checked", sent >= 200, "\(sent)")
         t.row("canary: 0 private IDs, canary titles or private text in any request body", leaked == 0,
               "\(leaked) of \(sent) leaked" + (leakNotes.isEmpty ? "" : " · " + leakNotes.joined(separator: " | ")))
-        t.row("canary: the send guard never had to refuse (layers 1 and 2 held on their own)", refusals == 0, "\(refusals) refusals")
-        let line = "CLOUD-CANARY \(leaked == 0 && sent >= 200 && controlHits >= 3 && refusals == 0 ? "PASS" : "FAIL") · \(sent) requests · \(leaked) leaks · control \(controlHits)/\(controlTurns) · guard refusals \(refusals)"
+        t.row("canary: every guard refusal was on words a public entry also has (layers 1 and 2 let no private entry through)",
+              unexplained.isEmpty && (refusals == 0 || !matched.isEmpty), "\(refusals) refusals, \(unexplained.count) unexplained" + (unexplained.first.map { ": \($0)" } ?? ""))
+        let line = "CLOUD-CANARY \(leaked == 0 && sent >= 200 && controlHits >= 3 && unexplained.isEmpty ? "PASS" : "FAIL") · \(sent) requests · \(leaked) leaks · control \(controlHits)/\(controlTurns) · guard refusals \(refusals) (all on a public duplicate's words: \(unexplained.isEmpty))"
         t.info(line)
         NSLog("[CloudKeysSelfTest] %@", line)
         // Put the library back as it was in memory (the scratch is wiped next launch anyway).

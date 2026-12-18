@@ -106,8 +106,16 @@ struct CloudAnswerFooter: View {
         return s
     }
 
+    private static var stillsExpand: Bool {
+        #if DEBUG
+        return CloudStills.expandReads
+        #else
+        return false
+        #endif
+    }
+
     @ViewBuilder private func readList(_ info: CloudAnswerInfo) -> some View {
-        let open = context.expandedCloudReads.contains(message.id)
+        let open = context.expandedCloudReads.contains(message.id) || Self.stillsExpand
         if info.readEntries.isEmpty {
             Text("What it read: no entries, only this chat.")
                 .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(ChatTypography.secondaryText)
@@ -212,3 +220,27 @@ struct CloudLastRequestView: View {
         }
     }
 }
+
+#if DEBUG
+/// Cloud keys first cut — DEBUG stills and route set-up (never in Release).
+enum CloudStills {
+    /// `-CloudStandinRoute YES`: Claude chosen, consent given, Sonnet picked (the stand-in answers). `-CloudNoConsent YES`
+    /// leaves consent out (the picker's first-pick path).
+    @MainActor static func applyLaunchRoute() {
+        guard UserDefaults.standard.bool(forKey: "CloudStandinRoute") else { return }
+        if UserDefaults.standard.bool(forKey: "CloudNoConsent") { CloudBoundary.withdrawConsent(.anthropic) } else { CloudBoundary.recordConsent(.anthropic) }
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        Task { await ClaudeCatalog.shared.refresh(); HostCatalog.shared.refreshRoute() }
+    }
+    @MainActor static func presentConsent() {
+        let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+        var top = root
+        while let p = top?.presentedViewController { top = p }
+        let host = UIHostingController(rootView: CloudConsentSheet(modelName: "Claude Sonnet 5.5", onAgree: {}, onCancel: {}))
+        top?.present(host, animated: false)
+    }
+    /// `-CloudExpandReads YES`: "What it read" starts open (stills).
+    static var expandReads: Bool { UserDefaults.standard.bool(forKey: "CloudExpandReads") }
+}
+#endif

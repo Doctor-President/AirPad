@@ -363,12 +363,20 @@ enum GoodFlowCardPicture {
     /// edges taken off: no foot fade into the page, no edge bend, and no glass. The glass's rim light (a ~3 pt highlight inside
     /// the frame's top and side edges, `finish()` in GoodFlow.metal) is switched off by the foot fade, so the entry view never
     /// shows it; with the fade gone it lit the thumbnail's edges. Cards keep their glass (their rounded edge, by design).
+    static let thumbnailZoom = 2.3
     static func thumbnailSpec(signals: GoodFlowSignals, dark: Bool, settings: GoodFlowSettings = .shared) -> GoodFlowPictureSpec {
         var sp = spec(signals: signals, dark: dark, settings: settings)
         sp.fadeFoot = false; sp.framing.edgeBend = false; sp.framing.glass = false
+        // Cloud keys first cut, outcome 6 (T ruled 2026-12-17: "at thumbnail size the colour fills the square") — the
+        // field drawn at 2.3× so its pale paper falls outside the 40 pt square. Measured on the bench entries e0–e5, light
+        // and dark (`build/runs/thumbfill`): pale pixels at most 43 % of a square at 1×, 1.8 % at 2×, 1.0 % at 2.3×; 2.6×
+        // fills too but loses the field's variety.
+        sp.framing.zoom = thumbnailZoom
         #if DEBUG
         // The before / after and the looks guard's positive control: `-GoodFlowThumbGlass YES` puts the glass back (the rim).
         if UserDefaults.standard.bool(forKey: "GoodFlowThumbGlass") { sp.framing.glass = settings.glass }
+        // Cloud keys first cut, outcome 6 (the fill) — `-GoodFlowThumbZoom <x>`: measure a framing before baking it.
+        let z = UserDefaults.standard.double(forKey: "GoodFlowThumbZoom"); if z > 0 { sp.framing.zoom = z }
         #endif
         return sp
     }

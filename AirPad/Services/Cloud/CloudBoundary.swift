@@ -91,6 +91,10 @@ enum CloudBoundary {
         if w.count >= shingleWords {
             for i in 0...(w.count - shingleWords) {
                 if let id = f.shingles[w[i..<(i + shingleWords)].joined(separator: " ").hashValue] {
+                    #if DEBUG
+                    NSLog("[CloudBoundary] matched words: %@", w[i..<(i + shingleWords)].joined(separator: " "))
+                    MainActor.assumeIsolated { debugMatchedWords.append(w[i..<(i + shingleWords)].joined(separator: " ")) }
+                    #endif
                     return "text from a private entry (\(id.prefix(8))…)"
                 }
             }
@@ -115,6 +119,12 @@ enum CloudBoundary {
         if let hit = findPrivate(in: parts, exempt: draft.typedQuestion, fingerprints: f) {
             refusals += 1
             NSLog("[CloudBoundary] REFUSED a request: it held %@", hit)
+            #if DEBUG
+            for (i, p) in parts.enumerated() where findPrivate(in: [p], exempt: draft.typedQuestion, fingerprints: f) != nil {
+                NSLog("[CloudBoundary] … in part %d of %d (%@, %d chars): %@", i, parts.count, i == 0 ? "system" : (i == parts.count - 1 ? "this turn" : "history"),
+                      p.count, String(p.prefix(300)))
+            }
+            #endif
             throw CloudBoundaryError.privateContent(hit)
         }
         return SealedCloudRequest(draft: draft, checkedPrivateEntries: marks.count)
@@ -122,6 +132,10 @@ enum CloudBoundary {
 
     /// How many sends the guard refused this launch (the canary self-test expects 0: layers 1 and 2 must hold first).
     @MainActor static var refusals = 0
+    #if DEBUG
+    /// The six words each text match was on (self-tests: tell a duplicate of a public entry from a leak).
+    @MainActor static var debugMatchedWords: [String] = []
+    #endif
 }
 
 enum CloudBoundaryError: LocalizedError, Equatable {

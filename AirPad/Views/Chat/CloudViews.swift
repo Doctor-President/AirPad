@@ -1,0 +1,214 @@
+import SwiftUI
+import UIKit
+
+// Cloud keys first cut — what the user sees of Claude: the consent sheet, the lines under a Claude answer (cost, "What
+// it read"), and "Show the last request" (testing builds). Plain and functional: T rules the words.
+
+/// Outcome 5 — before the first request to a provider ever: what will be sent, to whom, and that Private entries never
+/// are. Agreed once per provider (`CloudBoundary.recordConsent`); `CloudBoundary.seal` refuses without it.
+struct CloudConsentSheet: View {
+    let modelName: String
+    let onAgree: () -> Void
+    let onCancel: () -> Void
+    @Environment(\.appBodyFont) private var appFont
+
+    static let title = "Send questions to Anthropic?"
+    static let points: [String] = [
+        "When Claude answers, AirPad sends Anthropic your question, the earlier turns of this chat, and the entries the Librarian reads to answer it: their titles, text, dates and collection names.",
+        "Entries marked Private are never sent, not even while Show private is on.",
+        "Chat titles, Map labels and summaries are still written by your own models. Pictures aren't sent.",
+        "Anthropic runs the model and bills your API key. Each answer shows what it read and what it cost.",
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(Self.title).font(appFont.font(size: 20, weight: .semibold, relativeTo: .title3)).foregroundStyle(AppearancePalette.ink)
+            ForEach(Self.points, id: \.self) { p in
+                HStack(alignment: .top, spacing: 8) {
+                    Text("•").foregroundStyle(AppearancePalette.ink.opacity(0.5))
+                    Text(p).font(appFont.font(size: 15, relativeTo: .subheadline)).foregroundStyle(AppearancePalette.ink.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            Button(action: onAgree) {
+                Text("Use \(modelName)").font(appFont.font(size: 16, weight: .semibold, relativeTo: .body))
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .foregroundStyle(Color.white)
+                    .background(Capsule().fill(Color(hexString: "1B59C2")))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("cloud.consent.agree")
+            Button(action: onCancel) {
+                Text("Not now").font(appFont.font(size: 15, relativeTo: .body)).frame(maxWidth: .infinity).padding(.vertical, 8)
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.7))
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityIdentifier("cloud.consent.cancel")
+        }
+        .padding(24)
+        .background(AppearancePalette.bgBase.ignoresSafeArea())
+        .presentationDetents([.large])
+    }
+}
+
+/// The lines under a Claude answer: what it cost (exact tokens, an estimate in dollars, the chat's and the day's
+/// totals) and "What it read" (the entries whose words went to Anthropic for it). Nothing shows for other answers.
+struct CloudAnswerFooter: View {
+    let message: ChatSession.Message
+    let session: ChatSession
+    let context: TranscriptRowContext
+    let isLast: Bool
+    @Environment(\.appBodyFont) private var appFont
+
+    var body: some View {
+        if let info = CloudLedger.shared.answer(message.id) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(Self.costLine(info, chat: CloudLedger.shared.chatTotal(session.messages), today: CloudSpend.today()))
+                    .font(appFont.font(size: 12, relativeTo: .caption1))
+                    .foregroundStyle(ChatTypography.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("cloud.cost")
+                readList(info)
+                if info.droppedHistoryTurns > 0 {
+                    Text("Left out \(info.droppedHistoryTurns) earlier message\(info.droppedHistoryTurns == 1 ? "" : "s") of this chat: they read an entry that is private.")
+                        .font(appFont.font(size: 12, relativeTo: .caption1))
+                        .foregroundStyle(ChatTypography.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("cloud.droppedHistory")
+                }
+                if isLast, FeatureFlags.cloudProviders, CloudLastRequest.available {
+                    Button { CloudLastRequest.present() } label: {
+                        Text("Show the last request").font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1))
+                            .foregroundStyle(Color(hexString: "1B59C2"))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("cloud.showLastRequest")
+                }
+            }
+            .padding(.top, 1)
+        }
+    }
+
+    /// "1,234 in · 210 out tokens · about $0.0091 · this chat $0.03 · today $0.11 (estimates, prices of 17 Dec 2026)".
+    static func costLine(_ info: CloudAnswerInfo, chat: (dollars: Double, answers: Int, unpriced: Int), today: CloudSpend.Day) -> String {
+        let nf = NumberFormatter(); nf.numberStyle = .decimal
+        func n(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
+        let tokensIn = info.usage.inputTokens + info.usage.cacheReadTokens + info.usage.cacheWriteTokens
+        var s = "\(n(tokensIn)) in · \(n(info.usage.outputTokens)) out tokens"
+        if let e = info.estimateUSD {
+            s += " · about \(ClaudePrices.dollars(e)) · this chat \(ClaudePrices.dollars(chat.dollars)) · today \(ClaudePrices.dollars(today.dollars))"
+            s += " (estimates, prices of \(ClaudePrices.asOfDisplay))"
+        } else {
+            s += " · no price on file for \(info.model), so no estimate"
+        }
+        return s
+    }
+
+    @ViewBuilder private func readList(_ info: CloudAnswerInfo) -> some View {
+        let open = context.expandedCloudReads.contains(message.id)
+        if info.readEntries.isEmpty {
+            Text("What it read: no entries, only this chat.")
+                .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(ChatTypography.secondaryText)
+                .accessibilityIdentifier("cloud.whatItRead")
+        } else {
+            Button {
+                if open { context.expandedCloudReads.remove(message.id) } else { context.expandedCloudReads.insert(message.id) }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("What it read (\(info.readEntries.count) \(info.readEntries.count == 1 ? "entry" : "entries"))")
+                        .font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1))
+                    Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(ChatTypography.secondaryText)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("cloud.whatItRead")
+            if open {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(info.readEntries, id: \.nodeID) { e in
+                        Button { context.onOpenNode?(e.nodeID) } label: {
+                            Text(e.title.isEmpty ? "Untitled entry" : e.title)
+                                .font(appFont.font(size: 13, relativeTo: .footnote))
+                                .foregroundStyle(Color(hexString: "1B59C2"))
+                                .multilineTextAlignment(.leading)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.leading, 8)
+                .accessibilityIdentifier("cloud.whatItRead.list")
+            }
+        }
+    }
+}
+
+/// "Show the last request" (testing builds): the exact request that last left the device for Anthropic — the address,
+/// the headers (the key redacted), the body byte for byte, and the pictures (none in this cut).
+enum CloudLastRequest {
+    @MainActor static var available: Bool { AnthropicClient.lastRequest != nil }
+
+    @MainActor static func present() {
+        guard let r = AnthropicClient.lastRequest else { return }
+        let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+        var top = root
+        while let p = top?.presentedViewController { top = p }
+        let host = UIHostingController(rootView: CloudLastRequestView(request: r, onDone: { [weak top] in top?.presentedViewController?.dismiss(animated: true) }))
+        host.modalPresentationStyle = .pageSheet
+        top?.present(host, animated: true)
+    }
+
+    /// The body, pretty-printed for reading (the exact bytes are what `copy` gives).
+    static func pretty(_ body: String) -> String {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(body.utf8)),
+              let d = try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else { return body }
+        return String(decoding: d, as: UTF8.self)
+    }
+}
+
+struct CloudLastRequestView: View {
+    let request: AnthropicClient.LastRequest
+    let onDone: () -> Void
+    @Environment(\.appBodyFont) private var appFont
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("This is exactly what left this \(ModelRouter.deviceNoun) for Anthropic, \(request.at.formatted(date: .omitted, time: .standard)).")
+                        .font(appFont.font(size: 14, relativeTo: .subheadline)).foregroundStyle(AppearancePalette.ink.opacity(0.8))
+                    group("Address", "POST " + request.url)
+                    group("Headers", request.headers.map { "\($0.0): \($0.1)" }.joined(separator: "\n"))
+                    group("Pictures", request.pictures.isEmpty ? "None. Pictures are never sent in this build." : request.pictures.joined(separator: "\n"))
+                    group("Entries it carried (\(request.readEntries.count))", request.readEntries.isEmpty ? "None" : request.readEntries.map { $0.title.isEmpty ? $0.nodeID : $0.title }.joined(separator: "\n"))
+                    group("Body (\(request.body.utf8.count) bytes)", CloudLastRequest.pretty(request.body))
+                }
+                .padding(20)
+            }
+            .background(AppearancePalette.bgBase.ignoresSafeArea())
+            .navigationTitle("The last request")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Copy") { UIPasteboard.general.string = request.body }.accessibilityIdentifier("cloud.lastRequest.copy")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: onDone).keyboardShortcut(.cancelAction).accessibilityIdentifier("cloud.lastRequest.done")
+                }
+            }
+        }
+    }
+
+    private func group(_ title: String, _ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title.uppercased()).font(appFont.font(size: 11, weight: .semibold, relativeTo: .caption2)).foregroundStyle(AppearancePalette.ink.opacity(0.45))
+            Text(text).font(.system(size: 12, design: .monospaced)).foregroundStyle(AppearancePalette.ink.opacity(0.9))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 10).fill(AppearancePalette.ink.opacity(0.05)))
+        }
+    }
+}

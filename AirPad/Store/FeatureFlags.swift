@@ -75,12 +75,14 @@ enum FeatureFlags {
     }
 
     /// Brief AJ5 — cloud (frontier) AI providers: Anthropic / OpenAI / DeepSeek.
-    /// FALSE in Release (their key fields are hidden and no path can select or
-    /// resolve them — saved Keychain entries are left untouched, not deleted),
-    /// TRUE only in DEBUG so a developer can still exercise them. A COMPILE-TIME
-    /// constant, not a UserDefault, so Release can never be flipped on at runtime.
+    /// FALSE in App Store builds (their key fields are hidden and no path can select or
+    /// resolve them — saved Keychain entries are left untouched, not deleted).
+    /// Cloud keys first cut (P3, 2026-12-18) — TRUE in DEBUG and in TESTFLIGHT builds (the `AIRPAD_TF_FLAG` condition
+    /// `scripts/testflight_upload.sh` sets; App Store archives don't): Claude with the user's own key. OpenAI / DeepSeek
+    /// stay DEBUG-only fields with no route. A COMPILE-TIME constant, not a UserDefault, so an App Store build can never
+    /// be flipped on at runtime.
     static var cloudProviders: Bool {
-        #if DEBUG
+        #if DEBUG || TESTFLIGHT
         return true
         #else
         return false

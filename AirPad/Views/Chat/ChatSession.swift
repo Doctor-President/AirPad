@@ -470,7 +470,7 @@ final class ChatSession {
     /// `generalKnowledge` (CH Session 2) — a General turn with no web search behind it: its answer streams through
     /// `WebAnswerFilter` (no tool ran, so only a URL the user typed may appear) and, when the question is FACTUAL
     /// (T ruling 2026-10-09), carries the app's general-knowledge line.
-    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil) async {
+    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil) async {
         guard !displayText.isEmpty, !isStreaming else { return }
 
         // New attempt clears any prior transient failure banner.
@@ -485,6 +485,9 @@ final class ChatSession {
         let userID = UUID()
         messages.append(Message(id: userID, role: .user, text: displayText, modelText: packetTurn ? modelText : nil,
                                 systemPrompt: packetTurn ? systemPrompt : nil, threadStart: packetTurn ? (replayFrom ?? userID) : nil))
+        // Cloud keys first cut — every Library question (any route) notes which entries its packet carried, on this device,
+        // so a later Claude turn can leave out an exchange that read an entry that is private by then.
+        if packetTurn, let packetReads { CloudLedger.shared.notePacket(userID, nodeIDs: packetReads.map(\.nodeID)) }
         // live-30 (A1) — an app-routed search shows the same "Searched the web" row the Host path's tool call does.
         if let searchActivity { messages.append(Message(role: .activity, text: searchActivity.label, activity: searchActivity)) }
         pendingUser = nil
@@ -500,7 +503,11 @@ final class ChatSession {
         // mid-stream drop can be RESUMED (the Host holds the full answer). Only the host
         // path uses it; FM/Ollama ignore it. `currentRequestID` lets flush() tag a partial
         // that survives an app KILL (D3), so a cold-launch restore can still re-attach.
-        let hostRequestID: String? = { if case .host = ModelRouter.active { return UUID().uuidString } else { return nil } }()
+        let route = ModelRouter.active
+        // Cloud keys first cut — Claude answers this turn (chosen, key saved, consent given). Its request is sealed by
+        // `CloudBoundary` and sent by `AnthropicClient`; nothing below sends untyped text to the cloud.
+        let cloudModel: String? = { if case .anthropic(let m) = route { return m } else { return nil } }()
+        let hostRequestID: String? = { if case .host = route { return UUID().uuidString } else { return nil } }()
         currentRequestID = hostRequestID
         // Brief BR — send a proper CHAT: prior turns as REAL user/assistant roles + this turn's
         // `modelText` (the read/survey packet) as the current user message, with the backend's
@@ -511,8 +518,17 @@ final class ChatSession {
         let numCtx = ModelRouter.contextWindowTokens
         // T ruling (2026-10-09) — Library user turns are replayed as the packets they sent (newest first, while they
         // fit the window), so this request EXTENDS the previous one and Ollama's prompt cache covers the prefix.
-        let history: [ModelRouter.WireMessage] = Self.historyWire(Array(messages.dropLast(searchActivity == nil ? 1 : 2)), replayFrom: replayFrom,
-            reserveChars: systemPrompt.count + modelText.count, windowTokens: numCtx)
+        let priorTurns = Array(messages.dropLast(searchActivity == nil ? 1 : 2))
+        var cloudDropped = 0
+        let history: [ModelRouter.WireMessage]
+        if cloudModel != nil {
+            let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
+            let h = Self.cloudHistory(priorTurns, privateIDs: privateIDs, ledger: CloudLedger.shared)
+            history = h.turns.map { ["role": $0.role, "content": $0.content] }
+            cloudDropped = h.dropped
+        } else {
+            history = Self.historyWire(priorTurns, replayFrom: replayFrom, reserveChars: systemPrompt.count + modelText.count, windowTokens: numCtx)
+        }
         // live-28 (1) — the answer budget for this route, the loop guard, and the turn limit.
         let maxTokens = AnswerCap.maxTokens(AnswerCap.route(question: displayText, library: packetTurn), think: thinkEnabled)
         var runaway = RunawayGuard()
@@ -550,16 +566,33 @@ final class ChatSession {
             ]
             LibRec.set("request", .row(request))
         }
+        var cloudRecord: AnthropicClient.TurnRecord? = nil
+        var cloudReads: [CloudReadEntry] = []
         do {
-            for try await delta in ModelRouter.generateStreaming(
-                systemPrompt: systemPrompt,
-                history: history,
-                userContent: modelText,
-                numCtx: numCtx,
-                maxTokens: maxTokens,
-                requestID: hostRequestID,
-                think: thinkEnabled
-            ) {
+            let stream: AsyncThrowingStream<ModelRouter.ModelDelta, Error>
+            if let cloudModel {
+                cloudReads = packetTurn ? (packetReads ?? []) : []
+                let draft = CloudDraft(model: cloudModel, system: systemPrompt,
+                                       messages: CloudDraft.alternating(history.map { .init(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
+                                                                        + [.init(role: "user", content: modelText)]),
+                                       maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: cloudReads)
+                let sealed = try await CloudBoundary.seal(draft)
+                let record = AnthropicClient.TurnRecord()
+                cloudRecord = record
+                ModelRouter.lastAnswerSource = .init(route: .server, model: ChatProvenance.cloudTag(cloudModel))
+                stream = AnthropicClient.stream(sealed, record: record)
+            } else {
+                stream = ModelRouter.generateStreaming(
+                    systemPrompt: systemPrompt,
+                    history: history,
+                    userContent: modelText,
+                    numCtx: numCtx,
+                    maxTokens: maxTokens,
+                    requestID: hostRequestID,
+                    think: thinkEnabled
+                )
+            }
+            for try await delta in stream {
                 #if DEBUG
                 switch delta {
                 case .thinking(let t): GauntletTap.shared.rawDelta(thinking: true, t)
@@ -727,9 +760,25 @@ final class ChatSession {
             }
         }
 
+        // Cloud keys first cut — what the cloud answer cost (the API's exact token counts; an estimate from the dated price
+        // table) and what it read, kept on this device beside the chat; the day's running total.
+        if let cloudRecord, let cloudModel {
+            let u = cloudRecord.usage
+            if u.inputTokens + u.outputTokens > 0 {
+                let answered = cloudRecord.model.isEmpty ? cloudModel : cloudRecord.model
+                CloudSpend.record(u, model: answered)
+                if let committed = messages.last, committed.role == .assistant, committed.id == streamingMessageID {
+                    CloudLedger.shared.recordAnswer(committed.id, CloudAnswerInfo(
+                        model: answered, usage: u, estimateUSD: ClaudePrices.estimate(u, model: answered),
+                        priceTableDate: ClaudePrices.asOf, readEntries: cloudReads,
+                        historyTurns: history.count, droppedHistoryTurns: cloudDropped))
+                }
+            }
+        }
+
         // live-29 (2) — a stopped answer (the user's Stop, the loop guard, the turn limit, num_predict) frees the Mac: the
         // Host's held generation outlives this connection by design, so it's told to stop. Silent on a Host without it.
-        if stopRequest != nil, let rid = hostRequestID, case .host(let pairing) = ModelRouter.active {
+        if stopRequest != nil, let rid = hostRequestID, case .host(let pairing) = route {
             ModelRouter.cancelHostGeneration(pairing: pairing, requestID: rid)
             #if DEBUG
             GauntletTap.shared.noteValue("cancelSent", true)
@@ -828,6 +877,36 @@ final class ChatSession {
             out.append(m)
         }
         return out
+    }
+
+    /// Cloud keys first cut — the history a Claude turn may carry (layer 2 of `CloudBoundary`). Turns go as the words on
+    /// screen (questions as typed, answers as shown), never as replayed packets: each Claude turn sends its own reads.
+    /// An exchange is left out — with EVERYTHING after it — when its question's packet read an entry that is private now,
+    /// when it can't say what its packet read (a packet noted on another device or before this build), when an answer
+    /// cites a private entry, or when a cloud answer read one. Everything after is left out too because a later answer
+    /// (a local model's, written while private entries were showing) can quote what an earlier turn read.
+    nonisolated static func cloudHistory(_ msgs: [Message], privateIDs: Set<String>, ledger: CloudLedgerReading)
+        -> (turns: [(role: String, content: String)], dropped: Int) {
+        let chat = withoutDeclined(msgs.filter { $0.role != .activity })
+        var turns: [(role: String, content: String)] = []
+        var tainted = false, dropped = 0
+        for m in chat {
+            if !tainted {
+                if m.role == .user, m.modelText != nil {
+                    guard let ids = ledger.packetIDs(m.id) else { tainted = true; dropped += 1; continue }
+                    if ids.contains(where: privateIDs.contains) { tainted = true }
+                }
+                if m.role == .assistant {
+                    if (m.citations ?? []).contains(where: { $0.nodeID.map(privateIDs.contains) == true }) { tainted = true }
+                    if ledger.answerReadIDs(m.id).contains(where: privateIDs.contains) { tainted = true }
+                    // The question that drew this answer goes with it.
+                    if tainted, let last = turns.last, last.role == "user" { turns.removeLast(); dropped += 1 }
+                }
+            }
+            if tainted { dropped += 1; continue }
+            turns.append((m.role == .user ? "user" : "assistant", m.text))
+        }
+        return (turns, dropped)
     }
 
     /// The previous Library turn (answered in full): its thread start and system prompt — what a follow-up builds on.
@@ -1570,6 +1649,10 @@ final class ChatSession {
     }
 
     static func humanError(for error: Error) -> String {
+        // Cloud keys first cut — Claude's failures, in plain words (bad key, no credit, rate limit, offline, a withdrawn
+        // model, a request the boundary refused).
+        if let e = error as? CloudError { return e.errorDescription ?? "Anthropic couldn't answer. Try again." }
+        if let e = error as? CloudBoundaryError { return e.errorDescription ?? "Nothing was sent." }
         // Brief AD2 — "offline or asleep" is ONLY for a genuine COULDN'T-CONNECT: no
         // route, connection refused, DNS/tunnel failure to establish. Anything AFTER a
         // successful connect — an HTTP status, a protocol error, a timeout, a
@@ -2152,7 +2235,9 @@ final class ChatSession {
         // prompt (system + the sent packet + the answer, then "title this"): Ollama keeps one cached prompt, and a
         // separate short title request evicted the 7k-token packet the follow-up was about to reuse (measured: the
         // follow-up re-prefilled, 26.9 s). Sharing the prefix keeps it cached; other chats keep the short request.
-        if let first = answered.first(where: { $0.role == .user }), let packet = first.modelText, let sp = first.systemPrompt {
+        // Cloud keys first cut — with Claude answering, the title is the user's own model's job (`generate`, local).
+        let cloudAnswering: Bool = { if case .anthropic = ModelRouter.active { return true } else { return false } }()
+        if !cloudAnswering, let first = answered.first(where: { $0.role == .user }), let packet = first.modelText, let sp = first.systemPrompt {
             let window = ModelRouter.contextWindowTokens
             Task.detached(priority: .utility) {
                 await Self.generateTitleSharingPrefix(chatID: chatID, systemPrompt: sp, packet: packet,

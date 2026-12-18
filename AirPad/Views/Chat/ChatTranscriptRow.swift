@@ -36,6 +36,8 @@ final class TranscriptRowContext {
     var expandedActivities: Set<UUID> = []
     /// live-27 (4) — "Switched to <model>" above the answers where the model changes, by message id.
     var switches: [UUID: String] = [:]
+    /// Cloud keys first cut — Claude answers whose "What it read" list is open.
+    var expandedCloudReads: Set<UUID> = []
 }
 
 /// The content of one cell.
@@ -242,6 +244,8 @@ struct ChatMessageRow: View {
                         .accessibilityLabel("Written by \(p.caption)")
                         .accessibilityIdentifier("chat.provenance")
                 }
+                // Cloud keys first cut — under a Claude answer: what it cost and what it read (nothing for other answers).
+                CloudAnswerFooter(message: message, session: session, context: context, isLast: isLast)
                 // Piece 1 — collapsible grounded-Ask sources (chrome, not content).
                 citationFooter
                 // ★ BUG 36 — a turn that stopped early (stream dropped while

@@ -629,10 +629,15 @@ struct SettingsView: View {
                 // In Release these fields never render; their Keychain entries are untouched.
                 if FeatureFlags.cloudProviders {
                     Divider().overlay(AppearancePalette.ink.opacity(0.1)).padding(.vertical, 4)
-                    Text("Cloud providers (developer)").font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
+                    Text("Claude (testing)").font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
                     apiKeyField(label: "Anthropic API key", placeholder: "sk-ant-...", text: $anthropicKey)
+                    Text("With a key, Claude appears in the model menu. Entries marked Private are never sent to it.")
+                        .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.5))
+                    #if DEBUG
+                    // Cloud keys first cut — no route for these yet (developer builds only).
                     apiKeyField(label: "OpenAI API key", placeholder: "sk-...", text: $openAIKey)
                     apiKeyField(label: "DeepSeek API key", placeholder: "sk-...", text: $deepSeekKey)
+                    #endif
                 }
             }
         }
@@ -1637,9 +1642,18 @@ struct SettingsView: View {
             loadedKeyValues[key] = value
         }
         if FeatureFlags.cloudProviders {
+            let claudeKeyChanged = loadedKeyValues["anthropicAPIKey"] != anthropicKey
             persistKey("anthropicAPIKey", value: anthropicKey)
             persistKey("openAIAPIKey",    value: openAIKey)
             persistKey("deepSeekAPIKey",  value: deepSeekKey)
+            // Cloud keys first cut — a new (or removed) key: list its models again, and re-derive who answers.
+            if claudeKeyChanged {
+                Task { @MainActor in
+                    await ClaudeCatalog.shared.refresh()
+                    HostCatalog.shared.refreshRoute()
+                    NotificationCenter.default.post(name: .librarianRouteChanged, object: nil)
+                }
+            }
         }
         persistKey(WebSearchBackend.keychainKey, value: braveSearchKey)
         persistKey(WebSearchBackend.tavilyKeychainKey, value: tavilySearchKey)

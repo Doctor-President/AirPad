@@ -659,13 +659,33 @@ final class CorpusStore {
     /// entries drop out unless "Show private" is unlocked (`PrivateEntries`). Lookups by id (`nodes.first`) don't, so an
     /// open entry never turns into "Entry not found" (NodeDetailView shows a private entry's own placeholder instead).
     func hidingPrivate(_ a: [Node]) -> [Node] {
-        PrivateEntries.shared.revealed ? a : a.filter { !$0.isPrivate }
+        privateShowing ? a : a.filter { !$0.isPrivate }
     }
     /// Is this entry hidden right now?
-    func isHidden(_ n: Node) -> Bool { n.isPrivate && !PrivateEntries.shared.revealed }
+    func isHidden(_ n: Node) -> Bool { n.isPrivate && !privateShowing }
     /// The ids hidden right now (for id-list read paths: embeddings, block retrieval).
     var hiddenNodeIDs: Set<String> {
-        PrivateEntries.shared.revealed ? [] : Set(nodes.lazy.filter(\.isPrivate).map(\.id))
+        privateShowing ? [] : Set(nodes.lazy.filter(\.isPrivate).map(\.id))
+    }
+    /// Private entries are readable right now: "Show private" is unlocked AND this task isn't building a request for a
+    /// cloud model (cloud keys first cut, P1 — `CloudBoundary.building` hides them from every read path for that task,
+    /// whatever "Show private" says).
+    var privateShowing: Bool { PrivateEntries.shared.revealed && !CloudBoundary.building }
+
+    /// Cloud keys first cut — hands `CloudBoundary` the private entries its send guard looks for (ID, title, file
+    /// names, every word of their text). Called once the library has loaded.
+    func registerCloudBoundary() {
+        CloudBoundary.privateEntries = { [weak self] in
+            guard let self else { return [] }
+            var out: [CloudBoundary.PrivateMark] = []
+            for n in self.nodes where n.isPrivate {
+                let text = await self.readInFullText(nodeID: n.id)
+                let extra = [n.summary, n.substrateSummary ?? ""] + n.items.flatMap { [$0.content ?? "", $0.transcript ?? "", $0.description ?? "", $0.title ?? "", $0.preview ?? ""] }
+                let files = n.items.compactMap { $0.file.map { ($0 as NSString).lastPathComponent } } + [n.coverImageRelativePath.map { ($0 as NSString).lastPathComponent }].compactMap { $0 }
+                out.append(.init(id: n.id, title: n.title, fileNames: files, text: ([text] + extra).joined(separator: "\n")))
+            }
+            return out
+        }
     }
 
     /// Brief Z R1 — the CORPUS ROOM: what `.corpus` scope reads everywhere (Map,
@@ -1092,6 +1112,7 @@ final class CorpusStore {
     // MARK: - Load
 
     func load() async {
+        registerCloudBoundary()   // cloud keys first cut — the send guard's list of private entries
         // Import any nodes staged by the share extension first
         #if DEBUG
         // -FieldFixtureNode runs against a throwaway scratch root (see
@@ -1326,6 +1347,10 @@ final class CorpusStore {
             // live-27 (4) — chat provenance: who wrote each answer, the caption, the switch divider.
             if ProcessInfo.processInfo.arguments.contains("-ChatProvenanceSelfTest") {
                 Task { @MainActor in NSLog("[ChatProvenanceSelfTest] %@", await ChatProvenanceSelfTest.run()) }
+            }
+            // Cloud keys first cut — the boundary, the client against the stand-in, and the canary proof (P1).
+            if ProcessInfo.processInfo.arguments.contains("-CloudKeysSelfTest") {
+                Task { @MainActor in NSLog("[CloudKeysSelfTest] %@", await CloudKeysSelfTest.run(store: self)) }
             }
             // CH Session 2 (C4 / C4a) — the shared active-model derivation + friendly names.
             if ProcessInfo.processInfo.arguments.contains("-ModelPickSelfTest") {

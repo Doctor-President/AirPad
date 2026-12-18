@@ -638,6 +638,18 @@ final class LibrarianState {
     /// LibrarianState owns retrieval + prompt construction; the composed turn is
     /// handed to the dumb `ChatSession` streaming lane (which owns the transcript).
     func groundedSend(query rawQuery: String, store: CorpusStore, chat: ChatSession) async {
+        // Cloud keys first cut (P1) — a turn Claude answers is built with private entries hidden from EVERY read path
+        // (`CloudBoundary.building`, read by `CorpusStore.privateShowing`), whatever "Show private" says.
+        if case .anthropic = ModelRouter.active {
+            await CloudBoundary.$building.withValue(true) {
+                await groundedSendTurn(query: rawQuery, store: store, chat: chat, cloud: true)
+            }
+        } else {
+            await groundedSendTurn(query: rawQuery, store: store, chat: chat, cloud: false)
+        }
+    }
+
+    private func groundedSendTurn(query rawQuery: String, store: CorpusStore, chat: ChatSession, cloud: Bool) async {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
         // ★ Brief BU1 — CLAIM the re-send entry points (Retry, ↻) for THIS pipeline. Without it they
@@ -735,10 +747,11 @@ final class LibrarianState {
                         return
                     }
                 }
-                // FM (no tool API) → plain private chat, exactly as before.
+                // FM (no tool API) → plain private chat, exactly as before. Claude (cloud keys first cut) the same, with
+                // the prompt the user's own bigger models get.
                 Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none", retry: false, store: store)
                 await chat.send(displayText: query, modelText: query,
-                                systemPrompt: privateSystemPrompt, citations: nil, generalKnowledge: true)
+                                systemPrompt: cloud ? hostPrivateSystemPrompt : privateSystemPrompt, citations: nil, generalKnowledge: true)
                 return
             }
 
@@ -838,7 +851,13 @@ final class LibrarianState {
         // ★ Corpus mode (corpusAware == true). Route the turn (Brief BN2 read-vs-survey), build the
         // numbered candidate list (BN3 read-in-full within a model-derived budget; S2 carry, S3 pin,
         // BN4 working set), then send with the read/skim receipt (BN5).
-        let (candidates, empty, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
+        var (candidates, empty, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
+        // Cloud keys first cut (P1, layer 1b) — the candidates a cloud packet is built from: never a private entry.
+        if cloud {
+            let before = candidates.count
+            candidates = candidates.filter { c in CloudBoundary.admit(store.nodes.first { $0.id == c.nodeID }) }
+            if candidates.count != before { NSLog("[CloudBoundary] admit dropped %d private candidate(s) (layer 1 should have)", before - candidates.count) }
+        }
 
         // live-29 (1b) — nothing in the room names what the question asks about: the app says so itself (and where the
         // entries are, if the Sample Library has them). No model call — an unrelated survey is what a model misreads.
@@ -864,7 +883,9 @@ final class LibrarianState {
         // turn in between has its own prompt — the cached prefix is gone anyway).
         var plan = makeTurnPlan(query: query, candidates: candidates, empty: empty, receipt: receipt, store: store)
         var replayFrom: UUID? = nil
-        if let prev = chat.lastLibraryTurn() {
+        // Cloud keys first cut — a Claude turn never points back to a packet in the history (its history carries the words
+        // on screen, not packets): it sends what it reads.
+        if !cloud, let prev = chat.lastLibraryTurn() {
             let threadPackets = chat.replayedPackets(from: prev.threadStart, reserveChars: plan.systemPrompt.count + 4_000, windowTokens: window)
             let reuse = makeTurnPlan(query: query, candidates: candidates, empty: empty, receipt: receipt, store: store,
                                      previous: (threadPackets, prev.systemPrompt))
@@ -902,10 +923,16 @@ final class LibrarianState {
             if !found.isEmpty { absenceGuard = AbsenceGuard(subject: subject, found: found) }
         }
         LibRec.set("absenceGuardArmed", .bool(absenceGuard != nil))
+        // Cloud keys first cut — the entries this packet carries ("What it read"; and noted for the cloud history).
+        var seenRead = Set<String>()
+        let packetReads: [CloudReadEntry] = candidates.compactMap { c in
+            guard seenRead.insert(c.nodeID).inserted else { return nil }
+            return CloudReadEntry(nodeID: c.nodeID, title: store.nodes.first { $0.id == c.nodeID }?.title ?? "")
+        }
         await chat.send(displayText: plan.displayText, modelText: plan.modelText,
                         systemPrompt: plan.systemPrompt, citations: plan.citations,
                         alwaysCiteIndices: plan.alwaysCiteIndices, readReceipt: plan.readReceipt, replayFrom: replayFrom,
-                        absenceGuard: absenceGuard)
+                        absenceGuard: absenceGuard, packetReads: packetReads)
         // Brief AI5 — Library mode never searches, but when the EMPTY room meets a current-information
         // question the app OFFERS the web under the answer (App UI only — never model text/citation).
         // Set after the answer commits; the surface renders the offer bar, tapping it flips to General
@@ -938,6 +965,7 @@ final class LibrarianState {
         case .ollama: route = .token("server")
         case .host: route = .token("host")
         case .local: route = .token("local")
+        case .anthropic: route = .token("claude")
         }
         LibRec.set("route", route)
         LibRec.set("model", .label(activeModelLabel.replacingOccurrences(of: " ", with: "-")))
@@ -1063,6 +1091,9 @@ final class LibrarianState {
         case .ollama, .local:
             name = await ModelRouter.resolveActiveModelName()       // already the friendly name
             answering = name == ModelRouter.remoteRestingName ? nil : BrainStrength.of(tag: HostCatalog.server.chosen?.tag ?? "", display: name)
+        case .anthropic:
+            name = await ModelRouter.resolveActiveModelName()       // "Claude Sonnet 5.5" (the list's own name)
+            answering = nil                                          // no size to compare: never says a stronger brain exists
         }
         let web: LibrarianSelfAnswer.Web = !WebSearchBackend.isEnabled ? .off
             : WebSearchBackend.hasKey ? .on : .needsKey(WebSearchBackend.provider.keyName)

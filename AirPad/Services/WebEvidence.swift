@@ -123,7 +123,7 @@ extension WebEvidence {
         #if DEBUG
         if AppleWebGrounding.debugRewriteFails { return nil }
         #endif
-        switch ModelRouter.active {
+        switch ModelRouter.localActive {   // cloud keys first cut — the wording is the user's own model's job, never Claude's
         case .host, .ollama: break
         default: return nil
         }

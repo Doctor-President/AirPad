@@ -23,14 +23,22 @@ struct ChatProvenance: Codable, Hashable, Sendable {
     static let appNotice = ChatProvenance(route: .apple, model: "airpad.app-notice", name: "AirPad", library: true)
     var isAppNotice: Bool { model == Self.appNotice.model }
 
+    /// Cloud keys first cut — a Claude answer is recorded in the EXISTING fields (format rule 11-15: an unknown route
+    /// would make an older build fail to read the chat): route `.server`, model `anthropic/<model id>`. An older build
+    /// shows "Claude Sonnet 5.5 · Server"; this one, "Claude Sonnet 5.5 · Anthropic".
+    static let cloudPrefix = "anthropic/"
+    static func cloudTag(_ model: String) -> String { cloudPrefix + model }
+    var isCloud: Bool { route == .server && model.hasPrefix(Self.cloudPrefix) }
+    var cloudModel: String? { isCloud ? String(model.dropFirst(Self.cloudPrefix.count)) : nil }
+
     /// The caption under the answer, in the meta style: "Apple Intelligence" · "Qwen3 4B Instruct · Host" ·
-    /// "… + web" when a search fed it.
+    /// "Claude Sonnet 5.5 · Anthropic" · "… + web" when a search fed it.
     var caption: String {
         var s: String
         switch route {
         case .apple: s = name
         case .host: s = "\(name) · Host"
-        case .server: s = "\(name) · Server"
+        case .server: s = isCloud ? "\(name) · Anthropic" : "\(name) · Server"
         }
         if web == true { s += " + web" }
         return s
@@ -52,6 +60,7 @@ struct ChatProvenance: Codable, Hashable, Sendable {
     /// The name the pill shows for a Host / server tag.
     @MainActor static func displayName(route: Route, model: String) -> String {
         if route == .apple { return ModelRouter.foundationModelName }
+        if model.hasPrefix(cloudPrefix) { return ClaudeCatalog.shared.name(for: String(model.dropFirst(cloudPrefix.count))) }
         if let m = HostCatalog.shared.models.first(where: { $0.tag == model }) { return HostCatalog.shared.name(m) }
         return CatalogModel.friendlyName(forTag: model)
     }

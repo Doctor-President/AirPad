@@ -1,0 +1,179 @@
+import Foundation
+
+/// Cloud keys first cut (2026-12-18) — THE one boundary between AirPad and a cloud model (P1: an entry marked Private is
+/// never sent to a cloud model — not its text, title, tags, file names, a snippet, or a link to it).
+///
+/// Three layers, each structural (none relies on a caller remembering):
+///   1. **Reading.** A cloud turn runs its retrieval inside `CloudBoundary.$building.withValue(true)`. Every read path the
+///      Librarian uses filters through `CorpusStore.hidingPrivate` / `isHidden` / `hiddenNodeIDs`, which treat private
+///      entries as hidden for the whole task while `building` is set — whatever "Show private" says. Then the turn's
+///      candidates pass `admit` (a second, explicit filter on `Node.isPrivate`).
+///   2. **History.** `ChatSession.cloudHistory` drops every earlier exchange that read a private entry (or that can't
+///      say what it read), and everything after it: a local answer written while private entries were showing could
+///      quote one.
+///   3. **Sending.** `AnthropicClient` sends only a `SealedCloudRequest`, and the only way to make one is `seal`, which
+///      refuses (throws `CloudBoundaryError.privateContent`) if any private entry's ID, title, file name, or any run of six
+///      words from its text is in the request — or if the user hasn't agreed to the consent sheet for the provider.
+///
+/// `generate()` (chat titles, Map cluster labels, the session summary, web-query wording) can't reach the cloud at all:
+/// it switches on `ModelRouter.localActive`, which has no cloud case.
+enum CloudBoundary {
+    /// Set for the whole task that builds a cloud request: private entries are hidden from every read path.
+    @TaskLocal static var building = false
+
+    /// The provider a sealed request goes to. One today.
+    enum Provider: String, Codable, Sendable { case anthropic }
+
+    // MARK: - Consent (outcome 5): agreed once per provider, before the first request ever
+
+    private static func consentKey(_ p: Provider) -> String { "cloudConsent.\(p.rawValue)" }
+    static func hasConsent(_ p: Provider) -> Bool { UserDefaults.standard.object(forKey: consentKey(p)) != nil }
+    static func recordConsent(_ p: Provider) { UserDefaults.standard.set(Date(), forKey: consentKey(p)) }
+    static func withdrawConsent(_ p: Provider) { UserDefaults.standard.removeObject(forKey: consentKey(p)) }
+
+    // MARK: - The private-entry index (what the send guard looks for)
+
+    /// One private entry, as the guard sees it. Built from the store on the main actor, just before a send.
+    struct PrivateMark: Sendable {
+        let id: String
+        let title: String
+        let fileNames: [String]
+        let text: String
+    }
+    /// Registered by the store when it loads (`CorpusStore.registerCloudBoundary`). Returns every entry marked Private.
+    @MainActor static var privateEntries: () async -> [PrivateMark] = { [] }
+
+    /// The fingerprints of every private entry, precomputed for `seal`.
+    struct Fingerprints: Sendable {
+        var ids: Set<String> = []
+        var titles: [(title: String, id: String)] = []
+        var fileNames: [(name: String, id: String)] = []
+        var shingles: [Int: String] = [:]   // hash of 6 lower-cased words → the entry id
+        var entryCount = 0
+    }
+    static let shingleWords = 6
+
+    static func fingerprints(_ marks: [PrivateMark]) -> Fingerprints {
+        var f = Fingerprints()
+        f.entryCount = marks.count
+        for m in marks {
+            f.ids.insert(m.id.lowercased())
+            let t = m.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            // A one-word title shorter than 8 letters ("Notes") is too common to guard on its own; its text still is.
+            if t.count >= 8 || t.split(separator: " ").count >= 2 { f.titles.append((normalized(t), m.id)) }
+            for n in m.fileNames where n.count >= 6 { f.fileNames.append((n.lowercased(), m.id)) }
+            let w = words(m.title + "\n" + m.text)
+            if w.count >= shingleWords {
+                for i in 0...(w.count - shingleWords) { f.shingles[w[i..<(i + shingleWords)].joined(separator: " ").hashValue] = m.id }
+            }
+        }
+        return f
+    }
+
+    /// Lower-cased words (letters and digits); everything else separates.
+    static func words(_ s: String) -> [String] {
+        s.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) }).map(String.init)
+    }
+    static func normalized(_ s: String) -> String { words(s).joined(separator: " ") }
+
+    /// Where private content was found in a request, if anywhere (nil = clean). `exempt` is the question the user typed
+    /// for this turn: their own words are theirs to send, so a private title they typed doesn't block the turn.
+    static func findPrivate(in parts: [String], exempt: String?, fingerprints f: Fingerprints) -> String? {
+        guard f.entryCount > 0 else { return nil }
+        var text = parts.joined(separator: "\n")
+        if let exempt, !exempt.isEmpty { text = text.replacingOccurrences(of: exempt, with: " ") }
+        let lower = text.lowercased()
+        for id in f.ids where lower.contains(id) { return "the ID of a private entry (\(id.prefix(8))…)" }
+        for (n, id) in f.fileNames where lower.contains(n) { return "a file name from a private entry (\(id.prefix(8))…)" }
+        let w = words(text)
+        let flat = " " + w.joined(separator: " ") + " "
+        for (t, id) in f.titles where flat.contains(" " + t + " ") { return "the title of a private entry (\(id.prefix(8))…)" }
+        if w.count >= shingleWords {
+            for i in 0...(w.count - shingleWords) {
+                if let id = f.shingles[w[i..<(i + shingleWords)].joined(separator: " ").hashValue] {
+                    return "text from a private entry (\(id.prefix(8))…)"
+                }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Admit (layer 1, explicit)
+
+    /// A candidate the cloud may read: never a private entry, whatever "Show private" says.
+    static func admit(_ node: Node?) -> Bool { node.map { !$0.isPrivate } ?? false }
+
+    // MARK: - Seal (layer 3)
+
+    /// Seals a request for the cloud: the consent check and the private-content guard. The ONLY way to make a
+    /// `SealedCloudRequest` (its initialiser is private to this file).
+    @MainActor static func seal(_ draft: CloudDraft) async throws -> SealedCloudRequest {
+        guard hasConsent(draft.provider) else { throw CloudBoundaryError.noConsent }
+        let marks = await privateEntries()
+        let f = fingerprints(marks)
+        let parts = [draft.system] + draft.messages.map(\.content)
+        if let hit = findPrivate(in: parts, exempt: draft.typedQuestion, fingerprints: f) {
+            refusals += 1
+            NSLog("[CloudBoundary] REFUSED a request: it held %@", hit)
+            throw CloudBoundaryError.privateContent(hit)
+        }
+        return SealedCloudRequest(draft: draft, checkedPrivateEntries: marks.count)
+    }
+
+    /// How many sends the guard refused this launch (the canary self-test expects 0: layers 1 and 2 must hold first).
+    @MainActor static var refusals = 0
+}
+
+enum CloudBoundaryError: LocalizedError, Equatable {
+    case noConsent
+    case privateContent(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .noConsent: return "Claude hasn't been switched on yet. Pick Claude in the model menu and agree to what it sends."
+        case .privateContent:
+            return "Nothing was sent: this request would have included something from an entry marked Private. Private entries never go to Claude."
+        }
+    }
+}
+
+/// What a cloud turn wants to send, before the guard has looked at it.
+struct CloudDraft: Sendable {
+    struct Turn: Sendable, Equatable { var role: String; var content: String }   // "user" | "assistant"
+    var provider: CloudBoundary.Provider = .anthropic
+    var model: String
+    var system: String
+    var messages: [Turn]          // history + this turn, alternating, starting with "user"
+    var maxTokens: Int
+    /// The words the user typed for this turn (exempt from the title check: theirs to send).
+    var typedQuestion: String?
+    /// The entries whose words are in this request (this turn's packet + replayed packets): "What it read".
+    var readEntries: [CloudReadEntry]
+
+    /// Real roles, alternating, starting with a user turn (the Messages API refuses anything else): runs of the same
+    /// role are joined, and a leading assistant turn is dropped.
+    static func alternating(_ turns: [Turn]) -> [Turn] {
+        var out: [Turn] = []
+        for t in turns where !t.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if out.isEmpty && t.role != "user" { continue }
+            if let last = out.last, last.role == t.role { out[out.count - 1].content += "\n\n" + t.content } else { out.append(t) }
+        }
+        return out
+    }
+}
+
+/// An entry a cloud request carried words from (shown under the answer as "What it read").
+struct CloudReadEntry: Codable, Hashable, Sendable {
+    let nodeID: String
+    let title: String
+}
+
+/// A request the boundary has checked. Only `CloudBoundary.seal` can make one.
+struct SealedCloudRequest: Sendable {
+    let draft: CloudDraft
+    let checkedPrivateEntries: Int
+    fileprivate init(draft: CloudDraft, checkedPrivateEntries: Int) {
+        self.draft = draft
+        self.checkedPrivateEntries = checkedPrivateEntries
+    }
+}

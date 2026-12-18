@@ -66,9 +66,14 @@ enum ModelRouter {
         /// `structuredProvider()` for the enrichment lever — `active` (the free-text
         /// Librarian path) never returns it, by design (see `structuredProvider`).
         case local
+        /// Cloud keys first cut — Claude, with the user's own key (testing builds only). Answers Library and plain
+        /// questions through `CloudBoundary` + `AnthropicClient` ONLY (`ChatSession.send`); the untyped streaming
+        /// dispatcher refuses it, and `generate()` never sees it (`localActive`).
+        case anthropic(model: String)
 
         var displayName: String {
             switch self {
+            case .anthropic(let m): return "Claude (\(m))"
             case .foundationModel: return "Foundation Model"
             case .ollama: return "Ollama (local)"
             case .host(let p): return "Host — \(p.displayHost)"
@@ -81,6 +86,23 @@ enum ModelRouter {
     /// remote path); then Ollama over FM when the endpoint parses; else FM so a malformed
     /// setting can't strand the user.
     static var active: Provider {
+        // Cloud keys first cut — Claude answers when it is chosen in the model menu and can answer (testing build, a key
+        // saved, a model picked, consent given). Otherwise the local derivation below, unchanged.
+        if chosenRoute == .claude, let m = claudeReadyModel { return .anthropic(model: m) }
+        return localActive
+    }
+
+    /// Claude's picked model when Claude can answer right now, else nil.
+    static var claudeReadyModel: String? {
+        guard FeatureFlags.cloudProviders, CloudBoundary.hasConsent(.anthropic), AnthropicClient.apiKey != nil,
+              let m = ClaudeCatalog.pickedModel, !m.isEmpty else { return nil }
+        return m
+    }
+
+    /// Who answers among the user's OWN models (this device, their Mac, their server) — never the cloud. Everything that
+    /// is not a chat answer reads this: chat titles, Map cluster labels, the session summary, web-query wording, the
+    /// web tool loop, enrichment. With Claude chosen it is what would answer if Claude weren't.
+    static var localActive: Provider {
         // C2c / C4b2 (T ruling 2026-10-09: pairing is durable, model choice is independent of it) — ONE derivation of
         // who answers. The user's pick wins when it can answer: Apple Intelligence (when ready on this iPhone) or their
         // own server (when configured). Otherwise a paired Mac, then the server, then Apple Intelligence. A Mac that's
@@ -150,7 +172,7 @@ enum ModelRouter {
     /// Apple Intelligence on this iPhone, or their own server. nil = never chosen (the Mac when paired, else the
     /// server, else Apple Intelligence). Persisted, so the pick survives relaunch and a Mac that's away; setting it
     /// posts `.librarianRouteChanged`. (Later sources — PCC, frontier keys — join as more cases.)
-    enum Route: String { case mac, onDevice, endpoint }
+    enum Route: String { case mac, onDevice, endpoint, claude }
     private static let routeKey = "airpadLibrarianRoute"
     private static let legacyOnDeviceKey = "airpadLibrarianOnDevice"   // the first C4b2 build's on/off switch
     static var chosenRoute: Route? {
@@ -234,6 +256,7 @@ enum ModelRouter {
         }
         #endif
         switch active {
+        case .anthropic:       return 20_480   // Cloud keys first cut — the Host's budget: same reads, a bounded cost per turn
         case .host:            return 20_480   // Brief BW3 — right-sized from 32768 (read cap is 12k; frees KV RAM)
         case .foundationModel: return 4_096
         // 1.1-D — the user's server: the chat model's REAL window from the last listing (Ollama /api/ps context_length,
@@ -288,6 +311,8 @@ enum ModelRouter {
         case .local:
             // Unreachable via `active` (structured-lever only); present for exhaustiveness.
             return "Private model"
+        case .anthropic(let m):
+            return await MainActor.run { ClaudeCatalog.shared.name(for: m) }
         }
     }
 
@@ -297,7 +322,9 @@ enum ModelRouter {
     /// channel today.
     /// live-29 (2) — `maxTokens` caps a one-shot Host answer below the General budget (a chat title: 64).
     static func generate(systemPrompt: String, userPrompt: String, maxTokens: Int? = nil) async throws -> String {
-        switch active {
+        // Cloud keys first cut — one-shot jobs (titles, cluster labels, summaries, web-query wording) stay on the user's
+        // own models: `localActive` has no cloud case, so none of them can reach Claude.
+        switch localActive {
         case .foundationModel:
             return try await generateFoundationModel(systemPrompt: systemPrompt, userPrompt: userPrompt)
         case .ollama(let endpoint):
@@ -308,6 +335,9 @@ enum ModelRouter {
             // Unreachable: `active` never resolves to .local — the on-device model serves only the
             // enrichment lever via `generateStructured`, not the free-text Librarian path. Defensive → FM.
             return try await generateFoundationModel(systemPrompt: systemPrompt, userPrompt: userPrompt)
+        case .anthropic:
+            // Unreachable: `localActive` never resolves to the cloud. Refuse rather than send.
+            throw RouterError.cloudNeedsBoundary
         }
     }
 
@@ -502,6 +532,11 @@ enum ModelRouter {
                         // free-text Librarian path. Defensive → FM.
                         try await streamFoundationModel(messages: messages, continuation: continuation)
                         continuation.finish()
+                    case .anthropic:
+                        // Cloud keys first cut — untyped messages never go to the cloud: a Claude turn is sealed by
+                        // `CloudBoundary` and sent by `AnthropicClient` (ChatSession.send). Anything else that streams
+                        // (the continuation path) is refused here.
+                        throw RouterError.cloudNeedsBoundary
                     }
                 } catch {
                     continuation.finish(throwing: error)
@@ -577,10 +612,13 @@ enum ModelRouter {
         case onDeviceTimeout
         /// Mac D0.1 — the own server didn't answer within `serverFirstTimeout`; Apple Intelligence takes the entry.
         case serverFirstTimedOut
+        /// Cloud keys first cut — something tried to send untyped text to the cloud outside `CloudBoundary`.
+        case cloudNeedsBoundary
 
         var errorDescription: String? {
             switch self {
             case .serverFirstTimedOut: return "Your server didn't answer in time."
+            case .cloudNeedsBoundary: return "That can't be sent to Claude. Ask the question again."
             case .onDeviceTimeout: return "Apple Intelligence didn't respond. Try again."
             case .modelNotLoaded(_, let message): return message
             case .foundationModelUnavailable: return "Foundation Model not available on this device."
@@ -640,7 +678,7 @@ enum ModelRouter {
         switch await structuredProvider() {
         case .local:
             return try await nodeSummaryLocal(prompt: prompt)
-        case .foundationModel, .ollama, .host:
+        case .foundationModel, .ollama, .host, .anthropic:
             // structuredProvider() only ever returns .foundationModel/.local; .ollama/.host are
             // unreachable here (they're free-text chat providers, not the enrichment lever) but
             // handled for exhaustiveness → the FM path.
@@ -708,7 +746,7 @@ enum ModelRouter {
         switch await structuredProvider() {
         case .local:
             return try await substrateLocal(prompt: prompt, responseLanguage: responseLanguage)
-        case .foundationModel, .ollama, .host:
+        case .foundationModel, .ollama, .host, .anthropic:
             // structuredProvider() only ever returns .foundationModel/.local; .ollama/.host are
             // unreachable here (they're free-text chat providers, not the enrichment lever) but
             // handled for exhaustiveness → the FM path.
@@ -775,6 +813,7 @@ enum ModelRouter {
         case .host: return "Host"
         case .foundationModel: return "Apple Intelligence"
         case .local: return "On-device model"
+        case .anthropic: return "Claude"   // never an enrichment server (`enrichmentServer` is the user's own)
         }
     }
 
@@ -787,6 +826,7 @@ enum ModelRouter {
         case .host: return "Host"
         case .foundationModel: return "Apple Intelligence"
         case .local: return "on-device model"
+        case .anthropic: return "Claude"
         }
     }
 
@@ -808,6 +848,7 @@ enum ModelRouter {
         case .ollama(let endpoint): return try await generateOllama(endpoint: endpoint, systemPrompt: systemPrompt, userPrompt: userPrompt)
         case .host(let pairing):    return try await generateHost(pairing: pairing, systemPrompt: systemPrompt, userPrompt: userPrompt)
         case .foundationModel, .local: throw RouterError.foundationModelUnavailable   // not a server; never passed
+        case .anthropic: throw RouterError.cloudNeedsBoundary   // enrichment never goes to the cloud
         }
     }
 

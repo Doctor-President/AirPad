@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""A local stand-in for Anthropic's Messages API (cloud keys first cut, P5: CC never holds a real key; every test
+runs against this). Speaks what AirPad uses: GET /v1/models (paged), POST /v1/messages with stream:true (SSE:
+message_start → content_block_start → content_block_delta… → content_block_stop → message_delta → message_stop),
+usage numbers, and the API's error shapes.
+
+    python3 scripts/cloud/standin.py --port 8790 --log build/runs/<tag>/requests.jsonl
+
+Every request body is appended to --log (one JSON object per line: {"path", "headers" (key redacted), "body"}), so a
+scan can prove what left the app.
+
+Keys (the `authorization: Bearer <key>` or `x-api-key` header) choose the behaviour:
+  sk-ant-standin-ok          answers
+  sk-ant-standin-bad         401 authentication_error
+  sk-ant-standin-nocredit    400 billing_error ("credit balance is too low")
+  sk-ant-standin-ratelimit   429 rate_limit_error
+  sk-ant-standin-spend       429 … "spend limit"
+  sk-ant-standin-overloaded  529 overloaded_error
+  sk-ant-standin-midstream   200, a few words, then an `error` event (overloaded)
+  anything else              401
+Model "claude-withdrawn-1" → 404 not_found_error.
+"""
+import argparse, json, re, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+MODELS = [
+    {"type": "model", "id": "claude-opus-5-5", "display_name": "Claude Opus 5.5", "created_at": "2026-11-01T00:00:00Z",
+     "max_input_tokens": 1000000, "max_tokens": 128000, "lifecycle": "active",
+     "capabilities": {"image_input": {"supported": True}}},
+    {"type": "model", "id": "claude-sonnet-5-5", "display_name": "Claude Sonnet 5.5", "created_at": "2026-11-01T00:00:00Z",
+     "max_input_tokens": 1000000, "max_tokens": 64000, "lifecycle": "active",
+     "capabilities": {"image_input": {"supported": True}}},
+    {"type": "model", "id": "claude-haiku-5-5", "display_name": "Claude Haiku 5.5", "created_at": "2026-11-01T00:00:00Z",
+     "max_input_tokens": 200000, "max_tokens": 64000, "lifecycle": "active",
+     "capabilities": {"image_input": {"supported": True}}},
+    {"type": "model", "id": "claude-withdrawn-1", "display_name": "Claude Withdrawn (test)", "created_at": "2025-01-01T00:00:00Z",
+     "max_input_tokens": 200000, "max_tokens": 8000, "lifecycle": "retired",
+     "capabilities": {"image_input": {"supported": False}}},
+]
+
+LOCK = threading.Lock()
+ARGS = None
+
+
+def key_of(h):
+    a = h.get("authorization") or ""
+    if a.lower().startswith("bearer "):
+        return a[7:].strip()
+    return (h.get("x-api-key") or "").strip()
+
+
+def log(path, headers, body):
+    if not ARGS.log:
+        return
+    hs = {k.lower(): ("…redacted" if k.lower() in ("authorization", "x-api-key") else v) for k, v in headers.items()}
+    with LOCK, open(ARGS.log, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"t": time.time(), "path": path, "headers": hs, "body": body}, ensure_ascii=False) + "\n")
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def send_json(self, status, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def error(self, status, etype, msg):
+        self.send_json(status, {"type": "error", "error": {"type": etype, "message": msg}})
+
+    def auth(self):
+        k = key_of({k.lower(): v for k, v in self.headers.items()})
+        behaviours = {"sk-ant-standin-ok", "sk-ant-standin-midstream"}
+        if k == "sk-ant-standin-bad" or not k.startswith("sk-ant-standin-"):
+            self.error(401, "authentication_error", "invalid x-api-key")
+            return None
+        if k == "sk-ant-standin-nocredit":
+            self.error(400, "billing_error", "Your credit balance is too low to access the Anthropic API.")
+            return None
+        if k == "sk-ant-standin-ratelimit":
+            self.error(429, "rate_limit_error", "Number of request tokens has exceeded your per-minute rate limit")
+            return None
+        if k == "sk-ant-standin-spend":
+            self.error(429, "rate_limit_error", "You have reached your specified workspace API usage limits (spend limit).")
+            return None
+        if k == "sk-ant-standin-overloaded":
+            self.error(529, "overloaded_error", "Overloaded")
+            return None
+        return k if k in behaviours else "sk-ant-standin-ok"
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path != "/v1/models":
+            return self.error(404, "not_found_error", "no such path")
+        log(u.path, dict(self.headers), None)
+        if self.auth() is None:
+            return
+        q = parse_qs(u.query)
+        limit = int((q.get("limit") or ["20"])[0])
+        after = (q.get("after_id") or [None])[0]
+        ms = MODELS
+        if after:
+            ids = [m["id"] for m in ms]
+            ms = ms[ids.index(after) + 1:] if after in ids else []
+        page = ms[:limit]
+        self.send_json(200, {"data": page, "has_more": len(ms) > limit,
+                             "first_id": page[0]["id"] if page else None, "last_id": page[-1]["id"] if page else None})
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        n = int(self.headers.get("content-length") or 0)
+        raw = self.rfile.read(n)
+        try:
+            body = json.loads(raw)
+        except Exception:
+            log(u.path, dict(self.headers), raw.decode("utf-8", "replace"))
+            return self.error(400, "invalid_request_error", "body is not JSON")
+        log(u.path, dict(self.headers), body)
+        if u.path != "/v1/messages":
+            return self.error(404, "not_found_error", "no such path")
+        key = self.auth()
+        if key is None:
+            return
+        model = body.get("model", "")
+        if model == "claude-withdrawn-1" or model not in [m["id"] for m in MODELS]:
+            return self.error(404, "not_found_error", f"model: {model}")
+        msgs = body.get("messages") or []
+        # The API's own shape rules (a request that breaks them gets the API's 400).
+        if not msgs or msgs[0].get("role") != "user" or any(a.get("role") == b.get("role") for a, b in zip(msgs, msgs[1:])):
+            return self.error(400, "invalid_request_error", "messages: roles must alternate, starting with user")
+        for bad in ("temperature", "top_p", "top_k"):
+            if bad in body:
+                return self.error(400, "invalid_request_error", f"{bad}: removed in 2026-10-21")
+        last = msgs[-1].get("content") if isinstance(msgs[-1].get("content"), str) else json.dumps(msgs[-1].get("content"))
+        cites = sorted(set(re.findall(r"\[(\d{1,2})\]", last)), key=int)[:2]
+        words = f"Stand-in answer from {model}, reading {len(last)} characters".split(" ")
+        if cites:
+            words += ["from", "entry"] + [f"[{c}]" for c in cites]
+        words += ["(stand-in)."]
+        prompt_chars = len(json.dumps(body))
+        in_tokens = max(1, prompt_chars // 4)
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("cache-control", "no-cache")
+        self.send_header("connection", "close")
+        self.end_headers()
+
+        def ev(name, obj):
+            self.wfile.write(f"event: {name}\ndata: {json.dumps(obj)}\n\n".encode())
+            self.wfile.flush()
+
+        ev("message_start", {"type": "message_start", "message": {"id": "msg_standin", "type": "message", "role": "assistant",
+            "model": model, "content": [], "stop_reason": None,
+            "usage": {"input_tokens": in_tokens, "output_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}})
+        ev("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
+        ev("ping", {"type": "ping"})
+        for i, w in enumerate(words):
+            ev("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": (" " if i else "") + w}})
+            time.sleep(ARGS.delay)
+            if key == "sk-ant-standin-midstream" and i == 3:
+                ev("error", {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}})
+                self.close_connection = True
+                return
+        ev("content_block_stop", {"type": "content_block_stop", "index": 0})
+        ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                             "usage": {"output_tokens": len(words) * 2}})
+        ev("message_stop", {"type": "message_stop"})
+        self.close_connection = True
+
+
+def main():
+    global ARGS
+    p = argparse.ArgumentParser()
+    p.add_argument("--port", type=int, default=8790)
+    p.add_argument("--log", default=None)
+    p.add_argument("--delay", type=float, default=0.01)
+    ARGS = p.parse_args()
+    srv = ThreadingHTTPServer(("127.0.0.1", ARGS.port), H)
+    print(f"stand-in Messages API on http://127.0.0.1:{ARGS.port} (log {ARGS.log})", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

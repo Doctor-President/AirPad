@@ -234,7 +234,8 @@ struct ModelPillRow: View {
     var leading: AnyView? = nil
 
     /// C4a — the toggle follows the model the next ask NAMES (`active`), not whichever happens to be resident.
-    private var canToggleThinking: Bool { catalog.active?.thinkingToggleable == true }
+    /// Cloud keys first cut: none for Claude (this cut sends no thinking setting).
+    private var canToggleThinking: Bool { catalog.answerer != .claude && catalog.active?.thinkingToggleable == true }
 
     /// C4 — the longest a model name may run before it fades out inside the pill (tighter rows use less).
     private static let nameCapWide: CGFloat = 150
@@ -310,6 +311,10 @@ struct ModelPillRow: View {
                             .composerShimmer(catalog.busyPercent == nil)
                         dividerBar
                         name(catalog.name(m), cap: nameCap)
+                    } else if catalog.answerer == .claude, let m = ClaudeCatalog.pickedModel {
+                        // Cloud keys first cut — Claude answers (Anthropic, the user's key).
+                        Image(systemName: "cloud").font(.system(size: 10, weight: .semibold)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
+                        name(ClaudeCatalog.shared.name(for: m), cap: nameCap)
                     } else if catalog.onDevice {
                         // C4b2 — Apple Intelligence answers (picked, or no Mac/server to answer instead).
                         Image(systemName: "apple.logo").font(.system(size: 10, weight: .semibold)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
@@ -355,6 +360,7 @@ struct ModelPillRow: View {
     }
 
     private var pillAccessibilityLabel: String {
+        if catalog.answerer == .claude, let m = ClaudeCatalog.pickedModel { return "Model \(ClaudeCatalog.shared.name(for: m)), Anthropic" }
         if catalog.onDevice { return "Model \(ModelRouter.foundationModelName), on this \(ModelRouter.deviceNoun)" }
         if catalog.answerer == .endpoint {
             return "Model \(catalog.endpointName), on your server" + (catalog.endpointReachable ? "" : ", not reachable")
@@ -464,6 +470,10 @@ struct ModelPickerSheet: View {
     var onForget: (() -> Void)? = nil
     @State private var confirmForget = false
     @Environment(\.dismiss) private var dismiss
+    /// Cloud keys first cut — the Claude model list, and a pick waiting for the one-time consent.
+    private var claude: ClaudeCatalog { ClaudeCatalog.shared }
+    @State private var pendingClaude: PendingClaude?
+    private struct PendingClaude: Identifiable { let id: String; let name: String }
     /// EDIT MODE (T-ruled): the platform idiom for "destructive controls appear". In Edit, Load/Eject
     /// are suppressed and Delete shows on every installed row — so there's no third control in the
     /// normal row and the one-row-per-pill rule holds by construction.
@@ -582,6 +592,12 @@ struct ModelPickerSheet: View {
                                   chosen: catalog.onDevice, enabled: catalog.onDeviceAvailable, id: "picker.appleIntelligence") {
                             catalog.useOnDevice()
                         }
+                    }
+                }
+                // Cloud keys first cut — Claude, with the user's key (testing builds): the models the API lists for it.
+                if !fullControls, FeatureFlags.cloudProviders, claude.state != .noKey {
+                    section("CLAUDE · ANTHROPIC") {
+                        claudeRows
                     }
                 }
                 if !fullControls, let endpoint = catalog.endpoint {
@@ -743,6 +759,16 @@ struct ModelPickerSheet: View {
             Text("Enter any Ollama model name to install it.")   // sweep 2b · 1f — no probe talk
         }
         .task { await catalog.refresh(); await catalog.fetchResidency() } // fetch on sheet-open, off the render path
+        .task { if !fullControls { await ClaudeCatalog.shared.refresh() } }   // cloud keys first cut — the key's model list
+        .sheet(item: $pendingClaude) { p in
+            // Cloud keys first cut (outcome 5) — the one-time consent, before the first request to Anthropic ever.
+            CloudConsentSheet(modelName: p.name, onAgree: {
+                CloudBoundary.recordConsent(.anthropic)
+                claude.use(p.id)
+                pendingClaude = nil
+                dismiss()
+            }, onCancel: { pendingClaude = nil })
+        }
     }
 
     private var divider: some View { Divider().overlay(AppearancePalette.ink.opacity(0.08)) }
@@ -802,6 +828,51 @@ struct ModelPickerSheet: View {
 
     /// C4b2 — one answer source the picker can switch to (Apple Intelligence, the user's server): ✓ when it's the one
     /// answering; disabled — with its reason as the subtitle — when it can't answer yet.
+    /// Cloud keys first cut — one row per Claude model the key can use. The first pick ever shows the consent sheet.
+    @ViewBuilder private var claudeRows: some View {
+        switch claude.state {
+        case .loading where claude.models.isEmpty:
+            HStack { ProgressView(); Text("Asking Anthropic for your models…").font(appFont.font(size: 13, relativeTo: .footnote)) }
+                .foregroundStyle(AppearancePalette.ink.opacity(0.6)).padding(.vertical, 12)
+        case .failed(let why) where claude.models.isEmpty:
+            Text(why).font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.6))
+                .padding(.vertical, 12).accessibilityIdentifier("picker.claude.error")
+        default:
+            ForEach(Array(claude.models.enumerated()), id: \.element.id) { i, m in
+                if i > 0 { divider }
+                Button {
+                    if CloudBoundary.hasConsent(.anthropic) { claude.use(m.id); dismiss() }
+                    else { pendingClaude = PendingClaude(id: m.id, name: m.displayName) }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "cloud").font(.system(size: 15)).foregroundStyle(AppearancePalette.ink.opacity(0.8))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(m.displayName).font(appFont.font(size: 16, weight: .semibold, relativeTo: .subheadline)).foregroundStyle(AppearancePalette.ink)
+                            Text(claudeSubtitle(m)).font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.5))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        if catalog.answerer == .claude && ClaudeCatalog.pickedModel == m.id {
+                            Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)).foregroundStyle(Color(hexString: "2E9E4F"))
+                        }
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("picker.claude.\(m.id)")
+            }
+        }
+    }
+
+    private func claudeSubtitle(_ m: AnthropicClient.Model) -> String {
+        var s = "Anthropic · your API key"
+        if let p = ClaudePrices.price(for: m.id) {
+            s += String(format: " · $%g in / $%g out per million tokens", p.input, p.output)
+        }
+        return s
+    }
+
     private func sourceRow(icon: String, title: String, subtitle: String, chosen: Bool, enabled: Bool, id: String,
                            _ pick: @escaping () -> Void) -> some View {
         Button {

@@ -189,7 +189,7 @@ final class HostCatalog {
 
     /// C2c / C4b2 (T ruling 2026-10-09: model choice is independent of pairing) — who answers the next ask, cached
     /// off-render from `ModelRouter.active` (the one derivation), so the pill and picker name what routing will use.
-    enum Answerer: Equatable { case mac, onDevice, endpoint, none }
+    enum Answerer: Equatable { case mac, onDevice, endpoint, claude, none }
     private(set) var answerer: Answerer = .none
     /// Apple Intelligence chosen (or the fallback) and ready: the pill names it.
     var onDevice: Bool { answerer == .onDevice }
@@ -217,6 +217,7 @@ final class HostCatalog {
         case .ollama:          answerer = .endpoint
         case .foundationModel: answerer = onDeviceAvailable ? .onDevice : .none
         case .local:           answerer = .none
+        case .anthropic:       answerer = .claude
         }
     }
 

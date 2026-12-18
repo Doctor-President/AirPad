@@ -105,6 +105,7 @@ extension CorpusStore {
         case .ollama: routeName = "server"
         case .host: routeName = "host"
         case .local: routeName = "local"
+        case .anthropic: routeName = "claude"
         }
         let librarian = LibrarianState()
         librarian.selectedScope = .corpus

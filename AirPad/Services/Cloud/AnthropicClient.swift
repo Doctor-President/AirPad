@@ -132,7 +132,12 @@ enum AnthropicClient {
     /// in its line under Pictures).
     static func shownBody(_ body: Data, pictures: [ModelPicture]) -> String {
         var s = String(decoding: body, as: UTF8.self)
-        for (i, p) in pictures.enumerated() { s = s.replacingOccurrences(of: p.base64, with: "<picture \(i + 1): \(p.summary)>") }
+        for (i, p) in pictures.enumerated() {
+            // JSON may write base64's "/" as "\/": both forms are replaced.
+            for form in [p.base64, p.base64.replacingOccurrences(of: "/", with: "\\/")] {
+                s = s.replacingOccurrences(of: form, with: "<picture \(i + 1): \(p.summary)>")
+            }
+        }
         return s
     }
     static func pictureLines(_ pictures: [ModelPicture]) -> [String] {
@@ -150,7 +155,7 @@ enum AnthropicClient {
             let producer = Task {
                 do {
                     guard let key = apiKey else { throw CloudError.noKey }
-                    let bodyData = try JSONSerialization.data(withJSONObject: body(r), options: [.sortedKeys])
+                    let bodyData = try JSONSerialization.data(withJSONObject: body(r), options: [.sortedKeys, .withoutEscapingSlashes])
                     var req = URLRequest(url: baseURL.appendingPathComponent("v1/messages"), timeoutInterval: 120)
                     req.httpMethod = "POST"
                     headers(key: key).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }

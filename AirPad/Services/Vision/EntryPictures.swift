@@ -87,6 +87,8 @@ extension LibrarianState {
         let lines = pictures.enumerated().map { i, p in
             "\(i + 1). " + (p.origin == .attached ? "the picture the user attached to this question" : "a picture in the entry \"\(p.label)\"")
         }
-        return "\n\nPictures with this question, in order:\n" + lines.joined(separator: "\n")
+        return "\n\nThis message carries \(pictures.count == 1 ? "a picture" : "\(pictures.count) pictures"), and you can see "
+            + (pictures.count == 1 ? "it" : "them") + ". Use what " + (pictures.count == 1 ? "it shows" : "they show")
+            + " to answer, as you use the entries' text. In order:\n" + lines.joined(separator: "\n")
     }
 }

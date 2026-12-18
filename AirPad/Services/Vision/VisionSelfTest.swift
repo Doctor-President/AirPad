@@ -200,6 +200,11 @@ enum VisionSelfTest {
         return v.status
     }
 
+    /// The answer names `word` as a word (not inside another word).
+    static func names(_ text: String?, _ word: String) -> Bool {
+        (text ?? "").lowercased().split(whereSeparator: { !$0.isLetter }).contains(Substring(word))
+    }
+
     static func ask(_ q: String, library: Bool, attach: Data?, store: CorpusStore) async -> ChatSession {
         let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = library
         if let attach { await lib.attachPicture(attach) }
@@ -216,8 +221,8 @@ enum VisionSelfTest {
         guard VisionCapability.shared.activeCanSee else { return }
         let a = await ask("What colour is the attached picture? Answer with one word.", library: false, attach: blue, store: store)
         let ans = a.messages.last { $0.role == .assistant }
-        t.row("\(name): an attached picture is looked at (\"blue\")", ans?.text.lowercased().contains("blue") == true && ans?.pictures?.count == 1,
-              "\(ans?.text.prefix(80) ?? a.lastError ?? "no answer") · pictures \(ans?.pictures?.count ?? 0)")
+        t.row("\(name): an attached picture is looked at (\"blue\")", names(ans?.text, "blue") && ans?.pictures?.count == 1,
+              "\(ans.map { String($0.text.prefix(80)) } ?? a.lastError ?? "no answer") · pictures \(ans?.pictures?.count ?? 0)")
         t.row("\(name): the question's bubble keeps a small copy of the attached picture",
               a.messages.first { $0.role == .user }?.attachedThumb != nil)
         // An entry with a known picture: a public Sample entry's hero set to solid red.
@@ -225,9 +230,10 @@ enum VisionSelfTest {
         _ = await setCover(red, node: node.id, store: store)
         let b = await ask("What colour is the picture in the entry \"\(node.title)\"? Answer with one word.", library: true, attach: nil, store: store)
         let bns = b.messages.last { $0.role == .assistant }
+        NSLog("[VisionSelfTest] %@ entry-picture answer: %@", name, bns?.text ?? b.lastError ?? "none")
         t.row("\(name): an entry's picture is looked at on a Library turn (\"red\"), and the answer lists it",
-              bns?.text.lowercased().contains("red") == true && bns?.pictures?.contains { $0.nodeID == node.id } == true,
-              "\(bns?.text.prefix(80) ?? b.lastError ?? "no answer") · pictures \(bns?.pictures?.map(\.label) ?? [])")
+              names(bns?.text, "red") && bns?.pictures?.contains { $0.nodeID == node.id } == true,
+              "\(bns.map { String($0.text.prefix(120)) } ?? b.lastError ?? "no answer") · pictures \(bns?.pictures?.map(\.label) ?? [])")
     }
 
     static func serverRoute(_ t: Rec, store: CorpusStore) async {
@@ -256,10 +262,15 @@ enum VisionSelfTest {
         guard HostPairing.load() != nil, UserDefaults.standard.string(forKey: "DebugHostURL") != nil else {
             t.row("host route: a scratch Host is paired (-DebugHostURL …)", false); return
         }
+        HostAccess.enabled = true   // a fresh install starts with the Host switch off
         ModelRouter.chosenRoute = .mac
         HostCatalog.shared.refreshPaired()
         HostCatalog.shared.refreshRoute()
         await HostCatalog.shared.refresh()
+        HostCatalog.shared.useMac("qwen3.5:4b")   // picked in the model menu, as a user would
+        await HostCatalog.shared.refresh()
+        let hc = HostCatalog.shared
+        t.info("host catalog: paired=\(hc.isPaired) reachable=\(hc.reachable) answerer=\(hc.answerer) models=\(hc.models.map { "\($0.tag):\($0.state)" }) picked=\(ModelRouter.userPickedHostModel ?? "nil") route=\(ModelRouter.chosenRoute.map(\.rawValue) ?? "nil")")
         t.info("host active model: \(HostCatalog.shared.active.map { "\($0.tag) vision=\($0.supportsVision) measured=\($0.visionMeasured) reported=\($0.visionReported)" } ?? "none")")
         await routeProof(t, name: "host route (scratch Host 0.1.3)", store: store)
     }

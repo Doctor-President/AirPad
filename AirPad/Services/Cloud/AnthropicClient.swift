@@ -114,6 +114,8 @@ enum AnthropicClient {
         let body: String
         let pictures: [String]   // vision: one line per picture ("label · 1568×1176 · 312 KB · ~2,352 tokens")
         let readEntries: [CloudReadEntry]
+        /// The bytes that actually left (the shown body replaces each picture's base64 with its size).
+        var sentBytes: Int = 0
     }
     @MainActor static var lastRequest: LastRequest?
 
@@ -201,7 +203,7 @@ enum AnthropicClient {
                         lastRequest = LastRequest(at: Date(), url: sentURL,
                                                   headers: headers(key: "…redacted").sorted { $0.key < $1.key }.map { ($0.key, $0.value) },
                                                   body: shown, pictures: pictureLines,
-                                                  readEntries: r.draft.readEntries)
+                                                  readEntries: r.draft.readEntries, sentBytes: bodyData.count)
                     }
                     record.set(model: r.draft.model)
                     let (bytes, resp) = try await bytes(for: req)

@@ -101,6 +101,14 @@ final class PrivatePictureHashCache: @unchecked Sendable {
 extension LibrarianState {
     /// The line a Library packet ends with when pictures go with it: which picture is which, in the order they're
     /// attached (the model can't tell an entry's photo from the user's own otherwise). Empty when there are none.
+    /// On a turn with pictures, the system prompt says so too: small models otherwise fall back on "I'm a text model"
+    /// even with the picture in front of them (measured: qwen3.5:4b, 1 of 3 Library turns).
+    static func pictureSystemLine(_ pictures: [ModelPicture]) -> String {
+        pictures.isEmpty ? "" : "\n\nYou can see pictures. This message includes \(pictures.count == 1 ? "a picture" : "\(pictures.count) pictures"): look at "
+            + (pictures.count == 1 ? "it" : "them") + " and describe or use what " + (pictures.count == 1 ? "it shows" : "they show")
+            + " when the question is about " + (pictures.count == 1 ? "it" : "them") + ". Never say you can't see images."
+    }
+
     static func pictureNote(_ pictures: [ModelPicture]) -> String {
         guard !pictures.isEmpty else { return "" }
         let lines = pictures.enumerated().map { i, p in

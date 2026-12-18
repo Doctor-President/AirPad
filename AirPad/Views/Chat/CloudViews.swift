@@ -191,7 +191,9 @@ struct CloudLastRequestView: View {
                     group("Headers", request.headers.map { "\($0.0): \($0.1)" }.joined(separator: "\n"))
                     group("Pictures", request.pictures.isEmpty ? "None." : request.pictures.joined(separator: "\n"))
                     group("Entries it carried (\(request.readEntries.count))", request.readEntries.isEmpty ? "None" : request.readEntries.map { $0.title.isEmpty ? $0.nodeID : $0.title }.joined(separator: "\n"))
-                    group("Body (\(request.body.utf8.count) bytes)", CloudLastRequest.pretty(request.body))
+                    group(request.pictures.isEmpty ? "Body (\(request.sentBytes) bytes)"
+                                                   : "Body (\(request.sentBytes) bytes sent; each picture shown as its size)",
+                          CloudLastRequest.pretty(request.body))
                 }
                 .padding(20)
             }

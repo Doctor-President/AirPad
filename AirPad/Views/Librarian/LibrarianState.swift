@@ -749,7 +749,8 @@ final class LibrarianState {
             if let attached {
                 Self.logGeneralTurn(query: query, scope: selectedScope, tool: "picture", retry: false, store: store)
                 await chat.send(displayText: query, modelText: query,
-                                systemPrompt: cloud ? hostPrivateSystemPrompt : privateSystemPrompt, citations: nil, pictures: [attached])
+                                systemPrompt: (cloud ? hostPrivateSystemPrompt : privateSystemPrompt) + Self.pictureSystemLine([attached]),
+                                citations: nil, pictures: [attached])
                 return
             }
             // ★ Private mode. REMOTE endpoint → agentic web-search loop (the tool
@@ -982,7 +983,7 @@ final class LibrarianState {
                                           readFirst: candidates.filter(\.isEntryRead).map(\.nodeID),
                                           others: candidates.map(\.nodeID), store: store, cloud: cloud)
         await chat.send(displayText: plan.displayText, modelText: plan.modelText + Self.pictureNote(pictures),
-                        systemPrompt: plan.systemPrompt, citations: plan.citations,
+                        systemPrompt: plan.systemPrompt + Self.pictureSystemLine(pictures), citations: plan.citations,
                         alwaysCiteIndices: plan.alwaysCiteIndices, readReceipt: plan.readReceipt, replayFrom: replayFrom,
                         absenceGuard: absenceGuard, packetReads: packetReads, pictures: pictures)
         // Brief AI5 — Library mode never searches, but when the EMPTY room meets a current-information

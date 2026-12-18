@@ -399,14 +399,20 @@ struct LibrarianSurface: View {
                 FirstRunCalloutKey.allCases.forEach { $0.markShown() }   // stills: no coach marks over the answer
                 activeCallout = nil
             }
-            if UserDefaults.standard.bool(forKey: "VisionStillAttach") {
+            let stillAttach = UserDefaults.standard.bool(forKey: "VisionStillAttach")
+            let autoAsk = UserDefaults.standard.string(forKey: "AskAutoSend").flatMap { $0.isEmpty ? nil : $0 }
+            if stillAttach && autoAsk == nil {
                 Task { await librarian.attachPicture(VisionStills.photo()) }
             }
-            if let q = UserDefaults.standard.string(forKey: "AskAutoSend"), !q.isEmpty {
+            if let q = autoAsk {
                 isViewingActiveChat = true
                 panelModel.expandToFull(animated: false)
-                DispatchQueue.main.asyncAfter(deadline: .now() + (UserDefaults.standard.bool(forKey: "VisionStillAttach") ? 1.5 : 0.6)) {
-                    Task { await librarian.groundedSend(query: q, store: store, chat: router.chat) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    Task {
+                        // Vision stills: the picture is attached (prepared) before the question goes.
+                        if stillAttach { await librarian.attachPicture(VisionStills.photo()) }
+                        await librarian.groundedSend(query: q, store: store, chat: router.chat)
+                    }
                 }
             }
             // Brief CH-0 — Gauntlet v2 (XCUITest) entry: a FRESH chat, Library mode, the panel open on

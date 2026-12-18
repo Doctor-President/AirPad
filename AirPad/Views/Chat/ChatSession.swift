@@ -123,6 +123,11 @@ final class ChatSession {
         /// live-29 (B3) — the answer's search ran but no result supports it: the line is `searchUnconfirmedNote`, never
         /// the training-data one. Nil elsewhere (legacy decodes nil).
         var searchUnconfirmed: Bool?
+        /// Vision (2026-12-18) — on an answer: the pictures the model was shown for it (entries' pictures and the one the
+        /// user attached). On a user turn: the picture they attached. Nil everywhere else (legacy decodes nil).
+        var pictures: [PictureNote]?
+        /// Vision — a small JPEG of the attached picture (≤ 240 px), for the user's bubble. Nil when none.
+        var attachedThumb: Data?
 
         init(id: UUID = UUID(), role: Role, text: String, citations: [Citation]? = nil, readReceipt: ReadReceipt? = nil, activity: ToolActivity? = nil, isPartial: Bool? = nil, requestID: String? = nil, generalKnowledge: Bool? = nil, declined: Bool? = nil, modelText: String? = nil, systemPrompt: String? = nil, threadStart: UUID? = nil) {
             self.declined = declined
@@ -456,10 +461,10 @@ final class ChatSession {
     /// Send a user message. Renders prior turns + the new prompt through
     /// `ModelRouter.generateStreaming` and streams the response into
     /// `streamingText`, then commits.
-    func send(_ raw: String) async {
+    func send(_ raw: String, pictures: [ModelPicture] = []) async {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        await send(displayText: trimmed, modelText: trimmed, systemPrompt: Self.systemPrompt)
+        await send(displayText: trimmed, modelText: trimmed, systemPrompt: Self.systemPrompt, pictures: pictures)
     }
 
     /// Streams a caller-composed turn. `displayText` is the transcript bubble;
@@ -470,7 +475,7 @@ final class ChatSession {
     /// `generalKnowledge` (CH Session 2) — a General turn with no web search behind it: its answer streams through
     /// `WebAnswerFilter` (no tool ran, so only a URL the user typed may appear) and, when the question is FACTUAL
     /// (T ruling 2026-10-09), carries the app's general-knowledge line.
-    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil) async {
+    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil, pictures: [ModelPicture] = []) async {
         guard !displayText.isEmpty, !isStreaming else { return }
 
         // New attempt clears any prior transient failure banner.
@@ -483,8 +488,14 @@ final class ChatSession {
         // web), with that many results in `modelText`. Its packet isn't a Library packet (never replayed as history).
         let packetTurn = modelText != displayText && webResults == nil
         let userID = UUID()
-        messages.append(Message(id: userID, role: .user, text: displayText, modelText: packetTurn ? modelText : nil,
-                                systemPrompt: packetTurn ? systemPrompt : nil, threadStart: packetTurn ? (replayFrom ?? userID) : nil))
+        var userTurn = Message(id: userID, role: .user, text: displayText, modelText: packetTurn ? modelText : nil,
+                               systemPrompt: packetTurn ? systemPrompt : nil, threadStart: packetTurn ? (replayFrom ?? userID) : nil)
+        // Vision — the attached picture shows in the user's bubble (a small copy; the full picture isn't kept).
+        if let attached = pictures.first(where: { $0.origin == .attached }) {
+            userTurn.pictures = [PictureNote(attached)]
+            userTurn.attachedThumb = PictureKit.thumbnail(attached, maxEdge: 240)
+        }
+        messages.append(userTurn)
         // Cloud keys first cut — every Library question (any route) notes which entries its packet carried, on this device,
         // so a later Claude turn can leave out an exchange that read an entry that is private by then.
         if packetTurn, let packetReads { CloudLedger.shared.notePacket(userID, nodeIDs: packetReads.map(\.nodeID)) }
@@ -580,6 +591,7 @@ final class ChatSession {
                                        messages: CloudDraft.alternating(history.map { .init(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
                                                                         + [.init(role: "user", content: modelText)]),
                                        maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: cloudReads)
+                draft.pictures = pictures   // vision — checked by `seal` (the fourth check), sent as image blocks
                 draft.userTypedHistory = history.filter { $0["role"] == "user" }.compactMap { $0["content"] }
                 let sealed = try await CloudBoundary.seal(draft)
                 let record = AnthropicClient.TurnRecord()
@@ -594,7 +606,8 @@ final class ChatSession {
                     numCtx: numCtx,
                     maxTokens: maxTokens,
                     requestID: hostRequestID,
-                    think: thinkEnabled
+                    think: thinkEnabled,
+                    pictures: pictures
                 )
             }
             for try await delta in stream {
@@ -763,6 +776,11 @@ final class ChatSession {
                 if searchActivity != nil, messages.last?.role == .activity { messages.removeLast() }
                 surface(error)
             }
+        }
+
+        // Vision — the answer notes the pictures it was shown ("What it read" lists them).
+        if !pictures.isEmpty, let i = messages.lastIndex(where: { $0.id == streamingMessageID && $0.role == .assistant }) {
+            messages[i].pictures = pictures.map(PictureNote.init)
         }
 
         // Cloud keys first cut — what the cloud answer cost (the API's exact token counts; an estimate from the dated price

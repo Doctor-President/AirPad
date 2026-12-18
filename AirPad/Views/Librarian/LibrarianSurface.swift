@@ -1580,6 +1580,9 @@ struct LibrarianSurface: View {
     /// the identical composer (the Librarian's own Ask field — sparkle glyph +
     /// ContextRing + cyan glow — stays the composer; ChatTranscript's built-in
     /// composer is off via `showsComposer: false`).
+    /// Vision — what decides which model to measure (the route and the server's chosen model).
+    private var visionKey: String { "\(HostCatalog.shared.answerer)|\(HostCatalog.server.chosen?.tag ?? "")|\(HostCatalog.shared.active?.tag ?? "")" }
+
     @ViewBuilder
     private func askComposer(librarian: LibrarianState) -> some View {
         // The SHARED composer layout (ComposerScaffold): the pill row above the field at the shared
@@ -1610,7 +1613,10 @@ struct LibrarianSurface: View {
                 },
                 includePrivate: false,
                 // Mac batch D3 — on the Mac the mode switch sits in the column's header.
-                leading: isMacColumn ? nil : AnyView(corpusModeToggle(librarian: librarian))
+                leading: isMacColumn ? nil : AnyView(corpusModeToggle(librarian: librarian)),
+                // Vision — the picture control, only while the active model can see (no greyed version).
+                trailing: VisionCapability.shared.activeCanSee
+                    ? AnyView(PictureAttachPill { d in Task { await librarian.attachPicture(d) } }) : nil
             )
             // Mac D0.11 (T N8) — on the Mac and iPad the picker is a popover on the pill (the row centres it).
             .pickerPopover(isPresented: $showModelPicker, onDismiss: modelPickerDismissed) { modelPicker(librarian) }
@@ -1621,6 +1627,11 @@ struct LibrarianSurface: View {
             // no Retry. (v1-gates § A item 1 — a device with no Ask model.)
             if librarian.askUnavailable {
                 askNoModelNotice
+            }
+
+            // Vision — the attached picture, waiting for the question.
+            if let p = librarian.attachedPreview {
+                AttachedPictureChip(picture: p) { librarian.removeAttachedPicture() }
             }
 
             inputRow(librarian: librarian)
@@ -1650,6 +1661,10 @@ struct LibrarianSurface: View {
                 )
         }
         .task { HostCatalog.shared.refreshPaired(); await HostCatalog.shared.refresh() } // off-render
+        // Vision — measure the active model (the user's server, Apple's) when it changes; a picture waiting for a model
+        // that can't see is taken off.
+        .task(id: visionKey) { VisionCapability.shared.measureActiveIfNeeded() }
+        .onChange(of: VisionCapability.shared.activeCanSee) { _, ok in if !ok { librarian.removeAttachedPicture() } }
         // C2c / C4b2 (T 2026-10-09) — unpair, re-pair or the Apple Intelligence pick: re-derive the pill and label NOW
         // (they used to wait for the next appear/focus — the stale raw tag T saw after unpairing).
         .onReceive(NotificationCenter.default.publisher(for: .librarianRouteChanged)) { _ in

@@ -392,13 +392,14 @@ enum ModelRouter {
         numCtx: Int?,
         maxTokens: Int? = nil,
         requestID: String? = nil,
-        think: Bool = false
+        think: Bool = false,
+        pictures: [ModelPicture] = []
     ) -> AsyncThrowingStream<ModelDelta, Error> {
         var msgs: [WireMessage] = []
         if !systemPrompt.isEmpty { msgs.append(["role": "system", "content": systemPrompt]) }
         msgs.append(contentsOf: history)
         msgs.append(["role": "user", "content": userContent])
-        return generateStreaming(messages: msgs, numCtx: numCtx, maxTokens: maxTokens, requestID: requestID, think: think)
+        return generateStreaming(messages: msgs, numCtx: numCtx, maxTokens: maxTokens, requestID: requestID, think: think, pictures: pictures)
     }
 
     #if DEBUG
@@ -417,12 +418,14 @@ enum ModelRouter {
 
     /// The streaming dispatcher — every provider consumes the SAME message array + `numCtx`.
     /// live-28 (1): `maxTokens` is the answer budget (`AnswerCap`), sent to the Host as `options.num_predict`.
+    /// Vision (2026-12-18): `pictures` ride on the LAST user message, in each provider's own format (`PictureWire`).
     static func generateStreaming(
         messages: [WireMessage],
         numCtx: Int?,
         maxTokens: Int? = nil,
         requestID: String? = nil,
-        think: Bool = false
+        think: Bool = false,
+        pictures: [ModelPicture] = []
     ) -> AsyncThrowingStream<ModelDelta, Error> {
         AsyncThrowingStream { continuation in
             let producer = Task {
@@ -510,10 +513,10 @@ enum ModelRouter {
                             continuation.finish(); return
                         }
                         #endif
-                        try await streamFoundationModel(messages: messages, continuation: continuation)
+                        try await streamFoundationModel(messages: messages, pictures: pictures, continuation: continuation)
                         continuation.finish()
                     case .ollama(let endpoint):
-                        try await streamOllama(endpoint: endpoint, messages: messages, numCtx: numCtx, think: think, continuation: continuation)
+                        try await streamOllama(endpoint: endpoint, messages: messages, numCtx: numCtx, think: think, pictures: pictures, continuation: continuation)
                         continuation.finish()
                     case .host(let pairing):
                         try await streamHost(
@@ -523,6 +526,7 @@ enum ModelRouter {
                             maxTokens: maxTokens,
                             requestID: requestID, // BUG 36: opt this turn into hold-and-resume
                             think: think,
+                            pictures: pictures,
                             continuation: continuation
                         )
                         continuation.finish()
@@ -938,6 +942,7 @@ enum ModelRouter {
     /// never leak upward or it duplicates exponentially.
     private static func streamFoundationModel(
         messages: [WireMessage],
+        pictures: [ModelPicture] = [],
         continuation: AsyncThrowingStream<ModelDelta, Error>.Continuation
     ) async throws {
         guard SystemLanguageModel.default.isAvailable else {
@@ -959,7 +964,20 @@ enum ModelRouter {
 
         // Snapshots are CUMULATIVE. Convert to deltas via suffix-diff.
         var emitted = ""
-        for try await snapshot in session.streamResponse(to: request.prompt) {
+        // Vision — Apple's model takes pictures as `Attachment`s in the prompt (iOS 27+). The composer only offers a picture
+        // when the measured receipt says it can see.
+        let stream: LanguageModelSession.ResponseStream<String>
+        if #available(iOS 27, *), !pictures.isEmpty {
+            let images = pictures.compactMap { $0.cgImage() }
+            let text = request.prompt
+            stream = session.streamResponse {
+                for img in images { Attachment(img) }
+                text
+            }
+        } else {
+            stream = session.streamResponse(to: request.prompt)
+        }
+        for try await snapshot in stream {
             await firstToken.mark()
             let full = snapshot.content
             guard full.count > emitted.count else { continue }
@@ -1069,6 +1087,7 @@ enum ModelRouter {
         messages: [WireMessage],
         numCtx: Int?,
         think: Bool = false,
+        pictures: [ModelPicture] = [],
         continuation: AsyncThrowingStream<ModelDelta, Error>.Continuation
     ) async throws {
         guard let base = URL(string: endpoint) else {
@@ -1081,7 +1100,8 @@ enum ModelRouter {
             // will use), real roles, `think` only for a model the server says thinks, and no keep_alive (Brief BY).
             // The OpenAI-compatible /v1 path can't carry num_ctx, so a /v1 turn would reload at the server default.
             lastAnswerSource = AnswerSource(route: .server, model: modelName)
-            let body = CustomServer.ollamaChatBody(model: modelName, messages: messages, numCtx: target.contextTokens,
+            let body = CustomServer.ollamaChatBody(model: modelName, messages: PictureWire.messages(messages, pictures: pictures, format: .ollamaImages),
+                                                   numCtx: target.contextTokens,
                                                    think: target.thinking == true ? think : nil, stream: true)
             _ = try await CustomServer.streamOllamaChat(endpoint: endpoint, body: body,
                                                         onContent: { continuation.yield(.answer($0)) },
@@ -1105,7 +1125,7 @@ enum ModelRouter {
         var body: [String: Any] = [
             "model": modelName,
             "stream": true,
-            "messages": foldSystemForV1(messages)
+            "messages": PictureWire.messages(foldSystemForV1(messages), pictures: pictures, format: .openAIParts)
         ]
         // Best-effort context window (Ollama's /v1 accepts an `options` passthrough; ignored by
         // strict OpenAI servers, harmless). The Host path is where num_ctx is load-bearing.
@@ -1421,6 +1441,7 @@ enum ModelRouter {
         maxTokens: Int? = nil,
         requestID: String? = nil,
         think: Bool = false,
+        pictures: [ModelPicture] = [],
         continuation: AsyncThrowingStream<ModelDelta, Error>.Continuation
     ) async throws {
         guard let hpk = pairing.hostPublicKey, let chatURL = pairing.chatURL else {
@@ -1464,7 +1485,8 @@ enum ModelRouter {
         // `think` (per-chat, off by default) is honored only by that /api/chat path.
         // live-34 (3) — the training cutoff beside today's date, for a shelf model (`TrainingCutoff`)
         let messages = messages.map { m in m["role"] == "system" ? m.merging(["content": TrainingCutoff.stamp(m["content"] ?? "", model: model)]) { $1 } : m }
-        let body = hostChatBody(model: model, messages: messages, numCtx: numCtx, maxTokens: maxTokens, think: think, requestID: requestID)
+        let body = hostChatBody(model: model, messages: messages, numCtx: numCtx, maxTokens: maxTokens, think: think, requestID: requestID,
+                                pictures: pictures)
         // ★ Brief BY — the app does NOT send `keep_alive`. The Host's RESIDENCY MODE owns retention and
         // applies it on the chat path (Always-ready/Manual = -1, Dynamic = the idle default). BW's
         // app-side keep_alive=30m overrode Always-ready's -1 hold → the held model idle-ejected → every
@@ -1492,9 +1514,12 @@ enum ModelRouter {
 
     /// The sealed Host chat body: real roles, `options.num_ctx` (Brief BR) and, live-28 (1), `options.num_predict` — the
     /// route's answer budget, enforced by Ollama on the Mac. `requestID` opts into hold-and-resume (BUG 36).
+    /// Vision — pictures go as Ollama's native `images` on the last user message; the Host passes `messages` to
+    /// `/api/chat` unchanged (Host 0.1.3 measures vision and takes the larger body).
     static func hostChatBody(model: String, messages: [WireMessage], numCtx: Int?, maxTokens: Int?, think: Bool,
-                             requestID: String?) -> [String: Any] {
-        var body: [String: Any] = ["model": model, "stream": true, "think": think, "messages": messages]
+                             requestID: String?, pictures: [ModelPicture] = []) -> [String: Any] {
+        var body: [String: Any] = ["model": model, "stream": true, "think": think,
+                                   "messages": PictureWire.messages(messages, pictures: pictures, format: .ollamaImages)]
         var options: [String: Any] = [:]
         if let numCtx { options["num_ctx"] = numCtx }
         if let maxTokens { options["num_predict"] = maxTokens }

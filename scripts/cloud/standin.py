@@ -19,8 +19,17 @@ Keys (the `authorization: Bearer <key>` or `x-api-key` header) choose the behavi
   sk-ant-standin-midstream   200, a few words, then an `error` event (overloaded)
   anything else              401
 Model "claude-withdrawn-1" → 404 not_found_error.
+
+Vision (2026-12-18):
+  * image blocks are validated as the API does (base64 source, jpeg/png/gif/webp, the bytes match the media type,
+    ≤ 5 MB decoded, ≤ 8000 px a side, ≤ 100 a request); a bad one gets the API's 400.
+  * POST /debug/canary {"canary": [sha256…], "control": [sha256…]} arms a picture scan; GET /debug/canary returns
+    {"images", "canaryHits", "controlHits"}: every image block received since is hashed and counted.
+  * --openai sees|blind|hang turns this into an OpenAI-compatible server (GET /v1/models, POST /v1/chat/completions)
+    whose one model, "fake-vision", answers a picture: "Green" (sees), HTTP 400 (blind), or never (hang). For the
+    app's vision probe tests.
 """
-import argparse, json, re, sys, threading, time
+import argparse, base64, hashlib, json, re, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -41,6 +50,68 @@ MODELS = [
 
 LOCK = threading.Lock()
 ARGS = None
+SCAN = {"canary": set(), "control": set(), "images": 0, "canaryHits": 0, "controlHits": 0}
+MEDIA = {"image/jpeg": b"\xff\xd8\xff", "image/png": b"\x89PNG", "image/gif": b"GIF8", "image/webp": b"RIFF"}
+
+
+def picture_size(data, media):
+    """(width, height) from a PNG's IHDR or a JPEG's SOF marker; None if unreadable."""
+    if media == "image/png" and len(data) > 24:
+        return struct.unpack(">II", data[16:24])
+    if media == "image/jpeg":
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1; continue
+            marker = data[i + 1]
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                h, w = struct.unpack(">HH", data[i + 5:i + 9]); return (w, h)
+            seg = struct.unpack(">H", data[i + 2:i + 4])[0]
+            i += 2 + seg
+        return None
+    return (1, 1)
+
+
+def check_images(msgs):
+    """The API's picture rules. Returns (error message or None, [(w, h, bytes, sha256)])."""
+    seen = []
+    for m in msgs:
+        c = m.get("content")
+        if isinstance(c, str):
+            continue
+        if not isinstance(c, list):
+            return "messages: content must be a string or a list of blocks", seen
+        for b in c:
+            t = b.get("type")
+            if t == "text":
+                if not isinstance(b.get("text"), str):
+                    return "text block: text must be a string", seen
+                continue
+            if t != "image":
+                return f"unsupported block type: {t}", seen
+            src = b.get("source") or {}
+            if src.get("type") != "base64":
+                return "image: source.type must be base64", seen
+            media = src.get("media_type")
+            if media not in MEDIA:
+                return f"image: media_type {media} is not supported", seen
+            try:
+                data = base64.b64decode(src.get("data") or "", validate=True)
+            except Exception:
+                return "image: data is not valid base64", seen
+            if not data.startswith(MEDIA[media]):
+                return f"image: the bytes are not {media}", seen
+            if len(data) > 5 * 1024 * 1024:
+                return "image exceeds 5 MB maximum", seen
+            wh = picture_size(data, media)
+            if wh is None:
+                return "image: could not read its size", seen
+            if max(wh) > 8000:
+                return "image dimensions exceed max allowed size: 8000 pixels", seen
+            seen.append((wh[0], wh[1], len(data), hashlib.sha256(data).hexdigest()))
+    if len(seen) > 100:
+        return "too many images: at most 100 per request", seen
+    return None, seen
 
 
 def key_of(h):
@@ -97,6 +168,13 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path == "/debug/canary":
+            with LOCK:
+                return self.send_json(200, {k: SCAN[k] for k in ("images", "canaryHits", "controlHits")})
+        if ARGS.openai:
+            if u.path == "/v1/models":
+                return self.send_json(200, {"object": "list", "data": [{"id": "fake-vision", "object": "model"}]})
+            return self.error(404, "not_found_error", "no such path")
         if u.path != "/v1/models":
             return self.error(404, "not_found_error", "no such path")
         log(u.path, dict(self.headers), None)
@@ -122,6 +200,13 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             log(u.path, dict(self.headers), raw.decode("utf-8", "replace"))
             return self.error(400, "invalid_request_error", "body is not JSON")
+        if u.path == "/debug/canary":
+            with LOCK:
+                SCAN.update({"canary": set(body.get("canary") or []), "control": set(body.get("control") or []),
+                             "images": 0, "canaryHits": 0, "controlHits": 0})
+            return self.send_json(200, {"armed": True})
+        if ARGS.openai:
+            return self.openai_chat(u, body)
         log(u.path, dict(self.headers), body)
         if u.path != "/v1/messages":
             return self.error(404, "not_found_error", "no such path")
@@ -138,14 +223,27 @@ class H(BaseHTTPRequestHandler):
         for bad in ("temperature", "top_p", "top_k"):
             if bad in body:
                 return self.error(400, "invalid_request_error", f"{bad}: removed in 2026-10-21")
-        last = msgs[-1].get("content") if isinstance(msgs[-1].get("content"), str) else json.dumps(msgs[-1].get("content"))
+        err, pics = check_images(msgs)
+        if err:
+            return self.error(400, "invalid_request_error", err)
+        with LOCK:
+            for (_, _, _, h) in pics:
+                SCAN["images"] += 1
+                SCAN["canaryHits"] += h in SCAN["canary"]
+                SCAN["controlHits"] += h in SCAN["control"]
+        lc = msgs[-1].get("content")
+        last = lc if isinstance(lc, str) else "\n".join(b.get("text", "") for b in lc if b.get("type") == "text")
         cites = sorted(set(re.findall(r"\[(\d{1,2})\]", last)), key=int)[:2]
         words = f"Stand-in answer from {model}, reading {len(last)} characters".split(" ")
+        if pics:
+            words += ["and", f"{len(pics)}", "pictures", "(" + ", ".join(f"{w}x{h}" for (w, h, _, _) in pics) + ")"]
         if cites:
             words += ["from", "entry"] + [f"[{c}]" for c in cites]
         words += ["(stand-in)."]
-        prompt_chars = len(json.dumps(body))
-        in_tokens = max(1, prompt_chars // 4)
+        # Text at ~4 characters a token; each picture as the API bills it: ceil(w/28) * ceil(h/28).
+        text_chars = len(json.dumps(body.get("system", ""))) + sum(
+            len(m["content"]) if isinstance(m.get("content"), str) else sum(len(b.get("text", "")) for b in m["content"]) for m in msgs)
+        in_tokens = max(1, text_chars // 4) + sum(-(-w // 28) * -(-h // 28) for (w, h, _, _) in pics)
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.send_header("cache-control", "no-cache")
@@ -175,15 +273,35 @@ class H(BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+def openai_chat_impl(self, u, body):
+    if u.path != "/v1/chat/completions":
+        return self.error(404, "not_found_error", "no such path")
+    has_pic = any(isinstance(m.get("content"), list) and any(p.get("type") == "image_url" for p in m["content"])
+                  for m in body.get("messages") or [])
+    if has_pic and ARGS.openai == "blind":
+        return self.send_json(400, {"error": {"message": "Model does not support images. Please use a model that does.", "type": "invalid_request_error"}})
+    if has_pic and ARGS.openai == "hang":
+        time.sleep(600)
+        return
+    text = "Green" if has_pic else "ok"
+    self.send_json(200, {"id": "chatcmpl-standin", "object": "chat.completion", "model": "fake-vision",
+                         "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}]})
+
+
+H.openai_chat = openai_chat_impl
+
+
 def main():
     global ARGS
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, default=8790)
     p.add_argument("--log", default=None)
     p.add_argument("--delay", type=float, default=0.01)
+    p.add_argument("--openai", choices=["sees", "blind", "hang"], default=None)
     ARGS = p.parse_args()
     srv = ThreadingHTTPServer(("127.0.0.1", ARGS.port), H)
-    print(f"stand-in Messages API on http://127.0.0.1:{ARGS.port} (log {ARGS.log})", flush=True)
+    what = f"OpenAI-compatible ({ARGS.openai})" if ARGS.openai else "Messages API"
+    print(f"stand-in {what} on http://127.0.0.1:{ARGS.port} (log {ARGS.log})", flush=True)
     srv.serve_forever()
 
 

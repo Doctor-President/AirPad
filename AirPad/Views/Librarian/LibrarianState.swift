@@ -16,6 +16,44 @@ import os
 @Observable
 @MainActor
 final class LibrarianState {
+    /// Vision (2026-12-18) — the picture the user attached in the composer (its original bytes), sent with the next
+    /// question (then cleared). Only offered while the active model can see (`VisionCapability`); cleared when the model
+    /// changes to one that can't. `attachedPreview` is the chip's copy.
+    var attachedSource: Data?
+    var attachedPreview: ModelPicture?
+
+    func attachPicture(_ data: Data) async {
+        let preview = await Task.detached(priority: .userInitiated) {
+            PictureKit.make(data: data, origin: .attached, nodeID: nil, label: "Attached picture", limits: .local)
+        }.value
+        guard let preview else { return }
+        attachedSource = data
+        attachedPreview = preview
+    }
+    func removeAttachedPicture() { attachedSource = nil; attachedPreview = nil }
+
+    /// The attached picture, taken for this turn and sized for who answers (nil when none, or the model can't see).
+    func takeAttachedPicture(cloud: Bool) async -> ModelPicture? {
+        guard let data = attachedSource else { return nil }
+        removeAttachedPicture()
+        guard VisionCapability.shared.activeCanSee else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            PictureKit.make(data: data, origin: .attached, nodeID: nil, label: "Attached picture", limits: cloud ? .claude : .local)
+        }.value
+    }
+
+    /// This turn's pictures: the attached one, then the pictures of the entries the packet read (entries read in full
+    /// first), up to `PictureKit.maxPerTurn`. None when the active model can't see.
+    func turnPictures(attached: ModelPicture?, readFirst: [String], others: [String], store: CorpusStore, cloud: Bool) async -> [ModelPicture] {
+        guard VisionCapability.shared.activeCanSee else { return [] }
+        var order: [String] = []
+        for id in readFirst + others where !order.contains(id) { order.append(id) }
+        let limits: PictureKit.Limits = cloud ? .claude : .local
+        let room = min(PictureKit.maxFromEntries, PictureKit.maxPerTurn - (attached == nil ? 0 : 1))
+        let fromEntries = await store.modelPictures(entries: order, limits: limits, max: room)
+        return (attached.map { [$0] } ?? []) + fromEntries
+    }
+
 
     /// Librarian mode — which pipeline runs on send. For c3 this is
     /// purely state + visual (the dropdown changes the active icon);
@@ -687,6 +725,8 @@ final class LibrarianState {
             chat.appendAppAnswer(userText: query, text: await selfAnswerText(), kind: "self")
             return
         }
+        // Vision — the picture attached in the composer goes with this question.
+        let attached = await takeAttachedPicture(cloud: cloud)
 
         // ★ Private mode (DEFAULT, corpusAware == false): do NOT retrieve. Send the
         // bare question with a plain assistant prompt — no passages, no citation
@@ -704,6 +744,14 @@ final class LibrarianState {
             chat.workingSet = []
             carriedCandidates = []
             carriedChatID = nil
+            // Vision — a General question with a picture attached is about the picture: the model looks at it and answers
+            // (no web search for this turn).
+            if let attached {
+                Self.logGeneralTurn(query: query, scope: selectedScope, tool: "picture", retry: false, store: store)
+                await chat.send(displayText: query, modelText: query,
+                                systemPrompt: cloud ? hostPrivateSystemPrompt : privateSystemPrompt, citations: nil, pictures: [attached])
+                return
+            }
             // ★ Private mode. REMOTE endpoint → agentic web-search loop (the tool
             // schema is attached and the model may call web_search / fetch_url). FM
             // → plain chat with NO tools (different tool API, not the near-term
@@ -929,10 +977,14 @@ final class LibrarianState {
             guard seenRead.insert(c.nodeID).inserted else { return nil }
             return CloudReadEntry(nodeID: c.nodeID, title: store.nodes.first { $0.id == c.nodeID }?.title ?? "")
         }
-        await chat.send(displayText: plan.displayText, modelText: plan.modelText,
+        // Vision — a model that can see also gets the pictures in the entries this packet read (and the attached one).
+        let pictures = await turnPictures(attached: attached,
+                                          readFirst: candidates.filter(\.isEntryRead).map(\.nodeID),
+                                          others: candidates.map(\.nodeID), store: store, cloud: cloud)
+        await chat.send(displayText: plan.displayText, modelText: plan.modelText + Self.pictureNote(pictures),
                         systemPrompt: plan.systemPrompt, citations: plan.citations,
                         alwaysCiteIndices: plan.alwaysCiteIndices, readReceipt: plan.readReceipt, replayFrom: replayFrom,
-                        absenceGuard: absenceGuard, packetReads: packetReads)
+                        absenceGuard: absenceGuard, packetReads: packetReads, pictures: pictures)
         // Brief AI5 — Library mode never searches, but when the EMPTY room meets a current-information
         // question the app OFFERS the web under the answer (App UI only — never model text/citation).
         // Set after the answer commits; the surface renders the offer bar, tapping it flips to General

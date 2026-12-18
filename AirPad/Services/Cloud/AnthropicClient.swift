@@ -100,7 +100,7 @@ enum AnthropicClient {
         let url: String
         let headers: [(String, String)]
         let body: String
-        let pictures: [String]   // none in this cut: pictures never go
+        let pictures: [String]   // vision: one line per picture ("label · 1568×1176 · 312 KB · ~2,352 tokens")
         let readEntries: [CloudReadEntry]
     }
     @MainActor static var lastRequest: LastRequest?
@@ -121,10 +121,22 @@ enum AnthropicClient {
             "model": r.draft.model,
             "max_tokens": r.draft.maxTokens,
             "stream": true,
-            "messages": r.draft.messages.map { ["role": $0.role, "content": $0.content] },
+            "messages": PictureWire.messages(r.draft.messages.map { ["role": $0.role, "content": $0.content] },
+                                             pictures: r.draft.pictures, format: .anthropicBlocks),
         ]
         if !r.draft.system.isEmpty { b["system"] = r.draft.system }
         return b
+    }
+
+    /// "Show the last request": the exact body, with each picture's base64 replaced by what it is (the bytes are counted
+    /// in its line under Pictures).
+    static func shownBody(_ body: Data, pictures: [ModelPicture]) -> String {
+        var s = String(decoding: body, as: UTF8.self)
+        for (i, p) in pictures.enumerated() { s = s.replacingOccurrences(of: p.base64, with: "<picture \(i + 1): \(p.summary)>") }
+        return s
+    }
+    static func pictureLines(_ pictures: [ModelPicture]) -> [String] {
+        pictures.map { "\($0.label) · \($0.summary) · ~\($0.claudeTokens.formatted()) tokens" }
     }
 
     static func headers(key: String) -> [String: String] {
@@ -144,10 +156,12 @@ enum AnthropicClient {
                     headers(key: key).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
                     req.httpBody = bodyData
                     let sentURL = req.url?.absoluteString ?? ""
+                    let shown = shownBody(bodyData, pictures: r.draft.pictures)
+                    let pictureLines = pictureLines(r.draft.pictures)
                     await MainActor.run {
                         lastRequest = LastRequest(at: Date(), url: sentURL,
                                                   headers: headers(key: "…redacted").sorted { $0.key < $1.key }.map { ($0.key, $0.value) },
-                                                  body: String(decoding: bodyData, as: UTF8.self), pictures: [],
+                                                  body: shown, pictures: pictureLines,
                                                   readEntries: r.draft.readEntries)
                     }
                     record.set(model: r.draft.model)

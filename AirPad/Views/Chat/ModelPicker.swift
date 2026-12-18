@@ -177,7 +177,7 @@ struct PillGalleryView: View {
 }
 #endif
 
-private struct PickerPill<Content: View>: View {
+struct PickerPill<Content: View>: View {
     var filled: Bool = false
     var stroked: Bool = false
     @ViewBuilder var content: () -> Content
@@ -232,6 +232,8 @@ struct ModelPillRow: View {
     /// is what lets the model pill centre across the FULL width (the screen) instead of the leftover
     /// space to the right of an external toggle. Chat View leaves it nil and uses `includePrivate`.
     var leading: AnyView? = nil
+    /// Vision — a control in the trailing flank, before Thinking (the Librarian's picture button; nil elsewhere).
+    var trailing: AnyView? = nil
 
     /// C4a — the toggle follows the model the next ask NAMES (`active`), not whichever happens to be resident.
     /// Cloud keys first cut: none for Claude (this cut sends no thinking setting).
@@ -282,6 +284,7 @@ struct ModelPillRow: View {
 
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
+                if let trailing { trailing.fixedSize() }
                 if canToggleThinking { thinking.fixedSize() }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -870,6 +873,7 @@ struct ModelPickerSheet: View {
         if let p = ClaudePrices.price(for: m.id) {
             s += String(format: " · $%g in / $%g out per million tokens", p.input, p.output)
         }
+        if m.imageInput == true { s += " · can see pictures" }   // vision: Anthropic's model list says so
         return s
     }
 
@@ -975,6 +979,16 @@ private struct ModelSheetRow: View {
 
     private var meta: String { model.pickerMeta }
 
+    /// Vision — the row's picture line (nil: nothing to say).
+    private var visionLine: String? {
+        if catalog.source == .server {
+            return VisionCapability.shared.receipts[VisionCapability.serverKey(model.tag)]?.supports == true ? "Can see pictures" : nil
+        }
+        if model.visionMeasured { return model.supportsVision ? "Can see pictures" : nil }
+        if !model.visionReported && model.isResident { return "Pictures need the AirPad Host update (0.1.3) on your Mac." }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1002,6 +1016,13 @@ private struct ModelSheetRow: View {
             }
             if !meta.isEmpty {
                 Text(meta).font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
+            }
+            // Vision — measured, never claimed: "Can see pictures" once measured; a Host too old to measure says so.
+            if let v = visionLine {
+                Label(v, systemImage: "eye")
+                    .font(appFont.font(size: 13, weight: .medium, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.75))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("picker.vision.\(model.tag)")
             }
             // live-17 (2b) — the 30B: which Mac it needs, said plainly, above the curated prose.
             if let note = model.memoryNote {

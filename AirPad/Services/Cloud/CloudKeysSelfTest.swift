@@ -269,7 +269,11 @@ enum CloudKeysSelfTest {
         func bodyText(_ body: String) -> String {
             guard let o = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] else { return body }
             var parts = [(o["system"] as? String) ?? ""]
-            for m in (o["messages"] as? [[String: Any]]) ?? [] { parts.append((m["content"] as? String) ?? "") }
+            for m in (o["messages"] as? [[String: Any]]) ?? [] {
+                if let c = m["content"] as? String { parts.append(c) }
+                // Vision: a message with pictures is a list of blocks; its text blocks are scanned too.
+                for b in (m["content"] as? [[String: Any]]) ?? [] { parts.append((b["text"] as? String) ?? "") }
+            }
             return parts.joined(separator: "\n")
         }
         t.info("canary library: \(room.count) entries, \(priv.count) private, \(needles.count) needles")

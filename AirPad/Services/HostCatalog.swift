@@ -29,6 +29,12 @@ struct CatalogModel: Identifiable, Sendable, Equatable {
     var machineNoun: String = "Macs"
     /// 1.1-D — capabilities are the server's CLAIM (never probed): thinking/tools read "(unverified)", nothing when unsaid.
     var claimsOnly: Bool = false
+    /// Vision (2026-12-18) — can SEE pictures, MEASURED by the Host (a tiny known picture, the answer checked; Host 0.1.3+).
+    var supportsVision: Bool = false
+    /// The Host's vision receipt is a measurement (false: not yet measured; only the resident model is probed).
+    var visionMeasured: Bool = false
+    /// The Host reports vision at all (false: a Host older than 0.1.3, which can't measure it: "needs the Host update").
+    var visionReported: Bool = false
     var id: String { tag }
 
     var isResident: Bool { state == "installed-loaded" }
@@ -420,7 +426,7 @@ final class HostCatalog {
     /// An ask is loading `tag` on LM Studio (the chat path's `ensureLoaded`): narrate it on the pill, refresh after.
     func endAskLoadQuietly() { busyTag = nil }
 
-    private static func parse(_ data: Data) -> [CatalogModel] {
+    static func parse(_ data: Data) -> [CatalogModel] {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let arr = json["models"] as? [[String: Any]] else { return [] }
         return arr.compactMap { m -> CatalogModel? in
@@ -443,7 +449,10 @@ final class HostCatalog {
                 supportsTools: m["supportsTools"] as? Bool ?? false,
                 toolsMeasured: m["toolsMeasured"] as? Bool ?? false,
                 capability: copy?["capability"] as? String ?? "",
-                posture: copy?["posture"] as? String ?? ""
+                posture: copy?["posture"] as? String ?? "",
+                supportsVision: m["supportsVision"] as? Bool ?? false,
+                visionMeasured: m["visionMeasured"] as? Bool ?? false,
+                visionReported: m["supportsVision"] != nil
             )
         }
     }

@@ -155,8 +155,15 @@ struct ChatMessageRow: View {
     var body: some View {
         switch message.role {
         case .user:
-            HStack {
+            HStack(alignment: .bottom, spacing: 8) {
                 Spacer(minLength: 40)
+                // Vision — the picture attached to this question (a small copy).
+                if let d = message.attachedThumb, let img = UIImage(data: d) {
+                    Image(uiImage: img).resizable().scaledToFill()
+                        .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityLabel("Attached picture")
+                        .accessibilityIdentifier("chat.user.picture")
+                }
                 Text(message.text)
                     .font(ChatTypography.userBody)
                     .foregroundStyle(ChatTypography.userBubbleText)
@@ -246,6 +253,8 @@ struct ChatMessageRow: View {
                 }
                 // Cloud keys first cut — under a Claude answer: what it cost and what it read (nothing for other answers).
                 CloudAnswerFooter(message: message, session: session, context: context, isLast: isLast)
+                // Vision — the pictures the model was shown for this answer (any route).
+                if let notes = message.pictures, !notes.isEmpty { PicturesShownLine(notes: notes) }
                 // Piece 1 — collapsible grounded-Ask sources (chrome, not content).
                 citationFooter
                 // ★ BUG 36 — a turn that stopped early (stream dropped while

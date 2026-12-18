@@ -686,6 +686,7 @@ final class CorpusStore {
             }
             return out
         }
+        CloudBoundary.privatePictureHashes = { [weak self] in await self?.privatePictureHashes() ?? [] }
     }
 
     /// Brief Z R1 — the CORPUS ROOM: what `.corpus` scope reads everywhere (Map,
@@ -1353,6 +1354,10 @@ final class CorpusStore {
             // Cloud keys first cut — the boundary, the client against the stand-in, and the canary proof (P1).
             if ProcessInfo.processInfo.arguments.contains("-CloudKeysSelfTest") {
                 Task { @MainActor in NSLog("[CloudKeysSelfTest] %@", await CloudKeysSelfTest.run(store: self)) }
+            }
+            // Vision — measured capability, the picture path, the Host / server / cloud routes, canary pictures.
+            if ProcessInfo.processInfo.arguments.contains("-VisionSelfTest") {
+                Task { @MainActor in NSLog("[VisionSelfTest] %@", await VisionSelfTest.run(store: self)) }
             }
             // CH Session 2 (C4 / C4a) — the shared active-model derivation + friendly names.
             if ProcessInfo.processInfo.arguments.contains("-ModelPickSelfTest") {

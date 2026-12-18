@@ -14,9 +14,9 @@ struct CloudConsentSheet: View {
 
     static let title = "Send questions to Anthropic?"
     static let points: [String] = [
-        "When Claude answers, AirPad sends Anthropic your question, the earlier turns of this chat, and the entries the Librarian reads to answer it: their titles, text and dates.",
+        "When Claude answers, AirPad sends Anthropic your question, the earlier turns of this chat, and the entries the Librarian reads to answer it: their titles, text, dates and pictures, and any picture you attach.",
         "Entries marked Private are never sent, not even while Show private is on.",
-        "Chat titles, Map labels and summaries are still written by your own models. Pictures aren't sent.",
+        "Chat titles, Map labels and summaries are still written by your own models.",
         "Anthropic runs the model and bills your API key. Each answer shows what it read and what it cost.",
     ]
 
@@ -153,7 +153,7 @@ struct CloudAnswerFooter: View {
 }
 
 /// "Show the last request" (testing builds): the exact request that last left the device for Anthropic — the address,
-/// the headers (the key redacted), the body byte for byte, and the pictures (none in this cut).
+/// the headers (the key redacted), the body byte for byte (each picture shown as its size), and the pictures: dimensions, bytes, tokens.
 enum CloudLastRequest {
     @MainActor static var available: Bool { AnthropicClient.lastRequest != nil }
 
@@ -189,7 +189,7 @@ struct CloudLastRequestView: View {
                         .font(appFont.font(size: 14, relativeTo: .subheadline)).foregroundStyle(AppearancePalette.ink.opacity(0.8))
                     group("Address", "POST " + request.url)
                     group("Headers", request.headers.map { "\($0.0): \($0.1)" }.joined(separator: "\n"))
-                    group("Pictures", request.pictures.isEmpty ? "None. Pictures are never sent in this build." : request.pictures.joined(separator: "\n"))
+                    group("Pictures", request.pictures.isEmpty ? "None." : request.pictures.joined(separator: "\n"))
                     group("Entries it carried (\(request.readEntries.count))", request.readEntries.isEmpty ? "None" : request.readEntries.map { $0.title.isEmpty ? $0.nodeID : $0.title }.joined(separator: "\n"))
                     group("Body (\(request.body.utf8.count) bytes)", CloudLastRequest.pretty(request.body))
                 }

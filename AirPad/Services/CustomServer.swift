@@ -96,6 +96,9 @@ enum CustomServer {
         /// The server's CLAIM (Ollama /api/show capabilities, LM Studio capabilities) — never probed. nil = not said.
         var thinking: Bool? = nil
         var tools: Bool? = nil
+        /// Vision (2026-12-18) — the server's CLAIM of picture input (Ollama `vision`, LM Studio `vision`). Never trusted
+        /// on its own: `VisionCapability` measures it with a test picture.
+        var vision: Bool? = nil
         var digest: String = ""
 
         /// The id a chat request names: LM Studio's loaded instance, else the model id.
@@ -270,11 +273,16 @@ enum CustomServer {
 
     /// Ollama `/api/show`: the capability CLAIM and the model's own maximum window.
     static func parseOllamaShow(_ data: Data) -> (thinking: Bool?, tools: Bool?, maxContext: Int?) {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (nil, nil, nil) }
+        let r = parseOllamaShowVision(data)
+        return (r.thinking, r.tools, r.maxContext)
+    }
+    /// Ollama `/api/show` with the vision claim too.
+    static func parseOllamaShowVision(_ data: Data) -> (thinking: Bool?, tools: Bool?, vision: Bool?, maxContext: Int?) {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (nil, nil, nil, nil) }
         let caps = json["capabilities"] as? [String]
         let info = json["model_info"] as? [String: Any] ?? [:]
         let maxCtx = info.first { $0.key.hasSuffix(".context_length") }?.value as? Int
-        return (caps.map { $0.contains("thinking") }, caps.map { $0.contains("tools") }, maxCtx)
+        return (caps.map { $0.contains("thinking") }, caps.map { $0.contains("tools") }, caps.map { $0.contains("vision") }, maxCtx)
     }
 
     /// LM Studio `/api/v1/models` — LLMs only (embedding models can't chat).
@@ -291,6 +299,7 @@ enum CustomServer {
             s.sizeBytes = Int64((m["size_bytes"] as? Int) ?? 0)
             if let caps = m["capabilities"] as? [String: Any] {
                 s.tools = caps["trained_for_tool_use"] as? Bool
+                s.vision = caps["vision"] as? Bool
                 if let r = caps["reasoning"] as? [String: Any] {
                     s.thinking = !((r["allowed_options"] as? [String]) ?? []).filter { $0.lowercased() != "off" }.isEmpty
                 } else { s.thinking = false }

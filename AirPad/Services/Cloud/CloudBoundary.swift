@@ -26,7 +26,9 @@ enum CloudBoundary {
 
     // MARK: - Consent (outcome 5): agreed once per provider, before the first request ever
 
-    private static func consentKey(_ p: Provider) -> String { "cloudConsent.\(p.rawValue)" }
+    /// v2 (vision, 2026-12-18): the consent now covers pictures, so an agreement to the first cut's text-only sheet is
+    /// asked again once.
+    private static func consentKey(_ p: Provider) -> String { "cloudConsent.v2.\(p.rawValue)" }
     static func hasConsent(_ p: Provider) -> Bool { UserDefaults.standard.object(forKey: consentKey(p)) != nil }
     static func recordConsent(_ p: Provider) { UserDefaults.standard.set(Date(), forKey: consentKey(p)) }
     static func withdrawConsent(_ p: Provider) { UserDefaults.standard.removeObject(forKey: consentKey(p)) }
@@ -42,6 +44,9 @@ enum CloudBoundary {
     }
     /// Registered by the store when it loads (`CorpusStore.registerCloudBoundary`). Returns every entry marked Private.
     @MainActor static var privateEntries: () async -> [PrivateMark] = { [] }
+    /// Vision — SHA-256 of every picture file in a Private entry (hero, gallery, inline, link images). Registered by the
+    /// store; read only when a request carries pictures (hashes are cached per file).
+    @MainActor static var privatePictureHashes: () async -> Set<String> = { [] }
 
     /// The fingerprints of every private entry, precomputed for `seal`.
     struct Fingerprints: Sendable {
@@ -132,6 +137,27 @@ enum CloudBoundary {
             #endif
             throw CloudBoundaryError.privateContent(hit)
         }
+        // Vision — the fourth check: every picture. One from an entry must come from an entry this request lists as read
+        // and that isn't Private; and no picture's bytes (as stored, or as sent) may be a Private entry's picture, whoever
+        // attached it.
+        if !draft.pictures.isEmpty {
+            let privateIDs = Set(marks.map(\.id))
+            let listed = Set(draft.readEntries.map(\.nodeID))
+            for p in draft.pictures {
+                if let n = p.nodeID, privateIDs.contains(n) || !listed.contains(n) {
+                    refusals += 1
+                    NSLog("[CloudBoundary] REFUSED a request: a picture from entry %@ (%@)", String(n.prefix(8)),
+                          privateIDs.contains(n) ? "Private" : "not listed as read")
+                    throw CloudBoundaryError.privatePicture
+                }
+            }
+            let hashes = await privatePictureHashes()
+            if let p = draft.pictures.first(where: { hashes.contains($0.sourceHash) || hashes.contains($0.sentHash) }) {
+                refusals += 1
+                NSLog("[CloudBoundary] REFUSED a request: a picture (%@) is a Private entry's picture", String(p.sourceHash.prefix(12)))
+                throw CloudBoundaryError.privatePicture
+            }
+        }
         return SealedCloudRequest(draft: draft, checkedPrivateEntries: marks.count)
     }
 
@@ -146,12 +172,15 @@ enum CloudBoundary {
 enum CloudBoundaryError: LocalizedError, Equatable {
     case noConsent
     case privateContent(String)
+    case privatePicture
     case routeChanged
 
     var errorDescription: String? {
         switch self {
         case .noConsent: return "Claude hasn't been switched on yet. Pick Claude in the model menu and agree to what it sends."
         case .routeChanged: return "The model changed while this question was being prepared, so nothing was sent. Ask again."
+        case .privatePicture:
+            return "Nothing was sent: a picture in this request belongs to an entry marked Private. Private entries' pictures never go to Claude."
         case .privateContent:
             return "Nothing was sent: this request would have included something from an entry marked Private. Private entries never go to Claude."
         }
@@ -173,6 +202,8 @@ struct CloudDraft: Sendable {
     var userTypedHistory: [String] = []
     /// The entries whose words are in this request (this turn's packet + replayed packets): "What it read".
     var readEntries: [CloudReadEntry]
+    /// Vision — this turn's pictures (they ride on the last user message). Checked by `seal`.
+    var pictures: [ModelPicture] = []
 
     /// Real roles, alternating, starting with a user turn (the Messages API refuses anything else): runs of the same
     /// role are joined, and a leading assistant turn is dropped.
@@ -200,4 +231,7 @@ struct SealedCloudRequest: Sendable {
         self.draft = draft
         self.checkedPrivateEntries = checkedPrivateEntries
     }
+    #if DEBUG
+    init(debugDraft: CloudDraft) { draft = debugDraft; checkedPrivateEntries = -1 }
+    #endif
 }

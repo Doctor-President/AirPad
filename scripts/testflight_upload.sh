@@ -70,6 +70,23 @@ say "Xcode: $(xcodebuild -version | head -1)  |  Key $ASC_KEY_ID  Team $TEAM_ID 
 
 # ---- 1. Archive (Release). API key lets xcodebuild provision the ----
 #         distribution cert + App Store profile headlessly on first run.
+# Vision amend (b), 2026-12-18 — a testing build must never go up under a LOWER version than the last one this branch
+# uploaded: TestFlight files it under that older version and never offers it as the update (the first cut's
+# 202612181246 went up as 1.0.7 beside 1.2 builds, and T couldn't find it). The last version per branch is kept in
+# scripts/testflight_versions.tsv (tracked; written after each successful upload — commit it with the work).
+VERSIONS_FILE="$REPO_ROOT/scripts/testflight_versions.tsv"
+BRANCH="$(git -C "$REPO_ROOT" branch --show-current 2>/dev/null || true)"; BRANCH="${BRANCH:-detached}"
+EFFECTIVE_VERSION="${AIRPAD_MARKETING_VERSION:-$(sed -n 's/^ *MARKETING_VERSION: *"\{0,1\}\([0-9.]*\)"\{0,1\}.*/\1/p' "$REPO_ROOT/project.yml" | head -1)}"
+version_lt() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" == "$1" ]]; }
+if [[ "${AIRPAD_APP_STORE_BUILD:-0}" != "1" && -r "$VERSIONS_FILE" ]]; then
+  LAST_VERSION="$(awk -F'\t' -v b="$BRANCH" '$1==b {print $2}' "$VERSIONS_FILE" | sort -V | tail -1)"   # the highest on file
+  if [[ -n "$LAST_VERSION" ]] && version_lt "$EFFECTIVE_VERSION" "$LAST_VERSION"; then
+    die "This testing build would go up as $EFFECTIVE_VERSION, lower than $LAST_VERSION (already uploaded from '$BRANCH').
+  TestFlight would file it under $EFFECTIVE_VERSION and never offer it as the update.
+  Set AIRPAD_MARKETING_VERSION=$LAST_VERSION (or higher) and run again."
+  fi
+fi
+say "Version check: $EFFECTIVE_VERSION on '$BRANCH' (highest uploaded from this branch: ${LAST_VERSION:-none on file})"
 rm -rf "$ARCHIVE_PATH" "$EXPORT_DIR"
 DEV_TUNER_ARGS=()
 # live-19 (4) — TestFlight-only code (the speech-engine switch) compiles in via the TESTFLIGHT condition. The LAUNCH
@@ -153,3 +170,7 @@ xcrun altool --upload-app \
   --apiIssuer "$ASC_ISSUER_ID" || die "Upload failed — see altool output above."
 
 printf '\n\033[32m✅ Uploaded — check TestFlight in ~2-3 min\033[0m\n'
+if [[ "${AIRPAD_APP_STORE_BUILD:-0}" != "1" ]]; then
+  printf '%s\t%s\t%s\t%s\n' "$BRANCH" "$EFFECTIVE_VERSION" "$BUILD_NUMBER" "$(git -C "$REPO_ROOT" rev-parse --short HEAD)" >> "$VERSIONS_FILE"
+  say "Recorded $EFFECTIVE_VERSION ($BUILD_NUMBER) for '$BRANCH' in scripts/testflight_versions.tsv — commit it with the work."
+fi

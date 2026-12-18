@@ -395,6 +395,10 @@ struct LibrarianSurface: View {
             default: break
             }
             // Vision — stills: `-VisionStillAttach YES` attaches a test photo (a drawn landscape) before any auto-send.
+            if UserDefaults.standard.bool(forKey: "VisionStillAttach") || UserDefaults.standard.string(forKey: "CloudStill") != nil {
+                FirstRunCalloutKey.allCases.forEach { $0.markShown() }   // stills: no coach marks over the answer
+                activeCallout = nil
+            }
             if UserDefaults.standard.bool(forKey: "VisionStillAttach") {
                 Task { await librarian.attachPicture(VisionStills.photo()) }
             }

@@ -217,7 +217,8 @@ enum WalkAway {
             req.strategy = .fail
             do {
                 try BGTaskScheduler.shared.submit(req)
-                WalkAway.log("continued task submitted (\(id.suffix(8)))")
+                let gpu = BGTaskScheduler.supportedResources.contains(.gpu)
+                WalkAway.log("continued task submitted (\(id.suffix(8))) · background GPU on this device: \(gpu ? "yes" : "no")")
             } catch {
                 WalkAway.log("continued task: submit failed — \(error.localizedDescription) [\((error as NSError).code)]")
             }

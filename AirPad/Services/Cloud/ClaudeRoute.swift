@@ -101,10 +101,10 @@ enum CloudSpend {
         return m
     }
     static func today() -> Day { all()[dayKey()] ?? Day() }
-    static func record(_ u: AnthropicClient.Usage, model: String) {
+    static func record(_ u: AnthropicClient.Usage, model: String, countsAnswer: Bool = true) {
         var m = all()
         var day = m[dayKey()] ?? Day()
-        day.answers += 1
+        if countsAnswer { day.answers += 1 }   // walk-away spike: a repeated request adds tokens and cost, not an answer
         day.inputTokens += u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens
         day.outputTokens += u.outputTokens
         if let e = ClaudePrices.estimate(u, model: model) { day.dollars += e } else { day.unpriced += 1 }

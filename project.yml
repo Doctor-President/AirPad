@@ -321,6 +321,9 @@ targets:
         # `FullscreenVideoPlayer`).
         UIBackgroundModes:
           - audio
+        # Walk-away spike (scratch branch `spike-walk-away`) — the Librarian answer's continued-processing task.
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.doctorpresident.airpad.answer.*
         CFBundleURLTypes:
           - CFBundleURLName: com.doctorpresident.airpad
             CFBundleURLSchemes:

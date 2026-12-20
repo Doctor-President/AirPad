@@ -975,6 +975,14 @@ enum ModelRouter {
                 text
             }
         } else {
+            // Walk-away spike (scratch branch) — under the Background request arm Apple's model answers NON-streamed
+            // (`respond`), as Apple advises for background work; observation only.
+            if WalkAway.appleNonStreamed {
+                await firstToken.mark()   // review #5 — the 45 s first-token watchdog doesn't apply to a non-streamed call
+                let whole = try await session.respond(to: request.prompt)
+                continuation.yield(.answer(whole.content))
+                return
+            }
             stream = session.streamResponse(to: request.prompt)
         }
         for try await snapshot in stream {
@@ -1103,6 +1111,13 @@ enum ModelRouter {
             let body = CustomServer.ollamaChatBody(model: modelName, messages: PictureWire.messages(messages, pictures: pictures, format: .ollamaImages),
                                                    numCtx: target.contextTokens,
                                                    think: target.thinking == true ? think : nil, stream: true)
+            // Walk-away spike (scratch branch) — the same request, non-streamed, for the Background request arm.
+            if WalkAway.arm == .request, let base = URL(string: endpoint) {
+                var copy = body; copy["stream"] = false
+                WalkAway.offerServerRecipe(.init(route: .server, model: modelName,
+                                                 request: CustomServer.request(base, "api/chat", method: "POST", body: copy, timeout: 600),
+                                                 shownBody: nil, pictures: [], readEntries: []))
+            }
             _ = try await CustomServer.streamOllamaChat(endpoint: endpoint, body: body,
                                                         onContent: { continuation.yield(.answer($0)) },
                                                         onThinking: { continuation.yield(.thinking($0)) })
@@ -1132,6 +1147,12 @@ enum ModelRouter {
         if let numCtx { body["options"] = ["num_ctx": numCtx] }
         if let effort { body["reasoning_effort"] = effort }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        // Walk-away spike (scratch branch) — the same request, non-streamed, for the Background request arm.
+        if WalkAway.arm == .request {
+            var copy = body; copy["stream"] = false
+            var r = request; r.httpBody = try? JSONSerialization.data(withJSONObject: copy); r.timeoutInterval = 600
+            WalkAway.offerServerRecipe(.init(route: .server, model: modelName, request: r, shownBody: nil, pictures: [], readEntries: []))
+        }
 
         let (bytes, response): (URLSession.AsyncBytes, URLResponse)
         do {

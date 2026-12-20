@@ -520,6 +520,9 @@ final class ChatSession {
         let cloudModel: String? = { if case .anthropic(let m) = route { return m } else { return nil } }()
         let hostRequestID: String? = { if case .host = route { return UUID().uuidString } else { return nil } }()
         currentRequestID = hostRequestID
+        // Walk-away spike (scratch branch) — the testing switch's arm wraps this turn (the Host route is left as it is).
+        let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route)
+        walkAway?.candidates = citations ?? []
         // Brief BR — send a proper CHAT: prior turns as REAL user/assistant roles + this turn's
         // `modelText` (the read/survey packet) as the current user message, with the backend's
         // context window as `numCtx`. The `messages.dropLast()` excludes the user bubble just
@@ -594,6 +597,7 @@ final class ChatSession {
                 draft.pictures = pictures   // vision — checked by `seal` (the fourth check), sent as image blocks
                 draft.userTypedHistory = history.filter { $0["role"] == "user" }.compactMap { $0["content"] }
                 let sealed = try await CloudBoundary.seal(draft)
+                walkAway?.claudeRecipe = WalkAway.claudeRecipe(sealed)   // walk-away spike: the same sealed request, non-streamed
                 let record = AnthropicClient.TurnRecord()
                 cloudRecord = record
                 ModelRouter.lastAnswerSource = .init(route: .server, model: ChatProvenance.cloudTag(cloudModel))
@@ -627,12 +631,14 @@ final class ChatSession {
                 case .answer(let t):
                     if prefillNotice != nil { prefillNotice = nil }   // BW5 — the first token replaces the "Reading…" line
                     appendAnswerDelta(t)   // routes a leaked chain-of-thought to the Thought-process block, keeps the answer clean
+                    walkAway?.progress(chars: streamingText.count)
                     if streamingText.count - lastPersistedLength >= Self.partialPersistThreshold {
                         lastPersistedLength = streamingText.count
                         flush()
                     }
                     if runaway.feed(t) { stopRequest = stopRequest ?? .tooLong }
                 case .finished(let reason):
+                    walkAway?.markStreamDone()   // walk-away spike (review #10): a finished answer is never handed over
                     if reason == "length" { stopRequest = stopRequest ?? .tooLong }   // Ollama hit num_predict
                 }
                 if stopRequest != nil { break }
@@ -817,6 +823,11 @@ final class ChatSession {
                                        isPartial: committed?.isPartial == true)
         }
         #endif
+        // Walk-away spike — the foreground turn is over (a handed-over turn lives on until its background answer lands).
+        if let walkAway {
+            let committed = messages.last.flatMap { $0.role == .assistant && $0.id == streamingMessageID ? $0 : nil }
+            walkAway.end(finished: committed != nil && committed?.stopped == nil && committed?.isPartial != true && !(committed?.text.isEmpty ?? true))
+        }
         streamingText = ""
         isStreaming = false
         streamingNoMatch = false
@@ -1908,6 +1919,56 @@ final class ChatSession {
         if let resend = resendHandler { await resend(userText) } else { await send(userText) }
     }
 
+    // MARK: - Walk-away spike (scratch branch `spike-walk-away`, never merged)
+
+    /// Stop the streaming turn for the walk-away switch (handed to the background, or iOS ended its time); what arrived is
+    /// kept and the turn's line says why.
+    func walkAwayStop(_ reason: AnswerCap.Stop) {
+        guard isStreaming else { return }
+        stop(reason)
+    }
+
+    /// A background request's whole answer replaces the kept partial, numbered against the turn's own sources. It is a
+    /// FRESH answer (the same request sent again, non-streamed), so it need not begin with the partial's words: it replaces
+    /// the partial whole, and the log says whether it extended it (grow-only in the BUG 36 sense holds only then). The
+    /// answer's own cost record adds the repeated request's usage (made when the stream left before any usage arrived).
+    func walkAwayDeliver(messageID: UUID, text: String, usage: AnthropicClient.Usage?, model: String, candidates: [Message.Citation]?) -> String {
+        guard let i = messages.firstIndex(where: { $0.id == messageID && $0.role == .assistant }) else { return "answer's turn not in this chat" }
+        var n = CitationNumberer(candidates: candidates ?? [])
+        n.feed(Self.stripThinkTags(text))
+        n.settleAll()
+        let r = n.result()
+        let full = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !full.isEmpty else { walkAwayFailed(messageID: messageID); return "background answer was empty: partial kept, the turn says so" }
+        let before = messages[i].text
+        let extended = full.hasPrefix(before)
+        messages[i].text = full
+        messages[i].citations = r.citations.isEmpty ? nil : r.citations
+        messages[i].stopped = nil
+        messages[i].isPartial = nil
+        if let usage {
+            if var info = CloudLedger.shared.answer(messageID) {
+                info.usage.inputTokens += usage.inputTokens; info.usage.outputTokens += usage.outputTokens
+                info.usage.cacheReadTokens += usage.cacheReadTokens; info.usage.cacheWriteTokens += usage.cacheWriteTokens
+                info.estimateUSD = ClaudePrices.estimate(info.usage, model: model)
+                CloudLedger.shared.recordAnswer(messageID, info)
+            } else {
+                CloudLedger.shared.recordAnswer(messageID, CloudAnswerInfo(
+                    model: model, usage: usage, estimateUSD: ClaudePrices.estimate(usage, model: model),
+                    priceTableDate: ClaudePrices.asOf, readEntries: [], historyTurns: 0, droppedHistoryTurns: 0))
+            }
+        }
+        flush()
+        return "answer replaced the partial (\(full.count) chars; partial was \(before.count), \(extended ? "extended it" : "a fresh wording"))"
+    }
+
+    /// The background request failed or came back empty: the partial stays and the turn says it couldn't finish.
+    func walkAwayFailed(messageID: UUID) {
+        guard let i = messages.firstIndex(where: { $0.id == messageID && $0.role == .assistant }) else { return }
+        messages[i].stopped = .leftApp
+        flush()
+    }
+
     // MARK: - Host re-attach (BUG 36 Pillar 2 — the true walk-away)
 
     /// ★ Automatic re-attach on foreground / relaunch. If the transcript ends in a HOST
@@ -1920,6 +1981,7 @@ final class ChatSession {
     /// error leaves the partial + its "Continue" re-prompt fallback intact — never a
     /// banner. Idempotent + guarded (safe to call from both scenePhase and send()).
     func resumeHeldIfNeeded() async {
+        WalkAway.applyPending(to: self)   // walk-away spike: an answer finished in the background while this chat was away
         guard !isStreaming, !isResuming else { return }
         guard let last = messages.last, last.role == .assistant,
               last.isPartial == true, let requestID = last.requestID else { return }

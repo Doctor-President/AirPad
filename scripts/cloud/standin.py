@@ -254,10 +254,20 @@ class H(BaseHTTPRequestHandler):
         if cites:
             words += ["from", "entry"] + [f"[{c}]" for c in cites]
         words += ["(stand-in)."]
+        # Walk-away spike: --long N pads the answer to N words (with --delay, a turn that outlasts 30 s).
+        if ARGS.long and len(words) < ARGS.long:
+            words += [f"w{i}" for i in range(ARGS.long - len(words))]
         # Text at ~4 characters a token; each picture as the API bills it: ceil(w/28) * ceil(h/28).
         text_chars = len(json.dumps(body.get("system", ""))) + sum(
             len(m["content"]) if isinstance(m.get("content"), str) else sum(len(b.get("text", "")) for b in m["content"]) for m in msgs)
         in_tokens = max(1, text_chars // 4) + sum(-(-w // 28) * -(-h // 28) for (w, h, _, _) in pics)
+        if body.get("stream") is not True:
+            # Walk-away spike: a non-streamed Messages call (the background request) — the same words, after the same time.
+            time.sleep(ARGS.delay * len(words))
+            return self.send_json(200, {"id": "msg_standin", "type": "message", "role": "assistant", "model": model,
+                "content": [{"type": "text", "text": " ".join(words)}], "stop_reason": "end_turn", "stop_sequence": None,
+                "usage": {"input_tokens": in_tokens, "output_tokens": len(words) * 2, "cache_read_input_tokens": 0,
+                          "cache_creation_input_tokens": 0}})
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.send_header("cache-control", "no-cache")
@@ -311,6 +321,7 @@ def main():
     p.add_argument("--port", type=int, default=8790)
     p.add_argument("--log", default=None)
     p.add_argument("--delay", type=float, default=0.01)
+    p.add_argument("--long", type=int, default=0)
     p.add_argument("--openai", choices=["sees", "blind", "hang"], default=None)
     ARGS = p.parse_args()
     srv = ThreadingHTTPServer(("127.0.0.1", ARGS.port), H)

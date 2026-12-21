@@ -86,6 +86,9 @@ enum ModelRouter {
     /// remote path); then Ollama over FM when the endpoint parses; else FM so a malformed
     /// setting can't strand the user.
     static var active: Provider {
+        #if DEBUG || DEVSWITCHES
+        if let o = WalkAway.scriptedRoute { return o }   // walk-away spike: a scripted run's model, process-local, never saved
+        #endif
         // Cloud keys first cut — Claude answers when it is chosen in the model menu and can answer (testing build, a key
         // saved, a model picked, consent given). Otherwise the local derivation below, unchanged.
         if chosenRoute == .claude, let m = claudeReadyModel { return .anthropic(model: m) }
@@ -103,6 +106,9 @@ enum ModelRouter {
     /// is not a chat answer reads this: chat titles, Map cluster labels, the session summary, web-query wording, the
     /// web tool loop, enrichment. With Claude chosen it is what would answer if Claude weren't.
     static var localActive: Provider {
+        #if DEBUG || DEVSWITCHES
+        if let o = WalkAway.scriptedRoute { return o }   // walk-away spike: a scripted run's model, process-local, never saved
+        #endif
         // C2c / C4b2 (T ruling 2026-10-09: pairing is durable, model choice is independent of it) — ONE derivation of
         // who answers. The user's pick wins when it can answer: Apple Intelligence (when ready on this iPhone) or their
         // own server (when configured). Otherwise a paired Mac, then the server, then Apple Intelligence. A Mac that's

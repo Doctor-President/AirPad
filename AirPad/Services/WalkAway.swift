@@ -500,6 +500,66 @@ enum WalkAway {
         #endif
     }
 
+    // MARK: - Scripted run (round 2): the testing panel asks a scripted General question in a chat that is never saved
+
+    /// While a scripted run is going, the model it uses (Apple's, or the server as the user set it up). Process-local:
+    /// never written anywhere, so the composer's model pill and the saved choice are untouched.
+    nonisolated(unsafe) static var scriptedRoute: ModelRouter.Provider?
+
+    @MainActor enum Scripted {
+        static let q700 = "Write an explanation, about 700 words, of how ocean tides work."
+        static let q1500 = "Write a detailed explanation, about 1,500 words, of how ocean tides work, section by section."
+        static var chat: ChatSession?
+        static var librarian: LibrarianState?
+        static var watcher: Task<Void, Never>?
+
+        static func start(question: String, apple: Bool, store: CorpusStore) {
+            if chat?.isStreaming == true || watcher != nil { WalkAway.log("scripted run: one is still going; not started"); return }
+            if apple {
+                guard ModelRouter.onDeviceAvailable else { WalkAway.log("scripted run: Apple Intelligence isn't available; not started"); return }
+                WalkAway.scriptedRoute = .foundationModel
+            } else {
+                guard let e = ModelRouter.configuredEndpoint else { WalkAway.log("scripted run: no server is set up; not started"); return }
+                WalkAway.scriptedRoute = .ollama(endpoint: e)
+            }
+            let d = UserDefaults.standard
+            let savedMode = d.object(forKey: "librarianCorpusAware")   // a fresh LibrarianState persists its mode: put it back
+            let lib = LibrarianState()
+            lib.corpusAware = false
+            if let savedMode { d.set(savedMode, forKey: "librarianCorpusAware") } else { d.removeObject(forKey: "librarianCorpusAware") }
+            lib.selectedScope = .corpus
+            let c = ChatSession()
+            chat = c; librarian = lib
+            c.resendHandler = { [weak lib, weak c] q in
+                guard let lib, let c else { return }
+                await lib.groundedSend(query: q, store: store, chat: c)
+            }
+            WalkAway.log("scripted run: \(apple ? "Apple Intelligence" : "your server, as set up") · General · \(question == q1500 ? "1,500" : "700")-word question · a chat that is never saved")
+            c.startTurn {
+                await lib.refreshActiveModel()
+                await lib.groundedSend(query: question, store: store, chat: c)
+                if let savedMode { d.set(savedMode, forKey: "librarianCorpusAware") } else { d.removeObject(forKey: "librarianCorpusAware") }
+            }
+            let t0 = Date()
+            watcher = Task { @MainActor in
+                var quietSince: Date?
+                while Date().timeIntervalSince(t0) < 1_500 {
+                    try? await Task.sleep(for: .seconds(1))
+                    let last = c.messages.last
+                    let unfinished = last?.stopped == .handedOff || last?.stopped == .leftApp || last?.isPartial == true
+                    let busy = c.isStreaming || (unfinished && (UIApplication.shared.applicationState != .active || !Turn.live.isEmpty))
+                    if busy || UIApplication.shared.applicationState != .active { quietSince = nil; continue }
+                    quietSince = quietSince ?? Date()
+                    if Date().timeIntervalSince(quietSince!) >= 8 { break }
+                }
+                let last = c.messages.last.flatMap { $0.role == .assistant ? $0 : nil }
+                WalkAway.log("scripted run RESULT: \(last?.text.count ?? 0) chars · stopped line: \(last?.stopped.map { AnswerCap.line(for: $0) } ?? "none") · partial: \(last?.isPartial == true ? "yes" : "no") · note: \(last?.walkAwayNote ?? "none") · error: \(c.lastError.map { WalkAway.scrub($0) } ?? "none") · \(Int(Date().timeIntervalSince(t0))) s after start")
+                WalkAway.scriptedRoute = nil
+                watcher = nil
+            }
+        }
+    }
+
     // MARK: - Pick-up: an unfinished server / Claude answer is asked again when the user comes back
 
     @MainActor enum PickUp {
@@ -726,8 +786,10 @@ import SwiftUI
 
 /// Settings › About › Version ×5 › "Leaving the app (testing)": the walk-away spike's switch and what happened.
 struct WalkAwayTestingPanel: View {
+    @Environment(CorpusStore.self) private var store
     @State private var arm = WalkAway.arm
     @State private var lines = WalkAway.logLines
+    @State private var scriptedApple = true
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Leaving the app (testing)").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
@@ -753,6 +815,18 @@ struct WalkAwayTestingPanel: View {
                     .accessibilityLabel(lines.suffix(400).joined(separator: "\n"))
                     .accessibilityIdentifier("walkAwayLog")
             }
+            // Round 2 — a scripted General question in a chat that is never saved (the model pill is untouched).
+            Picker("Scripted question on", selection: $scriptedApple) {
+                Text("Apple Intelligence").tag(true)
+                Text("Your server").tag(false)
+            }
+            .pickerStyle(.segmented).font(.system(size: 12)).accessibilityIdentifier("walkAwayScriptedRoute")
+            HStack(spacing: 16) {
+                Button("Ask 700 words") { WalkAway.Scripted.start(question: WalkAway.Scripted.q700, apple: scriptedApple, store: store); lines = WalkAway.logLines }
+                    .buttonStyle(.borderless).accessibilityIdentifier("walkAwayAsk700")
+                Button("Ask 1,500 words") { WalkAway.Scripted.start(question: WalkAway.Scripted.q1500, apple: scriptedApple, store: store); lines = WalkAway.logLines }
+                    .buttonStyle(.borderless).accessibilityIdentifier("walkAwayAsk1500")
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink)
             Text("\(lines.count) lines in the log").font(.system(size: 10)).foregroundStyle(AppearancePalette.ink.opacity(0.5))
                 .accessibilityIdentifier("walkAwayLogCount")
             HStack(spacing: 16) {

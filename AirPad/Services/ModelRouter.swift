@@ -1113,7 +1113,7 @@ enum ModelRouter {
                                                    think: target.thinking == true ? think : nil, stream: true)
             // Walk-away spike (scratch branch) — the same request, non-streamed, for the Background request arm.
             if WalkAway.arm == .request, let base = URL(string: endpoint) {
-                var copy = body; copy["stream"] = false
+                var copy = body; copy["stream"] = WalkAway.serverBackgroundStreams
                 WalkAway.offerServerRecipe(.init(route: .server, model: modelName,
                                                  request: CustomServer.request(base, "api/chat", method: "POST", body: copy, timeout: 600),
                                                  shownBody: nil, pictures: [], readEntries: []))
@@ -1149,7 +1149,7 @@ enum ModelRouter {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         // Walk-away spike (scratch branch) — the same request, non-streamed, for the Background request arm.
         if WalkAway.arm == .request {
-            var copy = body; copy["stream"] = false
+            var copy = body; copy["stream"] = WalkAway.serverBackgroundStreams
             var r = request; r.httpBody = try? JSONSerialization.data(withJSONObject: copy); r.timeoutInterval = 600
             WalkAway.offerServerRecipe(.init(route: .server, model: modelName, request: r, shownBody: nil, pictures: [], readEntries: []))
         }
@@ -2095,6 +2095,14 @@ extension ModelRouter {
             lastAnswerSource = AnswerSource(route: .server, model: model)
             let body = CustomServer.ollamaChatBody(model: model, messages: nativizeToolMessages(messages), numCtx: target.contextTokens,
                                                    think: target.thinking == true ? !reasoningOff : nil, stream: true, tools: tools)
+            // Walk-away spike, round 2 — a tool-loop step offers its request too: the same messages, non-streamed and with
+            // no tools (so the background copy answers from what it has instead of asking for a search).
+            if WalkAway.arm == .request {
+                var copy = body; copy["stream"] = WalkAway.serverBackgroundStreams; copy.removeValue(forKey: "tools")
+                WalkAway.offerServerRecipe(.init(route: .server, model: model,
+                                                 request: CustomServer.request(base, "api/chat", method: "POST", body: copy, timeout: 600),
+                                                 shownBody: nil, pictures: [], readEntries: []))
+            }
             let r = try await CustomServer.streamOllamaChat(endpoint: endpoint, body: body,
                                                             onContent: onContentDelta, onThinking: onReasoningDelta)
             return AgentTurn(content: r.content, toolCalls: r.toolCalls)
@@ -2110,6 +2118,12 @@ extension ModelRouter {
         if let tools { body["tools"] = tools }
         if let effort { body["reasoning_effort"] = effort }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        // Walk-away spike, round 2 — the tool-loop step's request, non-streamed and with no tools, for the Background request arm.
+        if WalkAway.arm == .request {
+            var copy = body; copy["stream"] = WalkAway.serverBackgroundStreams; copy.removeValue(forKey: "tools")
+            var r = request; r.httpBody = try? JSONSerialization.data(withJSONObject: copy); r.timeoutInterval = 600
+            WalkAway.offerServerRecipe(.init(route: .server, model: model, request: r, shownBody: nil, pictures: [], readEntries: []))
+        }
 
         let (bytes, response): (URLSession.AsyncBytes, URLResponse)
         do {

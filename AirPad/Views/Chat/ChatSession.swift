@@ -128,6 +128,9 @@ final class ChatSession {
         var pictures: [PictureNote]?
         /// Vision — a small JPEG of the attached picture (≤ 240 px), for the user's bubble. Nil when none.
         var attachedThumb: Data?
+        /// Walk-away spike (scratch branch) — what happened to this answer around leaving the app (e.g. asked again on
+        /// return). Nil everywhere else (legacy decodes nil).
+        var walkAwayNote: String?
 
         init(id: UUID = UUID(), role: Role, text: String, citations: [Citation]? = nil, readReceipt: ReadReceipt? = nil, activity: ToolActivity? = nil, isPartial: Bool? = nil, requestID: String? = nil, generalKnowledge: Bool? = nil, declined: Bool? = nil, modelText: String? = nil, systemPrompt: String? = nil, threadStart: UUID? = nil) {
             self.declined = declined
@@ -212,8 +215,11 @@ final class ChatSession {
     /// The Ask bar's Stop while an answer streams: keep what arrived, mark it stopped, end the turn.
     func stopAnswer() {
         guard isStreaming else { return }
+        walkAwayEndWhy = walkAwayEndWhy ?? "you pressed Stop"
         stop(.user)
     }
+    /// Walk-away spike — why the current turn ended (the first cause wins; read when the turn's walk-away record ends).
+    var walkAwayEndWhy: String?
 
     private func stop(_ reason: AnswerCap.Stop) {
         if stopRequest == nil { stopRequest = reason }
@@ -225,9 +231,32 @@ final class ChatSession {
         stopRequest = nil
         turnWatchdog?.cancel()
         let limit = AnswerCap.wallClockSeconds
+        walkAwayEndWhy = nil
+        // Walk-away spike, round 2 — under any arm but Off the limit counts the time the app actually RAN: `Task.sleep`
+        // sleeps on the continuous clock, which kept counting while the app was suspended, so an answer frozen by a
+        // locked phone read "ran too long" the instant the user came back (T, 12-20, ~15:59 → 16:56). Off keeps today's.
+        if WalkAway.arm != .off {
+            turnWatchdog = Task { [weak self] in
+                var ran: Double = 0
+                var last = ContinuousClock.now
+                while ran < limit {
+                    try? await Task.sleep(for: .seconds(1))
+                    if Task.isCancelled { return }
+                    let now = ContinuousClock.now
+                    let dt = Double((now - last).components.seconds) + Double((now - last).components.attoseconds) / 1e18
+                    last = now
+                    ran += min(dt, 2)   // a suspension counts as at most 2 s
+                }
+                guard let self, self.isStreaming else { return }
+                self.walkAwayEndWhy = self.walkAwayEndWhy ?? "the turn limit (\(Int(limit)) s of running time)"
+                self.stop(.tooLong)
+            }
+            return
+        }
         turnWatchdog = Task { [weak self] in
             try? await Task.sleep(for: .seconds(limit))
             guard !Task.isCancelled, let self, self.isStreaming else { return }
+            self.walkAwayEndWhy = self.walkAwayEndWhy ?? "the turn limit (\(Int(limit)) s on the continuous clock, which counts time the app was suspended)"
             self.stop(.tooLong)
         }
     }
@@ -521,7 +550,7 @@ final class ChatSession {
         let hostRequestID: String? = { if case .host = route { return UUID().uuidString } else { return nil } }()
         currentRequestID = hostRequestID
         // Walk-away spike (scratch branch) — the testing switch's arm wraps this turn (the Host route is left as it is).
-        let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route)
+        let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route, path: webResults != nil ? "plain (app-routed search)" : "plain")
         walkAway?.candidates = citations ?? []
         // Brief BR — send a proper CHAT: prior turns as REAL user/assistant roles + this turn's
         // `modelText` (the read/survey packet) as the current user message, with the backend's
@@ -636,10 +665,10 @@ final class ChatSession {
                         lastPersistedLength = streamingText.count
                         flush()
                     }
-                    if runaway.feed(t) { stopRequest = stopRequest ?? .tooLong }
+                    if runaway.feed(t) { walkAwayEndWhy = walkAwayEndWhy ?? "the loop guard (the answer repeated itself)"; stopRequest = stopRequest ?? .tooLong }
                 case .finished(let reason):
                     walkAway?.markStreamDone()   // walk-away spike (review #10): a finished answer is never handed over
-                    if reason == "length" { stopRequest = stopRequest ?? .tooLong }   // Ollama hit num_predict
+                    if reason == "length" { walkAwayEndWhy = walkAwayEndWhy ?? "AirPad's answer cap (\(maxTokens.map(String.init) ?? "?") tokens; the model stopped at its limit)"; stopRequest = stopRequest ?? .tooLong }   // Ollama hit num_predict
                 }
                 if stopRequest != nil { break }
             }
@@ -752,6 +781,7 @@ final class ChatSession {
             // `.user` message remains so retry can re-send it).
             settleAnswer()
             LibRec.set("failed", .bool(true))
+            if stopRequest == nil || !(error is CancellationError) { walkAwayEndWhy = walkAwayEndWhy ?? "error: \(WalkAway.describe(error))" }
             let partial = numberer.result().text.trimmingCharacters(in: .whitespacesAndNewlines)
             if let stop = stopRequest {
                 // live-28 (1) — stopped (a cap or the user): keep what arrived as a STOPPED answer, never a partial — no
@@ -826,7 +856,9 @@ final class ChatSession {
         // Walk-away spike — the foreground turn is over (a handed-over turn lives on until its background answer lands).
         if let walkAway {
             let committed = messages.last.flatMap { $0.role == .assistant && $0.id == streamingMessageID ? $0 : nil }
-            walkAway.end(finished: committed != nil && committed?.stopped == nil && committed?.isPartial != true && !(committed?.text.isEmpty ?? true))
+            let done = committed != nil && committed?.stopped == nil && committed?.isPartial != true && !(committed?.text.isEmpty ?? true)
+            walkAway.end(finished: done, why: walkAwayEndWhy ?? (done ? "finished" : committed == nil ? "no answer kept (\(lastError ?? "no error shown"))" : committed?.isPartial == true ? "the stream ended early with no error and no stop" : "ended without a reason"))
+            walkAwayEndWhy = nil
         }
         streamingText = ""
         isStreaming = false
@@ -991,6 +1023,10 @@ final class ChatSession {
         messages.append(Message(role: .user, text: displayText))
         pendingUser = nil
         isStreaming = true
+        // Walk-away spike, round 2 — the tool loop is a turn too (round 1 wrapped only `send`, so T's server turns, which
+        // come here because a search key is saved, ran unwrapped: no log, no hand-over, no notification).
+        let twID = UUID()
+        let walkAway = WalkAway.beginTurn(session: self, messageID: twID, route: toolProvider, path: "tool loop (search key saved, prefetch \(prefetch.rawValue))")
         // CH Session 2 — only a URL this turn's tools return (or the user typed) may appear in the answer.
         filterAllowed = WebGrounding.urls(in: displayText)
         answerFilter = WebAnswerFilter(allowed: filterAllowed)
@@ -1038,7 +1074,8 @@ final class ChatSession {
                 Task { @MainActor in
                     guard let self else { return }
                     self.appendAnswerDelta(delta)   // route a leaked CoT to the Thought-process block
-                    if self.toolRunaway.feed(delta) { self.stop(.tooLong) }
+                    WalkAway.Turn.current?.progress(chars: self.streamingText.count)
+                    if self.toolRunaway.feed(delta) { self.walkAwayEndWhy = self.walkAwayEndWhy ?? "the loop guard (the answer repeated itself)"; self.stop(.tooLong) }
                 }
             }
             // Brief AL3 — the reasoning channel (Thinking on, Host path): stream the thought
@@ -1246,7 +1283,7 @@ final class ChatSession {
                             tools: turnTools, think: false, maxTokens: maxTokens,
                             onContentDelta: stepDelta, onReasoningDelta: stepReasoning)
                     }
-                    if turn.hitLength { stopRequest = stopRequest ?? .tooLong }   // Ollama stopped it at num_predict
+                    if turn.hitLength { walkAwayEndWhy = walkAwayEndWhy ?? "AirPad's answer cap (\(maxTokens.map(String.init) ?? "?") tokens)"; stopRequest = stopRequest ?? .tooLong }   // Ollama stopped it at num_predict
                     #if DEBUG
                     WebTrace.shared.note("step", ["step": step, "startMs": stepStart, "model": ModelRouter.lastAnswerSource?.model ?? "",
                                                   "firstContentMs": traceStep.firstContentMs ?? -1,
@@ -1289,7 +1326,7 @@ final class ChatSession {
             streamingText = ""
             if appWroteEmpty {
                 // 2b · 1d — the app's own line: no provenance (no "+ web" caption), no general-knowledge line.
-                messages.append(Message(role: .assistant, text: outcome.answer))
+                messages.append(Message(id: twID, role: .assistant, text: outcome.answer))
                 LibRec.set("appAnswer", .token("search-empty"))
                 #if DEBUG
                 GauntletTap.shared.notePath("search-empty")
@@ -1322,7 +1359,7 @@ final class ChatSession {
                                                        supported: EvidenceSupport.supported(answer: r.text, question: displayText,
                                                                                             passages: EvidenceSupport.text(outcome.links)))
                     let ungrounded = line != nil
-                    var answer = Message(role: .assistant, text: r.text,
+                    var answer = Message(id: twID, role: .assistant, text: r.text,
                                          citations: r.citations.isEmpty ? nil : r.citations,
                                          generalKnowledge: ungrounded ? true : nil)
                     answer.provenance = Self.answerProvenance(web: !outcome.links.isEmpty, library: false)   // live-27 (4)
@@ -1345,7 +1382,7 @@ final class ChatSession {
             settleAnswer()
             let r = numberer.result()
             let text = WebAnswerFilter.apply(r.text, allowed: filterAllowed).trimmingCharacters(in: .whitespacesAndNewlines)
-            var kept = Message(role: .assistant, text: text, citations: text.isEmpty || r.citations.isEmpty ? nil : r.citations)
+            var kept = Message(id: twID, role: .assistant, text: text, citations: text.isEmpty || r.citations.isEmpty ? nil : r.citations)
             kept.provenance = Self.answerProvenance(web: !(r.citations.isEmpty), library: false)
             kept.stopped = stopRequest
             messages.append(kept)
@@ -1356,6 +1393,8 @@ final class ChatSession {
             // tool already ran (mid-loop failure), keep the activity rows and surface
             // the error banner instead of silently discarding the work.
             if !producedActivity, messages.last?.role == .user {
+                walkAway?.end(finished: false, why: "the tool loop's first step failed (\(WalkAway.describe(error))): asked again as a plain request")
+                walkAwayEndWhy = nil
                 messages.removeLast()
                 streamingText = ""
                 isStreaming = false
@@ -1365,6 +1404,7 @@ final class ChatSession {
             // Brief AF2 — route the agentic error through the SAME honest banner as the
             // plain path (AD2). Previously this used the raw errorDescription, which
             // leaked a Cloudflare 502 HTML page verbatim into the banner.
+            walkAwayEndWhy = walkAwayEndWhy ?? "error after a tool ran: \(WalkAway.describe(error))"
             surface(error)
         }
 
@@ -1375,6 +1415,12 @@ final class ChatSession {
                                        thinking: "", lastError: lastError, isPartial: false)
         }
         #endif
+        if let walkAway {
+            let committed = messages.last.flatMap { $0.role == .assistant && $0.id == twID ? $0 : nil }
+            let done = committed != nil && committed?.stopped == nil && !(committed?.text.isEmpty ?? true)
+            walkAway.end(finished: done, why: walkAwayEndWhy ?? (done ? "finished" : committed == nil ? "no answer kept (\(lastError ?? "no error shown"))" : "ended without a reason"))
+            walkAwayEndWhy = nil
+        }
         streamingText = ""
         isStreaming = false
         endTurnLimit()
@@ -1923,9 +1969,32 @@ final class ChatSession {
 
     /// Stop the streaming turn for the walk-away switch (handed to the background, or iOS ended its time); what arrived is
     /// kept and the turn's line says why.
-    func walkAwayStop(_ reason: AnswerCap.Stop) {
+    func walkAwayStop(_ reason: AnswerCap.Stop, why: String) {
         guard isStreaming else { return }
+        walkAwayEndWhy = walkAwayEndWhy ?? why
         stop(reason)
+    }
+
+    /// A line under the answer saying what happened around leaving (e.g. asked again on return).
+    func walkAwayNote(messageID: UUID, _ note: String) {
+        guard let i = messages.lastIndex(where: { $0.role == .assistant }) else { return }
+        _ = messageID
+        messages[i].walkAwayNote = note
+        flush()
+    }
+
+    /// Pick-up: the last answer stopped when the user left (or its background request failed) → ask it again now,
+    /// through the owning pipeline, replacing the partial; the new answer says it was asked again.
+    func walkAwayPickUp(messageID: UUID) async -> String {
+        guard !isStreaming else { return "skipped: a turn is streaming" }
+        guard let last = messages.last, last.role == .assistant, last.id == messageID else { return "skipped: that answer is no longer the last one" }
+        guard last.stopped == .leftApp || last.stopped == .handedOff || last.isPartial == true else {
+            return "skipped: the answer isn't unfinished (\(last.stopped?.rawValue ?? "complete"))"
+        }
+        WalkAway.PickUp.pendingChat = id
+        let kept = last.text.count
+        await regenerateLast()
+        return "asked again (the partial of \(kept) chars was replaced)"
     }
 
     /// A background request's whole answer replaces the kept partial, numbered against the turn's own sources. It is a

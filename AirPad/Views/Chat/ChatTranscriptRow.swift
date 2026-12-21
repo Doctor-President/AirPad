@@ -230,6 +230,14 @@ struct ChatMessageRow: View {
                         .padding(.top, 1)
                         .accessibilityIdentifier("chat.stopped")
                 }
+                // Walk-away spike (scratch branch) — what happened around leaving the app (e.g. asked again on return).
+                if let note = message.walkAwayNote {
+                    Text(note)
+                        .font(appFont.font(size: 13, relativeTo: .footnote))
+                        .foregroundStyle(ChatTypography.secondaryText)
+                        .padding(.top, 1)
+                        .accessibilityIdentifier("chat.walkAwayNote")
+                }
                 // CH Session 2 — a General answer no web result backs says so (app chrome, not model text).
                 if message.generalKnowledge == true {
                     Text(message.searchUnconfirmed == true ? WebGrounding.searchUnconfirmedNote

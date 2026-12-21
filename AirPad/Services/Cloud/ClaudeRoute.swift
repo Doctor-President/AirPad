@@ -62,6 +62,24 @@ final class ClaudeCatalog {
 /// The dated price table every cost estimate comes from (outcome 3). ONE place: change the date when prices change.
 /// Source: Anthropic's pricing page, read 2026-12-17 (per million tokens, input / output; Haiku's is the ≤100k-prompt
 /// price). Prompt caching isn't used by AirPad, so cache prices aren't listed.
+/// Librarian rebuild (T 12-21, open points 2 and 3) — the hand's one setting and the cost line. "Only above my cost line"
+/// shows the plan card only when a turn's estimate passes the line; "Always show me the card" shows it on every Claude turn.
+/// The line starts at 5 cents a turn and is the user's to change.
+enum ClaudeHand {
+    enum Mode: String, CaseIterable, Sendable { case aboveLine, always }
+    static let modeKey = "claudeHandMode"
+    static let costLineKey = "claudeCostLine"
+    static let defaultCostLine = 0.05
+    static var mode: Mode {
+        get { Mode(rawValue: UserDefaults.standard.string(forKey: modeKey) ?? "") ?? .aboveLine }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: modeKey) }
+    }
+    static var costLine: Double {
+        get { let v = UserDefaults.standard.double(forKey: costLineKey); return v > 0 ? v : defaultCostLine }
+        set { UserDefaults.standard.set(max(0.01, newValue), forKey: costLineKey) }
+    }
+}
+
 enum ClaudePrices {
     static let asOf = "2026-12-17"
     static let asOfDisplay = "17 Dec 2026"

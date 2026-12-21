@@ -1398,6 +1398,7 @@ final class LibrarianState {
         let fullBudget = askContextCharBudget()
         let budget = fullBudget - Self.factsAllowance(budget: fullBudget)
         turnScopeNote = nil
+        turnRange = nil
 
         // S2 — retrieval query = current question + the previous USER turn in this chat (first turn:
         // bare question), so a follow-up keeps its subject — S3: only when it IS a follow-up (`retrievalQuery`).
@@ -1534,6 +1535,23 @@ final class LibrarianState {
             turnScopeNote = Self.letGoNote(titles: focus.compactMap { id in store.nodes.first { $0.id == id }?.title })
             chat.workingSet = []
             LibRec.set("letGo", .bool(true))
+        }
+
+        // ★ Librarian rebuild step 3 (design 1.5 + open points 1 and 6) — A TIME NAMED IN THE QUESTION CHOOSES THE ENTRIES.
+        // "What was I thinking about in June?" read 1 of the 18 June entries by similarity (pilot §4: every model 0–1 of
+        // 8 key points); every in-range entry's one-line summary lifted the same models to 2–5 of 8. So the window now
+        // CHOOSES: every entry dated in it, then the ladder — all of them whole when they fit (Claude: under the cost
+        // line; a local model: its read budget), else every one's title, date and one-line summary plus the most relevant
+        // whole ones that fit. The model and the user are told which.
+        if !named, surveyOnly == nil, let w = ComputedFacts.relativeWindow(question: query, today: Date(), calendar: .current) {
+            if let dated = await datedPacket(window: w, query: query, store: store, budget: budget, queryVector: qvec) {
+                carriedCandidates = dated.candidates; carriedChatID = chat.id
+                chat.workingSet = []   // a dated question surveys a span; no single entry stays open
+                Self.logRouting(turnIndex: turnIndex, query: query, mode: "read(dated)", candidates: dated.candidates,
+                                receipt: dated.receipt, budget: budget, scope: selectedScope, store: store)
+                LibRec.set("decision", .token("dated"))
+                return (dated.candidates, dated.candidates.isEmpty, dated.receipt)
+            }
         }
 
         // Passages (DEPTH), diversified ≤3/node. These FIND the relevant entries; they are not the
@@ -1914,7 +1932,8 @@ final class LibrarianState {
         carried: [NumberedCandidate],
         budget: Int,
         queryVector: [Float],
-        store: CorpusStore
+        store: CorpusStore,
+        maxSkim: Int = 6
     ) async -> (candidates: [NumberedCandidate], receipt: ChatSession.Message.ReadReceipt) {
         var byIDNumber: [String: Int] = [:]
         for c in carried { byIDNumber[c.identity] = c.number }
@@ -1970,7 +1989,7 @@ final class LibrarianState {
         // one-liners), not "everything that fits the window". The read entry is the answer surface;
         // skim is just breadth. Bounding the count keeps the packet small AND fast, on top of the
         // char budget. (SURVEY turns don't come through here — they assemble via `assembleCandidates`.)
-        let maxSkimItems = 6
+        let maxSkimItems = maxSkim   // rebuild step 3 — the dated path lists every entry in range
         var skimCount = 0
 
         // 3. Labelled skim passages (≤3/node) from entries not read in full.
@@ -3107,6 +3126,10 @@ final class LibrarianState {
     /// "No longer reading *X* …" (it let go) / "Read *X* because your words matched it" (an entry the user didn't name).
     /// Set by `corpusCandidates`; saved on the answer (`Message.scopeNote`).
     var turnScopeNote: String?
+    /// Librarian rebuild step 3 — the dated path's span for this turn (nil on every other path): what the facts line and
+    /// the plan card say ("23 entries · June 2026").
+    struct DatedRange: Equatable { let label: String; let start: Date; let end: Date; let total: Int; let whole: Int; let listed: Int; let widened: Bool }
+    var turnRange: DatedRange?
     static func letGoNote(titles: [String]) -> String {
         let t = titles.first.map { $0.isEmpty ? "the entry" : "*\($0)*" } ?? "the entry"
         return "No longer reading \(titles.count > 1 ? "\(t) and \(titles.count - 1) more" : t): your question names something it doesn't mention."
@@ -3345,7 +3368,7 @@ final class LibrarianState {
                                          // Session 3: range lines on EVERY read entry with a measurement table — gating them to
                                          // explicit range questions made "what do my lab results reveal?" misreport ranges (A6b
                                          // 3 rows); the non-lab-table misfire is closed by the measurement-unit rule instead.
-                                         rangeQuestion: true))
+                                         rangeQuestion: true, rangeComplete: turnRange != nil))
     }
 
     /// CI-2 ruling 1 — an entry's approximate length in words (its text items + any document's extracted text), for
@@ -3572,3 +3595,91 @@ enum SearchRelatedSelfTest {
     }
 }
 #endif
+
+// MARK: - Librarian rebuild step 3: the dated path (a time named in the question chooses the entries) and the ladder
+
+extension LibrarianState {
+    /// Every entry dated in `window` (the room's, hidden and — on a Claude turn — Private ones left out), then the ladder.
+    /// Nil when no entry falls in it (the usual path runs; its facts line says none of those shown do).
+    fileprivate func datedPacket(window w0: ComputedFacts.Window, query: String, store: CorpusStore, budget: Int,
+                                 queryVector qv: [Float]) async -> (candidates: [NumberedCandidate], receipt: ChatSession.Message.ReadReceipt)? {
+        let cal = Calendar.current
+        func inWindow(_ start: Date, _ end: Date) -> [Node] {
+            let s = cal.startOfDay(for: start), e = cal.startOfDay(for: end)
+            return store.nodes(in: selectedScope).filter { n in
+                guard !store.isHidden(n) else { return false }
+                let d = cal.startOfDay(for: n.createdAt)
+                return d >= s && d <= e
+            }.sorted { $0.createdAt < $1.createdAt }
+        }
+        var start = w0.start
+        var entries = inWindow(w0.start, w0.end)
+        var widened = false
+        // T 12-21: "lately" = the last 30 days; fewer than 3 entries there widens it to 60, and the card says so.
+        if (w0.phrase == "lately" || w0.phrase == "recently"), entries.count < 3,
+           let s60 = cal.date(byAdding: .day, value: -59, to: cal.startOfDay(for: w0.end)) {
+            start = s60; entries = inWindow(s60, w0.end); widened = true
+        }
+        guard !entries.isEmpty else { return nil }
+        let ids = entries.map(\.id)
+
+        // What the ladder may spend: a local model its read budget; Claude the room under the cost line as well.
+        let profile = ModelProfile.active
+        var wholeBudget = budget
+        if profile.kind == .claude, case .anthropic(let model) = ModelRouter.active, let price = ClaudePrices.price(for: model) {
+            let lineTokens = (ClaudeHand.costLine * 1_000_000 - Double(Self.typicalAnswerTokens) * price.output) / price.input - 2_000
+            wholeBudget = min(budget, max(0, Int(lineTokens)) * Self.charsPerToken)
+        }
+        var full: [String: Int] = [:]
+        for id in ids { full[id] = await store.readInFullText(nodeID: id).count + 120 }
+        let totalWhole = full.values.reduce(0, +) + 440
+
+        // Most relevant first, for the whole reads when not everything fits.
+        let matches = await store.askMatches(query: query, scope: .nodeIDs(Set(ids)), topK: 40, queryVector: qv)
+        let ranking = Self.entryRanking(passages: matches).map(\.nodeID)
+        var order: [String] = ranking.filter { ids.contains($0) }
+        for id in ids where !order.contains(id) { order.append(id) }
+
+        var readTargets: [String] = []
+        var cards: [CardMatch] = []
+        if totalWhole <= wholeBudget {
+            readTargets = ids   // rung 2: every in-range entry whole, in date order
+        } else {
+            // rung 3: every in-range entry's title, date and one-line summary, plus the most relevant whole that fit.
+            let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "d MMM yyyy"
+            for n in entries {
+                let s = (n.substrateSummary?.isEmpty == false ? n.substrateSummary! : n.summary).trimmingCharacters(in: .whitespacesAndNewlines)
+                cards.append(CardMatch(nodeID: n.id, gist: "\(df.string(from: n.createdAt)) · \(s.isEmpty ? "(no summary)" : String(s.prefix(220)))", score: 0))
+            }
+            var used = 440 + cards.reduce(0) { $0 + $1.gist.count + 120 }
+            for id in order {
+                guard let c = full[id], used + c <= wholeBudget else { continue }
+                readTargets.append(id); used += c
+                if readTargets.count >= 12 { break }
+            }
+            let readSet = Set(readTargets)
+            cards = cards.filter { !readSet.contains($0.nodeID) }
+            // Whole reads keep date order too, so the packet reads as a timeline.
+            readTargets = ids.filter { readSet.contains($0) }
+        }
+        let (candidates, receipt) = await buildReadPacket(readTargets: readTargets, rankedPassages: [], cards: cards,
+                                                          carried: [], budget: budget, queryVector: qv, store: store, maxSkim: .max)
+        let whole = candidates.filter(\.isEntryRead).count
+        let listed = Set(candidates.map(\.nodeID)).count
+        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "d MMM"
+        let label = widened ? "the last 60 days (since \(df.string(from: start)); fewer than 3 entries in the last 30)"
+            : (w0.phrase == "lately" || w0.phrase == "recently") ? "lately: since \(df.string(from: start))" : w0.label
+        turnRange = DatedRange(label: label, start: start, end: w0.end, total: entries.count, whole: whole, listed: listed, widened: widened)
+        let summaries = listed - whole
+        var note = "\(entries.count) \(entries.count == 1 ? "entry" : "entries") from \(label): "
+        if summaries == 0 { note += whole == 1 ? "read in full." : "all read in full." }
+        else { note += "\(whole) read in full, \(summaries) from \(summaries == 1 ? "its" : "their") one-line summar\(summaries == 1 ? "y" : "ies")." }
+        if listed < entries.count { note += " \(entries.count - listed) didn't fit and weren't read." }
+        turnScopeNote = note
+        return (candidates, receipt)
+    }
+
+    /// A typical answer's length on the Library route (the cost estimate's output side; design open point 7).
+    static let typicalAnswerTokens = 600
+}
+

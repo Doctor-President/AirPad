@@ -126,7 +126,17 @@ enum ComputedFactsSelfTest {
         check("W-this-week-iso", tw.map { ComputedFacts.dayString($0.start, calendar: cal) } == "2026-10-05", "\(String(describing: tw))")
         let p7 = ComputedFacts.relativeWindow(question: "what did I note in the past 7 days", today: today, calendar: cal)
         check("W-past-7", p7.map { ComputedFacts.dayString($0.start, calendar: cal) } == "2026-09-29")
-        check("W-none-lately", ComputedFacts.relativeWindow(question: "Why have I felt low lately?", today: today, calendar: cal) == nil)
+        // Librarian rebuild step 3 — T 12-21: "lately" = the last 30 days (was: no window).
+        let lately = ComputedFacts.relativeWindow(question: "Why have I felt low lately?", today: today, calendar: cal)
+        check("W-lately-30-days", lately.map { ComputedFacts.dayString($0.start, calendar: cal) } == "2026-09-06" && lately?.end == cal.startOfDay(for: today), "\(String(describing: lately))")
+        let june = ComputedFacts.relativeWindow(question: "What was I thinking about in June?", today: today, calendar: cal)
+        check("W-in-june", june?.label == "June 2026" && june.map { ComputedFacts.dayString($0.end, calendar: cal) } == "2026-06-30", "\(String(describing: june))")
+        let dec = ComputedFacts.relativeWindow(question: "what did I save during December?", today: today, calendar: cal)
+        check("W-december-is-last-year", dec?.label == "December 2025", "\(String(describing: dec))")
+        check("W-month-with-year", ComputedFacts.relativeWindow(question: "notes from March 2024", today: today, calendar: cal)?.label == "March 2024")
+        check("W-may-the-verb-is-not-a-month", ComputedFacts.relativeWindow(question: "May I ask what this means?", today: today, calendar: cal) == nil)
+        check("W-march-the-verb-is-not-a-month", ComputedFacts.relativeWindow(question: "where did they march to", today: today, calendar: cal) == nil)
+        check("W-year", ComputedFacts.relativeWindow(question: "what did I write in 2025?", today: today, calendar: cal)?.label == "2025")
 
         // ── phrase matchers (Companion Q2 + Q3)
         for q in ["Which of my lab values are out of range?", "Is my HDL in the normal range?", "Are any of my test results high?",

@@ -336,6 +336,38 @@ enum ComputedFacts {
         if has(#"\byesterday\b"#), let y = cal.date(byAdding: .day, value: -1, to: day0) {
             return Window(phrase: "yesterday", label: dayString(y, calendar: cal), start: y, end: y)
         }
+        // Librarian rebuild step 3 (T 12-21: "lately" = the last 30 days, said on the card) — "lately" (and "recently").
+        // The widening to 60 days when fewer than 3 entries fall in 30 is done where the entries are counted.
+        if has(#"\blately\b|(?<!most )\brecently\b"#), let start = cal.date(byAdding: .day, value: -29, to: day0) {
+            return Window(phrase: has(#"\blately\b"#) ? "lately" : "recently", label: "the last 30 days", start: start, end: day0)
+        }
+        // A month by name ("in June", "during March", "June 2025"): the most recent one not after today, unless a year is
+        // given. Only after a preposition or before a year, so "may" / "march" as words never read as months.
+        let months = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+        if let r = s.range(of: #"\b(?:(?:in|during|over|from|since|of|through|throughout|for)\s+(?:early\s+|late\s+|mid-?\s*)?)(january|february|march|april|may|june|july|august|september|october|november|december)\b(?:\s+(\d{4}))?|\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})\b"#, options: .regularExpression) {
+            let frag = String(s[r])
+            guard let name = months.first(where: { frag.contains($0) }), let mi = months.firstIndex(of: name) else { return nil }
+            let yearText = frag.components(separatedBy: CharacterSet.decimalDigits.inverted).first { $0.count == 4 }
+            var comps = DateComponents(); comps.month = mi + 1; comps.day = 1
+            if let y = yearText.flatMap(Int.init) {
+                comps.year = y
+            } else {
+                let ty = cal.component(.year, from: day0), tm = cal.component(.month, from: day0)
+                comps.year = (mi + 1) > tm ? ty - 1 : ty
+            }
+            guard let first = cal.date(from: comps), let iv = cal.dateInterval(of: .month, for: first) else { return nil }
+            let end = cal.date(byAdding: .day, value: -1, to: iv.end)!
+            return Window(phrase: frag.trimmingCharacters(in: .whitespaces), label: mf.string(from: iv.start), start: iv.start, end: end)
+        }
+        // A year by itself ("in 2025", "during 2024").
+        if let r = s.range(of: #"\b(?:in|during|over|from|since|of|through|throughout|for)\s+((?:19|20)\d{2})\b"#, options: .regularExpression) {
+            let frag = String(s[r])
+            if let y = Int(frag.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()),
+               let first = cal.date(from: DateComponents(year: y, month: 1, day: 1)), let iv = cal.dateInterval(of: .year, for: first) {
+                let end = cal.date(byAdding: .day, value: -1, to: iv.end)!
+                return Window(phrase: frag, label: String(y), start: iv.start, end: end)
+            }
+        }
         if let r = s.range(of: #"\b(?:past|last)\s+(\d{1,3})\s+(day|week|month)s?\b"#, options: .regularExpression) {
             let frag = String(s[r])
             let n = Int(frag.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()) ?? 0
@@ -596,6 +628,8 @@ enum ComputedFacts {
         var allowanceChars: Int
         /// Range lines only for a RANGE question or a range-routed read (audit §3: they ran on any read entry).
         var rangeQuestion: Bool = true
+        /// Librarian rebuild step 3 — the packet holds EVERY entry dated in the question's window (the dated path).
+        var rangeComplete: Bool = false
     }
 
     static let header = "COMPUTED FACTS (worked out by the app from the entries above — exact; trust them over your own reading or arithmetic):"
@@ -617,7 +651,7 @@ enum ComputedFacts {
         var keep: [String] = (wantDates || window != nil) ? [todayLine(input.today, calendar: cal)] : []
         // "N of M" ONLY on whole-library questions (T 2026-10-06): on a single-entry read the models recited it
         // as chatter ("I'm seeing only 1 of 224 entries in your library" — thinking-4B 3/15 on test 3).
-        if looksLikeWholeLibraryQuestion(input.question) {
+        if looksLikeWholeLibraryQuestion(input.question), !input.rangeComplete {
             keep.append("You are seeing \(entries.count) of the \(input.scopeTotal) entries in this \(input.scopeNoun) — the ones most related to the question, not all of them."
                 + " You cannot count, rank (oldest, newest, longest) or prove that something is absent across the whole \(input.scopeNoun) from these; if asked, say what these entries show and that it may not be everything.")
         }
@@ -630,7 +664,9 @@ enum ComputedFacts {
             }.map { "[\($0.number)]" }
             let span = w.start == w.end ? dayString(w.start, calendar: cal)
                 : "\(dayString(w.start, calendar: cal)) to \(dayString(w.end, calendar: cal))"
-            let which = inside.isEmpty ? "None of the entries shown fall in it — the library may have others from then."
+            let which = input.rangeComplete
+                ? "The entries above are ALL \(entries.count) entries in this \(input.scopeNoun) dated in it; answer from all of them."
+                : inside.isEmpty ? "None of the entries shown fall in it — the library may have others from then."
                 : "Of the entries shown, \(inside.count == 1 ? inside[0] : inside.dropLast().joined(separator: ", ") + " and " + inside.last!) \(inside.count == 1 ? "falls" : "fall") in it; the library may have others from then."
             keep.append("\"\(w.phrase.prefix(1).uppercased() + w.phrase.dropFirst())\" = \(w.label) (\(span)). \(which)")
         }

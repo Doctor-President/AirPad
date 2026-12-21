@@ -197,6 +197,21 @@ enum WalkAway {
         _ = Background.shared.session   // re-attach to the session (answers that finished while AirPad was gone)
     }
 
+    /// Background time for a whole Ask turn, from its first moment (preparation included). iPhone only.
+    @MainActor static func holdForTurn() -> UIBackgroundTaskIdentifier {
+        guard enabled else { return .invalid }
+        var id = UIBackgroundTaskIdentifier.invalid
+        id = UIApplication.shared.beginBackgroundTask(withName: "walkaway-turn") {
+            log("iOS ended the turn's background time")
+            UIApplication.shared.endBackgroundTask(id)
+        }
+        return id
+    }
+    @MainActor static func release(_ id: UIBackgroundTaskIdentifier) {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
     /// Notification permission without interrupting a turn (an alert makes the app inactive): at the first hand-over
     /// AirPad takes QUIET (provisional) permission, so the first "Your answer is ready" lands in Notification Center with
     /// no prompt; the next time the user is back in AirPad it asks once for the full permission.

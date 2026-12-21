@@ -220,7 +220,11 @@ final class ChatSession {
 
     /// Run a turn the user can Stop. The Ask bars send through this.
     func startTurn(_ work: @escaping @MainActor () async -> Void) {
-        turnTask = Task { await work() }
+        // Walk-away rule 1 — background time from the turn's FIRST moment: a turn still reading the library or searching
+        // when the user leaves keeps running, so its request forms and is handed over (round 2, run 2: the app froze in
+        // the first step and nothing was handed over). Given back when the turn's work returns (or iOS ends it).
+        let prep = WalkAway.holdForTurn()
+        turnTask = Task { await work(); WalkAway.release(prep) }
     }
 
     /// The Ask bar's Stop while an answer streams: keep what arrived, mark it stopped, end the turn.

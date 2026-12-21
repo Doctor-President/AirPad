@@ -30,7 +30,10 @@ RULES = [
     ("scripts/gauntlet/run.sh (quits T's Host, serves 11434)",
      re.compile(r"\b(?:ba|z)?sh\s+(?!-n\b)[^;&|]*scripts/gauntlet/run\.sh\b|(?:^|[;&|(]\s*)(?:\S*/)?scripts/gauntlet/run\.sh\b")),
 ]
-OLLAMA_CLI = re.compile(r"(?:^|[\s;&|(/])ollama\s+(?:run|pull|push|rm|cp|create|stop|ps|list|ls|show|serve|launch)\b")
+# Any invocation of an `ollama` binary (bare or by path; any subcommand or flag, `--version` included): the binary
+# talks to 11434 unless OLLAMA_HOST says otherwise (s48, 12-20: `.../scratch-ollama/ollama --version` reached T's 11434).
+OLLAMA_CLI = re.compile(r"(?:^|[;&|(`]|\$\()\s*(?:\w+=\S*\s+|(?:nohup|exec|sudo|env|time|command|xargs)\s+)*"
+                        r"[\"']?(?:\S*/)?ollama[\"']?(?:\s|$)")
 OWN_SERVER = re.compile(r"OLLAMA_HOST=\S*(?:127\.0\.0\.1|localhost):11500\b")
 
 
@@ -81,6 +84,14 @@ SAMPLES = [  # (command, refused?)
     ("sed -n 60,80p scripts/gauntlet/run.sh", False),
     ("nohup zsh scripts/gauntlet/run.sh > x.log &", True),
     ("cd ws && ./scripts/gauntlet/run.sh", True),
+    ("ollama --version", True),
+    ("build/scratch-ollama/ollama -v", True),
+    ("/Users/x/ws-mac/build/scratch-ollama/ollama --version", True),
+    ("\"build/scratch-ollama/ollama\" -v", True),
+    ("OLLAMA_HOST=127.0.0.1:11500 build/scratch-ollama/ollama --version", False),
+    ("ls ~/.ollama/models", False),
+    ("grep -rn ollama scripts/server", False),
+    ("cat build/scratch-ollama/ollama.log", False),
 ]
 
 

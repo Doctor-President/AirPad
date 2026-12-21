@@ -146,7 +146,9 @@ enum WalkAway {
     // MARK: - App lifecycle
 
     nonisolated(unsafe) static var leftAt: Date?
-    @MainActor static var isAway: Bool { UIApplication.shared.applicationState != .active }
+    /// Really away: in the background. An alert or Control Center only makes AirPad INACTIVE (s50: the notification
+    /// prompt made every bench turn "away" and cut it after a few words), so inactive is not away.
+    @MainActor static var isAway: Bool { UIApplication.shared.applicationState == .background }
 
     @MainActor static func install() {
         guard enabled else { return }
@@ -164,6 +166,13 @@ enum WalkAway {
             MainActor.assumeIsolated {
                 let r = UIApplication.shared.backgroundTimeRemaining
                 log("in the background \(since(leftAt)) after leaving · time left \(r > 1e6 ? "unlimited" : String(format: "%.0f s", r))")
+                Turn.current?.appBackgrounded()
+            }
+        }
+        nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                Turn.current?.appBecameActive()
+                askFullNotificationPermissionIfDue()
             }
         }
         nc.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { _ in
@@ -188,13 +197,24 @@ enum WalkAway {
         _ = Background.shared.session   // re-attach to the session (answers that finished while AirPad was gone)
     }
 
-    /// Asked once, at the first turn on a route that can finish while away (Claude or the user's server).
-    @MainActor static func askNotificationPermissionOnce() {
-        let key = "walkAwayAskedNotifications"
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        UserDefaults.standard.set(true, forKey: key)
+    /// Notification permission without interrupting a turn (an alert makes the app inactive): at the first hand-over
+    /// AirPad takes QUIET (provisional) permission, so the first "Your answer is ready" lands in Notification Center with
+    /// no prompt; the next time the user is back in AirPad it asks once for the full permission.
+    @MainActor static func askQuietNotificationPermission() {
+        UNUserNotificationCenter.current().getNotificationSettings { st in
+            guard st.authorizationStatus == .notDetermined else { return }
+            UNUserNotificationCenter.current().requestAuthorization(options: [.provisional, .alert, .sound]) { ok, _ in
+                log("quiet notification permission: \(ok ? "granted" : "refused")")
+            }
+            Task { @MainActor in UserDefaults.standard.set(true, forKey: askFullKey) }
+        }
+    }
+    static let askFullKey = "walkAwayAskFullNotifications"
+    @MainActor static func askFullNotificationPermissionIfDue() {
+        guard UserDefaults.standard.bool(forKey: askFullKey), Turn.current == nil else { return }
+        UserDefaults.standard.set(false, forKey: askFullKey)
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, _ in
-            log("notification permission: \(ok ? "allowed" : "not allowed")")
+            log("notification permission asked on return: \(ok ? "allowed" : "not allowed")")
         }
     }
 
@@ -233,6 +253,9 @@ enum WalkAway {
         private var grace: UIBackgroundTaskIdentifier = .invalid
         private(set) var leftAt: Date?
         private(set) var handedOff = false
+        private var resigned = false
+        private var foregroundStopped = false
+        private var bgTask: URLSessionUploadTask?
         private(set) var chars = 0
         private var ended = false
         private var streamDone = false
@@ -251,7 +274,6 @@ enum WalkAway {
             guard route != .host else { WalkAway.log("Host route: its own finish-and-hold"); return }
             // The user left while the turn was still being prepared (reading the library, searching): it starts away.
             if WalkAway.isAway { leftAt = WalkAway.leftAt ?? Date(); WalkAway.log("the turn starts with AirPad already left") }
-            if route == .claude || route == .server { WalkAway.askNotificationPermissionOnce() }
             var id = UIBackgroundTaskIdentifier.invalid
             id = UIApplication.shared.beginBackgroundTask(withName: "walkaway-grace") { [weak self] in
                 MainActor.assumeIsolated {
@@ -267,9 +289,12 @@ enum WalkAway {
         func offer(_ r: Recipe) {
             guard WalkAway.enabled, !ended, !handedOff else { return }
             recipe = r
-            if WalkAway.isAway, route == .claude || route == .server {
+            guard route == .claude || route == .server else { return }
+            if WalkAway.isAway {
                 if leftAt == nil { leftAt = WalkAway.leftAt ?? Date() }
-                handOver(late: true)
+                handOver(late: true, stopNow: true)
+            } else if resigned {
+                handOver(late: false, stopNow: false)   // leaving now: start the copy while still foreground-eligible
             }
         }
 
@@ -278,23 +303,45 @@ enum WalkAway {
         func appLeft() {
             guard WalkAway.enabled else { return }
             leftAt = Date()
+            resigned = true
             let remaining = UIApplication.shared.backgroundTimeRemaining
             WalkAway.log("left \(WalkAway.since(startedAt)) after send · \(chars) chars · time left \(remaining > 1e6 ? "unlimited" : String(format: "%.0f s", remaining))")
             if route == .apple, !ended { watchAppleTime() }
             guard route == .claude || route == .server, !ended, !streamDone else { return }
             if recipe == nil { WalkAway.log("hand-over: the request isn't formed yet (still reading or searching): it goes when it is"); return }
-            handOver(late: false)
+            handOver(late: false, stopNow: false)
         }
 
-        private func handOver(late: Bool) {
+        /// Resign active starts the copy (a transfer started once in the background is left to the system's discretion);
+        /// the answer on screen stops only when AirPad really goes to the background (`appBackgrounded`). Back to active
+        /// without that (an alert, Control Center, a notification banner pulled down) cancels the copy and the answer goes
+        /// on streaming.
+        private func handOver(late: Bool, stopNow: Bool) {
             guard let r = recipe, !handedOff, !streamDone else { return }
             let tid = UIApplication.shared.beginBackgroundTask(withName: "walkaway-handoff") {}
             handedOff = true
             Turn.live.append(self)
-            Background.shared.start(r, turn: self, late: late)
+            WalkAway.askQuietNotificationPermission()
+            bgTask = Background.shared.start(r, turn: self, late: late)
             if route == .claude { Self.noteClaudeRequest(r) }
-            session?.walkAwayStop(.handedOff, why: "handed over to the system\(late ? " (formed after leaving)" : "")")
+            if stopNow { stopForeground(late: late) }
             UIApplication.shared.endBackgroundTask(tid)
+        }
+        private func stopForeground(late: Bool) {
+            guard !foregroundStopped else { return }
+            foregroundStopped = true
+            session?.walkAwayStop(.handedOff, why: "handed over to the system\(late ? " (formed after leaving)" : "")")
+        }
+        func appBackgrounded() {
+            if handedOff, !ended { stopForeground(late: false) }
+        }
+        func appBecameActive() {
+            resigned = false
+            guard handedOff, !foregroundStopped, !ended else { return }
+            WalkAway.log("back before going to the background: the copy is cancelled, the answer goes on here")
+            bgTask?.cancel(); bgTask = nil
+            handedOff = false
+            Turn.live.removeAll { $0 === self }
         }
 
         /// "Show the last request" stays true: the background copy is the last request that left.
@@ -315,7 +362,11 @@ enum WalkAway {
             appleWatch = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(500))
-                    guard let self, !self.ended, WalkAway.isAway else { return }
+                    guard let self, !self.ended else { return }
+                    guard WalkAway.isAway else {
+                        if UIApplication.shared.applicationState == .active { return }   // back: nothing to watch
+                        continue                                                          // still leaving
+                    }
                     let left = UIApplication.shared.backgroundTimeRemaining
                     if left < 10 {
                         WalkAway.log("Apple: stopping with \(String(format: "%.0f", left)) s of background time left (\(self.chars) chars)")
@@ -353,6 +404,11 @@ enum WalkAway {
         func end(finished: Bool, why: String) {
             guard !ended else { return }
             ended = true
+            // Finished on screen while a copy was only started (an alert, never backgrounded): the copy is not needed.
+            if handedOff, !foregroundStopped {
+                bgTask?.cancel(); bgTask = nil; handedOff = false; Turn.live.removeAll { $0 === self }
+                WalkAway.log("finished on screen: the started copy is cancelled")
+            }
             WalkAway.log("turn ended · \(finished ? "complete" : handedOff ? "handed over" : "not complete") · \(why) · \(chars) chars · \(WalkAway.since(startedAt)) after send")
             if !handedOff, route != .host {
                 if finished, leftAt != nil { WalkAway.notifyIfAway("finished while away") }
@@ -444,13 +500,13 @@ enum WalkAway {
 
         struct Tag: Codable { let chatID: UUID; let messageID: UUID; let route: String; let model: String; var candidates: [ChatSession.Message.Citation]? }
 
-        @MainActor func start(_ r: Recipe, turn: Turn, late: Bool) {
+        @MainActor @discardableResult func start(_ r: Recipe, turn: Turn, late: Bool) -> URLSessionUploadTask? {
             let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("walkaway", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let file = dir.appendingPathComponent("\(turn.messageID.uuidString).json")
             do {
                 try (r.request.httpBody ?? Data()).write(to: file, options: [.completeFileProtectionUntilFirstUserAuthentication])
-            } catch { WalkAway.log("hand-over: couldn't write the body (\(WalkAway.describe(error)))"); return }
+            } catch { WalkAway.log("hand-over: couldn't write the body (\(WalkAway.describe(error)))"); return nil }
             var req = r.request
             req.httpBody = nil
             let task = session.uploadTask(with: req, fromFile: file)
@@ -458,6 +514,7 @@ enum WalkAway {
             task.taskDescription = (try? JSONEncoder().encode(tag)).map { String(decoding: $0, as: UTF8.self) }
             task.resume()
             WalkAway.log("hand-over: background request started\(late ? " from the background" : "") (\(r.route.rawValue), \(r.request.httpBody?.count ?? 0) bytes, \(WalkAway.addressClass(r.request.url)), task \(task.taskIdentifier))")
+            return task
         }
 
         @MainActor func handleEvents(_ completion: @escaping () -> Void) {

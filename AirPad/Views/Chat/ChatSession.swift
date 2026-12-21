@@ -1994,7 +1994,9 @@ final class ChatSession {
         WalkAway.PickUp.pendingChat = id
         let kept = last.text.count
         await regenerateLast()
-        return "asked again (the partial of \(kept) chars was replaced)"
+        let consumed = WalkAway.PickUp.pendingChat == nil
+        WalkAway.PickUp.pendingChat = nil   // never leaks to the next ordinary question
+        return consumed ? "asked again (the partial of \(kept) chars was replaced)" : "skipped: the re-ask didn't start a turn"
     }
 
     /// A background request's whole answer replaces the kept partial, numbered against the turn's own sources. It is a

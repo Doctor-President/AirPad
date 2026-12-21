@@ -127,7 +127,7 @@ enum WalkAway {
         if s.count > 260 { s = String(s.prefix(260)) + "…" }
         s += " [\(ns.domain) \(ns.code)]"
         if let r = ns.userInfo[NSURLErrorBackgroundTaskCancelledReasonKey] as? Int {
-            s += " background-cancel reason \(r) (\(["user force-quit", "no background mode", "insufficient system resources", "bg updates disabled"][min(max(r, 0), 3)]))"
+            s += " background-cancel reason \(r) (\(["user force-quit", "background updates disabled", "insufficient system resources"][min(max(r, 0), 2)]))"
         }
         return scrub(s)
     }
@@ -294,6 +294,7 @@ enum WalkAway {
         private(set) var chars = 0
         private var heartbeat: Task<Void, Never>?
         private var ended = false
+        private var endedFinished = false
         private var streamDone = false
         /// The stream said it's finished (its last text is in): never hand over a complete answer.
         func markStreamDone() { streamDone = true }
@@ -377,7 +378,7 @@ enum WalkAway {
                     self?.pushProgress(tick: true)
                 }
             }
-            if ended { finishContinued(success: true) }
+            if ended { finishContinued(success: endedFinished) }
         }
 
         /// Out of 1,000, the answer's growth on a curve that nears 950, and at least one more unit every tick (2 s).
@@ -455,14 +456,16 @@ enum WalkAway {
         func end(finished: Bool, why: String) {
             guard !ended else { return }
             ended = true
+            endedFinished = finished
             let what = finished ? "complete" : (handedOff ? "handed over" : "not complete")
             WalkAway.log("turn ended · \(what) · why: \(why) · \(chars) chars · \(s(startedAt)) after send\(leftAt != nil ? ", \(s(leftAt)) after leaving" : "")")
-            if !handedOff, route != .host {
+            if !handedOff, route != .host, arm != .off {   // Off is today's AirPad: no notification, no background time
                 if finished { WalkAway.notifyIfAway("answer finished in arm \(arm.label)") }
                 else if UIApplication.shared.applicationState != .active { WalkAway.log("no notification: the turn ended not complete while away") }
             }
             if finished, pickedUp { session?.walkAwayNote(messageID: messageID, WalkAway.pickedUpNote) }
-            if !finished, !handedOff, (route == .claude || route == .server), leftAt != nil, arm != .off { PickUp.note(self) }
+            if !finished, !handedOff, (route == .claude || route == .server), leftAt != nil, arm != .off,
+               UIApplication.shared.applicationState != .active { PickUp.note(self) }   // never re-ask in front of the user
             finishContinued(success: finished)
             endBackgroundTask()
             if Turn.current === self { Turn.current = nil }
@@ -642,7 +645,7 @@ enum WalkAway {
         // A streamed server reply: Ollama NDJSON (`message.content` per line) or OpenAI SSE (`data: {choices[0].delta}`).
         if route == RouteKind.server.rawValue, (try? JSONSerialization.jsonObject(with: data)) == nil {
             var text = "", model: String?, done = false
-            for raw in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            for raw in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
                 var line = raw.trimmingCharacters(in: .whitespaces)
                 if line.hasPrefix("data:") { line = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces) }
                 if line == "[DONE]" { done = true; continue }
@@ -654,7 +657,7 @@ enum WalkAway {
                 if let c = (o["choices"] as? [[String: Any]])?.first, c["finish_reason"] is String { done = true }
             }
             WalkAway.log("background reply read as a stream: \(text.count) chars\(done ? ", ended normally" : ", NO end marker (cut short?)")")
-            return text.isEmpty ? nil : Parsed(text: text, usage: nil, model: model)
+            return (text.isEmpty || !done) ? nil : Parsed(text: text, usage: nil, model: model)   // cut short → the failure path
         }
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         if route == RouteKind.claude.rawValue {

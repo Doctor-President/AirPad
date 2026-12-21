@@ -1,0 +1,26 @@
+name: WalkAwayRunner
+options:
+  bundleIdPrefix: com.doctorpresident
+  deploymentTarget:
+    iOS: "26.0"
+targets:
+  WalkAwayRunnerTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: WalkAwayRunnerTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doctorpresident.walkawayrunner.tests
+        DEVELOPMENT_TEAM: 8XM4B5F42Y
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+schemes:
+  WalkAwayRunner:
+    build:
+      targets:
+        WalkAwayRunnerTests: [test]
+    test:
+      targets:
+        - WalkAwayRunnerTests

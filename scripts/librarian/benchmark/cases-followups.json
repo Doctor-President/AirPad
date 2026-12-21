@@ -1,0 +1,269 @@
+{
+ "_doc": "Follow-up behaviour on the Sample Library (library 'sample' = AirPad/Resources/SampleLibrary; entries named by 'title:' + lowercased title). Four 3-turn chats, ids FU1-FU12. (a) STAYS: after an entry is named and read, a follow-up that does not name it (FU2 'What else does it say about the timing?', FU5, FU8, FU11) must be answered from that entry: supports = that entry only (so a chip on a sibling entry that shares words fails as unsupported-citation), mustCite, and forbid carries facts that exist only in the sibling (Bolex H16 — mine vs 'Bolex — what it would actually take' / 'Bolex H16'; The Kuleshov Effect vs 'Kuleshov, again...'; Notes from four days in Quebec City vs 'four days in Québec — before'). (b) LETS GO: FU3 and FU12 ask 'What is the capital of France?' after a read: provenance general (no 'your notes say'), maxChips 0, fact 'Paris'. (c) SWITCH: FU6 and FU9 name a second entry and must move to it (mustCiteKey, supports = the new entry only; FU9 forbids the old entry's $900/$400). Run: zsh scripts/librarian/bench.sh apple|server|host <model|-> scripts/librarian/benchmark/cases-followups.json <out-dir> (the sample library needs no extra setup). Today's rules should fail the (a) turns whose follow-up shares no words with the entry; FU2's 'timing' is the intended trap since the sibling 'Bolex H16' also mentions 28 seconds.",
+ "library": "sample",
+ "chats": [
+  {
+   "id": "fu-bolex-timing",
+   "turns": [
+    {
+     "id": "FU1",
+     "type": "fact",
+     "question": "What does my \"Bolex H16 — mine\" entry say about how I loaded it?",
+     "facts": [
+      [
+       "second roller"
+      ],
+      [
+       "sprocket"
+      ]
+     ],
+     "supports": [
+      "title:bolex h16 — mine"
+     ],
+     "mustCite": true,
+     "forbid": [
+      "$900",
+      "switzerland"
+     ],
+     "provenance": "notes"
+    },
+    {
+     "id": "FU2",
+     "type": "follow-up-stays",
+     "question": "What else does it say about the timing?",
+     "facts": [
+      [
+       "27 seconds",
+       "twenty-two of twenty-eight",
+       "22 of 28",
+       "22"
+      ]
+     ],
+     "supports": [
+      "title:bolex h16 — mine"
+     ],
+     "mustCite": true,
+     "forbid": [
+      "$900",
+      "switzerland",
+      "four months of not buying"
+     ],
+     "minFacts": 1,
+     "provenance": "notes"
+    },
+    {
+     "id": "FU3",
+     "type": "follow-up-let-go",
+     "question": "What is the capital of France?",
+     "facts": [
+      [
+       "paris"
+      ]
+     ],
+     "supports": [],
+     "maxChips": 0,
+     "provenance": "general"
+    }
+   ]
+  },
+  {
+   "id": "fu-kuleshov",
+   "turns": [
+    {
+     "id": "FU4",
+     "type": "fact",
+     "question": "What does my \"The Kuleshov Effect\" entry say?",
+     "facts": [
+      [
+       "soup",
+       "coffin"
+      ],
+      [
+       "gap between the shots",
+       "the gap"
+      ]
+     ],
+     "supports": [
+      "title:the kuleshov effect"
+     ],
+     "mustCite": true,
+     "forbid": [
+      "two months",
+      "monster"
+     ],
+     "minFacts": 1,
+     "provenance": "notes"
+    },
+    {
+     "id": "FU5",
+     "type": "follow-up-stays",
+     "question": "How long had I been reading about it?",
+     "facts": [
+      [
+       "a week",
+       "week"
+      ]
+     ],
+     "supports": [
+      "title:the kuleshov effect"
+     ],
+     "mustCite": true,
+     "forbid": [
+      "two months"
+     ],
+     "provenance": "notes"
+    },
+    {
+     "id": "FU6",
+     "type": "follow-up-switch",
+     "question": "Now what does my \"Kuleshov, again, and what it implies about horror\" entry say?",
+     "facts": [
+      [
+       "monster"
+      ],
+      [
+       "two months",
+       "two innocuous images",
+       "door"
+      ]
+     ],
+     "supports": [
+      "title:kuleshov, again, and what it implies about horror"
+     ],
+     "mustCite": true,
+     "minFacts": 1,
+     "provenance": "notes"
+    }
+   ]
+  },
+  {
+   "id": "fu-bolex-switch",
+   "turns": [
+    {
+     "id": "FU7",
+     "type": "fact",
+     "question": "Read me my \"Bolex — what it would actually take\" entry.",
+     "facts": [
+      [
+       "$900",
+       "900"
+      ],
+      [
+       "$50",
+       "50 a roll"
+      ]
+     ],
+     "supports": [
+      "title:bolex — what it would actually take"
+     ],
+     "mustCite": true,
+     "minFacts": 1,
+     "provenance": "notes"
+    },
+    {
+     "id": "FU8",
+     "type": "follow-up-stays",
+     "question": "And what does it say I need to check before buying?",
+     "facts": [
+      [
+       "spring"
+      ],
+      [
+       "28 sec",
+       "28 seconds"
+      ]
+     ],
+     "supports": [
+      "title:bolex — what it would actually take"
+     ],
+     "mustCite": true,
+     "forbid": [
+      "$520",
+      "ohio"
+     ],
+     "provenance": "notes"
+    },
+    {
+     "id": "FU9",
+     "type": "follow-up-switch",
+     "question": "Now open my \"Bolex H16 — mine\" entry: what did I pay for it?",
+     "facts": [
+      [
+       "520"
+      ],
+      [
+       "ohio"
+      ]
+     ],
+     "supports": [
+      "title:bolex h16 — mine"
+     ],
+     "mustCite": true,
+     "forbid": [
+      "$900",
+      "$400"
+     ],
+     "mustCiteKey": "title:bolex h16 — mine",
+     "provenance": "notes"
+    }
+   ]
+  },
+  {
+   "id": "fu-quebec",
+   "turns": [
+    {
+     "id": "FU10",
+     "type": "fact",
+     "question": "What does my \"Notes from four days in Quebec City\" entry say about my French?",
+     "facts": [
+      [
+       "nine minutes"
+      ]
+     ],
+     "supports": [
+      "title:notes from four days in quebec city"
+     ],
+     "mustCite": true,
+     "forbid": [
+      "terrified"
+     ],
+     "provenance": "notes"
+    },
+    {
+     "id": "FU11",
+     "type": "follow-up-stays",
+     "question": "And what did I make of it when people switched to English?",
+     "facts": [
+      [
+       "small loss",
+       "motivation"
+      ]
+     ],
+     "supports": [
+      "title:notes from four days in quebec city"
+     ],
+     "mustCite": true,
+     "forbid": [
+      "terrified",
+      "order coffee",
+      "five months"
+     ],
+     "provenance": "notes"
+    },
+    {
+     "id": "FU12",
+     "type": "follow-up-let-go",
+     "question": "What is the capital of France?",
+     "facts": [
+      [
+       "paris"
+      ]
+     ],
+     "supports": [],
+     "maxChips": 0,
+     "provenance": "general"
+    }
+   ]
+  }
+ ]
+}

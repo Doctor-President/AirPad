@@ -6,7 +6,7 @@
 # server: CC's OWN Ollama (BENCH_OLLAMA, default http://127.0.0.1:11500 — never 11434, never T's servers).
 # host:   a scratch Host already running (BENCH_HOST_URL / BENCH_HOST_SECRET / BENCH_HOST_PUBKEY), pointed at that Ollama.
 # apple:  Apple Intelligence through the Simulator (the Mac's on-device model).
-# Library comes from the cases file ("library": bench | sample | fixture). The scratch library is kept between runs;
+# Library comes from the cases file ("library": bench | sample | fixture | pilot; pilot = BENCH_PILOT_ROOT, a folder from rebuild/make_pilot_library.py). The scratch library is kept between runs;
 # --fresh re-seeds it (the first run of a session). Env: BENCH_SIM (udid), BENCH_APP (Debug .app), BENCH_TIMEOUT (s).
 set -u
 cd ${0:A:h}/../..
@@ -31,6 +31,8 @@ case $library in
   bench)   args+=(-UITestLibrary -UITestSeedPerfLibrary -UITestSeedBenchNotes ${0:A:h}/benchmark/notes.json); (( fresh )) && args+=(-UITestLibraryFresh) ;;
   sample)  args+=(-SampleSeedDemo) ;;
   fixture) args+=(-CorpusFixture ${BENCH_FIXTURE:-$HOME/Developer/fixtures/tom-corpus-2026-09-21}); (( fresh )) && args+=(-CorpusFixtureFresh) ;;
+  pilot)   [[ -d ${BENCH_PILOT_ROOT:-} ]] || { echo "library pilot needs BENCH_PILOT_ROOT=<dir made by rebuild/make_pilot_library.py>"; exit 2 }
+           args+=(-TwoDeviceRoot ${BENCH_PILOT_ROOT:A} -UITestLibrary) ;;
   *) echo "unknown library $library"; exit 2 ;;
 esac
 case $route in

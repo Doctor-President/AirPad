@@ -21,11 +21,12 @@ if [[ -n ${LIB_SRC:-} ]]; then rm -rf $OUT/lib; cp -R $LIB_SRC $OUT/lib; ARGS+=(
 case $ROUTE in
   server) ARGS+=(-DebugEndpointModel ${MODEL:-qwen3.5:4b} -DebugEndpointURL http://127.0.0.1:11500 -airpadLibrarianRoute endpoint -ClearHostPairing YES) ;;
   apple)  ARGS+=(-airpadLibrarianRoute onDevice -ClearHostPairing YES) ;;
-  claude) ARGS+=(-CloudStandinRoute YES -DebugAnthropicBaseURL ${STANDIN:-http://127.0.0.1:8790} -DebugAnthropicKey sk-standin-not-a-key -ClearHostPairing YES) ;;
+  claude) ARGS+=(-CloudStandinRoute YES -DebugAnthropicBaseURL ${STANDIN:-http://127.0.0.1:8790} -DebugAnthropicKey sk-ant-standin-ok -ClearHostPairing YES) ;;
 esac
 xcrun simctl launch --console-pty $UDID com.doctorpresident.airpad "${ARGS[@]}" > $OUT/console.log 2>&1 &
 LP=$!
-for i in {1..240}; do grep -q "\[WalkAway\] send" $OUT/console.log 2>/dev/null && break; sleep 1; done
+MARK='\[WalkAway\] send'; [[ -n ${PREP:-} ]] && MARK='\[WalkAwayProbe\] START'   # with PREP, leave during the preparation
+for i in {1..240}; do grep -q "$MARK" $OUT/console.log 2>/dev/null && break; sleep 1; done
 sleep $LEAVE
 echo "$(date +%T) leave" >> $OUT/timeline.txt
 xcrun simctl launch $UDID com.apple.Preferences >/dev/null

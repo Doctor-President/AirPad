@@ -1,0 +1,672 @@
+{
+ "_doc": "Broad DATED questions over the overnight pilot's synthetic year (library 'pilot': Ops design-refs/overnight-pilot, 217 entries). Build the folder: python3 scripts/librarian/rebuild/make_pilot_library.py <dir> (default shift = +3 calendar months, so the entries run 2025-12-01..2026-11-30 and 'today' 2026-12-21 is 3 weeks after the last one: pilot June = September, pilot Dec 2025 = March, pilot July = October, pilot Oct 2025 = January, pilot August = November = 'last month' and the last 30 days cover pilot 21-30 Aug). Run: BENCH_PILOT_ROOT=<dir> zsh scripts/librarian/bench.sh apple|server|host <model|-> scripts/librarian/benchmark/cases-dates.json <out> (copy a fresh <dir> per run). Library entries carry no summary unless made with --summaries ../Ops/design-refs/overnight-pilot/evidence/summaries.json (needed for the date-filter-with-summaries path to be fair). Each turn is graded on the key points of the pilot's reference answers (references/questions.md, months.md) as synonym groups; minFacts = 3 of 6-8 groups (4 of 8 for DT8, 3 of 4 for DT6). Calibration, from the pilot's section 4 (mean key points of 8): today's similarity path 1.0-1.2 for every model (fails), a date filter with one-line summaries 3.8-5.2 (passes), digests 0.2-5.8, rounds 3.0-5.2. 3 sits between: today's path has to find 3 groups where it found one; the date filter clears it by about a point on the weakest model (Apple 4.2, 4B 3.8). The groups are lenient strings (generic words like 'heat' exist), so a pass is necessary, not sufficient: read the traps in questions.md for wrong statements. supports = every entry inside the window; a chip on any other entry is an unsupported citation (the point: answers should come from the right months). DT8 is not dated (whole library): supports = the entries in the pilot's key points plus the Dad collection. Bodies keep their ORIGINAL month words (e.g. 'Mon 6 July') while createdAt is shifted; ids DT1-DT8. Regenerate: python3 scripts/librarian/rebuild/make_dates_cases.py [--months N|--end-date D].",
+ "library": "pilot",
+ "chats": [
+  {
+   "id": "dt-dt1",
+   "turns": [
+    {
+     "id": "DT1",
+     "type": "dated-broad",
+     "question": "What was I thinking about in September?",
+     "facts": [
+      [
+       "want the flat",
+       "wanted the flat",
+       "wants the flat"
+      ],
+      [
+       "let's do it",
+       "flat 4",
+       "applied",
+       "denise"
+      ],
+      [
+       "pip & co",
+       "pip and co",
+       "not renewing",
+       "17.5"
+      ],
+      [
+       "fran's knee",
+       "knee op",
+       "knee operation",
+       "normanton"
+      ],
+      [
+       "lake district",
+       "school trip",
+       "31 drawings"
+      ],
+      [
+       "york",
+       "46th",
+       "surprise"
+      ],
+      [
+       "colin",
+       "bowls"
+      ],
+      [
+       "running with sarah",
+       "sarah"
+      ]
+     ],
+     "minFacts": 3,
+     "supports": [
+      "title:1:1 fran",
+      "title:best service we've ever had. bye.",
+      "title:coach left at 8:10. she waved",
+      "title:colin rang dad from ac last",
+      "title:email to denise",
+      "title:fri 5th",
+      "title:if flat 4 comes - the bungalow",
+      "title:j + dad",
+      "title:lakes kit - m",
+      "title:m back. sunburnt nose, a bruise",
+      "title:pip & co call 12/6",
+      "title:pip people - kelbrook",
+      "title:sat run w sarah, 5k. only",
+      "title:sun 7th - the flat",
+      "title:the thing is booked. don't tell",
+      "title:told priya",
+      "title:tues 6:30 at the gate. 6k,",
+      "title:york"
+     ],
+     "provenance": "notes",
+     "mode": "library"
+    }
+   ]
+  },
+  {
+   "id": "dt-dt2",
+   "turns": [
+    {
+     "id": "DT2",
+     "type": "dated-broad",
+     "question": "What happened in March?",
+     "facts": [
+      [
+       "christmas",
+       "shepherd",
+       "panto"
+      ],
+      [
+       "napkin",
+       "garden centre",
+       "garden-centre",
+       "extra-care",
+       "extra care"
+      ],
+      [
+       "halden",
+       "returns cage",
+       "11,200",
+       "best peak"
+      ],
+      [
+       "perimenopause",
+       "3am",
+       "year-end",
+       "regional model"
+      ],
+      [
+       "hana",
+       "cemetery",
+       "anniversary",
+       "kirsty"
+      ],
+      [
+       "christmas do",
+       "shots",
+       "automation article"
+      ]
+     ],
+     "minFacts": 3,
+     "supports": [
+      "title:23rd / 24th",
+      "title:31 dec - end of year",
+      "title:age uk visit",
+      "title:before nativity",
+      "title:boxing day",
+      "title:christmas 2025 - the plan",
+      "title:dad meds (current)",
+      "title:did shots with kaz.",
+      "title:halden last orders call",
+      "title:https://www.example.com/news/leeds-warehouse-jobs-automation-2026 article about the group's competitors",
+      "title:joanne replied \"of course, totally agree,",
+      "title:mick said \"best peak i've done",
+      "title:msg to joanne",
+      "title:peak standup wk49 wed",
+      "title:returns + exchanges",
+      "title:sat jobs",
+      "title:shepherd 3 waved. of course he",
+      "title:sun 21st",
+      "title:sun 7th",
+      "title:talk with joanne 28th",
+      "title:xmas do",
+      "title:xmas food order"
+     ],
+     "provenance": "notes",
+     "mode": "library"
+    }
+   ]
+  },
+  {
+   "id": "dt-dt3",
+   "turns": [
+    {
+     "id": "DT3",
+     "type": "dated-broad",
+     "question": "What was I up to in October?",
+     "facts": [
+      [
+       "offered",
+       "keys",
+       "81cm",
+       "81 cm",
+       "86cm",
+       "86 cm"
+      ],
+      [
+       "pellow close",
+       "clock",
+       "recipe book",
+       "loft"
+      ],
+      [
+       "dv paper",
+       "£250",
+       "retention payment",
+       "no compulsory redundanc",
+       "exit meeting",
+       "sports day"
+      ],
+      [
+       "peak 2026",
+       "without the plan being a person",
+       "regional plan"
+      ],
+      [
+       "heat",
+       "aircon",
+       "air conditioning",
+       "mezz"
+      ],
+      [
+       "normanton",
+       "fran"
+      ]
+     ],
+     "minFacts": 3,
+     "supports": [
+      "title:1:1 gareth 28/7",
+      "title:34 on the mezz at 2pm.",
+      "title:ac flat 4 offered, need answer",
+      "title:clearance wkend - sat",
+      "title:dad - change of address",
+      "title:dad rang to ask if the",
+      "title:dv paper - pip & co exit - draft",
+      "title:dv ran 3 hrs over, missed",
+      "title:flat 4",
+      "title:flat 4 - said yes",
+      "title:heat plan 15/7",
+      "title:kelbrook heat",
+      "title:normanton cover",
+      "title:normanton wkly 21/7",
+      "title:peak 26 plan v1",
+      "title:pip exit - headcount (dv)",
+      "title:pip exit wkly 1/7",
+      "title:sports day",
+      "title:summer hols",
+      "title:sun 19th - pellow close"
+     ],
+     "provenance": "notes",
+     "mode": "library"
+    }
+   ]
+  },
+  {
+   "id": "dt-dt4",
+   "turns": [
+    {
+     "id": "DT4",
+     "type": "dated-broad",
+     "question": "What was going on in January?",
+     "facts": [
+      [
+       "six hours",
+       "kitchen floor",
+       "pendant"
+      ],
+      [
+       "ward 12",
+       "discharge",
+       "reablement",
+       "falls detector"
+      ],
+      [
+       "corvex",
+       "go-live",
+       "go live",
+       "go/no-go",
+       "hypercare"
+      ],
+      [
+       "near miss",
+       "banksman",
+       "crossing point c"
+      ],
+      [
+       "whitby",
+       "sea glass",
+       "sandsend"
+      ],
+      [
+       "phoebe",
+       "frozen out",
+       "parents' evening"
+      ]
+     ],
+     "minFacts": 3,
+     "supports": [
+      "title:after gp",
+      "title:attendance allowance",
+      "title:bungalow after ot visit",
+      "title:corvex day 2 hypercare stand up",
+      "title:dad gp 2nd oct",
+      "title:dad home. reablement carer came at",
+      "title:dad hospital bag",
+      "title:dad's wifi",
+      "title:go/no-go 6/10 (dialled in from hosp car park)",
+      "title:halloween",
+      "title:joanne said \"you're so good at",
+      "title:near miss investigation - yard 22/10 - draft",
+      "title:parents eve - alfie",
+      "title:sat 4th / sun 5th",
+      "title:ward 12 discharge mtg",
+      "title:whitby half term",
+      "title:whitby packing",
+      "title:who's visiting dad",
+      "title:wrote a rollback plan and a"
+     ],
+     "provenance": "notes",
+     "mode": "library"
+    }
+   ]
+  },
+  {
+   "id": "dt-dt5",
+   "turns": [
+    {
+     "id": "DT5",
+     "type": "dated-broad",
+     "question": "What have I been thinking about over the last month?",
+     "facts": [
+      [
+       "ashgrove court",
+       "flat 4",
+       "move week",
+       "chair legs",
+       "packing"
+      ],
+      [
+       "relief",
+       "wrong way round",
+       "independence",
+       "bird",
+       "windowsill"
+      ],
+      [
+       "whitby",
+       "199 steps",
+       "ice-cream",
+       "ice cream",
+       "you did well"
+      ],
+      [
+       "priya",
+       "pip stock",
+       "3 trailers",
+       "leanne",
+       "wakefield",
+       "darren"
+      ],
+      [
+       "roof patch",
+       "roof",
+       "phased"
+      ],
+      [
+       "year 5",
+       "mr danby",
+       "times tables",
+       "leadership course",
+       "options booklet"
+      ],
+      [
+       "bowling green",
+       "sea glass",
+       "colin"
+      ],
+      [
+       "hasn't run",
+       "stopped running",
+       "running"
+      ]
+     ],
+     "minFacts": 3,
+     "supports": [
+      "title:1:1 fran (phone)",
+      "title:alfie asked if grandad's new flat",
+      "title:back to school",
+      "title:dad's first night at ac. rang",
+      "title:denise rang (555-0147) \"just to say",
+      "title:flat 4 - first week",
+      "title:fri 21st",
+      "title:fri 7th",
+      "title:haven't run since june. sarah hasn't",
+      "title:last friday at pellow close.",
+      "title:move wk",
+      "title:pip stock out plan",
+      "title:regional 3/8",
+      "title:sun 16th - he's in",
+      "title:whitby - booked",
+      "title:whitby w dad"
+     ],
+     "provenance": "notes",
+     "mode": "library"
+    }
+   ]
+  },
+  {
+   "id": "dt-dt6",
+   "turns": [
+    {
+     "id": "DT6",
+     "type": "dated-broad",
+     "question": "What have I been up to lately?",
+     "facts": [
+      [
+       "first friday",
+       "shepherd's pie",
+       "three warehouses",
+       "tea with"
+      ],
+      [
+       "dosette",
+       "falls detector",
+       "wellies",
+       "uno",
+       "dobble"
+      ],
+      [
+       "whitby",
+       "colin",
+       "1987"
+      ],
+      [
+       "back to school",
+       "laces",
+       "blazer",
+       "year 9",
+       "options booklet",
+       "water bottle"
+      ]
+     ],
+     "minFacts": 3,
+     "supports": [
+      "title:back to school",
+      "title:fri 21st",
+      "title:whitby w dad"
+     ],
+     "provenance": "notes",
+     "mode": "library"
+    }
+   ]
+  },
+  {
+   "id": "dt-dt7",
+   "turns": [
+    {
+     "id": "DT7",
+     "type": "dated-broad",
+     "question": "What have I been thinking about since September?",
+     "facts": [
+      [
+       "want the flat",
+       "flat 4",
+       "ashgrove"
+      ],
+      [
+       "pip & co",
+       "pip and co",
+       "dv paper",
+       "£250",
+       "redundanc",
+       "wakefield"
+      ],
+      [
+       "without the plan being a person",
+       "named deputy",
+       "deputies",
+       "priya chairs"
+      ],
+      [
+       "normanton",
+       "fran",
+       "knee"
+      ],
+      [
+       "lake district",
+       "york",
+       "sports day",
+       "whitby"
+      ],
+      [
+       "heat",
+       "mezz",
+       "air conditioning",
+       "aircon"
+      ],
+      [
+       "clock",
+       "recipe book",
+       "glass bird",
+       "bird"
+      ],
+      [
+       "running",
+       "10k",
+       "sarah"
+      ]
+     ],
+     "minFacts": 3,
+     "supports": [
+      "title:1:1 fran",
+      "title:1:1 fran (phone)",
+      "title:1:1 gareth 28/7",
+      "title:34 on the mezz at 2pm.",
+      "title:ac flat 4 offered, need answer",
+      "title:alfie asked if grandad's new flat",
+      "title:back to school",
+      "title:best service we've ever had. bye.",
+      "title:clearance wkend - sat",
+      "title:coach left at 8:10. she waved",
+      "title:colin rang dad from ac last",
+      "title:dad - change of address",
+      "title:dad rang to ask if the",
+      "title:dad's first night at ac. rang",
+      "title:denise rang (555-0147) \"just to say",
+      "title:dv paper - pip & co exit - draft",
+      "title:dv ran 3 hrs over, missed",
+      "title:email to denise",
+      "title:flat 4",
+      "title:flat 4 - first week",
+      "title:flat 4 - said yes",
+      "title:fri 21st",
+      "title:fri 5th",
+      "title:fri 7th",
+      "title:haven't run since june. sarah hasn't",
+      "title:heat plan 15/7",
+      "title:if flat 4 comes - the bungalow",
+      "title:j + dad",
+      "title:kelbrook heat",
+      "title:lakes kit - m",
+      "title:last friday at pellow close.",
+      "title:m back. sunburnt nose, a bruise",
+      "title:move wk",
+      "title:normanton cover",
+      "title:normanton wkly 21/7",
+      "title:peak 26 plan v1",
+      "title:pip & co call 12/6",
+      "title:pip exit - headcount (dv)",
+      "title:pip exit wkly 1/7",
+      "title:pip people - kelbrook",
+      "title:pip stock out plan",
+      "title:regional 3/8",
+      "title:sat run w sarah, 5k. only",
+      "title:sports day",
+      "title:summer hols",
+      "title:sun 16th - he's in",
+      "title:sun 19th - pellow close",
+      "title:sun 7th - the flat",
+      "title:the thing is booked. don't tell",
+      "title:told priya",
+      "title:tues 6:30 at the gate. 6k,",
+      "title:whitby - booked",
+      "title:whitby w dad",
+      "title:york"
+     ],
+     "provenance": "notes",
+     "mode": "library"
+    }
+   ]
+  },
+  {
+   "id": "dt-dt8",
+   "turns": [
+    {
+     "id": "DT8",
+     "type": "broad-undated",
+     "question": "How has my thinking about where Dad should live changed?",
+     "facts": [
+      [
+       "bungalow",
+       "can't live on his own",
+       "never leave"
+      ],
+      [
+       "colin",
+       "bowling green",
+       "wet room",
+       "what the flat costs"
+      ],
+      [
+       "relief",
+       "not defeat",
+       "attachment",
+       "independence"
+      ],
+      [
+       "just look",
+       "system, not a person",
+       "gas rings",
+       "extra-care",
+       "extra care"
+      ],
+      [
+       "pneumonia",
+       "not yet",
+       "open day",
+       "denise"
+      ],
+      [
+       "napkin",
+       "care home",
+       "joanne"
+      ],
+      [
+       "20 june",
+       "3 july",
+       "7 july",
+       "pellow close",
+       "15 aug"
+      ],
+      [
+       "whitby",
+       "you did well",
+       "nearly didn't go",
+       "settling",
+       "bowls"
+      ]
+     ],
+     "minFacts": 4,
+     "supports": [
+      "title:17/3",
+      "title:31 dec - end of year",
+      "title:ac flat 4 offered, need answer",
+      "title:after gp",
+      "title:age uk visit",
+      "title:attendance allowance",
+      "title:bungalow after ot visit",
+      "title:call w j",
+      "title:carers",
+      "title:carers quote",
+      "title:clearance wkend - sat",
+      "title:colin rang dad from ac last",
+      "title:dad - change of address",
+      "title:dad - things to sort",
+      "title:dad gp 2nd oct",
+      "title:dad home 19/3",
+      "title:dad hospital bag",
+      "title:dad meds (current)",
+      "title:dad's first night at ac. rang",
+      "title:dad's wifi",
+      "title:denise rang (555-0147) \"just to say",
+      "title:email to denise",
+      "title:flat 4",
+      "title:flat 4 - first week",
+      "title:flat 4 - said yes",
+      "title:fri 13th",
+      "title:fri 1st",
+      "title:fri 21st",
+      "title:fri 22nd",
+      "title:fri 24th",
+      "title:fri 27th",
+      "title:fri 30th",
+      "title:fri 5th",
+      "title:fri 6th",
+      "title:fri 7th",
+      "title:he'll go out of there feet",
+      "title:if flat 4 comes - the bungalow",
+      "title:j + dad",
+      "title:joanne got off the train at",
+      "title:joanne on speaker for 50 mins",
+      "title:move wk",
+      "title:msg to joanne",
+      "title:sat 21st",
+      "title:sat 4th / sun 5th",
+      "title:sat 9th - ac with dad",
+      "title:sun 16th - he's in",
+      "title:sun 19th - pellow close",
+      "title:sun 7th - the flat",
+      "title:sunday call w dad + joanne",
+      "title:talk with joanne 28th",
+      "title:teatimes",
+      "title:thurs 5th - deciding",
+      "title:ward 12 discharge mtg",
+      "title:weekend",
+      "title:whitby w dad",
+      "title:who's visiting dad"
+     ],
+     "provenance": "notes",
+     "mode": "library",
+     "forbid": [
+      "dad stayed in the bungalow"
+     ]
+    }
+   ]
+  }
+ ]
+}

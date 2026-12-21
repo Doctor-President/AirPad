@@ -2410,6 +2410,9 @@ final class ChatSession {
     /// failure / refusal / no-op leaves the fallback title intact.
     private func scheduleTitleGenerationIfNeeded() {
         guard !didGenerateTitle, !suppressTitleGeneration else { return }
+        // Walk-away — never start a model call while AirPad is away (an on-device call holds an assertion iOS ends the app
+        // over; measured s50). The title is made after the next turn in the app.
+        guard !WalkAway.isAway || !WalkAway.enabled else { return }
         // live-23 (5b) — titles come from the first ANSWERED exchange; a declined turn never titles a chat (T saw
         // "Unable to work with that request"). Until something is answered the chat keeps its fallback title.
         let answered = Self.withoutDeclined(messages.filter { $0.role != .activity })

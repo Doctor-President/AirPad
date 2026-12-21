@@ -252,9 +252,14 @@ enum WalkAway {
             // The user left while the turn was still being prepared (reading the library, searching): it starts away.
             if WalkAway.isAway { leftAt = WalkAway.leftAt ?? Date(); WalkAway.log("the turn starts with AirPad already left") }
             if route == .claude || route == .server { WalkAway.askNotificationPermissionOnce() }
-            grace = UIApplication.shared.beginBackgroundTask(withName: "walkaway-grace") { [weak self] in
-                MainActor.assumeIsolated { self?.graceExpired() }
+            var id = UIBackgroundTaskIdentifier.invalid
+            id = UIApplication.shared.beginBackgroundTask(withName: "walkaway-grace") { [weak self] in
+                MainActor.assumeIsolated {
+                    if let self { self.graceExpired() }
+                    UIApplication.shared.endBackgroundTask(id)   // always ended, even if the turn is gone (else iOS ends AirPad)
+                }
             }
+            grace = id
         }
 
         /// A request for this turn exists (the plain stream, a search step, Claude's sealed call). Kept as the one to
@@ -275,6 +280,7 @@ enum WalkAway {
             leftAt = Date()
             let remaining = UIApplication.shared.backgroundTimeRemaining
             WalkAway.log("left \(WalkAway.since(startedAt)) after send · \(chars) chars · time left \(remaining > 1e6 ? "unlimited" : String(format: "%.0f s", remaining))")
+            if route == .apple, !ended { watchAppleTime() }
             guard route == .claude || route == .server, !ended, !streamDone else { return }
             if recipe == nil { WalkAway.log("hand-over: the request isn't formed yet (still reading or searching): it goes when it is"); return }
             handOver(late: false)
@@ -299,6 +305,29 @@ enum WalkAway {
                                                 sentBytes: r.request.httpBody?.count ?? 0)
         }
 
+        /// Apple's model holds its own background assertion while it writes ("Finish Task Uninterruptable"). Measured in the
+        /// Simulator (s50): cancelling the answer IN the expiration handler and ending Grace there left that assertion
+        /// outstanding as the app suspended, and iOS ended AirPad 4.5 s later — round 2's "launched afresh after each cut
+        /// Apple run". So the Apple turn stops itself while ~10 s of background time remain, and Grace is given back only
+        /// when the turn has wound down (`end`).
+        private func watchAppleTime() {
+            appleWatch?.cancel()
+            appleWatch = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard let self, !self.ended, WalkAway.isAway else { return }
+                    let left = UIApplication.shared.backgroundTimeRemaining
+                    if left < 10 {
+                        WalkAway.log("Apple: stopping with \(String(format: "%.0f", left)) s of background time left (\(self.chars) chars)")
+                        self.appleCut = true
+                        self.session?.walkAwayStop(.leftApp, why: "Apple Intelligence: stopped before the background time ran out", note: WalkAway.appleNeedsOpenNote)
+                        return
+                    }
+                }
+            }
+        }
+        private var appleWatch: Task<Void, Never>?
+
         private func graceExpired() {
             WalkAway.log("iOS ended the background time \(WalkAway.since(leftAt)) after leaving (\(chars) chars)")
             if !ended, !handedOff {
@@ -315,8 +344,9 @@ enum WalkAway {
 
         private func endGrace() {
             guard grace != .invalid else { return }
-            UIApplication.shared.endBackgroundTask(grace)
+            let id = grace
             grace = .invalid
+            UIApplication.shared.endBackgroundTask(id)
         }
 
         /// The foreground turn ended (finished, stopped, failed or handed over).
@@ -330,7 +360,13 @@ enum WalkAway {
             }
             if finished, pickedUp { session?.walkAwayNote(messageID: messageID, WalkAway.pickedUpNote) }
             if appleCut { session?.walkAwayNote(messageID: messageID, WalkAway.appleNeedsOpenNote) }
-            endGrace()
+            appleWatch?.cancel(); appleWatch = nil
+            if appleCut, grace != .invalid {
+                // Let Apple's framework release its own assertion before AirPad's background time goes (see watchAppleTime).
+                Task { @MainActor in try? await Task.sleep(for: .seconds(2)); self.endGrace() }   // strong: the turn is released below
+            } else {
+                endGrace()
+            }
             if Turn.current === self { Turn.current = nil }
         }
 

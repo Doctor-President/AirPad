@@ -578,7 +578,8 @@ final class ChatSession {
             history = Self.historyWire(priorTurns, replayFrom: replayFrom, reserveChars: systemPrompt.count + modelText.count, windowTokens: numCtx)
         }
         // live-28 (1) — the answer budget for this route, the loop guard, and the turn limit.
-        let maxTokens = AnswerCap.maxTokens(AnswerCap.route(question: displayText, library: packetTurn), think: thinkEnabled)
+        // Rebuild step 2 — the answer cap is the answering model's (Claude 8,192; a local model's grows with its window).
+        let maxTokens: Int? = ModelProfile.profile(for: route).answerCap(AnswerCap.route(question: displayText, library: packetTurn), think: thinkEnabled)
         var runaway = RunawayGuard()
         armTurnLimit()
 
@@ -1056,7 +1057,7 @@ final class ChatSession {
         streamingThinking = ""   // Brief AL3 — clear any prior turn's thought process
         ModelRouter.lastAnswerSource = nil   // live-27 (4)
         // live-28 (1) — the same caps as a plain turn: the route's budget per model step, the loop guard, the turn limit.
-        let maxTokens = AnswerCap.maxTokens(AnswerCap.route(question: displayText, library: false), think: false)
+        let maxTokens: Int? = ModelProfile.profile(for: toolProvider).answerCap(AnswerCap.route(question: displayText, library: false), think: false)   // rebuild step 2
         toolRunaway = RunawayGuard()
         armTurnLimit()
 

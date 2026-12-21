@@ -256,7 +256,7 @@ enum ModelRouter {
         }
         #endif
         switch active {
-        case .anthropic:       return 20_480   // Cloud keys first cut — the Host's budget: same reads, a bounded cost per turn
+        case .anthropic(let m): return ModelProfile.claudeWindow(model: m)   // rebuild step 2 — Anthropic's own window for the model
         case .host:            return 20_480   // Brief BW3 — right-sized from 32768 (read cap is 12k; frees KV RAM)
         case .foundationModel: return 4_096
         // 1.1-D — the user's server: the chat model's REAL window from the last listing (Ollama /api/ps context_length,

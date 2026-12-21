@@ -54,8 +54,15 @@ final class LibrarianState {
         var order: [String] = []
         for id in readFirst + others where !order.contains(id) { order.append(id) }
         let limits: PictureKit.Limits = cloud ? .claude : .local
-        let room = min(PictureKit.maxFromEntries, PictureKit.maxPerTurn - (attached == nil ? 0 : 1))
-        let fromEntries = await store.modelPictures(entries: order, limits: limits, max: room)
+        // Rebuild step 2 — the count comes from the model: every picture for Claude (up to Anthropic's 100 a request and a
+        // byte budget), 4 + the attached one for local models.
+        let profile = ModelProfile.active
+        let room = min(profile.maxPicturesFromEntries, profile.maxPicturesPerTurn - (attached == nil ? 0 : 1))
+        var fromEntries = await store.modelPictures(entries: order, limits: limits, max: room)
+        if let cap = profile.maxPictureBytes {
+            var total = attached?.bytes ?? 0
+            fromEntries = fromEntries.filter { p in total += p.bytes; return total <= cap }
+        }
         // A model that can see but got none (files not on this device yet) makes no claim either way.
         return ((attached.map { [$0] } ?? []) + fromEntries, fromEntries.isEmpty ? nil : available)
     }
@@ -2015,25 +2022,64 @@ final class LibrarianState {
     /// blocks; else (a no-retrieval follow-up) falls back to the entry's HEAD blocks — always whole
     /// blocks, added until the budget is reached. Guarantees at least the first block (never empty).
     private func bestPassagesText(nodeID: String, rankedPassages: [BlockMatch], queryVector: [Float], budget: Int, store: CorpusStore) async -> String {
-        var blocks: [String] = rankedPassages.filter { $0.nodeID == nodeID }.map { $0.block.text }
-        if blocks.count < 3, !queryVector.isEmpty {
+        var ranked: [String] = rankedPassages.filter { $0.nodeID == nodeID }.map { $0.block.text }
+        if ranked.count < 3, !queryVector.isEmpty {
             let more = await store.blocksForNodes(query: "", nodeIDs: [nodeID], topK: 40, queryVector: queryVector)
-            if !more.isEmpty { blocks = more.map { $0.block.text } }
+            if !more.isEmpty { ranked = more.map { $0.block.text } }
         }
-        if blocks.isEmpty { blocks = await store.entryBlockTexts(nodeID: nodeID) }
-        var out = ""
-        // Session 3 audit fix — a block longer than the budget is cut at a LINE boundary: a mid-line cut turned
-        // "Iron 50 10-150" into "Iron 50 10-15" ("ABOVE the range").
+        return Self.readingOrderText(all: await store.entryBlockTexts(nodeID: nodeID), ranked: ranked, budget: budget)
+    }
+
+    /// Librarian rebuild step 2 (design open point 1, "long entries in reading order") — an entry too long for the budget
+    /// is read IN ITS OWN ORDER: its opening parts first (about half the budget), then the later parts that best match
+    /// the question, all shown in document order with the gaps marked, and a closing line saying where it stopped. Was:
+    /// its best-scoring passages, out of order (the rules map's "27 of 60 chapters", read as a jumble). Whole blocks only;
+    /// a block longer than the budget is cut at a line boundary (session 3: "Iron 50 10-150" → "Iron 50 10-15").
+    nonisolated static func readingOrderText(all: [String], ranked: [String], budget: Int) -> String {
         func cutAtLine(_ t: String, _ n: Int) -> String {
             let head = String(t.prefix(n))
             guard head.count < t.count, let nl = head.lastIndex(of: "\n") else { return head }
             return String(head[..<nl])
         }
-        for b in blocks {
-            let add = out.isEmpty ? b : "\n\n" + b
-            if out.isEmpty && b.count > max(budget, 200) { out = cutAtLine(b, max(budget, 200)); break }
-            if !out.isEmpty && out.count + add.count > budget { break }
-            out += add
+        let blocks = all.isEmpty ? ranked : all
+        guard !blocks.isEmpty else { return "" }
+        if blocks[0].count > max(budget, 200) { return cutAtLine(blocks[0], max(budget, 200)) }
+        let closingReserve = 160
+        let cap = max(200, budget - closingReserve)
+        var chosen = Set<Int>()
+        var used = 0
+        // 1. The opening, in order, up to about half the budget.
+        for (i, b) in blocks.enumerated() {
+            let cost = b.count + 2
+            if used + cost > cap / 2 && !chosen.isEmpty { break }
+            if used + cost > cap { break }
+            chosen.insert(i); used += cost
+        }
+        let opening = chosen.count
+        // 2. The later parts that best match the question (in rank order), while they fit.
+        if !all.isEmpty {
+            var firstIndex: [String: Int] = [:]
+            for (i, b) in all.enumerated() where firstIndex[b] == nil { firstIndex[b] = i }
+            for t in ranked {
+                guard let i = firstIndex[t], !chosen.contains(i) else { continue }
+                let cost = t.count + 24
+                if used + cost > cap { continue }
+                chosen.insert(i); used += cost
+            }
+        }
+        // 3. Rendered in document order, gaps marked.
+        var out = ""
+        var last = -1
+        for i in chosen.sorted() {
+            if last >= 0, i > last + 1 { out += "\n\n[… \(i - last - 1) part\(i - last - 1 == 1 ? "" : "s") not read …]" }
+            out += (out.isEmpty ? "" : "\n\n") + blocks[i]
+            last = i
+        }
+        if chosen.count < blocks.count {
+            let later = chosen.count - opening
+            out += "\n\n[Read in order: parts 1–\(opening) of \(blocks.count)"
+                + (later > 0 ? ", and \(later) later part\(later == 1 ? "" : "s") that matched the question" : "")
+                + ". The rest of this entry was not read.]"
         }
         return out
     }
@@ -2221,7 +2267,9 @@ final class LibrarianState {
         let windowTokens = windowOverride ?? ModelRouter.contextWindowTokens
         #endif
         let cpt = Self.charsPerToken
-        let answerReserveTokens = min(1_024, windowTokens / 4)   // room for the reply (FM: 1024 of 4096)
+        let profile = ModelProfile.active
+        // Rebuild step 2 — Claude keeps room for its own answer cap; local models keep today's reserve.
+        let answerReserveTokens = profile.kind == .claude ? min(profile.answerTokens, windowTokens / 4) : min(1_024, windowTokens / 4)
         let sysTokens = askSystemPrompt.count / cpt
         let historyChars = (compactedSummary?.count ?? 0)
             + sessionHistory.reduce(0) { $0 + $1.query.count + $1.responseText.count }
@@ -2229,7 +2277,7 @@ final class LibrarianState {
         let questionReserveTokens = 256            // the question + section-header framing overhead
         let availableTokens = windowTokens - answerReserveTokens - sysTokens - historyTokens - questionReserveTokens
         // BT2.1 — never fill the window: target a modest READ context; the window is only a ceiling.
-        let budgetTokens = min(Self.readContextTargetTokens, max(1_024, availableTokens))
+        let budgetTokens = min(profile.readTargetTokens, max(1_024, availableTokens))   // rebuild step 2 — per model
         return budgetTokens * cpt
     }
 

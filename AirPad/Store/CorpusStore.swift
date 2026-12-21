@@ -1351,6 +1351,10 @@ final class CorpusStore {
             if ProcessInfo.processInfo.arguments.contains("-ChatProvenanceSelfTest") {
                 Task { @MainActor in NSLog("[ChatProvenanceSelfTest] %@", await ChatProvenanceSelfTest.run()) }
             }
+            // Librarian rebuild — the pure rows of each step.
+            if ProcessInfo.processInfo.arguments.contains("-RebuildSelfTest") {
+                Task { @MainActor in NSLog("[RebuildSelfTest] %@", await RebuildSelfTest.run()) }
+            }
             // Cloud keys first cut — the boundary, the client against the stand-in, and the canary proof (P1).
             if ProcessInfo.processInfo.arguments.contains("-CloudKeysSelfTest") {
                 Task { @MainActor in NSLog("[CloudKeysSelfTest] %@", await CloudKeysSelfTest.run(store: self)) }

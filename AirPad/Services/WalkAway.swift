@@ -25,6 +25,9 @@ import UserNotifications
 enum WalkAway {
     enum RouteKind: String, Sendable { case claude, server, apple, host }
 
+    /// The Mac never suspends AirPad, and leaving its window (another app frontmost) resigns active: nothing is handed
+    /// over there. iPhone / iPad only.
+    static let enabled = !ProcessInfo.processInfo.isMacCatalystApp && !ProcessInfo.processInfo.isiOSAppOnMac
     static let notificationText = "Your answer is ready"
     static let sessionID = "com.doctorpresident.airpad.walkaway"
     static let pickedUpNote = "Asked again when you came back: the first answer stopped when you left AirPad."
@@ -146,6 +149,7 @@ enum WalkAway {
     @MainActor static var isAway: Bool { UIApplication.shared.applicationState != .active }
 
     @MainActor static func install() {
+        guard enabled else { return }
         let nc = NotificationCenter.default
         let state = UIApplication.shared.applicationState
         log("app launched · \(state == .background ? "in the background (the system launched it)" : state == .active ? "active" : "inactive")")
@@ -243,7 +247,10 @@ enum WalkAway {
         fileprivate func start(endpoint: String?) {
             let where_ = route == .server ? " · server \(WalkAway.addressClass(endpoint.flatMap(URL.init(string:))))" : ""
             WalkAway.log("send · route \(route.rawValue) · \(path)\(pickedUp ? " · asked again on return" : "")\(where_)")
+            guard WalkAway.enabled else { return }
             guard route != .host else { WalkAway.log("Host route: its own finish-and-hold"); return }
+            // The user left while the turn was still being prepared (reading the library, searching): it starts away.
+            if WalkAway.isAway { leftAt = WalkAway.leftAt ?? Date(); WalkAway.log("the turn starts with AirPad already left") }
             if route == .claude || route == .server { WalkAway.askNotificationPermissionOnce() }
             grace = UIApplication.shared.beginBackgroundTask(withName: "walkaway-grace") { [weak self] in
                 MainActor.assumeIsolated { self?.graceExpired() }
@@ -253,14 +260,18 @@ enum WalkAway {
         /// A request for this turn exists (the plain stream, a search step, Claude's sealed call). Kept as the one to
         /// hand over; if the user has already left, handed over now (rule 1: the first step included).
         func offer(_ r: Recipe) {
-            guard !ended, !handedOff else { return }
+            guard WalkAway.enabled, !ended, !handedOff else { return }
             recipe = r
-            if leftAt != nil, WalkAway.isAway { handOver(late: true) }
+            if WalkAway.isAway, route == .claude || route == .server {
+                if leftAt == nil { leftAt = WalkAway.leftAt ?? Date() }
+                handOver(late: true)
+            }
         }
 
         func progress(chars: Int) { self.chars = chars }
 
         func appLeft() {
+            guard WalkAway.enabled else { return }
             leftAt = Date()
             let remaining = UIApplication.shared.backgroundTimeRemaining
             WalkAway.log("left \(WalkAway.since(startedAt)) after send · \(chars) chars · time left \(remaining > 1e6 ? "unlimited" : String(format: "%.0f s", remaining))")
@@ -293,7 +304,7 @@ enum WalkAway {
             if !ended, !handedOff {
                 if route == .apple {
                     appleCut = true   // the plain line goes on the answer when the turn commits (`end`)
-                    session?.walkAwayStop(.leftApp, why: "Apple Intelligence: the background time ran out")
+                    session?.walkAwayStop(.leftApp, why: "Apple Intelligence: the background time ran out", note: WalkAway.appleNeedsOpenNote)
                 } else {
                     session?.walkAwayStop(.leftApp, why: "the background time ran out before a request could be handed over")
                     PickUp.note(self)

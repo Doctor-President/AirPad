@@ -685,6 +685,12 @@ final class LibrarianState {
         // Librarian rebuild step 1 — the pill is saved with the chat: a chat that has a General / Library choice turns the
         // setting to it; a new chat takes the setting (the last choice) as its own.
         bindChat(chat)
+        #if DEBUG
+        // Walk-away probe — hold the turn's preparation (as a slow library read or search would) so the user can leave
+        // before the request exists (rule 1's "first step" case).
+        let prep = UserDefaults.standard.double(forKey: "WalkAwayProbePrepDelay")
+        if prep > 0 { try? await Task.sleep(for: .seconds(prep)) }
+        #endif
         // Cloud keys first cut (P1) — a turn Claude answers is built with private entries hidden from EVERY read path
         // (`CloudBoundary.building`, read by `CorpusStore.privateShowing`), whatever "Show private" says.
         if case .anthropic = ModelRouter.active {

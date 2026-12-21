@@ -868,6 +868,7 @@ final class ChatSession {
             walkAway.end(finished: done, why: walkAwayEndWhy ?? (done ? "finished" : committed == nil ? "no answer kept" : "ended early with no stop"))
             walkAwayEndWhy = nil
         }
+        inflightCut = nil
         streamingText = ""
         isStreaming = false
         streamingNoMatch = false
@@ -1973,11 +1974,17 @@ final class ChatSession {
 
     /// Stop the running turn because it was handed to the system or iOS ended its time; what arrived is kept and the
     /// turn's line says why.
-    func walkAwayStop(_ reason: AnswerCap.Stop, why: String) {
+    func walkAwayStop(_ reason: AnswerCap.Stop, why: String, note: String? = nil) {
         guard isStreaming else { return }
         walkAwayEndWhy = walkAwayEndWhy ?? why
+        // Saved now, stopped and with its line: after iOS ends the background time it may end AirPad before the turn
+        // commits (round 2: AirPad was launched afresh after each cut Apple run).
+        inflightCut = (reason, note)
+        flush()
         stop(reason)
     }
+    /// Walk-away — the stop (and line) the in-flight partial is saved with while a cut turn winds down.
+    @ObservationIgnored private var inflightCut: (stop: AnswerCap.Stop, note: String?)?
 
     /// A line under the answer saying what happened around leaving.
     func walkAwayNote(messageID: UUID, _ note: String) {
@@ -2310,7 +2317,10 @@ final class ChatSession {
             if !partial.isEmpty {
                 // Tag with the live requestID (D3) so an app KILL mid-stream restores a
                 // partial that still knows how to resume the held answer on next launch.
-                snapshotMessages.append(Message(id: streamingMessageID, role: .assistant, text: partial, isPartial: true, requestID: currentRequestID))
+                var m = Message(id: streamingMessageID, role: .assistant, text: partial, isPartial: true, requestID: currentRequestID)
+                // Walk-away — a turn iOS is ending is saved already stopped, with its line, in case iOS ends AirPad too.
+                if let cut = inflightCut { m.isPartial = nil; m.stopped = cut.stop; m.walkAwayNote = cut.note }
+                snapshotMessages.append(m)
             }
         }
         guard let store, !snapshotMessages.isEmpty else { return }

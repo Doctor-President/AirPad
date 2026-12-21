@@ -42,7 +42,7 @@ struct ChatView: View {
             // Dashboard's stack the Dashboard pushes it (as a Recents card tap does); Back returns to this chat.
             ChatTranscript(session: session,
                            onOpenNode: { openCitation($0) },
-                           leadingControl: AnyView(CorpusModeToggle(librarian: router.librarian, identifier: "chat.scopeToggle")),
+                           leadingControl: AnyView(CorpusModeToggle(librarian: router.librarian, chat: session, identifier: "chat.scopeToggle")),
                            onSend: { text in
                                session.showPendingQuestion(text)   // sweep 1 · 1.2 — the question shows at once
                                await router.librarian.groundedSend(query: text, store: store, chat: session)

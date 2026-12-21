@@ -453,6 +453,8 @@ struct StreamingTail: View {
                 // "Skimming your library…"), never a silent spinner; the stream replaces it the
                 // moment the first token lands. Falls back to the shimmer for private/general chat
                 // (no prefill notice). Keeps its own leading layout — not block-wrapped text.
+                VStack(alignment: .leading, spacing: 6) {
+                if let note = session.streamingScopeNote { ScopeNoteLine(text: note) }
                 HStack(alignment: .top, spacing: 8) {
                     if let notice = session.prefillNotice {
                         Text(notice)
@@ -463,8 +465,10 @@ struct StreamingTail: View {
                     }
                     Spacer(minLength: 40)
                 }
+                }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
+                if let note = session.streamingScopeNote { ScopeNoteLine(text: note) }
                 // Sweep 2b · 1c — the no-match line sits above the streaming answer, where the settled bubble puts it.
                 if session.streamingNoMatch {
                     Text(ChatTranscript.noMatchLine)

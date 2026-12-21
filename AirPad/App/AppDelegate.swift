@@ -55,6 +55,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        WalkAway.install()   // Librarian rebuild — leaving the app: the leave / return observers and the background session
         #if PHONEBENCH
         // 2d · stage 7 · 7.3 — the "Map Bench" phone app keeps the screen awake for its own life (the scripted runs never
         // meet the lock screen; T's Auto-Lock setting is never touched). The system restores it when the app leaves.
@@ -84,6 +85,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
+        if identifier == WalkAway.sessionID {   // a Librarian answer finished while AirPad was away
+            WalkAway.Background.shared.handleEvents(completionHandler)
+            return
+        }
         LocalModelService.shared.handleBackgroundURLSessionEvents(
             identifier: identifier, completionHandler: completionHandler)
     }

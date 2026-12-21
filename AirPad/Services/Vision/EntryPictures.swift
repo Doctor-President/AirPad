@@ -26,6 +26,17 @@ extension CorpusStore {
         return urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
     }
 
+    /// How many pictures the given entries hold in all (Private ones left out on a cloud turn); nil when none.
+    func pictureCount(entries nodeIDs: [String]) async -> Int? {
+        var n = 0
+        for id in nodeIDs {
+            guard let node = nodes.first(where: { $0.id == id }) else { continue }
+            if CloudBoundary.building && node.isPrivate { continue }
+            n += await pictureFileURLs(for: node).count
+        }
+        return n > 0 ? n : nil
+    }
+
     /// The pictures of the entries a turn read, in the order given (entries read in full first), at most `max`, each
     /// downscaled to `limits`. Decoding runs off the main thread.
     func modelPictures(entries nodeIDs: [String], limits: PictureKit.Limits, max: Int) async -> [ModelPicture] {
@@ -109,13 +120,20 @@ extension LibrarianState {
             + " when the question is about " + (pictures.count == 1 ? "it" : "them") + ". Never say you can't see images."
     }
 
-    static func pictureNote(_ pictures: [ModelPicture]) -> String {
-        guard !pictures.isEmpty else { return "" }
+    static func pictureNote(_ pictures: [ModelPicture], available: Int? = nil) -> String {
+        let fromEntries = pictures.filter { $0.origin == .entry }.count
+        // Told what wasn't shown (option (b)): "the entries read hold 7 pictures; you see 4 of them".
+        let notShown: String = {
+            guard let available, available > fromEntries else { return "" }
+            if pictures.isEmpty { return "\n\nThe entries you read hold \(available == 1 ? "a picture" : "\(available) pictures"), which you were not shown. Don't describe them." }
+            return "\n\nThe entries you read hold \(available) pictures; you are shown \(fromEntries) of them. Don't describe the others."
+        }()
+        guard !pictures.isEmpty else { return notShown }
         let lines = pictures.enumerated().map { i, p in
             "\(i + 1). " + (p.origin == .attached ? "the picture the user attached to this question" : "a picture in the entry \"\(p.label)\"")
         }
         return "\n\nThis message carries \(pictures.count == 1 ? "a picture" : "\(pictures.count) pictures"), and you can see "
             + (pictures.count == 1 ? "it" : "them") + ". Use what " + (pictures.count == 1 ? "it shows" : "they show")
-            + " to answer, as you use the entries' text. In order:\n" + lines.joined(separator: "\n")
+            + " to answer, as you use the entries' text. In order:\n" + lines.joined(separator: "\n") + notShown
     }
 }

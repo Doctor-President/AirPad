@@ -1103,6 +1103,10 @@ enum ModelRouter {
             let body = CustomServer.ollamaChatBody(model: modelName, messages: PictureWire.messages(messages, pictures: pictures, format: .ollamaImages),
                                                    numCtx: target.contextTokens,
                                                    think: target.thinking == true ? think : nil, stream: true)
+            // Walk-away rule 1 — the same request (streamed) for the system to carry if the user leaves.
+            WalkAway.offerServerRecipe(.init(route: .server, model: modelName,
+                                             request: CustomServer.request(base, "api/chat", method: "POST", body: body, timeout: 600),
+                                             shownBody: nil, pictures: [], readEntries: []))
             _ = try await CustomServer.streamOllamaChat(endpoint: endpoint, body: body,
                                                         onContent: { continuation.yield(.answer($0)) },
                                                         onThinking: { continuation.yield(.thinking($0)) })
@@ -1132,6 +1136,11 @@ enum ModelRouter {
         if let numCtx { body["options"] = ["num_ctx": numCtx] }
         if let effort { body["reasoning_effort"] = effort }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        // Walk-away rule 1 — the same request (streamed) for the system to carry if the user leaves.
+        do {
+            var copy = request; copy.timeoutInterval = 600
+            WalkAway.offerServerRecipe(.init(route: .server, model: modelName, request: copy, shownBody: nil, pictures: [], readEntries: []))
+        }
 
         let (bytes, response): (URLSession.AsyncBytes, URLResponse)
         do {

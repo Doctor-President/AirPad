@@ -1819,6 +1819,10 @@ final class CorpusStore {
             if ProcessInfo.processInfo.arguments.contains("-LibrarianGauntlet") {
                 await runLibrarianGauntlet()
             }
+            // Librarian rebuild — one question through the Ask field's own call, sent away and back by the script.
+            if ProcessInfo.processInfo.arguments.contains("-WalkAwayProbe") {
+                await runWalkAwayProbe()
+            }
             // Sweep 2a — the benchmark: cases from a file, any route (Apple Intelligence included), one results.json.
             if ProcessInfo.processInfo.arguments.contains("-LibrarianBench") {
                 await runLibrarianBench()

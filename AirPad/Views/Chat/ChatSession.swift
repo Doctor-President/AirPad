@@ -128,6 +128,14 @@ final class ChatSession {
         var pictures: [PictureNote]?
         /// Vision — a small JPEG of the attached picture (≤ 240 px), for the user's bubble. Nil when none.
         var attachedThumb: Data?
+        /// Walk-away — what happened to this answer around leaving the app (asked again on return; Apple's model
+        /// stopped when AirPad was left). Nil everywhere else (legacy decodes nil).
+        var walkAwayNote: String?
+        /// Librarian rebuild step 1 (option (b)) — told before the answer: what this turn changed about what's in play
+        /// ("No longer reading *X* …", "Read *X* because your words matched it"). Nil on other answers.
+        var scopeNote: String?
+        /// How many pictures the entries this answer read in full hold ("Looked at 4 of 7 pictures"). Nil when none.
+        var picturesAvailable: Int?
 
         init(id: UUID = UUID(), role: Role, text: String, citations: [Citation]? = nil, readReceipt: ReadReceipt? = nil, activity: ToolActivity? = nil, isPartial: Bool? = nil, requestID: String? = nil, generalKnowledge: Bool? = nil, declined: Bool? = nil, modelText: String? = nil, systemPrompt: String? = nil, threadStart: UUID? = nil) {
             self.declined = declined
@@ -186,6 +194,12 @@ final class ChatSession {
     /// reloaded conversation keeps what was open. Written by LibrarianState each Librarian turn (the
     /// entries read that turn, empty on a survey). Reset on `reset()`.
     var workingSet: [String] = []
+    /// Librarian rebuild step 1 — the pill's General / Library choice for THIS chat (`generalMode` / `libraryMode`),
+    /// saved with it so a reopened chat reads the way it did. Nil until the chat's first turn or flip (it then takes the
+    /// setting). An entry in the pill is `workingSet` under Library. Reset on `reset()`.
+    var mode: String? = nil
+    static let generalMode = "general"
+    static let libraryMode = "library"
 
     /// Permanent transcript. Each completed turn appends one user message
     /// then one assistant message; `streamingText` is the in-flight tail
@@ -212,8 +226,11 @@ final class ChatSession {
     /// The Ask bar's Stop while an answer streams: keep what arrived, mark it stopped, end the turn.
     func stopAnswer() {
         guard isStreaming else { return }
+        walkAwayEndWhy = walkAwayEndWhy ?? "you pressed Stop"
         stop(.user)
     }
+    /// Walk-away — why the current turn ended (the first cause wins; the turn's log line reads it).
+    @ObservationIgnored var walkAwayEndWhy: String?
 
     private func stop(_ reason: AnswerCap.Stop) {
         if stopRequest == nil { stopRequest = reason }
@@ -225,9 +242,23 @@ final class ChatSession {
         stopRequest = nil
         turnWatchdog?.cancel()
         let limit = AnswerCap.wallClockSeconds
+        walkAwayEndWhy = nil
+        // Walk-away rule 3 — the limit counts the time the app actually RAN. `Task.sleep` sleeps on the continuous clock,
+        // which kept counting while the app was suspended, so an answer frozen by a locked phone read "ran too long" the
+        // instant the user came back (T, 12-20). Ticks of 1 s; a gap (a suspension) counts as at most 2 s.
         turnWatchdog = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(limit))
-            guard !Task.isCancelled, let self, self.isStreaming else { return }
+            var ran: Double = 0
+            var last = ContinuousClock.now
+            while ran < limit {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+                let now = ContinuousClock.now
+                let d = now - last
+                last = now
+                ran += min(Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18, 2)
+            }
+            guard let self, self.isStreaming else { return }
+            self.walkAwayEndWhy = self.walkAwayEndWhy ?? "the turn limit (\(Int(limit)) s of running time)"
             self.stop(.tooLong)
         }
     }
@@ -337,6 +368,8 @@ final class ChatSession {
     /// Sweep 2b · 1c — the turn streaming now is a Library no-match turn (a 0/0 receipt, no packet): the streaming tail
     /// shows `ChatTranscript.noMatchLine` above the answer so it doesn't pop in at commit. Ephemeral; set by `send`.
     private(set) var streamingNoMatch = false
+    /// Librarian rebuild step 1 — the turn's scope note, shown above the answer while it streams (saved on it after).
+    private(set) var streamingScopeNote: String? = nil
     /// The question just asked, shown as its bubble (`TranscriptItem.pending`) until the turn adds the real message.
     /// Sweep 1 · 1.2 (T: "the question disappeared for a while"): a Library turn reads the library BEFORE `send` adds
     /// the question, so after Return the field was empty and the question nowhere for 1.5–2.5 s (Mac, 284 entries,
@@ -475,8 +508,9 @@ final class ChatSession {
     /// `generalKnowledge` (CH Session 2) — a General turn with no web search behind it: its answer streams through
     /// `WebAnswerFilter` (no tool ran, so only a URL the user typed may appear) and, when the question is FACTUAL
     /// (T ruling 2026-10-09), carries the app's general-knowledge line.
-    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil, pictures: [ModelPicture] = []) async {
+    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil, pictures: [ModelPicture] = [], picturesAvailable: Int? = nil, scopeNote: String? = nil) async {
         guard !displayText.isEmpty, !isStreaming else { return }
+        streamingScopeNote = scopeNote
 
         // New attempt clears any prior transient failure banner.
         lastError = nil
@@ -520,6 +554,9 @@ final class ChatSession {
         let cloudModel: String? = { if case .anthropic(let m) = route { return m } else { return nil } }()
         let hostRequestID: String? = { if case .host = route { return UUID().uuidString } else { return nil } }()
         currentRequestID = hostRequestID
+        // Walk-away — this turn can be handed to the system when the user leaves (rule 1); the clock counts running time.
+        let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route, path: webResults != nil ? "plain (app-routed search)" : "plain")
+        walkAway.candidates = citations ?? []
         // Brief BR — send a proper CHAT: prior turns as REAL user/assistant roles + this turn's
         // `modelText` (the read/survey packet) as the current user message, with the backend's
         // context window as `numCtx`. The `messages.dropLast()` excludes the user bubble just
@@ -594,6 +631,7 @@ final class ChatSession {
                 draft.pictures = pictures   // vision — checked by `seal` (the fourth check), sent as image blocks
                 draft.userTypedHistory = history.filter { $0["role"] == "user" }.compactMap { $0["content"] }
                 let sealed = try await CloudBoundary.seal(draft)
+                walkAway.claudeRecipe = WalkAway.claudeRecipe(sealed)   // the same sealed request, for the system to carry
                 let record = AnthropicClient.TurnRecord()
                 cloudRecord = record
                 ModelRouter.lastAnswerSource = .init(route: .server, model: ChatProvenance.cloudTag(cloudModel))
@@ -627,13 +665,15 @@ final class ChatSession {
                 case .answer(let t):
                     if prefillNotice != nil { prefillNotice = nil }   // BW5 — the first token replaces the "Reading…" line
                     appendAnswerDelta(t)   // routes a leaked chain-of-thought to the Thought-process block, keeps the answer clean
+                    walkAway.progress(chars: streamingText.count)
                     if streamingText.count - lastPersistedLength >= Self.partialPersistThreshold {
                         lastPersistedLength = streamingText.count
                         flush()
                     }
-                    if runaway.feed(t) { stopRequest = stopRequest ?? .tooLong }
+                    if runaway.feed(t) { walkAwayEndWhy = walkAwayEndWhy ?? "the loop guard"; stopRequest = stopRequest ?? .tooLong }
                 case .finished(let reason):
-                    if reason == "length" { stopRequest = stopRequest ?? .tooLong }   // Ollama hit num_predict
+                    walkAway.markStreamDone()   // a finished answer is never handed over
+                    if reason == "length" { walkAwayEndWhy = walkAwayEndWhy ?? "the answer cap (\(maxTokens.map(String.init) ?? "?") tokens)"; stopRequest = stopRequest ?? .tooLong }   // the model hit its answer cap
                 }
                 if stopRequest != nil { break }
             }
@@ -746,6 +786,7 @@ final class ChatSession {
             // `.user` message remains so retry can re-send it).
             settleAnswer()
             LibRec.set("failed", .bool(true))
+            if stopRequest == nil || !(error is CancellationError) { walkAwayEndWhy = walkAwayEndWhy ?? "error: \(WalkAway.describe(error))" }
             let partial = numberer.result().text.trimmingCharacters(in: .whitespacesAndNewlines)
             if let stop = stopRequest {
                 // live-28 (1) — stopped (a cap or the user): keep what arrived as a STOPPED answer, never a partial — no
@@ -779,9 +820,12 @@ final class ChatSession {
         }
 
         // Vision — the answer notes the pictures it was shown ("What it read" lists them).
-        if !pictures.isEmpty, let i = messages.lastIndex(where: { $0.id == streamingMessageID && $0.role == .assistant }) {
-            messages[i].pictures = pictures.map(PictureNote.init)
+        if let i = messages.lastIndex(where: { $0.id == streamingMessageID && $0.role == .assistant }) {
+            if !pictures.isEmpty { messages[i].pictures = pictures.map(PictureNote.init) }
+            messages[i].picturesAvailable = picturesAvailable
+            messages[i].scopeNote = scopeNote
         }
+        streamingScopeNote = nil
 
         // Cloud keys first cut — what the cloud answer cost (the API's exact token counts; an estimate from the dated price
         // table) and what it read, kept on this device beside the chat; the day's running total.
@@ -817,6 +861,13 @@ final class ChatSession {
                                        isPartial: committed?.isPartial == true)
         }
         #endif
+        // Walk-away — the foreground turn is over (a handed-over turn lives on until its background answer lands).
+        do {
+            let committed = messages.last.flatMap { $0.role == .assistant && $0.id == streamingMessageID ? $0 : nil }
+            let done = committed != nil && committed?.stopped == nil && committed?.isPartial != true && !(committed?.text.isEmpty ?? true)
+            walkAway.end(finished: done, why: walkAwayEndWhy ?? (done ? "finished" : committed == nil ? "no answer kept" : "ended early with no stop"))
+            walkAwayEndWhy = nil
+        }
         streamingText = ""
         isStreaming = false
         streamingNoMatch = false
@@ -880,14 +931,24 @@ final class ChatSession {
         for (i, m) in chat.enumerated() {
             let replay = start != nil && i >= start! && m.role == .user && m.modelText != nil
             if replay { packets.append(m.modelText!) }
-            turns.append((m.role == .user ? "user" : "assistant", replay ? m.modelText! : m.text))
+            turns.append((m.role == .user ? "user" : "assistant", replay ? m.modelText! : Self.historyText(m)))
         }
         let total = turns.reduce(0) { $0 + $1.content.count }
         if start != nil, total > windowTokens * 3 - reserveChars - 6_000 {
-            return (chat.map { ($0.role == .user ? "user" : "assistant", $0.text) }, [])
+            return (chat.map { ($0.role == .user ? "user" : "assistant", Self.historyText($0)) }, [])
         }
         return (turns, packets)
     }
+    /// Librarian rebuild step 1 (rules map option (c1)) — an answer goes back to the model with a one-line note of the
+    /// pictures it was shown, so a follow-up knows what it saw before (pictures themselves are never re-sent).
+    nonisolated static func historyText(_ m: Message) -> String {
+        guard m.role == .assistant, let p = m.pictures, !p.isEmpty else { return m.text }
+        let labels = p.map { $0.origin == .attached ? "the picture the user attached" : $0.label }
+        var line = "(For this answer you were shown \(p.count == 1 ? "a picture" : "\(p.count) pictures"): \(labels.joined(separator: "; "))"
+        if let a = m.picturesAvailable, a > p.filter({ $0.origin != .attached }).count { line += ", of \(a) in the entries read" }
+        return line + ".)\n" + m.text
+    }
+
     /// The chat minus every declined assistant turn and the user turn right before it. live-28 (1): an answer stopped
     /// before any text arrived goes the same way (an empty assistant turn says nothing to the model).
     nonisolated static func withoutDeclined(_ msgs: [Message]) -> [Message] {
@@ -932,7 +993,7 @@ final class ChatSession {
                 }
             }
             if tainted { dropped += 1; continue }
-            turns.append((m.role == .user ? "user" : "assistant", m.text))
+            turns.append((m.role == .user ? "user" : "assistant", Self.historyText(m)))
         }
         return (turns, dropped)
     }
@@ -1908,6 +1969,77 @@ final class ChatSession {
         if let resend = resendHandler { await resend(userText) } else { await send(userText) }
     }
 
+    // MARK: - Walk-away (Librarian rebuild): hand-over, pick-up, delivery
+
+    /// Stop the running turn because it was handed to the system or iOS ended its time; what arrived is kept and the
+    /// turn's line says why.
+    func walkAwayStop(_ reason: AnswerCap.Stop, why: String) {
+        guard isStreaming else { return }
+        walkAwayEndWhy = walkAwayEndWhy ?? why
+        stop(reason)
+    }
+
+    /// A line under the answer saying what happened around leaving.
+    func walkAwayNote(messageID: UUID, _ note: String) {
+        guard let i = messages.lastIndex(where: { $0.id == messageID && $0.role == .assistant }) else { return }
+        messages[i].walkAwayNote = note
+        flush()
+    }
+
+    /// Pick-up (rule 2): the last answer stopped when the user left, or its background request failed → ask it again
+    /// now, through the owning pipeline, replacing the partial; the new answer says it was asked again.
+    func walkAwayPickUp(messageID: UUID) async -> String {
+        guard !isStreaming else { return "skipped: a turn is running" }
+        guard let last = messages.last, last.role == .assistant, last.id == messageID else { return "skipped: that answer is no longer the last one" }
+        guard last.stopped == .leftApp || last.stopped == .handedOff || last.isPartial == true else {
+            return "skipped: the answer isn't unfinished"
+        }
+        WalkAway.PickUp.pendingChat = id
+        let kept = last.text.count
+        await regenerateLast()
+        let consumed = WalkAway.PickUp.pendingChat == nil
+        WalkAway.PickUp.pendingChat = nil   // never leaks to the next question
+        return consumed ? "asked again (a partial of \(kept) chars replaced)" : "skipped: the re-ask didn't start a turn"
+    }
+
+    /// A background request's whole answer replaces the kept partial, numbered against the turn's own sources. It is a
+    /// fresh answer (the same request sent again), so it replaces the partial whole. Its tokens join the answer's cost.
+    func walkAwayDeliver(messageID: UUID, text: String, usage: AnthropicClient.Usage?, model: String, candidates: [Message.Citation]?) -> String {
+        guard let i = messages.firstIndex(where: { $0.id == messageID && $0.role == .assistant }) else { return "the answer's turn isn't in this chat" }
+        var n = CitationNumberer(candidates: candidates ?? [])
+        n.feed(Self.stripThinkTags(text))
+        n.settleAll()
+        let r = n.result()
+        let full = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !full.isEmpty else { walkAwayFailed(messageID: messageID); return "the background answer was empty: partial kept" }
+        let before = messages[i].text.count
+        messages[i].text = full
+        messages[i].citations = r.citations.isEmpty ? nil : r.citations
+        messages[i].stopped = nil
+        messages[i].isPartial = nil
+        if let usage {
+            if var info = CloudLedger.shared.answer(messageID) {
+                info.usage.inputTokens += usage.inputTokens; info.usage.outputTokens += usage.outputTokens
+                info.usage.cacheReadTokens += usage.cacheReadTokens; info.usage.cacheWriteTokens += usage.cacheWriteTokens
+                info.estimateUSD = ClaudePrices.estimate(info.usage, model: model)
+                CloudLedger.shared.recordAnswer(messageID, info)
+            } else {
+                CloudLedger.shared.recordAnswer(messageID, CloudAnswerInfo(
+                    model: model, usage: usage, estimateUSD: ClaudePrices.estimate(usage, model: model),
+                    priceTableDate: ClaudePrices.asOf, readEntries: [], historyTurns: 0, droppedHistoryTurns: 0))
+            }
+        }
+        flush()
+        return "the background answer replaced the partial (\(full.count) chars; partial \(before))"
+    }
+
+    /// The background request failed or came back empty: the partial stays (pick-up asks again on return).
+    func walkAwayFailed(messageID: UUID) {
+        guard let i = messages.firstIndex(where: { $0.id == messageID && $0.role == .assistant }) else { return }
+        messages[i].stopped = .leftApp
+        flush()
+    }
+
     // MARK: - Host re-attach (BUG 36 Pillar 2 — the true walk-away)
 
     /// ★ Automatic re-attach on foreground / relaunch. If the transcript ends in a HOST
@@ -1920,6 +2052,7 @@ final class ChatSession {
     /// error leaves the partial + its "Continue" re-prompt fallback intact — never a
     /// banner. Idempotent + guarded (safe to call from both scenePhase and send()).
     func resumeHeldIfNeeded() async {
+        WalkAway.applyPending(to: self)   // an answer that finished in the background while this chat was away
         guard !isStreaming, !isResuming else { return }
         guard let last = messages.last, last.role == .assistant,
               last.isPartial == true, let requestID = last.requestID else { return }
@@ -2103,6 +2236,7 @@ final class ChatSession {
         createdAt = Date()
         room = nil   // AH2 — a fresh chat has no room until a host stamps it
         workingSet = []   // BN4 — a fresh chat has nothing open
+        mode = nil        // rebuild step 1 — a fresh chat takes the setting at its first turn
         // A fresh chat must not be replaced by the most-recent record
         // on the next ChatView appearance — mark restore consumed.
         didRestore = true
@@ -2130,6 +2264,7 @@ final class ChatSession {
         messages = chat.messages
         room = chat.room   // AH2 — the opened chat carries its room tag
         workingSet = chat.workingSet   // BN4 — the opened chat keeps what was read in full
+        mode = chat.mode               // rebuild step 1 — and reads the way it did
         streamingText = ""
         pendingUser = nil
         isStreaming = false
@@ -2186,6 +2321,7 @@ final class ChatSession {
         let snapshotCreatedAt = createdAt
         let snapshotRoom = room
         let snapshotWorkingSet = workingSet   // BN4 — persist what's open with the chat
+        let snapshotMode = mode
         Task {
             let chat = Chat(
                 id: snapshotID,
@@ -2194,7 +2330,8 @@ final class ChatSession {
                 updatedAt: Date(),
                 messages: snapshotMessages,
                 room: snapshotRoom,
-                workingSet: snapshotWorkingSet
+                workingSet: snapshotWorkingSet,
+                mode: snapshotMode
             )
             store.upsert(chat)
             await store.save()
@@ -2221,6 +2358,7 @@ final class ChatSession {
         messages = chat.messages
         room = chat.room   // AH2 — the resumed chat keeps its room tag
         workingSet = chat.workingSet   // BN4 — the resumed chat keeps what was read in full
+        mode = chat.mode
     }
 
     /// Header / list display title. Reads the stored title from

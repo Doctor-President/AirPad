@@ -70,9 +70,11 @@ final class LibrarianGauntletV2: XCTestCase {
                 case "general":
                     // CH ruling 9 — the pillar rows through the REAL UI: tap the Library toggle over to General
                     // (the gauntlet launch resets it to Library), then ask. The mode reached is recorded (V5).
-                    if !app.buttons["General mode"].exists {
-                        let lib = app.buttons["Library mode"]
-                        if lib.waitForExistence(timeout: 15) { lib.tap() }
+                    // Rebuild step 1 — the pill has a third state (an entry, "Reading <title>"): a tap returns it to
+                    // Library, a second tap to General.
+                    for _ in 0..<2 where !app.buttons["General mode"].exists {
+                        let pill = app.buttons["librarian.scopeToggle"]
+                        if pill.waitForExistence(timeout: 15) { pill.tap(); Thread.sleep(forTimeInterval: 0.6) }
                     }
                     if app.buttons["General mode"].waitForExistence(timeout: 5) {
                         mode = "general"
@@ -84,11 +86,13 @@ final class LibrarianGauntletV2: XCTestCase {
                     } else { note = "NO MODE TOGGLE (could not switch to General)" }
                 case "library":
                     // CH C2b (T 2026-10-09) — back to Library INSIDE the same chat (Library → General → Library).
-                    if !app.buttons["Library mode"].exists {
+                    // Rebuild step 1 — an entry in the pill ("Reading <title>") is Library mode with that entry open.
+                    let reading = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reading '")).firstMatch
+                    if !app.buttons["Library mode"].exists, !reading.exists {
                         let gen = app.buttons["General mode"]
                         if gen.waitForExistence(timeout: 15) { gen.tap() }
                     }
-                    if app.buttons["Library mode"].waitForExistence(timeout: 5) {
+                    if app.buttons["Library mode"].waitForExistence(timeout: 5) || reading.exists {
                         mode = "library"
                         ask(app, t.question)
                     } else { note = "NO MODE TOGGLE (could not switch back to Library)" }

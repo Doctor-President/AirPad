@@ -29,6 +29,9 @@ struct Chat: Identifiable, Codable, Hashable {
     /// fresh search). Defaulted → synthesized Codable decodeIfPresent, so legacy chats decode with
     /// `workingSet == []` (mirrors `room`). Written by `ChatSession.flush`.
     var workingSet: [String] = []
+    /// Librarian rebuild step 1 — the pill's General / Library choice for this chat (`ChatSession.mode`). Optional →
+    /// legacy chats decode with nil (they take the setting at their next turn).
+    var mode: String? = nil
 }
 
 /// Persistence layer for the clean Chat lane. Mirrors the
@@ -121,6 +124,7 @@ final class ChatStore {
             updated.messages = chat.messages
             updated.updatedAt = chat.updatedAt
             updated.workingSet = chat.workingSet   // BN4 — the working set changes per turn; keep it fresh
+            updated.mode = chat.mode               // rebuild step 1 — so is the pill's choice
             chats[i] = updated
         } else {
             chats.append(chat)

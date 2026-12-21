@@ -44,14 +44,20 @@ final class LibrarianState {
 
     /// This turn's pictures: the attached one, then the pictures of the entries the packet read (entries read in full
     /// first), up to `PictureKit.maxPerTurn`. None when the active model can't see.
-    func turnPictures(attached: ModelPicture?, readFirst: [String], others: [String], store: CorpusStore, cloud: Bool) async -> [ModelPicture] {
-        guard VisionCapability.shared.activeCanSee else { return [] }
+    /// Librarian rebuild step 1 (option (b)) — also how many pictures the entries READ IN FULL hold (`available`), so
+    /// the user and the model are told "4 of 7"; nil when the read entries have none. A model that can't see is shown
+    /// none and the count still comes back (the answer says the pictures weren't looked at).
+    func turnPictures(attached: ModelPicture?, readFirst: [String], others: [String], store: CorpusStore, cloud: Bool) async
+        -> (shown: [ModelPicture], available: Int?) {
+        let available = await store.pictureCount(entries: readFirst)
+        guard VisionCapability.shared.activeCanSee else { return ([], available) }
         var order: [String] = []
         for id in readFirst + others where !order.contains(id) { order.append(id) }
         let limits: PictureKit.Limits = cloud ? .claude : .local
         let room = min(PictureKit.maxFromEntries, PictureKit.maxPerTurn - (attached == nil ? 0 : 1))
         let fromEntries = await store.modelPictures(entries: order, limits: limits, max: room)
-        return (attached.map { [$0] } ?? []) + fromEntries
+        // A model that can see but got none (files not on this device yet) makes no claim either way.
+        return ((attached.map { [$0] } ?? []) + fromEntries, fromEntries.isEmpty ? nil : available)
     }
 
 
@@ -676,6 +682,9 @@ final class LibrarianState {
     /// LibrarianState owns retrieval + prompt construction; the composed turn is
     /// handed to the dumb `ChatSession` streaming lane (which owns the transcript).
     func groundedSend(query rawQuery: String, store: CorpusStore, chat: ChatSession) async {
+        // Librarian rebuild step 1 — the pill is saved with the chat: a chat that has a General / Library choice turns the
+        // setting to it; a new chat takes the setting (the last choice) as its own.
+        bindChat(chat)
         // Cloud keys first cut (P1) — a turn Claude answers is built with private entries hidden from EVERY read path
         // (`CloudBoundary.building`, read by `CorpusStore.privateShowing`), whatever "Show private" says.
         if case .anthropic = ModelRouter.active {
@@ -982,10 +991,11 @@ final class LibrarianState {
         let pictures = await turnPictures(attached: attached,
                                           readFirst: candidates.filter(\.isEntryRead).map(\.nodeID),
                                           others: candidates.map(\.nodeID), store: store, cloud: cloud)
-        await chat.send(displayText: plan.displayText, modelText: plan.modelText + Self.pictureNote(pictures),
-                        systemPrompt: plan.systemPrompt + Self.pictureSystemLine(pictures), citations: plan.citations,
+        await chat.send(displayText: plan.displayText, modelText: plan.modelText + Self.pictureNote(pictures.shown, available: pictures.available),
+                        systemPrompt: plan.systemPrompt + Self.pictureSystemLine(pictures.shown), citations: plan.citations,
                         alwaysCiteIndices: plan.alwaysCiteIndices, readReceipt: plan.readReceipt, replayFrom: replayFrom,
-                        absenceGuard: absenceGuard, packetReads: packetReads, pictures: pictures)
+                        absenceGuard: absenceGuard, packetReads: packetReads, pictures: pictures.shown,
+                        picturesAvailable: pictures.available, scopeNote: turnScopeNote)
         // Brief AI5 — Library mode never searches, but when the EMPTY room meets a current-information
         // question the app OFFERS the web under the answer (App UI only — never model text/citation).
         // Set after the answer commits; the surface renders the offer bar, tapping it flips to General
@@ -1374,6 +1384,7 @@ final class LibrarianState {
         // packet + facts can never exceed the plan's budget (I4 holds with the facts counted as packet).
         let fullBudget = askContextCharBudget()
         let budget = fullBudget - Self.factsAllowance(budget: fullBudget)
+        turnScopeNote = nil
 
         // S2 — retrieval query = current question + the previous USER turn in this chat (first turn:
         // bare question), so a follow-up keeps its subject — S3: only when it IS a follow-up (`retrievalQuery`).
@@ -1475,6 +1486,43 @@ final class LibrarianState {
             return (candidates, empty, empty ? nil : receipt)
         }
 
+        // ★ Librarian rebuild step 1 (rules map option (a); T 12-19 / 12-21) — THE PILL IS WHAT THE NEXT MESSAGE READS.
+        // An entry in the pill (the chat's focus, `chat.workingSet`) is read again on every follow-up, whatever the
+        // question's words, until: the question NAMES another entry (a pin or a title match: read below, the pill moves);
+        // the question names its own subject (a subject lookup or a collection survey, above); the question names
+        // something the entry doesn't mention (it lets go: the pill goes back to Library and the answer says so); or the
+        // user taps the pill / starts a new chat. Replaces BX's similarity margin (0.08), the follow-up word list and the
+        // "a different entry dominates" switch, which guessed and drifted (T 12-18: "it went off the rails and started
+        // looking at other entries that weren't related").
+        let focus = chat.workingSet.filter { id in store.nodes.contains { $0.id == id && !store.isHidden($0) } }   // 1.1-C
+        if !focus.isEmpty, !named, surveyOnly == nil {
+            let names = Self.namedTerms(query)
+            var missing: [String] = []
+            if !names.isEmpty {
+                var focusText = ""
+                for id in focus { focusText += await store.fullEntryText(nodeID: id) + "\n" + (store.nodes.first { $0.id == id }?.title ?? "") }
+                missing = names.filter { !ComputedFacts.mentions(focusText, $0) }
+            }
+            LibRec.set("carryCheck", .row([("openEntries", .int(focus.count)), ("namedTerms", .int(names.count)),
+                                           ("namesSomethingElse", .bool(!missing.isEmpty))]))
+            if missing.isEmpty {
+                let (candidates, receipt) = await buildReadPacket(
+                    readTargets: focus, rankedPassages: [], cards: [],
+                    carried: carriedAll, budget: budget, queryVector: qvec, store: store)
+                carriedCandidates = candidates; carriedChatID = chat.id
+                chat.workingSet = candidates.filter { $0.isEntryRead }.map { $0.nodeID }
+                let empty = candidates.isEmpty
+                Self.logRouting(turnIndex: turnIndex, query: retrievalQuery, mode: "read(carry)",
+                                candidates: candidates, receipt: receipt, budget: budget,
+                                scope: selectedScope, store: store)
+                return (candidates, empty, empty ? nil : receipt)
+            }
+            // Lets go: the question names something the open entry doesn't mention.
+            turnScopeNote = Self.letGoNote(titles: focus.compactMap { id in store.nodes.first { $0.id == id }?.title })
+            chat.workingSet = []
+            LibRec.set("letGo", .bool(true))
+        }
+
         // Passages (DEPTH), diversified ≤3/node. These FIND the relevant entries; they are not the
         // answer surface. live-29 (1): `searchScope` narrows to the found entries / the named collection.
         let general = await store.askMatches(query: retrievalQuery, scope: searchScope, topK: 12, queryVector: qvec)
@@ -1514,78 +1562,6 @@ final class LibrarianState {
         let rangeTarget: String? = (named || dominant != nil || surveyOnly != nil || !Self.isRangeRoutingEnabled
                                     || !ComputedFacts.looksLikeRangeQuestion(query))
             ? nil : await Self.rangeBearingTarget(ranking: decisionRanking, cards: cards, store: store)
-
-        // ★ Brief BX — CARRY THE WORKING SET across follow-ups. When a prior turn left entries open, a
-        // new turn RE-READS them (same targets → same packet prefix → Ollama KV-cached → fast) UNLESS
-        // the conversation clearly moved on:
-        //   • it NAMES a different entry (the `named` branch below reads it — a switch); or
-        //   • a DIFFERENT entry DOMINATES retrieval (dominantDifferent) → switch to it; or
-        //   • it's clearly general/unrelated: NO working-set entry is among the retrieved passages AND
-        //     it isn't a deictic follow-up → fall through to normal routing.
-        // Otherwise the entry stays open, so a NON-deictic follow-up ("which values are out of
-        // range?") answers FROM the lab entry (chol [n] / LDL [n]) instead of the model's prior text
-        // (T's glucose [n] "out of range" error). Carried lean (entry only, no fresh skim) so the
-        // packet prefix matches the prior read and Ollama reuses the KV — the fast follow-up.
-        let wsTargets = chat.workingSet.filter { id in store.nodes.contains { $0.id == id && !store.isHidden($0) } }   // 1.1-C
-        let dominantDifferent = (dominant != nil) && !wsTargets.contains(dominant!)
-        // ★ Decide the carry from the CURRENT question ALONE — NOT the augmented `retrievalQuery`,
-        // which folds in the PRIOR user turn and biases the working set BOTH ways (measured: the prior
-        // "insights" turn inflated a DIFFERENT entry above the lab on "which values are out of range?"
-        // → false drop; the prior "Bolex" turn inflated the Bolex set on "capital of France?" → false
-        // carry). Score the ws entry's OWN best block against the best OTHER block, both for the
-        // current query only: the ws is "still relevant" when it is at least as near as anything else.
-        // Deixis ("it", "that") always carries regardless.
-        var wsStillRelevant = false
-        var wsBest: Float = 0, topOther: Float = 0
-        if !wsTargets.isEmpty {
-            let curVec = await CardEmbeddingService.shared.embed(query) ?? qvec
-            wsBest = (await store.blocksForNodes(query: query, nodeIDs: wsTargets, topK: 3, queryVector: curVec)).map(\.score).max() ?? 0
-            let curMatches = await store.askMatches(query: query, scope: selectedScope, topK: 8, queryVector: curVec)
-            topOther = curMatches.first(where: { !wsTargets.contains($0.nodeID) })?.score ?? 0
-            // CARRY BY DEFAULT (Brief BX) — the open entry stays open unless the current query is
-            // CLEARLY more about a DIFFERENT entry: the best OTHER block must beat the ws entry's best
-            // block by a MARGIN. Measured on the fixture: "which values are out of range?" leaves the
-            // (terse, value-per-line) lab entry only ~0.03 behind the top other → still about the labs
-            // → CARRY; "capital of France" leaves it ~0.10 behind → the topic moved → let go. CPU-BGE
-            // is exact (matches device), so the 0.08 margin transfers off the Simulator.
-            wsStillRelevant = wsBest >= topOther - 0.08
-            LibRec.set("carryCheck", .row([("openEntries", .int(wsTargets.count)), ("openBest", .num(Double(wsBest))),
-                                           ("otherBest", .num(Double(topOther))), ("margin", .num(0.08)),
-                                           ("stillRelevant", .bool(wsStillRelevant)),
-                                           ("deictic", .bool(Self.looksLikeWorkingSetFollowUp(query)))]))
-        }
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-LibrarianGauntlet"), !wsTargets.isEmpty {
-            NSLog("[BX] carry check (current-query): wsBest=%.3f topOther=%.3f deictic=%@ named=%@ domDiff=%@ → carry=%@",
-                  wsBest, topOther, Self.looksLikeWorkingSetFollowUp(query) ? "y":"n", named ? "y":"n",
-                  dominantDifferent ? "y":"n",
-                  (!named && !dominantDifferent && (Self.looksLikeWorkingSetFollowUp(query) || wsStillRelevant)) ? "y":"n")
-        }
-        #endif
-        // Session 3 audit fix — a non-deictic question that NAMES something the open entry doesn't contain is not a
-        // follow-up on it: "What did I write about my Bolex H16?" after the lab read (no Bolex in this room) carried the
-        // lab entry and answered "you didn't write about it" under a Annual – Lab Tests chip.
-        var namesSomethingElse = false
-        if !wsTargets.isEmpty, !Self.looksLikeWorkingSetFollowUp(query) {
-            let names = Self.namedTerms(query)
-            if !names.isEmpty {
-                var wsText = ""
-                for id in wsTargets { wsText += await store.fullEntryText(nodeID: id) + "\n" + (store.nodes.first { $0.id == id }?.title ?? "") }
-                namesSomethingElse = !names.allSatisfy { ComputedFacts.mentions(wsText, $0) }
-            }
-        }
-        if !named, !dominantDifferent, !namesSomethingElse, surveyOnly == nil, !wsTargets.isEmpty, (Self.looksLikeWorkingSetFollowUp(query) || wsStillRelevant) {
-            let (candidates, receipt) = await buildReadPacket(
-                readTargets: wsTargets, rankedPassages: [], cards: [],
-                carried: carriedAll, budget: budget, queryVector: qvec, store: store)
-            carriedCandidates = candidates; carriedChatID = chat.id
-            chat.workingSet = candidates.filter { $0.isEntryRead }.map { $0.nodeID }
-            let empty = candidates.isEmpty
-            Self.logRouting(turnIndex: turnIndex, query: retrievalQuery, mode: "read(carry)",
-                            candidates: candidates, receipt: receipt, budget: budget,
-                            scope: selectedScope, store: store)
-            return (candidates, empty, empty ? nil : receipt)
-        }
 
         if let rangeTarget { LibRec.set("rangeTarget", .id(rangeTarget)) }
         // Sweep 2b · 1a — THE STOPGAP BAR (T 2026-11-20). A question that names no entry (no pin, title match, subject
@@ -1654,6 +1630,10 @@ final class LibrarianState {
             chat.workingSet = candidates.filter { $0.isEntryRead }.map { $0.nodeID }
             let empty = candidates.isEmpty
             let mode = named ? (pinning ? "read(pin)" : "read(title)") : (dominant != nil ? "read(dominance)" : "read(range)")
+            // Told before the answer (option (b)): an entry the user didn't name was read because the words matched it.
+            if !named, let t = readTargets.first.flatMap({ id in store.nodes.first { $0.id == id }?.title }) {
+                turnScopeNote = [turnScopeNote, Self.matchedReadNote(title: t)].compactMap { $0 }.joined(separator: " ")
+            }
             Self.logRouting(turnIndex: turnIndex, query: retrievalQuery, mode: mode,
                             candidates: candidates, receipt: receipt, budget: budget,
                             scope: selectedScope, store: store)
@@ -3032,6 +3012,12 @@ final class LibrarianState {
     }() {
         didSet {
             UserDefaults.standard.set(corpusAware, forKey: "librarianCorpusAware")
+            // Librarian rebuild step 1 — the chat the pill shows carries the choice (saved with it). General lets go of
+            // any open entry: the next Library turn finds its own.
+            if let c = boundChat {
+                c.mode = corpusAware ? ChatSession.libraryMode : ChatSession.generalMode
+                if !corpusAware, !c.workingSet.isEmpty { c.workingSet = [] }
+            }
             // C2b (T 2026-10-09) — a mode flip retires every pending offer of the OTHER mode, structurally (every flip
             // path lands here): a "Read … in full?" offer tapped in General re-asked the Library question as a General
             // turn (replacing the Library answer) and left `forcedReadNodeID` armed for the next Library turn.
@@ -3042,6 +3028,39 @@ final class LibrarianState {
             }
         }
     }
+    /// Librarian rebuild step 1 — the chat whose pill is showing (the Librarian's / the Chats view's). Weak: the chat
+    /// owns its own state; this only lets a General / Library flip land on the chat it was made in.
+    @ObservationIgnored weak var boundChat: ChatSession?
+    /// Bind the pill to `chat`: its saved General / Library choice (if any) becomes the setting; else it takes the setting.
+    func bindChat(_ chat: ChatSession) {
+        if boundChat !== chat { boundChat = chat }
+        if let m = chat.mode {
+            let lib = m == ChatSession.libraryMode
+            if corpusAware != lib { corpusAware = lib }
+        } else {
+            chat.mode = corpusAware ? ChatSession.libraryMode : ChatSession.generalMode
+        }
+    }
+    /// The pill tapped on an entry: back to Library; the chat no longer has an entry open.
+    func letGoOfEntries(_ chat: ChatSession) {
+        chat.workingSet = []
+        carriedCandidates = []; carriedChatID = chat.id
+        if chat.mode != ChatSession.libraryMode { chat.mode = ChatSession.libraryMode }
+        chat.flush()
+    }
+
+    /// Librarian rebuild step 1 (option (b)) — what this turn changed about what's in play, told before the answer:
+    /// "No longer reading *X* …" (it let go) / "Read *X* because your words matched it" (an entry the user didn't name).
+    /// Set by `corpusCandidates`; saved on the answer (`Message.scopeNote`).
+    var turnScopeNote: String?
+    static func letGoNote(titles: [String]) -> String {
+        let t = titles.first.map { $0.isEmpty ? "the entry" : "*\($0)*" } ?? "the entry"
+        return "No longer reading \(titles.count > 1 ? "\(t) and \(titles.count - 1) more" : t): your question names something it doesn't mention."
+    }
+    static func matchedReadNote(title: String) -> String {
+        "Read *\(title.isEmpty ? "an entry" : title)* because your words matched it."
+    }
+
     /// Phase 2 — per-session Thinking toggle, OFF by default. Ephemeral to the Librarian session
     /// (no persistent thread to store it on); the pill/sheet write it; `groundedSend` forwards it
     /// to the ChatSession, which sends `think` to the Host (the only path that honors it).

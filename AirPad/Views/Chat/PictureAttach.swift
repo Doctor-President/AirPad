@@ -78,7 +78,18 @@ struct AttachedPictureChip: View {
 
 /// Under an answer: the pictures the model was shown for it (entries' pictures and the attached one).
 struct PicturesShownLine: View {
+    /// "Looked at 4 of 7 pictures" when the entries read hold more than were shown; else "Looked at 3 pictures".
+    static func label(shown: Int, entryShown: Int, available: Int?) -> String {
+        if let available, available > entryShown {
+            let attached = shown - entryShown
+            return "Looked at \(entryShown) of \(available) pictures" + (attached > 0 ? " and the one you attached" : "")
+        }
+        return "Looked at \(shown) \(shown == 1 ? "picture" : "pictures")"
+    }
+
     let notes: [PictureNote]
+    /// The pictures the entries read hold in all (option (b): "Looked at 4 of 7 pictures"); nil → the count alone.
+    var available: Int? = nil
     @Environment(\.appBodyFont) private var appFont
     @State private var open = false
 
@@ -87,7 +98,7 @@ struct PicturesShownLine: View {
             Button { open.toggle() } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "eye").font(.system(size: 10, weight: .semibold))
-                    Text("Looked at \(notes.count) \(notes.count == 1 ? "picture" : "pictures")")
+                    Text(Self.label(shown: notes.count, entryShown: notes.filter { $0.origin != .attached }.count, available: available))
                         .font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1))
                     Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 9, weight: .semibold))
                 }
@@ -102,5 +113,20 @@ struct PicturesShownLine: View {
                 .accessibilityIdentifier("answer.pictures.list")
             }
         }
+    }
+}
+
+/// Librarian rebuild step 1 (option (b)) — a line above an answer saying what changed about what's in play ("No longer
+/// reading *X* …", "Read *X* because your words matched it"). App chrome in today's footnote style; T art-directs.
+struct ScopeNoteLine: View {
+    let text: String
+    @Environment(\.appBodyFont) private var appFont
+    var body: some View {
+        Text((try? AttributedString(markdown: text)) ?? AttributedString(text))
+            .font(appFont.font(size: 13, relativeTo: .footnote))
+            .foregroundStyle(ChatTypography.secondaryText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, 40)
+            .accessibilityIdentifier("chat.scopeNote")
     }
 }

@@ -1804,7 +1804,7 @@ struct LibrarianSurface: View {
 
     private func corpusModeToggle(librarian: LibrarianState) -> some View {
         // live-27 (4b) — the toggle is one shared view: the Chat view shows the same one.
-        CorpusModeToggle(librarian: librarian, identifier: "librarian.scopeToggle") {
+        CorpusModeToggle(librarian: librarian, chat: router.chat, identifier: "librarian.scopeToggle") {
             // AH3 — teach the toggle the first time it's used (once). The morph above
             // still plays; the coach-mark's ring pulses once (AH4).
             if !FirstRunCalloutKey.librarianMode.hasShown, activeCallout == nil {

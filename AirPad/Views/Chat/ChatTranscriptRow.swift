@@ -203,6 +203,8 @@ struct ChatMessageRow: View {
                 if message.declined == true {
                     declinedRow   // live-23 (5b) — an honest decline, not an answer
                 } else {
+                    // Librarian rebuild step 1 — what this turn changed about what's in play, above the answer.
+                    if let note = message.scopeNote { ScopeNoteLine(text: note) }
                     // Sweep 2b · 1c — a Library turn that found no close match says so above the answer (app chrome).
                     if ChatTranscript.showsNoMatchLine(message) {
                         Text(ChatTranscript.noMatchLine)
@@ -230,6 +232,14 @@ struct ChatMessageRow: View {
                         .padding(.top, 1)
                         .accessibilityIdentifier("chat.stopped")
                 }
+                // Walk-away — what happened around leaving the app (asked again on return; Apple's model needs AirPad open).
+                if let note = message.walkAwayNote {
+                    Text(note)
+                        .font(appFont.font(size: 13, relativeTo: .footnote))
+                        .foregroundStyle(ChatTypography.secondaryText)
+                        .padding(.top, 1)
+                        .accessibilityIdentifier("chat.walkAwayNote")
+                }
                 // CH Session 2 — a General answer no web result backs says so (app chrome, not model text).
                 if message.generalKnowledge == true {
                     Text(message.searchUnconfirmed == true ? WebGrounding.searchUnconfirmedNote
@@ -254,7 +264,14 @@ struct ChatMessageRow: View {
                 // Cloud keys first cut — under a Claude answer: what it cost and what it read (nothing for other answers).
                 CloudAnswerFooter(message: message, session: session, context: context, isLast: isLast)
                 // Vision — the pictures the model was shown for this answer (any route).
-                if let notes = message.pictures, !notes.isEmpty { PicturesShownLine(notes: notes) }
+                if let notes = message.pictures, !notes.isEmpty { PicturesShownLine(notes: notes, available: message.picturesAvailable) }
+                else if let n = message.picturesAvailable, n > 0 {
+                    // Told what wasn't looked at (option (b)): this model can't see, or no picture could be read.
+                    Text("Didn't look at the \(n == 1 ? "picture" : "\(n) pictures") in what it read: \(message.provenance.map { $0.name.isEmpty ? "this model" : $0.name } ?? "this model") can't see pictures")
+                        .font(appFont.font(size: 12, relativeTo: .caption1))
+                        .foregroundStyle(ChatTypography.secondaryText)
+                        .accessibilityIdentifier("chat.picturesNotShown")
+                }
                 // Piece 1 — collapsible grounded-Ask sources (chrome, not content).
                 citationFooter
                 // ★ BUG 36 — a turn that stopped early (stream dropped while

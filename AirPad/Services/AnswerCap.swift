@@ -11,11 +11,22 @@ enum AnswerCap {
     enum Route: String, Sendable { case general, library, table }
 
     /// Why an answer stopped early. Saved with the answer (`ChatSession.Message.stopped`).
-    enum Stop: String, Codable, Sendable { case tooLong, user }
+    enum Stop: String, Codable, Sendable { case tooLong, user, handedOff, leftApp }
 
     static let tooLongLine = "Stopped: the answer ran too long"
     static let userLine = "Stopped"
-    static func line(for stop: Stop) -> String { stop == .tooLong ? tooLongLine : userLine }
+    /// Walk-away rule 1 — the answer was handed to the system to finish while the user is away.
+    static let handedOffLine = "Finishing while you're away…"
+    /// Walk-away — the answer stopped after the user left; what arrived is kept.
+    static let leftAppLine = "Stopped when you left AirPad"
+    static func line(for stop: Stop) -> String {
+        switch stop {
+        case .tooLong: return tooLongLine
+        case .user: return userLine
+        case .handedOff: return handedOffLine
+        case .leftApp: return leftAppLine
+        }
+    }
 
     /// A table request gets the big budget: a 46-row table is ~1,300 tokens, so 4,096 finishes it with room to spare.
     static func route(question: String, library: Bool) -> Route {

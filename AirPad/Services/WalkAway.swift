@@ -1,0 +1,559 @@
+import Foundation
+import UIKit
+import UserNotifications
+
+/// Walk-away (Librarian rebuild, T 12-21: "yes please" to folding it into the rebuild as four rules of the send path).
+/// Built from the spike (`spike-walk-away` 7502ad04, the reference, not merged), with no testing switch:
+///
+/// 1. **Any request the Librarian makes can be handed to iOS when the user leaves or locks the phone.** Every route
+///    offers its request as it starts (`offerServerRecipe` / `Turn.claudeRecipe`). At the moment of leaving (resign
+///    active: lock, Home, app switcher), a Claude or own-server turn still streaming is handed to a background
+///    `URLSession` as the same request; the foreground stream stops and the turn reads "Finishing while you're away…".
+///    A request formed while the app is already away (the turn was still reading the library or searching when the user
+///    left) is handed over the moment it is offered. Both copies STREAM: the system's session re-sent a silent
+///    (non-streamed) request after ~65 s in the Simulator (round 2), so bytes must flow with every token.
+/// 2. **Pick-up on return:** a turn whose hand-over didn't finish (the background request failed, or iOS ended the time
+///    before a request existed) is asked again when the user comes back; the new answer replaces the partial and says so.
+/// 3. **The turn clock counts running time only** (`ChatSession.armTurnLimit`), never time the app was suspended.
+/// 4. **Apple's on-device model needs AirPad open.** It has no request to hand over; the turn holds the background time
+///    iOS gives (~26.5 s on T's phone, "Grace") and, if that ends first, keeps what was written and says so plainly
+///    (`appleNeedsOpenNote`, for T to approve). Grace is held on every route as a first try; it is not the mechanism.
+///
+/// "Your answer is ready" posts only when a whole answer arrived while the user was away. The Host route keeps its own
+/// finish-and-hold (BUG 36) and is left as it is. The log is content-free (sizes, timings, address kinds) and is read in
+/// the testing builds' About panel; it exists so the four unexplained items of round 2 can be read on T's phone.
+enum WalkAway {
+    enum RouteKind: String, Sendable { case claude, server, apple, host }
+
+    static let notificationText = "Your answer is ready"
+    static let sessionID = "com.doctorpresident.airpad.walkaway"
+    static let pickedUpNote = "Asked again when you came back: the first answer stopped when you left AirPad."
+    /// Rule 4: the plain line under an Apple Intelligence answer cut short by leaving (wording for T to approve).
+    static let appleNeedsOpenNote = "Apple Intelligence writes on this iPhone, so it stops when you leave AirPad. What it wrote is kept."
+
+    // MARK: - The log (content-free; one line appended as it happens)
+
+    private static let logLock = NSLock()
+    nonisolated(unsafe) private static var stampFormatter: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "MM-dd HH:mm:ss.S"; return f
+    }()
+    static let logLimit = 1_500
+    static var logURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("walkaway", isDirectory: true).appendingPathComponent("log.txt")
+    }
+    /// Append one line now (any thread). Readable and writable while the phone is locked.
+    static func log(_ line: String) {
+        logLock.withLock {
+            let stamped = "\(stampFormatter.string(from: Date())) \(line)\n"
+            let url = logURL
+            let fm = FileManager.default
+            if !fm.fileExists(atPath: url.path) {
+                try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                fm.createFile(atPath: url.path, contents: Data(),
+                              attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            }
+            if let h = try? FileHandle(forWritingTo: url) {
+                defer { try? h.close() }
+                _ = try? h.seekToEnd()
+                try? h.write(contentsOf: Data(stamped.utf8))
+            }
+            if let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int), size > 300_000,
+               let all = try? String(contentsOf: url, encoding: .utf8) {
+                let lines = all.split(separator: "\n", omittingEmptySubsequences: false)
+                try? lines.suffix(logLimit).joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+                try? fm.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
+            }
+        }
+        #if DEBUG
+        NSLog("[WalkAway] %@", line)
+        #endif
+    }
+    static var logLines: [String] {
+        logLock.withLock { ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
+    }
+    static func clearLog() { logLock.withLock { try? FileManager.default.removeItem(at: logURL) } }
+
+    /// An error in one line, with no address in it.
+    static func describe(_ error: Error) -> String {
+        let ns = error as NSError
+        var s = "\(String(reflecting: type(of: error))): \(String(describing: error))"
+        if s.count > 220 { s = String(s.prefix(220)) + "…" }
+        s += " [\(ns.domain) \(ns.code)]"
+        if let r = ns.userInfo[NSURLErrorBackgroundTaskCancelledReasonKey] as? Int {
+            s += " background-cancel reason \(r) (\(["user force-quit", "background updates disabled", "insufficient system resources"][min(max(r, 0), 2)]))"
+        }
+        return scrub(s)
+    }
+    static func scrub(_ s: String) -> String {
+        var t = s.replacingOccurrences(of: #"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s,;)\]}"']+"#, with: "<url>", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"#, with: "<ip>", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"[\w.-]+\.(ts\.net|local)\b"#, with: "<host>", options: .regularExpression)
+        return t
+    }
+    static func addressClass(_ url: URL?) -> String {
+        guard let url, let host = url.host else { return "no host" }
+        return "\(url.scheme ?? "?") · \(hostClass(host))"
+    }
+    static func hostClass(_ host: String) -> String {
+        let p = host.split(separator: ".").compactMap { Int($0) }
+        if p.count == 4 {
+            if p[0] == 100, (64...127).contains(p[1]) { return "Tailscale address" }
+            if p[0] == 10 || (p[0] == 192 && p[1] == 168) || (p[0] == 172 && (16...31).contains(p[1])) { return "private LAN address" }
+            if p[0] == 127 { return "loopback" }
+            return "public IP"
+        }
+        if host.hasSuffix(".ts.net") { return "Tailscale name" }
+        if host.hasSuffix(".local") { return ".local name" }
+        if host.hasSuffix("anthropic.com") { return "Anthropic" }
+        return host.contains(".") ? "domain name" : "bare host name"
+    }
+    static func since(_ d: Date?) -> String { d.map { String(format: "%.1f s", Date().timeIntervalSince($0)) } ?? "?" }
+
+    // MARK: - The recipe: the same request, as a streamed copy for the system to carry
+
+    struct Recipe: @unchecked Sendable {
+        let route: RouteKind
+        let model: String
+        let request: URLRequest     // body streams; a tool-loop step's copy carries no tools
+        let shownBody: String?      // Claude: the body as "Show the last request" shows it (pictures replaced)
+        let pictures: [String]
+        let readEntries: [CloudReadEntry]
+    }
+
+    /// `ModelRouter` offers its server request here as it starts (any thread): the plain stream or a tool-loop step.
+    static func offerServerRecipe(_ r: Recipe) {
+        Task { @MainActor in Turn.current?.offer(r) }
+    }
+
+    /// Claude: the sealed request as the same streamed Messages call.
+    static func claudeRecipe(_ sealed: SealedCloudRequest) -> Recipe? {
+        guard let key = AnthropicClient.apiKey else { return nil }
+        let b = AnthropicClient.body(sealed)   // stream: true
+        guard let data = try? JSONSerialization.data(withJSONObject: b, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
+        var req = URLRequest(url: AnthropicClient.baseURL.appendingPathComponent("v1/messages"), timeoutInterval: 600)
+        req.httpMethod = "POST"
+        AnthropicClient.headers(key: key).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+        req.httpBody = data
+        return Recipe(route: .claude, model: sealed.draft.model, request: req,
+                      shownBody: AnthropicClient.shownBody(data, pictures: sealed.draft.pictures),
+                      pictures: AnthropicClient.pictureLines(sealed.draft.pictures), readEntries: sealed.draft.readEntries)
+    }
+
+    // MARK: - App lifecycle
+
+    nonisolated(unsafe) static var leftAt: Date?
+    @MainActor static var isAway: Bool { UIApplication.shared.applicationState != .active }
+
+    @MainActor static func install() {
+        let nc = NotificationCenter.default
+        let state = UIApplication.shared.applicationState
+        log("app launched · \(state == .background ? "in the background (the system launched it)" : state == .active ? "active" : "inactive")")
+        nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                leftAt = Date()
+                log("leaving · \(Turn.current.map { "a turn is running (\($0.route.rawValue))" } ?? "no turn running") · \(Turn.live.count) handed over")
+                Turn.current?.appLeft()
+            }
+        }
+        nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                let r = UIApplication.shared.backgroundTimeRemaining
+                log("in the background \(since(leftAt)) after leaving · time left \(r > 1e6 ? "unlimited" : String(format: "%.0f s", r))")
+            }
+        }
+        nc.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { _ in
+            log("phone locked \(since(leftAt)) after leaving")
+        }
+        nc.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { _ in
+            log("phone unlocked \(since(leftAt)) after leaving")
+        }
+        nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                log("back \(since(leftAt)) after leaving · \(Turn.current.map { "turn still running (\($0.route.rawValue), \($0.chars) chars)" } ?? "no turn running") · \(Turn.live.count) handed over")
+                Background.shared.appReturned()
+                PickUp.appReturned()
+            }
+        }
+        nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            log("memory warning\(leftAt != nil && UIApplication.shared.applicationState != .active ? " (away)" : "")")
+        }
+        nc.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            log("app terminating")
+        }
+        _ = Background.shared.session   // re-attach to the session (answers that finished while AirPad was gone)
+    }
+
+    /// Asked once, at the first turn on a route that can finish while away (Claude or the user's server).
+    @MainActor static func askNotificationPermissionOnce() {
+        let key = "walkAwayAskedNotifications"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, _ in
+            log("notification permission: \(ok ? "allowed" : "not allowed")")
+        }
+    }
+
+    /// "Your answer is ready" — no answer, question or title (it shows on the lock screen).
+    @MainActor static func notifyIfAway(_ why: String) {
+        guard isAway else { log("finished in the app (\(why)): no notification"); return }
+        let c = UNMutableNotificationContent()
+        c.body = notificationText
+        c.sound = .default
+        let req = UNNotificationRequest(identifier: "walkaway-\(UUID().uuidString)", content: c, trigger: nil)
+        var tid = UIBackgroundTaskIdentifier.invalid
+        tid = UIApplication.shared.beginBackgroundTask(withName: "walkaway-notify") { UIApplication.shared.endBackgroundTask(tid) }
+        UNUserNotificationCenter.current().add(req) { err in
+            log("notification \(err == nil ? "posted" : "not posted: \(describe(err!))") (\(why))")
+            Task { @MainActor in UIApplication.shared.endBackgroundTask(tid) }
+        }
+    }
+
+    // MARK: - One turn
+
+    @MainActor final class Turn {
+        static weak var current: Turn?
+        static var live: [Turn] = []   // a handed-over turn lives until its answer lands
+
+        let route: RouteKind
+        let path: String
+        let chatID: UUID
+        let messageID: UUID
+        weak var session: ChatSession?
+        let startedAt = Date()
+        let pickedUp: Bool
+        var candidates: [ChatSession.Message.Citation] = []
+        /// Claude's sealed request (set by `ChatSession.send` after `CloudBoundary.seal`).
+        var claudeRecipe: Recipe? { didSet { if let r = claudeRecipe { offer(r) } } }
+        private var recipe: Recipe?
+        private var grace: UIBackgroundTaskIdentifier = .invalid
+        private(set) var leftAt: Date?
+        private(set) var handedOff = false
+        private(set) var chars = 0
+        private var ended = false
+        private var streamDone = false
+        private var appleCut = false
+        func markStreamDone() { streamDone = true }
+
+        init(route: RouteKind, path: String, session: ChatSession, messageID: UUID, pickedUp: Bool) {
+            self.route = route; self.path = path; self.session = session; self.chatID = session.id
+            self.messageID = messageID; self.pickedUp = pickedUp
+        }
+
+        fileprivate func start(endpoint: String?) {
+            let where_ = route == .server ? " · server \(WalkAway.addressClass(endpoint.flatMap(URL.init(string:))))" : ""
+            WalkAway.log("send · route \(route.rawValue) · \(path)\(pickedUp ? " · asked again on return" : "")\(where_)")
+            guard route != .host else { WalkAway.log("Host route: its own finish-and-hold"); return }
+            if route == .claude || route == .server { WalkAway.askNotificationPermissionOnce() }
+            grace = UIApplication.shared.beginBackgroundTask(withName: "walkaway-grace") { [weak self] in
+                MainActor.assumeIsolated { self?.graceExpired() }
+            }
+        }
+
+        /// A request for this turn exists (the plain stream, a search step, Claude's sealed call). Kept as the one to
+        /// hand over; if the user has already left, handed over now (rule 1: the first step included).
+        func offer(_ r: Recipe) {
+            guard !ended, !handedOff else { return }
+            recipe = r
+            if leftAt != nil, WalkAway.isAway { handOver(late: true) }
+        }
+
+        func progress(chars: Int) { self.chars = chars }
+
+        func appLeft() {
+            leftAt = Date()
+            let remaining = UIApplication.shared.backgroundTimeRemaining
+            WalkAway.log("left \(WalkAway.since(startedAt)) after send · \(chars) chars · time left \(remaining > 1e6 ? "unlimited" : String(format: "%.0f s", remaining))")
+            guard route == .claude || route == .server, !ended, !streamDone else { return }
+            if recipe == nil { WalkAway.log("hand-over: the request isn't formed yet (still reading or searching): it goes when it is"); return }
+            handOver(late: false)
+        }
+
+        private func handOver(late: Bool) {
+            guard let r = recipe, !handedOff, !streamDone else { return }
+            let tid = UIApplication.shared.beginBackgroundTask(withName: "walkaway-handoff") {}
+            handedOff = true
+            Turn.live.append(self)
+            Background.shared.start(r, turn: self, late: late)
+            if route == .claude { Self.noteClaudeRequest(r) }
+            session?.walkAwayStop(.handedOff, why: "handed over to the system\(late ? " (formed after leaving)" : "")")
+            UIApplication.shared.endBackgroundTask(tid)
+        }
+
+        /// "Show the last request" stays true: the background copy is the last request that left.
+        static func noteClaudeRequest(_ r: Recipe) {
+            AnthropicClient.lastRequest = .init(at: Date(), url: r.request.url?.absoluteString ?? "",
+                                                headers: AnthropicClient.headers(key: "…redacted").sorted { $0.key < $1.key }.map { ($0.key, $0.value) },
+                                                body: r.shownBody ?? "", pictures: r.pictures, readEntries: r.readEntries,
+                                                sentBytes: r.request.httpBody?.count ?? 0)
+        }
+
+        private func graceExpired() {
+            WalkAway.log("iOS ended the background time \(WalkAway.since(leftAt)) after leaving (\(chars) chars)")
+            if !ended, !handedOff {
+                if route == .apple {
+                    appleCut = true   // the plain line goes on the answer when the turn commits (`end`)
+                    session?.walkAwayStop(.leftApp, why: "Apple Intelligence: the background time ran out")
+                } else {
+                    session?.walkAwayStop(.leftApp, why: "the background time ran out before a request could be handed over")
+                    PickUp.note(self)
+                }
+            }
+            endGrace()
+        }
+
+        private func endGrace() {
+            guard grace != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(grace)
+            grace = .invalid
+        }
+
+        /// The foreground turn ended (finished, stopped, failed or handed over).
+        func end(finished: Bool, why: String) {
+            guard !ended else { return }
+            ended = true
+            WalkAway.log("turn ended · \(finished ? "complete" : handedOff ? "handed over" : "not complete") · \(why) · \(chars) chars · \(WalkAway.since(startedAt)) after send")
+            if !handedOff, route != .host {
+                if finished, leftAt != nil { WalkAway.notifyIfAway("finished while away") }
+                if !finished, route != .apple, leftAt != nil, WalkAway.isAway { PickUp.note(self) }   // never re-ask in front of the user
+            }
+            if finished, pickedUp { session?.walkAwayNote(messageID: messageID, WalkAway.pickedUpNote) }
+            if appleCut { session?.walkAwayNote(messageID: messageID, WalkAway.appleNeedsOpenNote) }
+            endGrace()
+            if Turn.current === self { Turn.current = nil }
+        }
+
+        func delivered(ok: Bool) {
+            WalkAway.log("background answer \(ok ? "arrived" : "failed") \(WalkAway.since(startedAt)) after send")
+            if ok { WalkAway.notifyIfAway("background request") } else { PickUp.note(self) }
+            Turn.live.removeAll { $0 === self }
+        }
+    }
+
+    /// The turn's start (`ChatSession.send`, the search loop). One per turn.
+    @MainActor @discardableResult
+    static func beginTurn(session: ChatSession, messageID: UUID, route: ModelRouter.Provider, path: String) -> Turn {
+        let kind: RouteKind
+        var endpoint: String?
+        switch route {
+        case .anthropic: kind = .claude
+        case .ollama(let e): kind = .server; endpoint = e
+        case .foundationModel, .local: kind = .apple
+        case .host: kind = .host
+        }
+        Turn.current?.end(finished: false, why: "a new turn began")
+        let t = Turn(route: kind, path: path, session: session, messageID: messageID, pickedUp: PickUp.consumePending(chatID: session.id))
+        Turn.current = t
+        t.start(endpoint: endpoint)
+        return t
+    }
+
+    // MARK: - Pick-up: an unfinished Claude / server answer is asked again when the user comes back
+
+    @MainActor enum PickUp {
+        struct Item { let chatID: UUID; let messageID: UUID; weak var session: ChatSession? }
+        static var items: [Item] = []
+        static var pendingChat: UUID?
+        static func note(_ t: Turn) {
+            guard !items.contains(where: { $0.messageID == t.messageID }) else { return }
+            items.append(Item(chatID: t.chatID, messageID: t.messageID, session: t.session))
+            WalkAway.log("pick-up armed: asked again when you come back")
+            if !WalkAway.isAway { appReturned() }
+        }
+        static func appReturned() {
+            guard !items.isEmpty else { return }
+            let todo = items; items = []
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))   // the chat settles on screen first
+                for it in todo {
+                    guard let s = it.session else { WalkAway.log("pick-up skipped: the chat is gone"); continue }
+                    WalkAway.log("pick-up: " + (await s.walkAwayPickUp(messageID: it.messageID)))
+                }
+            }
+        }
+        static func consumePending(chatID: UUID) -> Bool {
+            guard pendingChat == chatID else { return false }
+            pendingChat = nil
+            return true
+        }
+    }
+
+    // MARK: - The system's background session
+
+    final class Background: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        static let shared = Background()
+        private let lock = NSLock()
+        private var buffers: [Int: Data] = [:]
+        private var firstByte: Set<Int> = []
+        private var finishEvents: (() -> Void)?
+        lazy var session: URLSession = {
+            let c = URLSessionConfiguration.background(withIdentifier: WalkAway.sessionID)
+            c.isDiscretionary = false
+            c.sessionSendsLaunchEvents = true
+            c.timeoutIntervalForRequest = 600
+            c.timeoutIntervalForResource = 3_600
+            return URLSession(configuration: c, delegate: self, delegateQueue: nil)
+        }()
+
+        struct Tag: Codable { let chatID: UUID; let messageID: UUID; let route: String; let model: String; var candidates: [ChatSession.Message.Citation]? }
+
+        @MainActor func start(_ r: Recipe, turn: Turn, late: Bool) {
+            let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("walkaway", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent("\(turn.messageID.uuidString).json")
+            do {
+                try (r.request.httpBody ?? Data()).write(to: file, options: [.completeFileProtectionUntilFirstUserAuthentication])
+            } catch { WalkAway.log("hand-over: couldn't write the body (\(WalkAway.describe(error)))"); return }
+            var req = r.request
+            req.httpBody = nil
+            let task = session.uploadTask(with: req, fromFile: file)
+            let tag = Tag(chatID: turn.chatID, messageID: turn.messageID, route: r.route.rawValue, model: r.model, candidates: turn.candidates)
+            task.taskDescription = (try? JSONEncoder().encode(tag)).map { String(decoding: $0, as: UTF8.self) }
+            task.resume()
+            WalkAway.log("hand-over: background request started\(late ? " from the background" : "") (\(r.route.rawValue), \(r.request.httpBody?.count ?? 0) bytes, \(WalkAway.addressClass(r.request.url)), task \(task.taskIdentifier))")
+        }
+
+        @MainActor func handleEvents(_ completion: @escaping () -> Void) {
+            WalkAway.log("woken for background-session events (\(UIApplication.shared.applicationState == .background ? "in the background" : "in the app"))")
+            lock.withLock { finishEvents = completion }
+            _ = session
+        }
+
+        @MainActor func appReturned() {
+            WalkAway.applyPending()
+            session.getAllTasks { tasks in
+                for t in tasks {
+                    let st = ["running", "suspended", "canceling", "completed"][min(t.state.rawValue, 3)]
+                    WalkAway.log("background task \(t.taskIdentifier) on return: \(st) · sent \(t.countOfBytesSent) · received \(t.countOfBytesReceived)")
+                }
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willBeginDelayedRequest request: URLRequest,
+                        completionHandler: @escaping (URLSession.DelayedRequestDisposition, URLRequest?) -> Void) {
+            WalkAway.log("background task \(task.taskIdentifier): the system started it after a delay")
+            completionHandler(.continueLoading, nil)
+        }
+        func urlSession(_ session: URLSession, taskIsWaitingForConnectivity task: URLSessionTask) {
+            WalkAway.log("background task \(task.taskIdentifier): waiting for connectivity")
+        }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            WalkAway.log("background task \(dataTask.taskIdentifier): HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0) \(WalkAway.since(WalkAway.leftAt)) after leaving")
+            completionHandler(.allow)
+        }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let first = lock.withLock { () -> Bool in
+                buffers[dataTask.taskIdentifier, default: Data()].append(data)
+                return firstByte.insert(dataTask.taskIdentifier).inserted
+            }
+            if first { WalkAway.log("background task \(dataTask.taskIdentifier): first bytes \(WalkAway.since(WalkAway.leftAt)) after leaving") }
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+            for t in metrics.transactionMetrics {
+                func ms(_ a: Date?, _ b: Date?) -> String { (a != nil && b != nil) ? String(format: "%.0f ms", b!.timeIntervalSince(a!) * 1000) : "–" }
+                WalkAway.log("background task \(task.taskIdentifier): \(t.isCellular ? "cellular" : "not cellular") · reused \(t.isReusedConnection ? "yes" : "no") · connect \(ms(t.connectStartDate, t.connectEndDate)) · wait \(ms(t.requestEndDate, t.responseStartDate)) · total \(ms(t.fetchStartDate, t.responseEndDate))")
+            }
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let data = lock.withLock { buffers.removeValue(forKey: task.taskIdentifier) } ?? Data()
+            let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+            let tag = task.taskDescription.flatMap { try? JSONDecoder().decode(Tag.self, from: Data($0.utf8)) }
+            WalkAway.log("background task \(task.taskIdentifier) done · HTTP \(status) · \(data.count) bytes\(error.map { " · error \(WalkAway.describe($0))" } ?? "")")
+            Task { @MainActor in
+                guard let tag else { WalkAway.log("background request ended without its tag"); return }
+                let parsed = (error == nil && status == 200) ? WalkAway.parse(data, route: tag.route) : nil
+                WalkAway.deliver(tag: tag, parsed: parsed)
+            }
+        }
+        func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+            let f = lock.withLock { defer { finishEvents = nil }; return finishEvents }
+            DispatchQueue.main.async { f?() }
+        }
+    }
+
+    // MARK: - Reading the streamed copy whole
+
+    struct Parsed: Codable { let text: String; let usage: AnthropicClient.Usage?; let model: String? }
+
+    /// The background reply, read whole: Claude's SSE (Messages API events), Ollama NDJSON (`message.content`) or OpenAI
+    /// SSE (`choices[0].delta.content`). A reply with no end marker was cut short and takes the failure path.
+    static func parse(_ data: Data, route: String) -> Parsed? {
+        let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
+        if route == RouteKind.claude.rawValue {
+            var parser = SSEParser()
+            let record = AnthropicClient.TurnRecord()
+            var text = "", done = false
+            for l in lines {
+                guard let ev = parser.feed(l) else { continue }
+                switch (try? AnthropicClient.handle(event: ev, record: record)) ?? .none {
+                case .text(let t): text += t
+                case .done: done = true
+                default: break
+                }
+            }
+            log("background reply (Claude): \(text.count) chars\(done ? "" : ", NO end marker")")
+            return (text.isEmpty || !done) ? nil : Parsed(text: text, usage: record.usage, model: record.model.isEmpty ? nil : record.model)
+        }
+        var text = "", model: String?, done = false
+        for raw in lines {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("data:") { line = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces) }
+            if line == "[DONE]" { done = true; continue }
+            guard let o = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { continue }
+            model = model ?? o["model"] as? String
+            if let m = o["message"] as? [String: Any], let t = m["content"] as? String { text += t }
+            if let c = (o["choices"] as? [[String: Any]])?.first {
+                if let d = c["delta"] as? [String: Any], let t = d["content"] as? String { text += t }
+                if c["finish_reason"] is String { done = true }
+            }
+            if o["done"] as? Bool == true { done = true }
+        }
+        log("background reply (server): \(text.count) chars\(done ? "" : ", NO end marker")")
+        return (text.isEmpty || !done) ? nil : Parsed(text: text, usage: nil, model: model)
+    }
+
+    // MARK: - Delivery: into the live chat, or kept until that chat is open again
+
+    private static let pendingKey = "walkAwayPending"
+    struct Pending: Codable { let tag: Background.Tag; let parsed: Parsed }
+
+    @MainActor static func deliver(tag: Background.Tag, parsed: Parsed?) {
+        let turn = Turn.live.first { $0.messageID == tag.messageID }
+        if let parsed {
+            if tag.route == RouteKind.claude.rawValue, let u = parsed.usage {
+                CloudSpend.record(u, model: parsed.model ?? tag.model, countsAnswer: false)   // a repeated request adds cost, not an answer
+            }
+            if let s = turn?.session, s.id == tag.chatID {
+                log(s.walkAwayDeliver(messageID: tag.messageID, text: parsed.text, usage: parsed.usage, model: parsed.model ?? tag.model, candidates: tag.candidates))
+            } else {
+                var all = pending; all.append(Pending(tag: tag, parsed: parsed)); pending = all
+                log("answer kept until its chat is open again")
+            }
+        } else if let s = turn?.session, s.id == tag.chatID {
+            s.walkAwayFailed(messageID: tag.messageID)
+        }
+        turn?.delivered(ok: parsed != nil)
+        if turn == nil, parsed != nil { notifyIfAway("background request, after a relaunch") }
+    }
+
+    static var pending: [Pending] {
+        get { UserDefaults.standard.data(forKey: pendingKey).flatMap { try? JSONDecoder().decode([Pending].self, from: $0) } ?? [] }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: pendingKey) }
+    }
+
+    /// Apply kept answers to whichever live chat holds them (on return, and when a chat restores).
+    @MainActor static func applyPending(to session: ChatSession? = nil) {
+        let all = pending
+        guard !all.isEmpty else { return }
+        var left: [Pending] = []
+        for p in all {
+            let s = session ?? Turn.live.first { $0.chatID == p.tag.chatID }?.session
+            if let s, s.id == p.tag.chatID {
+                log("kept answer applied: " + s.walkAwayDeliver(messageID: p.tag.messageID, text: p.parsed.text, usage: p.parsed.usage,
+                                                                 model: p.parsed.model ?? p.tag.model, candidates: p.tag.candidates))
+            } else { left.append(p) }
+        }
+        pending = left
+    }
+}

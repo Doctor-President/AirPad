@@ -1511,15 +1511,20 @@ final class LibrarianState {
         let focus = chat.workingSet.filter { id in store.nodes.contains { $0.id == id && !store.isHidden($0) } }   // 1.1-C
         if !focus.isEmpty, !named, surveyOnly == nil {
             let names = Self.namedTerms(query)
+            let words = Self.contentWords(query)
             var missing: [String] = []
-            if !names.isEmpty {
+            var aboutNothingInIt = false
+            if !names.isEmpty || !words.isEmpty {
                 var focusText = ""
                 for id in focus { focusText += await store.fullEntryText(nodeID: id) + "\n" + (store.nodes.first { $0.id == id }?.title ?? "") }
                 missing = names.filter { !ComputedFacts.mentions(focusText, $0) }
+                // Bench SLU4 (s50): "What's the chemical symbol for gold?" names nothing capitalised, so the entry held. A
+                // question none of whose meaningful words the entry mentions is not about it either.
+                aboutNothingInIt = !words.isEmpty && !words.contains { ComputedFacts.mentions(focusText, $0) }
             }
             LibRec.set("carryCheck", .row([("openEntries", .int(focus.count)), ("namedTerms", .int(names.count)),
-                                           ("namesSomethingElse", .bool(!missing.isEmpty))]))
-            if missing.isEmpty {
+                                           ("namesSomethingElse", .bool(!missing.isEmpty)), ("aboutNothingInIt", .bool(aboutNothingInIt))]))
+            if missing.isEmpty && !aboutNothingInIt {
                 let (candidates, receipt) = await buildReadPacket(
                     readTargets: focus, rankedPassages: [], cards: [],
                     carried: carriedAll, budget: budget, queryVector: qvec, store: store)
@@ -1532,7 +1537,7 @@ final class LibrarianState {
                 return (candidates, empty, empty ? nil : receipt)
             }
             // Lets go: the question names something the open entry doesn't mention.
-            turnScopeNote = Self.letGoNote(titles: focus.compactMap { id in store.nodes.first { $0.id == id }?.title })
+            turnScopeNote = Self.letGoNote(titles: focus.compactMap { id in store.nodes.first { $0.id == id }?.title }, named: !missing.isEmpty)
             chat.workingSet = []
             LibRec.set("letGo", .bool(true))
         }
@@ -1653,7 +1658,9 @@ final class LibrarianState {
                 }
             }
             // A NAMED turn drops carried CARDS (AA); dominance keeps the full carry for stable [n].
-            let carried = named ? carriedAll.filter { !$0.isCard } : carriedAll
+            // Rebuild step 1 — naming an entry moves the pill to it: the entry read before is not carried along (bench FU9:
+            // the old entry's whole text stayed in the packet and its price leaked into the new answer).
+            let carried = named ? carriedAll.filter { !$0.isCard && !$0.isEntryRead } : carriedAll
             let (candidates, receipt) = await buildReadPacket(
                 readTargets: readTargets, rankedPassages: skimPassages, cards: skimCards,
                 carried: carried, budget: budget, queryVector: qvec, store: store)
@@ -3130,9 +3137,29 @@ final class LibrarianState {
     /// the plan card say ("23 entries · June 2026").
     struct DatedRange: Equatable { let label: String; let start: Date; let end: Date; let total: Int; let whole: Int; let listed: Int; let widened: Bool }
     var turnRange: DatedRange?
-    static func letGoNote(titles: [String]) -> String {
+    static func letGoNote(titles: [String], named: Bool = true) -> String {
         let t = titles.first.map { $0.isEmpty ? "the entry" : "*\($0)*" } ?? "the entry"
-        return "No longer reading \(titles.count > 1 ? "\(t) and \(titles.count - 1) more" : t): your question names something it doesn't mention."
+        return "No longer reading \(titles.count > 1 ? "\(t) and \(titles.count - 1) more" : t): "
+            + (named ? "your question names something it doesn't mention." : "nothing in your question is in it.")
+    }
+
+    /// The question's meaningful words (4+ letters, not a question or filler word): what a follow-up on an open entry
+    /// must share with it for the entry to stay open.
+    static func contentWords(_ q: String) -> [String] {
+        let stop: Set<String> = ["what", "whats", "when", "where", "which", "while", "whom", "whose", "that", "this", "these", "those",
+            "there", "their", "they", "them", "then", "than", "with", "from", "into", "onto", "about", "over", "under", "after",
+            "before", "again", "also", "just", "only", "very", "much", "many", "more", "most", "some", "such", "each", "every",
+            "does", "doing", "done", "have", "having", "been", "being", "were", "will", "would", "could", "should", "might",
+            "shall", "must", "your", "yours", "mine", "ours", "here", "tell", "give", "show", "explain", "describe", "summarize",
+            "summarise", "please", "thanks", "thank", "know", "think", "else", "other", "anything", "something", "everything",
+            "nothing", "thing", "things", "said", "says", "say", "write", "wrote", "written", "note", "notes", "entry", "entries",
+            "part", "detail", "details", "point", "points", "kind", "sort", "like", "really", "actually", "still", "even",
+            "make", "made", "take", "took", "come", "came", "goes", "going", "want", "need", "mean", "means", "meant", "well"]
+        let words = q.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .components(separatedBy: CharacterSet.letters.inverted).filter { $0.count >= 4 && !stop.contains($0) }
+        var out: [String] = []
+        for w in words where !out.contains(w) { out.append(w) }
+        return out
     }
     static func matchedReadNote(title: String) -> String {
         "Read *\(title.isEmpty ? "an entry" : title)* because your words matched it."

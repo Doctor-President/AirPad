@@ -31,6 +31,10 @@ enum RebuildSelfTest {
         // Told before the answer.
         let letGo = LibrarianState.letGoNote(titles: ["Tide log"])
         t.row("let-go note names the entry and why", letGo.contains("*Tide log*") && letGo.contains("names something it doesn't mention"), letGo)
+        t.row("lets go: no shared words, not pointing back", !LibrarianState.pointsBack("What's the chemical symbol for gold?")
+              && LibrarianState.contentWords("What's the chemical symbol for gold?") == ["chemical", "symbol", "gold"])
+        t.row("stays: a question that points back", LibrarianState.pointsBack("What else does it say about the timing?")
+              && LibrarianState.pointsBack("And who dug it up?") && LibrarianState.pointsBack("And what did I make of the switch?"))
         t.row("matched-read note", LibrarianState.matchedReadNote(title: "Kelp survey") == "Read *Kelp survey* because your words matched it.")
         // Pictures: "4 of 7".
         t.row("pictures line: 4 of 7", PicturesShownLine.label(shown: 4, entryShown: 4, available: 7) == "Looked at 4 of 7 pictures")

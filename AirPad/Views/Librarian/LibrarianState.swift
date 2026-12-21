@@ -1520,7 +1520,9 @@ final class LibrarianState {
                 missing = names.filter { !ComputedFacts.mentions(focusText, $0) }
                 // Bench SLU4 (s50): "What's the chemical symbol for gold?" names nothing capitalised, so the entry held. A
                 // question none of whose meaningful words the entry mentions is not about it either.
-                aboutNothingInIt = !words.isEmpty && !words.contains { ComputedFacts.mentions(focusText, $0) }
+                // A question that points back ("it", "this", "And …") is about the open entry whatever its words (FU2: "What
+                // else does it say about the timing?" — "timing" isn't in the entry, the question is).
+                aboutNothingInIt = !Self.pointsBack(query) && !words.isEmpty && !words.contains { ComputedFacts.mentions(focusText, $0) }
             }
             LibRec.set("carryCheck", .row([("openEntries", .int(focus.count)), ("namedTerms", .int(names.count)),
                                            ("namesSomethingElse", .bool(!missing.isEmpty)), ("aboutNothingInIt", .bool(aboutNothingInIt))]))
@@ -3141,6 +3143,15 @@ final class LibrarianState {
         let t = titles.first.map { $0.isEmpty ? "the entry" : "*\($0)*" } ?? "the entry"
         return "No longer reading \(titles.count > 1 ? "\(t) and \(titles.count - 1) more" : t): "
             + (named ? "your question names something it doesn't mention." : "nothing in your question is in it.")
+    }
+
+    /// The question points back at what was just read: a pronoun for it, or a follow-up opener ("And …", "Also …").
+    static func pointsBack(_ q: String) -> Bool {
+        let w = q.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .components(separatedBy: CharacterSet.letters.union(CharacterSet(charactersIn: "'")).inverted).filter { !$0.isEmpty }
+        let pointers: Set<String> = ["it", "its", "it's", "this", "that", "these", "those", "they", "them", "their", "there", "he", "she", "him", "her"]
+        if w.contains(where: pointers.contains) { return true }
+        return ["and", "also", "so", "then", "but"].contains(w.first ?? "")
     }
 
     /// The question's meaningful words (4+ letters, not a question or filler word): what a follow-up on an open entry

@@ -151,8 +151,8 @@ enum WalkAway {
         AnthropicClient.headers(key: key).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
         req.httpBody = data
         return Recipe(route: .claude, model: sealed.draft.model, request: req,
-                      shownBody: AnthropicClient.shownBody(data, pictures: sealed.draft.pictures),
-                      pictures: AnthropicClient.pictureLines(sealed.draft.pictures), readEntries: sealed.draft.readEntries)
+                      shownBody: AnthropicClient.shownBody(data, pictures: sealed.draft.pictures, documents: sealed.draft.documents),
+                      pictures: AnthropicClient.pictureLines(sealed.draft.pictures, documents: sealed.draft.documents), readEntries: sealed.draft.readEntries)
     }
 
     // MARK: - App lifecycle
@@ -327,10 +327,20 @@ enum WalkAway {
         /// A loop step's reply has arrived on screen: that request is finished, so leaving now waits for the next step's
         /// request (handed over the moment it forms) instead of sending this one again.
         func stepDone() {
+            // Review #1 — a copy started at resign-active (not yet in the background) while this step finished on screen:
+            // the copy would repeat this step and the next, so it is cancelled and the next step is handed over instead.
+            if handedOff, !foregroundStopped {
+                WalkAway.log("search loop: the step finished on screen: its started copy is cancelled")
+                bgTask?.cancel(); bgTask = nil
+                handedOff = false
+                Turn.live.removeAll { $0 === self }
+            }
             guard !handedOff else { return }
             recipe = nil
             continuation = nil
         }
+        /// The background request this turn is waiting on (a completion from any other — a cancelled copy — is ignored).
+        var currentTaskID: Int? { bgTask?.taskIdentifier }
 
         /// A background step came back with more to do: the next request goes out from here.
         func continueInBackground(_ r: Recipe, next: @escaping StepContinuation) {
@@ -633,6 +643,9 @@ enum WalkAway {
                 guard let tag else { WalkAway.log("background request ended without its tag"); return }
                 // Step 5 — a search-loop step: its continuation reads the reply (more searches, or the answer).
                 if let turn = Turn.live.first(where: { $0.messageID == tag.messageID }), let next = turn.continuation {
+                    guard turn.currentTaskID == nil || turn.currentTaskID == task.taskIdentifier else {
+                        WalkAway.log("search loop: task \(task.taskIdentifier) isn't the step this turn waits on: ignored"); return
+                    }
                     let tid = UIApplication.shared.beginBackgroundTask(withName: "walkaway-loop-step") {}
                     defer { UIApplication.shared.endBackgroundTask(tid) }
                     guard error == nil, status == 200 else { WalkAway.deliver(tag: tag, parsed: nil); return }
@@ -714,7 +727,9 @@ enum WalkAway {
                 CloudSpend.record(u, model: parsed.model ?? tag.model, countsAnswer: false)   // a repeated request adds cost, not an answer
             }
             if let s = turn?.session, s.id == tag.chatID {
-                log(s.walkAwayDeliver(messageID: tag.messageID, text: parsed.text, usage: parsed.usage, model: parsed.model ?? tag.model, candidates: tag.candidates, activities: tag.activities ?? []))
+                let line = s.walkAwayDeliver(messageID: tag.messageID, text: parsed.text, usage: parsed.usage, model: parsed.model ?? tag.model, candidates: tag.candidates, activities: tag.activities ?? [])
+                log(line)
+                if line.contains("partial kept") { turn?.delivered(ok: false); return }   // review #2: an empty answer isn't "ready"
             } else {
                 var all = pending; all.append(Pending(tag: tag, parsed: parsed)); pending = all
                 log("answer kept until its chat is open again")

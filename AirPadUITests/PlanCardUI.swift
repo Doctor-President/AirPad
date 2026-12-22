@@ -22,10 +22,8 @@ final class PlanCardUI: XCTestCase {
     }
     private func note(_ s: String) { let a = XCTAttachment(string: s); a.lifetime = .keepAlways; add(a); print("[PlanCardUI] \(s)") }
     private func ask(_ app: XCUIApplication, _ q: String) {
-        let pred = NSPredicate(format: "placeholderValue BEGINSWITH 'Ask' OR label BEGINSWITH 'Ask'")
-        var field = app.textFields.matching(pred).firstMatch
-        if !field.waitForExistence(timeout: 30) { field = app.textViews.matching(pred).firstMatch }
-        XCTAssertTrue(field.waitForExistence(timeout: 10), "Ask field missing")
+        let field = app.descendants(matching: .any).matching(identifier: "librarian.askField").firstMatch   // step 6
+        XCTAssertTrue(field.waitForExistence(timeout: 40), "Ask field missing")
         field.tap()
         if !app.keyboards.element.waitForExistence(timeout: 3) { Thread.sleep(forTimeInterval: 1); field.tap() }
         field.typeText(q)

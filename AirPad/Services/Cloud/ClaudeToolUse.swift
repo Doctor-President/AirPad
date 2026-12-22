@@ -89,8 +89,15 @@ struct ClaudeReply: @unchecked Sendable {
     static let toolBlockTypes: Set<String> = ["tool_use", "server_tool_use", "web_search_tool_result"]
 
     /// The assistant turn to send back (exactly as received; an empty text block, which the API refuses, left out).
+    /// Review #7 — whitespace-only text blocks are left out too, and a reply that ends in text (a paused turn going on)
+    /// loses its trailing whitespace: the API refuses both.
     var echo: CloudTailTurn {
-        CloudTailTurn(role: "assistant", blocks: blocks.filter { !($0["type"] as? String == "text" && (($0["text"] as? String) ?? "").isEmpty) })
+        var out = blocks.filter { !($0["type"] as? String == "text" && (($0["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+        if var last = out.last, last["type"] as? String == "text", let t = last["text"] as? String {
+            last["text"] = t.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+            out[out.count - 1] = last
+        }
+        return CloudTailTurn(role: "assistant", blocks: out)
     }
     /// Claude's own tool calls (the user's-key runner).
     var toolUses: [(id: String, name: String, input: [String: Any])] {
@@ -232,8 +239,9 @@ struct ClaudeBlockAssembler {
     static func parse(_ data: Data) -> ClaudeReply? {
         var a = ClaudeBlockAssembler(record: AnthropicClient.TurnRecord())
         var parser = SSEParser()
-        for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
-            guard let ev = parser.feed(String(line)) else { continue }
+        // Review #8 — split on "\n" only: JSON may carry U+2028 / U+2029 unescaped inside a string (a result's title).
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: true) {
+            guard let ev = parser.feed(String(line.hasSuffix("\r") ? line.dropLast() : line)) else { continue }
             guard (try? a.apply(ev)) != nil else { return nil }
         }
         if !a.reply.complete { a.finish(complete: false) }
@@ -294,8 +302,15 @@ extension AnthropicClient {
                     }
                     var parser = SSEParser()
                     var a = ClaudeBlockAssembler(record: record)
-                    for try await line in bytes.lines {
-                        guard let ev = parser.feed(line) else { continue }
+                    // Review #8 — lines split on "\n" only (`AsyncBytes.lines` also splits on U+2028 / U+2029 / U+0085,
+                    // which can sit unescaped inside a JSON string and would cut a block's event in two).
+                    var buf: [UInt8] = []
+                    for try await byte in bytes {
+                        guard byte == 0x0A else { buf.append(byte); continue }
+                        if buf.last == 0x0D { buf.removeLast() }
+                        let line = String(decoding: buf, as: UTF8.self)
+                        buf.removeAll(keepingCapacity: true)
+                        guard !line.isEmpty, let ev = parser.feed(line) else { continue }
                         switch try a.apply(ev) {
                         case .text(let t): continuation.yield(.text(t))
                         case .toolStarted(let n, let s): continuation.yield(.toolStarted(name: n, server: s))
@@ -387,7 +402,7 @@ struct ClaudeLoopState: @unchecked Sendable {
             return (s, .request(s))
         case "tool_use":
             let calls = reply.toolUses
-            guard !calls.isEmpty else { return (s, .answer(numbered(reply, into: &s))) }
+            guard !calls.isEmpty, !s.sealed.noMoreTools else { return (s, .answer(numbered(reply, into: &s))) }
             s.clientSteps += 1
             var results: [[String: Any]] = []
             for c in calls {
@@ -396,12 +411,12 @@ struct ClaudeLoopState: @unchecked Sendable {
                 results.append(["type": "tool_result", "tool_use_id": c.id, "content": r.text] .merging(r.isError ? ["is_error": true] : [:]) { $1 })
             }
             onStatus?(nil)
-            // The step limit: Claude is told to answer with what it has (no tools after this).
-            if s.clientSteps >= ClaudeSearch.maxClientSteps {
-                results.append(["type": "text", "text": "That was the last search for this question: answer now from the results above."])
-            }
-            s.sealed = try await CloudBoundary.extend(s.sealed, tail: s.sealed.tail + [reply.echo, CloudTailTurn(role: "user", blocks: results)])
-            if s.clientSteps > ClaudeSearch.maxClientSteps { return (s, .answer(numbered(reply, into: &s))) }
+            // The step limit (review #2): the next request may not use a tool (`tool_choice` none), so it answers from
+            // what it has.
+            let last = s.clientSteps >= ClaudeSearch.maxClientSteps
+            if last { results.append(["type": "text", "text": "That was the last search for this question: answer now from the results above."]) }
+            s.sealed = try await CloudBoundary.extend(s.sealed, tail: s.sealed.tail + [reply.echo, CloudTailTurn(role: "user", blocks: results)],
+                                                      noMoreTools: last)
             return (s, .request(s))
         default:
             return (s, .answer(numbered(reply, into: &s)))
@@ -439,6 +454,12 @@ struct ClaudeLoopState: @unchecked Sendable {
             return (text, false)
         case AgentTools.fetchURL:
             guard let url = input["url"] as? String else { return ("No address was given.", true) }
+            // Review #6 — a page Claude found can't make it read the user's own network (a server, a router, a tailnet)
+            // and hand that to Anthropic.
+            guard Self.isPublicWebAddress(url) else {
+                activities.append(.init(icon: "doc.text", label: "Didn't read a private address", detail: nil, links: []))
+                return ("That address is on a private network; AirPad doesn't read it for a cloud model.", true)
+            }
             let result = await executor.execute(name: name, arguments: input)
             activities.append(.init(icon: "doc.text", label: "Fetched a page", detail: url, links: []))
             guard !result.failed, !result.textForModel.hasPrefix("Couldn't fetch"), !result.textForModel.hasPrefix("Invalid URL") else {
@@ -451,5 +472,22 @@ struct ClaudeLoopState: @unchecked Sendable {
         default:
             return ("There is no tool called \(name).", true)
         }
+    }
+
+    /// An http(s) address on the public web: not loopback, a private or link-local range, the carrier-grade NAT range a
+    /// tailnet uses, a `.local` / `.ts.net` / `.internal` / `.lan` / `.home` name, a bare single-label host, or an IPv6
+    /// literal.
+    static func isPublicWebAddress(_ s: String) -> Bool {
+        guard let u = URL(string: s), let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = u.host?.lowercased(), !host.isEmpty else { return false }
+        if host == "localhost" || !host.contains(".") || host.contains(":") { return false }
+        for suffix in [".local", ".ts.net", ".internal", ".lan", ".home", ".localhost", ".home.arpa"] where host.hasSuffix(suffix) { return false }
+        let p = host.split(separator: ".").compactMap { Int($0) }
+        if p.count == 4 {
+            let a = p[0], b = p[1]
+            if a == 10 || a == 127 || a == 0 || (a == 169 && b == 254) || (a == 192 && b == 168)
+                || (a == 172 && (16...31).contains(b)) || (a == 100 && (64...127).contains(b)) { return false }
+        }
+        return true
     }
 }

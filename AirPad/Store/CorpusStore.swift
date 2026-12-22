@@ -687,6 +687,28 @@ final class CorpusStore {
             return out
         }
         CloudBoundary.privatePictures = { [weak self] in await self?.privatePictureIndex() ?? CloudBoundary.PrivatePictures() }
+        CloudBoundary.privateFiles = { [weak self] in await self?.privateFileHashes() ?? [] }
+    }
+
+    /// Librarian rebuild step 6 — the SHA-256 of every file in a Private entry (documents, the legacy file field, and its
+    /// pictures), cached per file (`PrivatePictureHashCache`).
+    func privateFileHashes() async -> Set<String> {
+        var urls: [URL] = []
+        for n in nodes where n.isPrivate {
+            for item in n.items {
+                if let u = await itemFileURL(for: item, nodeID: n.id) { urls.append(u) }
+                for d in item.documentItems ?? [] {
+                    for rel in [d.filePath, "items/" + d.filePath] {
+                        if let u = await service.resolveItemPath(nodeID: n.id, relativePath: rel), FileManager.default.fileExists(atPath: u.path) {
+                            urls.append(u); break
+                        }
+                    }
+                }
+            }
+            urls += await pictureFileURLs(for: n)
+        }
+        let list = urls
+        return await Task.detached(priority: .userInitiated) { PrivatePictureHashCache.shared.index(list).sha }.value
     }
 
     /// Brief Z R1 — the CORPUS ROOM: what `.corpus` scope reads everywhere (Map,

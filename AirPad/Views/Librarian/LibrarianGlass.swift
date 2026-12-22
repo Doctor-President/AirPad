@@ -427,13 +427,14 @@ struct LibrarianGlassPanel: View {
 struct LibrarianPanelGradeOverlay: View {
     let grade: GradedTint
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.librarianPanelShape) private var panelShape   // step 6: square at the top position
 
     var body: some View {
         if grade.on && !reduceTransparency {
-            GradedTintFill(shape: RoundedRectangle(cornerRadius: 40, style: .continuous), grade: grade,
+            GradedTintFill(shape: RoundedRectangle(cornerRadius: panelShape == .phoneFull ? 0 : 40, style: .continuous), grade: grade,
                            center: UnitPoint(x: 0.5, y: 0.55))
                 .padding(.bottom, -150)
-                .ignoresSafeArea(.container, edges: .bottom)
+                .ignoresSafeArea(.container, edges: panelShape == .phoneFull ? [.top, .bottom] : .bottom)
                 .allowsHitTesting(false)
         }
     }

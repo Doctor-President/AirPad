@@ -40,10 +40,25 @@ struct CostEstimate: Equatable, Sendable {
         return e
     }
 
-    /// From the sealed request itself: what will really go (system, history, this turn, pictures).
+    /// From the sealed request itself: what will really go (system, history, this turn, pictures, attached PDFs).
     static func of(_ sealed: SealedCloudRequest, typicalAnswer: Int) -> CostEstimate {
         of(system: sealed.draft.system, messages: sealed.draft.messages.map(\.content), pictures: sealed.draft.pictures,
            model: sealed.draft.model, typicalAnswer: typicalAnswer, maxTokens: sealed.draft.maxTokens)
+            .withDocuments(sealed.draft.documents)
+    }
+
+    /// Step 6 — attached PDFs: ~3,000 tokens a page ("about"), up to ~4,500 ("up to"), as Anthropic's PDF guide gives it.
+    var documentPages: Int?
+    func withDocuments(_ docs: [ModelDocument]) -> CostEstimate {
+        guard !docs.isEmpty else { return self }
+        var e = self
+        let pages = docs.reduce(0) { $0 + max(1, $1.pageCount ?? 1) }
+        e.documentPages = pages
+        e.textTokens += pages * ModelDocument.tokensPerPageTypical
+        guard let p = ClaudePrices.price(for: model), let a = aboutUSD, let u = upToUSD else { return e }
+        e.aboutUSD = a + Double(pages * ModelDocument.tokensPerPageTypical) * p.input / 1_000_000
+        e.upToUSD = u + Double(pages * ModelDocument.tokensPerPageHigh) * p.input / 1_000_000
+        return e
     }
 
     /// Step 5 — how many searches the estimate counts ("about": one when the question looks like one Claude would search,
@@ -59,7 +74,9 @@ struct CostEstimate: Equatable, Sendable {
     func withSearch(_ runner: ClaudeSearch.Runner, likely: Bool) -> CostEstimate {
         var e = self
         let typical = likely ? 1 : 0
-        let most = runner == .anthropic ? ClaudeSearch.maxAnthropicSearches : 3
+        // Review #5 — "up to": the most a turn allows (your key: every step searching; Anthropic's: its 3 searches, the
+        // results counted twice for a paused turn that goes on).
+        let most = runner == .anthropic ? ClaudeSearch.maxAnthropicSearches : ClaudeSearch.maxClientSteps
         e.searchesTypical = typical
         e.searchesMax = most
         guard let p = ClaudePrices.price(for: model), let a = aboutUSD, let u = upToUSD else { return e }
@@ -67,7 +84,8 @@ struct CostEstimate: Equatable, Sendable {
             guard n > 0 else { return 0 }
             switch runner {
             case .anthropic:
-                return Double(n * Self.anthropicResultTokens) * inflate * p.input / 1_000_000 + Double(n) * ClaudePrices.searchFeeUSD
+                let resend = inflate > 1 ? 2.0 : 1.0
+                return Double(n * Self.anthropicResultTokens) * inflate * resend * p.input / 1_000_000 + Double(n) * ClaudePrices.searchFeeUSD
             case .ownKey:
                 // n steps: each resends the input so far, which grows by a packet a step.
                 let resent = Double(n) * Double(inputTokens) * inflate + Double(Self.ownKeyResultTokens * n * (n + 1) / 2)
@@ -134,12 +152,13 @@ struct PlanCard: Identifiable, Equatable {
     }
 
     /// "23 entries · June · about 3¢, up to 5¢" / "4 entries · 2 pictures · about 1¢" / "This chat · less than 1¢".
-    static func headline(entries: Int, range: String?, rangeTotal: Int?, pictures: Int, cost: String?) -> String {
+    static func headline(entries: Int, range: String?, rangeTotal: Int?, pictures: Int, cost: String?, filePages: Int? = nil) -> String {
         var parts: [String] = []
         let n = rangeTotal ?? entries
         if n > 0 { parts.append("\(n) \(n == 1 ? "entry" : "entries")") }
         if let range { parts.append(range) }
         if pictures > 0 { parts.append("\(pictures) \(pictures == 1 ? "picture" : "pictures")") }
+        if let filePages { parts.append("a file of \(filePages) \(filePages == 1 ? "page" : "pages")") }
         if parts.isEmpty { parts.append("Your question and this chat") }
         if let cost { parts.append(cost) }
         return parts.joined(separator: " · ")

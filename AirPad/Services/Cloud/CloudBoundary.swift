@@ -47,6 +47,9 @@ enum CloudBoundary {
     /// Vision — the fingerprints of every picture file in a Private entry (hero, gallery, inline, link previews).
     /// Registered by the store; read only when a request carries pictures (cached per file).
     @MainActor static var privatePictures: () async -> PrivatePictures = { PrivatePictures() }
+    /// Step 6 — the SHA-256 of every file in a Private entry (documents and pictures): an attached PDF that is one of
+    /// them is refused. Registered by the store; read only when a request carries a document.
+    @MainActor static var privateFiles: () async -> Set<String> = { [] }
     struct PrivatePictures: Sendable {
         var sha: Set<String> = []          // the files' exact bytes
         var looks: [UInt64] = []           // what they show (difference hashes): catches a re-encoded or resized copy
@@ -130,7 +133,10 @@ enum CloudBoundary {
         let f = fingerprints(marks)
         // The user's own earlier questions are theirs: left out of the scan (the history carries them verbatim).
         let typed = Set(draft.userTypedHistory)
+        // Step 6 — an attached file's text is scanned like the rest (the user chose it, but a copy of a Private entry's
+        // text still never goes).
         let parts = [draft.system] + draft.messages.filter { !($0.role == "user" && typed.contains($0.content)) }.map(\.content)
+            + draft.documents.map(\.text)
         if let hit = findPrivate(in: parts, exempt: draft.typedQuestion, fingerprints: f) {
             refusals += 1
             NSLog("[CloudBoundary] REFUSED a request: it held %@", hit)
@@ -174,6 +180,15 @@ enum CloudBoundary {
                 throw CloudBoundaryError.privatePicturesNotChecked
             }
         }
+        // Step 6 — the fifth check: an attached file whose bytes are a Private entry's file.
+        if !draft.documents.isEmpty {
+            let files = await privateFiles()
+            if let d = draft.documents.first(where: { files.contains($0.sha256) }) {
+                refusals += 1
+                NSLog("[CloudBoundary] REFUSED a request: the attached file (%@) is a Private entry's file", String(d.sha256.prefix(12)))
+                throw CloudBoundaryError.privateFile
+            }
+        }
         return SealedCloudRequest(draft: draft, checkedPrivateEntries: marks.count)
     }
 
@@ -181,7 +196,7 @@ enum CloudBoundary {
     /// (Claude's own blocks echoed back, the search results AirPad ran, Anthropic's search results). Every step passes
     /// the same scan as `seal` (structural: no step of the loop leaves unchecked). Search results are the web's words,
     /// not the library's, but a run of six words from a Private entry is refused wherever it comes from.
-    @MainActor static func extend(_ sealed: SealedCloudRequest, tail: [CloudTailTurn]) async throws -> SealedCloudRequest {
+    @MainActor static func extend(_ sealed: SealedCloudRequest, tail: [CloudTailTurn], noMoreTools: Bool = false) async throws -> SealedCloudRequest {
         guard hasConsent(sealed.draft.provider) else { throw CloudBoundaryError.noConsent }
         let marks = await privateEntries()
         let f = fingerprints(marks)
@@ -191,7 +206,8 @@ enum CloudBoundary {
             NSLog("[CloudBoundary] REFUSED a search step: it held %@", hit)
             throw CloudBoundaryError.privateContent(hit)
         }
-        return SealedCloudRequest(draft: sealed.draft, checkedPrivateEntries: marks.count, tail: tail)
+        return SealedCloudRequest(draft: sealed.draft, checkedPrivateEntries: marks.count, tail: tail,
+                                  noMoreTools: noMoreTools || sealed.noMoreTools)
     }
 
     /// How many sends the guard refused this launch (the canary self-test expects 0: layers 1 and 2 must hold first).
@@ -207,6 +223,7 @@ enum CloudBoundaryError: LocalizedError, Equatable {
     case privateContent(String)
     case privatePicture
     case privatePicturesNotChecked
+    case privateFile
     case routeChanged
 
     var errorDescription: String? {
@@ -215,6 +232,8 @@ enum CloudBoundaryError: LocalizedError, Equatable {
         case .routeChanged: return "The model changed while this question was being prepared, so nothing was sent. Ask again."
         case .privatePicturesNotChecked:
             return "Nothing was sent: a picture in an entry marked Private is still downloading, so the attached picture can't be checked against it yet. Try again in a minute."
+        case .privateFile:
+            return "Nothing was sent: the attached file is a file from an entry marked Private. Private entries never go to Claude."
         case .privatePicture:
             return "Nothing was sent: a picture in this request belongs to an entry marked Private. Private entries' pictures never go to Claude."
         case .privateContent:
@@ -242,6 +261,8 @@ struct CloudDraft: Sendable {
     var pictures: [ModelPicture] = []
     /// Librarian rebuild step 5 — the search tool Claude gets for this turn (none on a Library turn).
     var tools: ClaudeToolSet = .none
+    /// Step 6 — PDFs the user attached, sent whole as document blocks on the last user message. Checked by `seal`.
+    var documents: [ModelDocument] = []
 
     /// Real roles, alternating, starting with a user turn (the Messages API refuses anything else): runs of the same
     /// role are joined, and a leading assistant turn is dropped.
@@ -267,13 +288,16 @@ struct SealedCloudRequest: Sendable {
     let checkedPrivateEntries: Int
     /// Step 5 — the search loop's later messages (empty on the first request). Only `CloudBoundary.extend` adds them.
     let tail: [CloudTailTurn]
-    fileprivate init(draft: CloudDraft, checkedPrivateEntries: Int, tail: [CloudTailTurn] = []) {
+    /// The step limit was reached: the tools stay declared (the history holds tool blocks) but `tool_choice` is none.
+    let noMoreTools: Bool
+    fileprivate init(draft: CloudDraft, checkedPrivateEntries: Int, tail: [CloudTailTurn] = [], noMoreTools: Bool = false) {
         self.draft = draft
         self.checkedPrivateEntries = checkedPrivateEntries
         self.tail = tail
+        self.noMoreTools = noMoreTools
     }
     #if DEBUG
-    init(debugDraft: CloudDraft, tail: [CloudTailTurn] = []) { draft = debugDraft; checkedPrivateEntries = -1; self.tail = tail }
+    init(debugDraft: CloudDraft, tail: [CloudTailTurn] = []) { draft = debugDraft; checkedPrivateEntries = -1; self.tail = tail; noMoreTools = false }
     #endif
 }
 

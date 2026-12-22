@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import UIKit
 
 /// `-CloudKeysSelfTest` part `search` (Librarian rebuild step 5): Claude's web search, both runners, against the stand-in
 /// (`scripts/cloud/standin.py`, which checks echoed blocks as the API does). Pure rows first (the block assembler, the
@@ -201,7 +202,122 @@ extension CloudKeysSelfTest {
         ud.set(ClaudeSearch.Runner.ownKey.rawValue, forKey: ClaudeSearch.runnerKey)
         ud.set(false, forKey: "WebSearchMock")
         t.row("search · setting: \"Your search key\" with no key saved → Claude can't search (not a silent switch to the fee)", ClaudeSearch.current == nil)
+
+        // Fresh-eyes review fixes (s53).
+        ud.set(true, forKey: "WebSearchMock")
+        ud.set(ClaudeSearch.Runner.ownKey.rawValue, forKey: ClaudeSearch.runnerKey)
+        let r6 = await general("Search forever for the Lakeview Observatory director.")
+        let lastBody = r6.bodies.last
+        t.row("review #2: at the step limit the next request may not use a tool (tool_choice none) and the answer comes",
+              r6.bodies.count == ClaudeSearch.maxClientSteps + 1 && (lastBody?["tool_choice"] as? [String: Any])?["type"] as? String == "none"
+                && lastAnswer(r6.chat)?.text.isEmpty == false,
+              "\(r6.bodies.count) req · \(lastAnswer(r6.chat)?.text.prefix(60) ?? "no answer")")
         ud.removeObject(forKey: ClaudeSearch.runnerKey)
+        ud.set(false, forKey: "WebSearchMock")
+        let addresses: [(String, Bool)] = [("https://example.org/a", true), ("http://8.8.8.8/x", true), ("http://192.168.1.20/", false),
+                                           ("http://10.0.0.5:11434/api/tags", false), ("http://100.101.1.1/", false), ("http://nas.local/", false),
+                                           ("https://box.tail1234.ts.net/", false), ("http://localhost:8787/", false), ("http://router/", false),
+                                           ("http://172.20.1.1/", false), ("http://[fe80::1]/", false), ("file:///etc/hosts", false)]
+        let wrong = addresses.filter { ClaudeLoopState.isPublicWebAddress($0.0) != $0.1 }.map(\.0)
+        t.row("review #6: fetch_url for Claude reads public web addresses only (no LAN, tailnet, .local, loopback)", wrong.isEmpty, "\(wrong)")
+        var ws = ClaudeReply()
+        ws.blocks = [["type": "text", "text": "\n\n"], ["type": "server_tool_use", "id": "s", "name": "web_search", "input": [:]],
+                     ["type": "text", "text": "Partial answer  \n"]]
+        let wsEcho = ws.echo.blocks
+        t.row("review #7: echo drops whitespace-only text and trims a trailing text block",
+              wsEcho.count == 2 && wsEcho.last?["text"] as? String == "Partial answer")
+        let ls = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"s\",\"content\":[{\"type\":\"web_search_result\",\"url\":\"https://a.example\",\"title\":\"Line\u{2028}Sep\",\"encrypted_content\":\"E\"}]}}\n"
+            + "data: {\"type\":\"message_stop\"}\n"
+        let lsReply = ClaudeBlockAssembler.parse(Data(ls.utf8))
+        t.row("review #8: a title holding U+2028 doesn't cut its block out of the reply", lsReply?.blocks.count == 1 && lsReply?.complete == true)
+        let eK5 = e0.withSearch(.ownKey, likely: true)
+        t.row("review #5: \"up to\" for your key counts every step searching", eK5.searchesMax == ClaudeSearch.maxClientSteps)
+    }
+
+    // MARK: - Librarian rebuild step 6: files through the plus
+
+    static func files(store: CorpusStore, t: Rec) async {
+        let ud = UserDefaults.standard
+        // A real two-page PDF, made here (its text is read back by PDFKit, as a picked file's would be).
+        let pdfURL = FileManager.default.temporaryDirectory.appendingPathComponent("selftest-harbour.pdf")
+        let r = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        let pdf = r.pdfData { ctx in
+            for page in 1...2 {
+                ctx.beginPage()
+                ("Ferry timetable page \(page). The morning boat leaves the north pier at seven and returns at noon." as NSString)
+                    .draw(at: CGPoint(x: 40, y: 60), withAttributes: [.font: UIFont.systemFont(ofSize: 14)])
+            }
+        }
+        try? pdf.write(to: pdfURL)
+        guard let doc = await ModelDocument.make(url: pdfURL) else { t.row("files: a PDF is read", false); return }
+        t.row("files: a PDF is read on the phone (bytes, pages, text)", doc.isPDF && doc.pageCount == 2 && doc.text.contains("north pier"),
+              doc.summary + " · \(doc.text.count) chars")
+        let cut = doc.turnText(maxChars: 40)
+        t.row("files: a local model gets the text, cut to its room with a line saying so",
+              cut.contains("The user attached a file, \"selftest-harbour.pdf\" (2 pages)") && cut.contains("first 40 of"))
+
+        CloudBoundary.recordConsent(.anthropic)
+        let savedEntries = CloudBoundary.privateEntries, savedFiles = CloudBoundary.privateFiles
+        defer { CloudBoundary.privateEntries = savedEntries; CloudBoundary.privateFiles = savedFiles }
+        var draft = CloudDraft(model: "claude-sonnet-5-5", system: "s", messages: [.init(role: "user", content: "When does the boat leave?")],
+                               maxTokens: 50, typedQuestion: "When does the boat leave?", readEntries: [])
+        draft.documents = [doc]
+        CloudBoundary.privateEntries = { [] }
+        CloudBoundary.privateFiles = { [] }
+        if let sealed = try? await CloudBoundary.seal(draft) {
+            let body = AnthropicClient.body(sealed)
+            let last = (body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]]
+            t.row("files: Claude gets the PDF whole, as a document block before the question",
+                  last?.first?["type"] as? String == "document" && last?.last?["type"] as? String == "text")
+            let shown = AnthropicClient.shownBody((try? JSONSerialization.data(withJSONObject: body)) ?? Data(), pictures: [], documents: [doc])
+            t.row("files: \"Show the last request\" names the file instead of its bytes", shown.contains("<file 1: selftest-harbour.pdf") && !shown.contains(String(doc.base64.prefix(40))))
+            let e = CostEstimate.of(sealed, typicalAnswer: 400)
+            t.row("files: the estimate counts its pages (~3,000 tokens a page)", e.documentPages == 2 && e.textTokens >= 6_000, "\(e.textTokens) tokens")
+        } else { t.row("files: a clean PDF is sealed", false) }
+        CloudBoundary.privateEntries = { [.init(id: "priv-doc", title: "Ferry notes", fileNames: [],
+                                                 text: "The morning boat leaves the north pier at seven and returns at noon.")] }
+        var refusedText = false
+        do { _ = try await CloudBoundary.seal(draft) } catch { if case .privateContent? = error as? CloudBoundaryError { refusedText = true } }
+        t.row("files: a PDF carrying a Private entry's words is refused", refusedText)
+        CloudBoundary.privateEntries = { [] }
+        CloudBoundary.privateFiles = { [doc.sha256] }
+        var refusedFile = false
+        do { _ = try await CloudBoundary.seal(draft) } catch { refusedFile = (error as? CloudBoundaryError) == .privateFile }
+        t.row("files: a PDF that IS a Private entry's file is refused (control: same bytes)", refusedFile)
+        CloudBoundary.privateFiles = savedFiles
+        CloudBoundary.privateEntries = savedEntries
+
+        // Whole turns through the Librarian.
+        guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("files · net: pointed at the stand-in", false); return }
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        AnthropicClient.debugBodies = []
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+        let chat = ChatSession()
+        lib.attachedDocument = doc
+        let before = AnthropicClient.lastRequest?.body
+        await lib.groundedSend(query: "When does the boat leave?", store: store, chat: chat)
+        let sentBody = AnthropicClient.lastRequest?.body ?? ""
+        let a = chat.messages.last { $0.role == .assistant }
+        let u = chat.messages.last { $0.role == .user }
+        t.row("files · Claude: the question about the attached PDF sends it whole (Library mode too), and the answer comes",
+              sentBody != before && sentBody.contains("\"type\":\"document\"") && a?.text.contains("PDF documents") == true
+                && u?.attachedFile?.contains("selftest-harbour.pdf") == true && lib.attachedDocument == nil,
+              a?.text.prefix(80).description ?? (chat.lastError ?? "none"))
+        // A local model gets the text (Apple's stub answers).
+        ud.set("apple", forKey: "StubAnswerModels")
+        ModelRouter.chosenRoute = nil
+        let chat2 = ChatSession()
+        let lib2 = LibrarianState(); lib2.selectedScope = .corpus; lib2.corpusAware = false
+        lib2.attachedDocument = doc
+        await lib2.groundedSend(query: "When does the boat leave?", store: store, chat: chat2)
+        let u2 = chat2.messages.last { $0.role == .user }
+        t.row("files · local: the file's text goes in the turn (never the bytes)",
+              u2?.modelText?.contains("north pier") == true && u2?.modelText?.contains("Question: When does the boat leave?") == true,
+              u2?.modelText?.prefix(80).description ?? "no packet")
+        ud.removeObject(forKey: "StubAnswerModels")
+        ModelRouter.chosenRoute = .claude
+        try? FileManager.default.removeItem(at: pdfURL)
     }
 }
 #endif

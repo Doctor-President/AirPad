@@ -124,8 +124,8 @@ def check_images(msgs):
             if t == "text":
                 if not isinstance(b.get("text"), str):
                     return "text block: text must be a string", seen
-                if b["text"] == "":
-                    return "messages: text content blocks must be non-empty", seen
+                if b["text"].strip() == "":
+                    return "messages: text content blocks must contain non-whitespace text", seen
                 continue
             if t in ("thinking",):
                 if b.get("signature") not in ISSUED["signatures"]:
@@ -144,6 +144,19 @@ def check_images(msgs):
             if t == "tool_result":
                 if m.get("role") != "user" or b.get("tool_use_id") not in prev_tool_ids:
                     return "tool_result: tool_use_id must answer a tool_use in the previous assistant turn", seen
+                continue
+            if t == "document":
+                src = b.get("source") or {}
+                if src.get("type") != "base64" or src.get("media_type") != "application/pdf":
+                    return "document: source must be base64 application/pdf", seen
+                try:
+                    data = base64.b64decode(src.get("data") or "", validate=True)
+                except Exception:
+                    return "document: data is not valid base64", seen
+                if not data.startswith(b"%PDF"):
+                    return "document: the bytes are not a PDF", seen
+                with LOCK:
+                    SCAN["documents"] = SCAN.get("documents", 0) + 1
                 continue
             if t != "image":
                 return f"unsupported block type: {t}", seen
@@ -241,7 +254,7 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/debug/canary":
             with LOCK:
-                return self.send_json(200, {k: SCAN[k] for k in ("images", "canaryHits", "controlHits")})
+                return self.send_json(200, {k: SCAN.get(k, 0) for k in ("images", "canaryHits", "controlHits", "documents")})
         if ARGS.openai:
             if u.path == "/v1/models":
                 return self.send_json(200, {"object": "list", "data": [{"id": "fake-vision", "object": "model"}]})
@@ -302,6 +315,10 @@ class H(BaseHTTPRequestHandler):
                 SCAN["images"] += 1
                 SCAN["canaryHits"] += h in SCAN["canary"]
                 SCAN["controlHits"] += h in SCAN["control"]
+        lastm = msgs[-1]
+        if lastm.get("role") == "assistant" and isinstance(lastm.get("content"), list) and lastm["content"] \
+                and lastm["content"][-1].get("type") == "text" and lastm["content"][-1].get("text", "") != lastm["content"][-1].get("text", "").rstrip():
+            return self.error(400, "invalid_request_error", "messages: final assistant content cannot end with trailing whitespace")
         terr = check_tools(body.get("tools"))
         if terr:
             return self.error(400, "invalid_request_error", terr)
@@ -315,6 +332,9 @@ class H(BaseHTTPRequestHandler):
         words = f"Stand-in answer from {model}, reading {len(last)} characters".split(" ")
         if pics:
             words += ["and", f"{len(pics)}", "pictures", "(" + ", ".join(f"{w}x{h}" for (w, h, _, _) in pics) + ")"]
+        ndocs = sum(1 for m in msgs if isinstance(m.get("content"), list) for b in m["content"] if b.get("type") == "document")
+        if ndocs:
+            words += ["and", f"{ndocs}", "PDF", "documents"]
         if cites:
             words += ["from", "entry"] + [f"[{c}]" for c in cites]
         words += ["(stand-in)."]
@@ -372,8 +392,14 @@ def tool_turn_impl(self, body, model, msgs):
     lastc = last.get("content")
     continuing = last.get("role") == "assistant"          # pause_turn continuation
     has_results = last.get("role") == "user" and isinstance(lastc, list) and any(b.get("type") == "tool_result" for b in lastc)
-    if not continuing and not has_results and not any(c in q for c in SEARCH_CUES):
+    if not continuing and not has_results and not any(c in q for c in SEARCH_CUES + ("forever",)):
         return False
+    tc = (body.get("tool_choice") or {}).get("type")
+    if tc not in (None, "auto", "none"):
+        self.error(400, "invalid_request_error", "tool_choice: type \"tool\" and \"any\" are not supported for this model.")
+        return True
+    if tc == "none" and not anthropic:
+        has_results = True   # it may not call a tool: it answers from what it has
     self.send_response(200)
     self.send_header("content-type", "text/event-stream")
     self.send_header("cache-control", "no-cache")
@@ -453,8 +479,8 @@ def tool_turn_impl(self, body, model, msgs):
         ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
                              "usage": {"output_tokens": 60, "server_tool_use": {"web_search_requests": searches}}})
     else:
-        if has_results:
-            got = next((b for b in lastc if b.get("type") == "tool_result"), {})
+        if has_results and ("forever" not in q or tc == "none"):
+            got = next((b for b in lastc if b.get("type") == "tool_result"), {}) if isinstance(lastc, list) else {}
             content = got.get("content") if isinstance(got.get("content"), str) else json.dumps(got.get("content"))
             first = re.search(r"\[(\d+)\] ([^\n]{0,60})", content or "")
             mark = f" [{first.group(1)}]" if first else ""

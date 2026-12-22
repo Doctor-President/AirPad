@@ -136,6 +136,8 @@ final class ChatSession {
         var scopeNote: String?
         /// How many pictures the entries this answer read in full hold ("Looked at 4 of 7 pictures"). Nil when none.
         var picturesAvailable: Int?
+        /// Step 6 — on a user turn: the file attached to it ("Report.pdf · 12 pages · 340 KB"). Nil elsewhere.
+        var attachedFile: String?
         /// Librarian rebuild step 5 (web map (c)) — the web results behind this answer (the cited first, at most
         /// `carriedSourceLimit`), so the next question can see them ("what about the second one?"). Nil when none.
         var webSources: [ToolLink]?
@@ -554,7 +556,7 @@ final class ChatSession {
     /// `generalKnowledge` (CH Session 2) — a General turn with no web search behind it: its answer streams through
     /// `WebAnswerFilter` (no tool ran, so only a URL the user typed may appear) and, when the question is FACTUAL
     /// (T ruling 2026-10-09), carries the app's general-knowledge line.
-    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil, pictures: [ModelPicture] = [], picturesAvailable: Int? = nil, scopeNote: String? = nil, planContext: PlanContext? = nil) async {
+    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil, pictures: [ModelPicture] = [], picturesAvailable: Int? = nil, scopeNote: String? = nil, planContext: PlanContext? = nil, documents: [ModelDocument] = [], attachedFile: String? = nil) async {
         guard !displayText.isEmpty, !isStreaming else { return }
         streamingScopeNote = scopeNote
 
@@ -575,6 +577,7 @@ final class ChatSession {
             userTurn.pictures = [PictureNote(attached)]
             userTurn.attachedThumb = PictureKit.thumbnail(attached, maxEdge: 240)
         }
+        userTurn.attachedFile = attachedFile   // step 6 — the file attached to this question, by name
         messages.append(userTurn)
         // Cloud keys first cut — every Library question (any route) notes which entries its packet carried, on this device,
         // so a later Claude turn can leave out an exchange that read an entry that is private by then.
@@ -676,6 +679,7 @@ final class ChatSession {
                                                                         + [.init(role: "user", content: modelText)]),
                                        maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: cloudReads)
                 draft.pictures = pictures   // vision — checked by `seal` (the fourth check), sent as image blocks
+                draft.documents = documents // step 6 — attached PDFs, checked by `seal` (text + the fifth check), sent whole
                 draft.userTypedHistory = history.filter { $0["role"] == "user" }.compactMap { $0["content"] }
                 let sealed = try await CloudBoundary.seal(draft)
                 // Librarian rebuild step 4 — the cost before sending, from the sealed request (what will really go). The
@@ -690,7 +694,8 @@ final class ChatSession {
                     let card = PlanCard(cloud: true, modelName: ClaudeCatalog.shared.name(for: cloudModel),
                                         headline: PlanCard.headline(entries: cloudReads.count, range: planContext?.rangeLabel,
                                                                     rangeTotal: planContext?.rangeTotal, pictures: pictures.count,
-                                                                    cost: estimate.line ?? "about \(estimate.inputTokens.formatted()) tokens in"),
+                                                                    cost: estimate.line ?? "about \(estimate.inputTokens.formatted()) tokens in",
+                                                                    filePages: estimate.documentPages),
                                         why: PlanCard.why(estimate), scope: scopeNote, estimate: estimate,
                                         entries: cloudReads, pictures: pictures.count, readAllMinutes: nil)
                     turnWatchdog?.cancel()
@@ -1684,7 +1689,8 @@ final class ChatSession {
                 beginAnswerStream(candidates: Self.webCandidates(st.links))
                 // Walk-away rule 1 — this step's request, and what follows it, for the system to carry if the user leaves.
                 if let recipe = WalkAway.claudeRecipe(st.sealed) {
-                    walkAway.offerStep(recipe, next: Self.claudeContinuation(st.handedOver(shown: st.activities.count), executor: executor))
+                    walkAway.offerStep(recipe, next: Self.claudeContinuation(st.handedOver(shown: st.activities.count), executor: executor,
+                                                                             messageID: streamingMessageID))
                 }
                 record = AnthropicClient.TurnRecord()
                 var reply: ClaudeReply? = nil
@@ -1733,6 +1739,8 @@ final class ChatSession {
             walkAway.markStreamDone()
             usage = st.usage
             if !st.model.isEmpty { answeredBy = st.model }
+            // Review #2 — a turn that searched and wrote nothing says so (a banner with Retry), never silence.
+            if stopRequest == nil, (finalAnswer ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw CloudError.badResponse }
             // The answer, numbered against every source found (Anthropic's cited ones joined the list as they were cited).
             var n = CitationNumberer(candidates: Self.webCandidates(st.links))
             n.feed(WebAnswerFilter.apply(Self.stripThinkTags(finalAnswer ?? ""), allowed: st.allowed))
@@ -1818,23 +1826,41 @@ final class ChatSession {
 
     /// Walk-away — what follows a handed-over Claude search step: read the reply, run what it asks (no rerank while away),
     /// and either send the next step or deliver the answer.
-    static func claudeContinuation(_ state: ClaudeLoopState, executor: ToolExecutor?) -> WalkAway.StepContinuation {
+    static func claudeContinuation(_ state: ClaudeLoopState, executor: ToolExecutor?, messageID: UUID) -> WalkAway.StepContinuation {
         { data in
             guard let reply = ClaudeBlockAssembler.parse(data), reply.complete else { return .failed("the reply was cut short") }
+            // Review #4 — each background step's cost is recorded as it comes back (a later step that fails can't lose it).
+            Self.recordBackgroundUsage(reply.usage, model: reply.model.isEmpty ? state.sealed.draft.model : reply.model, messageID: messageID)
             do {
                 let (next, outcome) = try await state.advance(reply, executor: executor, background: true)
                 switch outcome {
                 case .answer(let a):
-                    let text = WebAnswerFilter.apply(a, allowed: next.allowed)
+                    let text = WebAnswerFilter.apply(a, allowed: next.allowed).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return .failed("Claude wrote no answer") }   // review #2
                     return .answer(text: text, candidates: webCandidates(next.links), activities: next.activities,
-                                   usage: next.usage, model: next.model)
+                                   usage: nil, model: next.model)
                 case .request(let n):
                     guard let r = WalkAway.claudeRecipe(n.sealed) else { return .failed("no key") }
-                    return .next(r, claudeContinuation(n, executor: executor))
+                    return .next(r, claudeContinuation(n, executor: executor, messageID: messageID))
                 }
             } catch {
                 return .failed(WalkAway.describe(error))
             }
+        }
+    }
+
+    /// A background search step's cost: the day's spend and the answer's own line (no new answer is counted).
+    static func recordBackgroundUsage(_ u: AnthropicClient.Usage, model: String, messageID: UUID) {
+        guard u.inputTokens + u.outputTokens > 0 else { return }
+        CloudSpend.record(u, model: model, countsAnswer: false)
+        if var info = CloudLedger.shared.answer(messageID) {
+            info.usage = info.usage.adding(u)
+            info.estimateUSD = ClaudePrices.estimate(info.usage, model: model)
+            CloudLedger.shared.recordAnswer(messageID, info)
+        } else {
+            CloudLedger.shared.recordAnswer(messageID, CloudAnswerInfo(model: model, usage: u, estimateUSD: ClaudePrices.estimate(u, model: model),
+                                                                       priceTableDate: ClaudePrices.asOf, readEntries: [], historyTurns: 0,
+                                                                       droppedHistoryTurns: 0))
         }
     }
 
@@ -1857,8 +1883,11 @@ final class ChatSession {
             guard let turn = ModelRouter.parseAgentStep(data) else { return .failed("the reply was cut short") }
             var s = state
             if turn.toolCalls.isEmpty || s.steps >= 4 {
-                let text = WebAnswerFilter.apply(stripThinkTags(turn.content), allowed: s.links.map(\.url) + WebGrounding.urls(in: s.question))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                // Review #3 — still asking for tools at the last step: the same line as on screen, never its preamble.
+                let text = !turn.toolCalls.isEmpty
+                    ? "I reached the tool-step limit (5) for this question. Here's what I have so far — ask me to continue if you'd like."
+                    : WebAnswerFilter.apply(stripThinkTags(turn.content), allowed: s.links.map(\.url) + WebGrounding.urls(in: s.question))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return .failed("the answer was empty") }
                 return .answer(text: text, candidates: webCandidates(s.links), activities: s.activities, usage: nil, model: s.model)
             }
@@ -2497,8 +2526,7 @@ final class ChatSession {
         messages[i].isPartial = nil
         if let usage {
             if var info = CloudLedger.shared.answer(messageID) {
-                info.usage.inputTokens += usage.inputTokens; info.usage.outputTokens += usage.outputTokens
-                info.usage.cacheReadTokens += usage.cacheReadTokens; info.usage.cacheWriteTokens += usage.cacheWriteTokens
+                info.usage = info.usage.adding(usage)   // review #4: the searches too
                 info.estimateUSD = ClaudePrices.estimate(info.usage, model: model)
                 CloudLedger.shared.recordAnswer(messageID, info)
             } else {

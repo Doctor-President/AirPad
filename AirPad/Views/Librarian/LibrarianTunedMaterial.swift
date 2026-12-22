@@ -78,7 +78,8 @@ struct LibrarianTunedMaterial: View {
             }
         }
         .padding(.bottom, panelShape.bottomRunOff)
-        .ignoresSafeArea(.container, edges: .bottom)
+        // Step 6 — at the top position the surface runs under the status bar (edge to edge); the content keeps its inset.
+        .ignoresSafeArea(.container, edges: panelShape == .phoneFull ? [.top, .bottom] : .bottom)
     }
 }
 
@@ -86,13 +87,15 @@ struct LibrarianTunedMaterial: View {
 /// corner at the top, the bottom run off the screen. The Mac's floating panel: that same soft corner on all four sides,
 /// the only corners it has (the panel clips, strokes and shadows to `macFloatingShape`). The Mac's docked column: flush,
 /// square, no stroke (the column's hairline is the divider).
+/// Librarian rebuild step 6 (T 12-21, open point 9: "yes") — `phoneFull`: the iPhone sheet at its top position goes edge
+/// to edge, square at the top (the room the composer's second row takes).
 enum LibrarianPanelShape {
-    case phone, macFloating, macDocked
+    case phone, phoneFull, macFloating, macDocked
     static let corner: CGFloat = 40
     static let macFloatingShape = RoundedRectangle(cornerRadius: corner, style: .continuous)
-    var shape: RoundedRectangle { RoundedRectangle(cornerRadius: self == .macDocked ? 0 : Self.corner, style: .continuous) }
+    var shape: RoundedRectangle { RoundedRectangle(cornerRadius: self == .macDocked || self == .phoneFull ? 0 : Self.corner, style: .continuous) }
     var strokes: Bool { self == .phone }
-    var bottomRunOff: CGFloat { self == .phone ? -150 : 0 }
+    var bottomRunOff: CGFloat { self == .phone || self == .phoneFull ? -150 : 0 }
 }
 
 extension EnvironmentValues {

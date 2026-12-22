@@ -40,6 +40,7 @@ enum CloudKeysSelfTest {
         if wants("pure") { await pure(t); store.registerCloudBoundary() }
         if wants("net") { await net(t) }
         if wants("search") { await search(store: store, t: t) }   // Librarian rebuild step 5
+        if wants("files") { await files(store: store, t: t) }     // Librarian rebuild step 6
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
         return (["[CloudKeysSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")

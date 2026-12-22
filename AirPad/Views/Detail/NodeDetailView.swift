@@ -1222,12 +1222,16 @@ struct NodeDetailView: View {
         // `.overlay(alignment: .top)` on the ScrollView in `content`).
         .toolbar(.hidden, for: .navigationBar)
         .toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Done") {
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            // Librarian rebuild step 6 (T 12-20: two Done buttons over each other in the Ask field) — while the
+            // Librarian's own field has the keyboard, its band is the one Done; this toolbar steps aside.
+            if !LibrarianKeyboard.shared.ownsKeyboard {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .fontWeight(.semibold)
                 }
-                .fontWeight(.semibold)
             }
         }
         .environment(reorderController)

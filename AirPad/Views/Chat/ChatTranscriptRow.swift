@@ -164,6 +164,15 @@ struct ChatMessageRow: View {
                         .accessibilityLabel("Attached picture")
                         .accessibilityIdentifier("chat.user.picture")
                 }
+                // Step 6 — the file attached to this question, by name (today's styling; T art-directs it).
+                if let f = message.attachedFile {
+                    Label(f, systemImage: "doc.text")
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(2)
+                        .foregroundStyle(AppearancePalette.ink.opacity(0.6))
+                        .frame(maxWidth: 140, alignment: .trailing)
+                        .accessibilityIdentifier("chat.user.file")
+                }
                 Text(message.text)
                     .font(ChatTypography.userBody)
                     .foregroundStyle(ChatTypography.userBubbleText)

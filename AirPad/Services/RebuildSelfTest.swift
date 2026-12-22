@@ -18,12 +18,33 @@ enum RebuildSelfTest {
         step1(t)
         step2(t)
         step4(t)
+        step67(t)
         let pass = t.rows.filter { $0.hasPrefix("PASS") }.count
         let out = "REBUILD-SELFTEST \(t.fails == 0 ? "PASS" : "FAIL") — \(pass)/\(pass + t.fails)\n" + t.rows.joined(separator: "\n")
         if let path = UserDefaults.standard.string(forKey: "RebuildSelfTestOut") {
             try? out.write(toFile: path, atomically: true, encoding: .utf8)
         }
         return out
+    }
+
+    // MARK: Steps 6 and 7 — the composer's pieces, the panel at its top, Manage models
+
+    static func step67(_ t: Rec) {
+        t.row("panel: square at the top position, the 40 pt corner below it (step 6, open point 9)",
+              LibrarianPanelShape.phoneFull.shape.cornerSize.width == 0 && LibrarianPanelShape.phone.shape.cornerSize.width == 40
+                && LibrarianPanelShape.phoneFull.bottomRunOff == LibrarianPanelShape.phone.bottomRunOff)
+        let small = ModelDocument(name: "a.pdf", kind: .pdf, data: Data(count: 1_000), text: "x", pageCount: 12, sha256: "s")
+        let long = ModelDocument(name: "b.pdf", kind: .pdf, data: Data(count: 1_000), text: "x", pageCount: 140, sha256: "s")
+        let text = ModelDocument(name: "c.md", kind: .text, data: Data(count: 10), text: "x", pageCount: nil, sha256: "s")
+        t.row("files: Claude takes a PDF whole up to 100 pages; a longer one, or a text file, goes as text",
+              small.claudeTakesWhole && !long.claudeTakesWhole && !text.claudeTakesWhole)
+        t.row("files: the card's headline names the file's pages",
+              PlanCard.headline(entries: 0, range: nil, rangeTotal: nil, pictures: 0, cost: "about 4¢", filePages: 12) == "a file of 12 pages · about 4¢")
+        t.row("composer: spacing defaults are today's (row gap 8, controls 10, side 12; mark 44)",
+              RebuildSpacing().composerRowGap == 8 && RebuildSpacing().composerControlSpacing == 10 && RebuildSpacing().composerSidePadding == 12
+                && RebuildSpacing().markSize == 44)
+        t.row("Manage models: the picker's way in opens one page for every place a model runs (step 7)",
+              SettingsView.debugSeededPath(.models) == "models,manageModels", SettingsView.debugSeededPath(.models))
     }
 
     // MARK: Step 4 — the privacy audit list (cost card rows join here)

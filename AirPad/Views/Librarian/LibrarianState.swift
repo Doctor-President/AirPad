@@ -32,6 +32,22 @@ final class LibrarianState {
     }
     func removeAttachedPicture() { attachedSource = nil; attachedPreview = nil }
 
+    /// Librarian rebuild step 6 — the file the user attached through the plus (any model: Claude takes a PDF whole, the
+    /// others its text). Sent with the next question, then cleared.
+    var attachedDocument: ModelDocument?
+    /// Set when a picked file couldn't be read (the composer shows it under the field).
+    var attachNote: String?
+    func attachDocument(_ url: URL) async {
+        attachNote = nil
+        if let d = await ModelDocument.make(url: url) { attachedDocument = d }
+        else { attachNote = "AirPad can't read that kind of file. It takes PDF, text, Markdown, RTF and web pages." }
+    }
+    func removeAttachedDocument() { attachedDocument = nil; attachNote = nil }
+    func takeAttachedDocument() -> ModelDocument? {
+        defer { attachedDocument = nil; attachNote = nil }
+        return attachedDocument
+    }
+
     /// The attached picture, taken for this turn and sized for who answers (nil when none, or the model can't see).
     func takeAttachedPicture(cloud: Bool) async -> ModelPicture? {
         guard let data = attachedSource else { return nil }
@@ -749,6 +765,21 @@ final class LibrarianState {
         }
         // Vision — the picture attached in the composer goes with this question.
         let attached = await takeAttachedPicture(cloud: cloud)
+        // Librarian rebuild step 6 (open point 4) — a question with a file attached is about the file, in either mode: no
+        // retrieval, no web search. Claude takes a PDF whole (document blocks, sealed and estimated like the rest); every
+        // other case sends the file's text, cut to the model's room with a line saying so.
+        if let document = takeAttachedDocument() {
+            let whole = cloud && document.claudeTakesWhole
+            let room = cloud ? 150_000 : max(2_000, askContextCharBudget() - query.count - 600)
+            let model = whole ? query : document.turnText(maxChars: room) + "\n\nQuestion: " + query
+            let system = (cloud ? hostPrivateSystemPrompt : privateSystemPrompt) + ModelDocument.systemLine
+                + (attached.map { Self.pictureSystemLine([$0]) } ?? "")
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: whole ? "file-whole" : "file-text", retry: false, store: store)
+            await chat.send(displayText: query, modelText: model, systemPrompt: system, citations: nil,
+                            packetReads: [], pictures: attached.map { [$0] } ?? [], documents: whole ? [document] : [],
+                            attachedFile: document.summary)
+            return
+        }
 
         // ★ Private mode (DEFAULT, corpusAware == false): do NOT retrieve. Send the
         // bare question with a plain assistant prompt — no passages, no citation
@@ -1534,8 +1565,12 @@ final class LibrarianState {
                 // question none of whose meaningful words the entry mentions is not about it either.
                 // A question that points back ("it", "this", "And …") is about the open entry whatever its words (FU2: "What
                 // else does it say about the timing?" — "timing" isn't in the entry, the question is).
-                aboutNothingInIt = !Self.pointsBack(query) && !words.isEmpty && !words.contains { ComputedFacts.mentions(focusText, $0) }
+                // Step 6 — an entry the user put in the pill through the plus is read for the next question whatever
+                // its words (only naming another entry moves it).
+                let chosen = entryChosenForNext.map { $0.chatID == chat.id && focus.contains($0.id) } ?? false
+                aboutNothingInIt = !chosen && !Self.pointsBack(query) && !words.isEmpty && !words.contains { ComputedFacts.mentions(focusText, $0) }
             }
+            entryChosenForNext = nil
             LibRec.set("carryCheck", .row([("openEntries", .int(focus.count)), ("namedTerms", .int(names.count)),
                                            ("namesSomethingElse", .bool(!missing.isEmpty)), ("aboutNothingInIt", .bool(aboutNothingInIt))]))
             if missing.isEmpty && !aboutNothingInIt {
@@ -3155,8 +3190,22 @@ final class LibrarianState {
             chat.mode = corpusAware ? ChatSession.libraryMode : ChatSession.generalMode
         }
     }
+    /// Librarian rebuild step 6 — "An entry from your library" (the plus): the entry goes into the pill, so the next
+    /// question reads it in full (Library mode), whatever its words.
+    var entryChosenForNext: (chatID: UUID, id: String)?
+    func chooseEntry(_ id: String, chat: ChatSession) {
+        bindChat(chat)
+        if !corpusAware { corpusAware = true }
+        chat.mode = ChatSession.libraryMode
+        chat.workingSet = [id]
+        carriedCandidates = []; carriedChatID = chat.id
+        entryChosenForNext = (chat.id, id)
+        chat.flush()
+    }
+
     /// The pill tapped on an entry: back to Library; the chat no longer has an entry open.
     func letGoOfEntries(_ chat: ChatSession) {
+        entryChosenForNext = nil
         chat.workingSet = []
         carriedCandidates = []; carriedChatID = chat.id
         if chat.mode != ChatSession.libraryMode { chat.mode = ChatSession.libraryMode }

@@ -31,6 +31,7 @@ struct SettingsView: View {
         case serverModels          // 1.1-D — nested under Your own models
         case privateReview         // Librarian rebuild — the privacy audit list, nested under Privacy
         case claudeHand            // Librarian rebuild step 4 — the hand's sheet, nested under Models › Claude
+        case manageModels          // Librarian rebuild step 7 — every model by where it runs, nested under Models
         #if DEBUG
         case developer
         #endif
@@ -76,7 +77,9 @@ struct SettingsView: View {
     private static func seededPath(anchor: Anchor?) -> [Dest] {
         switch anchor {
         case .webSearch: return [.webSearch]
-        case .models:    return HostCatalog.shared.isPaired ? [.models, .macModels] : [.models]
+        // Librarian rebuild step 7 — "Manage models" opens one page for every place a model runs (was: the Mac's list
+        // when a Mac was paired, else Models).
+        case .models:    return [.models, .manageModels]
         case .library:   return [.library]
         case .claude:    return [.models]
         case .none:      return []
@@ -299,6 +302,7 @@ struct SettingsView: View {
         case .privacy:   privacySubmenu
         case .privateReview: PrivacyAuditView()
         case .claudeHand: ClaudeHandView()
+        case .manageModels: manageModelsSubmenu
         case .about:     aboutSubmenu
         case .support:   submenuScroll(header: { submenuHeader(icon: "heart.fill", tint: "D6336C", title: "Support AirPad",
                              blurb: "Tips keep AirPad going. They unlock nothing.") }) { TipJarView() }
@@ -501,9 +505,94 @@ struct SettingsView: View {
         return "Remove \(names.count) \(names.count == 1 ? "tag" : "tags") from \(entries) \(entries == 1 ? "entry" : "entries")?"
     }
 
+    /// Librarian rebuild step 7 (design open point 8; T 12-21 "yes") — Manage models: every model AirPad can use, grouped by
+    /// where it runs (This iPhone, Your Mac, Your server, Claude), a group shown only when it is set up. Each group: the
+    /// model it would answer with, a check on the group answering now, and the way into its full list. Structure with
+    /// today's styling; T art-directs the look. Setting a group up stays where it is (Models).
+    private var manageModelsSubmenu: some View {
+        let cat = HostCatalog.shared
+        let answering = cat.answerer
+        return submenuScroll(header: { submenuHeader(icon: "square.stack.3d.up", tint: "7A3FF2", title: "Manage models",
+            blurb: "Every model AirPad can use, by where it runs. The check is the one answering now.") }) {
+            VStack(alignment: .leading, spacing: 18) {
+                if cat.onDeviceAvailable || cat.onDeviceNote != nil || !RunningOnMac.isMac {
+                    manageGroup("This \(ModelRouter.deviceNoun)", model: ModelRouter.foundationModelName,
+                                note: cat.onDeviceNote, answering: answering == .onDevice, id: "iphone") {
+                        if answering != .onDevice, cat.onDeviceAvailable {
+                            Button("Use \(ModelRouter.foundationModelName)") { cat.useOnDevice() }
+                                .accessibilityIdentifier("manage.iphone.use")
+                        }
+                        if !RunningOnMac.isMac { localModelSubsection }
+                    }
+                }
+                if cat.isPaired {
+                    manageGroup("Your Mac", model: cat.active.map { cat.name($0) }, note: cat.reachable ? nil : "Not reachable right now",
+                                answering: answering == .mac, id: "mac") {
+                        NavigationLink(value: Dest.macModels) { macRowLabel(icon: "desktopcomputer", text: "The Mac's models", chevron: true) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                if let endpoint = cat.endpoint {
+                    let server = HostCatalog.server
+                    manageGroup("Your server", model: server.chosen.map { server.name($0) } ?? cat.endpointName,
+                                note: cat.endpointReachable ? (URL(string: endpoint)?.host ?? endpoint) : "Not reachable right now",
+                                answering: answering == .endpoint, id: "server") {
+                        NavigationLink(value: Dest.serverModels) { macRowLabel(icon: "server.rack", text: "The server's models", chevron: true) }
+                            .buttonStyle(.plain)
+                        NavigationLink(value: Dest.advanced) { macRowLabel(icon: "gearshape", text: "Address and key", chevron: true) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                if FeatureFlags.cloudProviders, AnthropicClient.apiKey != nil {
+                    manageGroup("Claude", model: ClaudeCatalog.pickedModel.map { ClaudeCatalog.shared.name(for: $0) },
+                                note: CloudBoundary.hasConsent(.anthropic) ? nil : "Not switched on yet: pick a Claude model in the model menu",
+                                answering: answering == .claude, id: "claude") {
+                        NavigationLink(value: Dest.claudeHand) { macRowLabel(icon: "hand.raised", text: "Cost and the card", chevron: true) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                Text("To add a place a model runs, go back to Models.")
+                    .font(appFont.font(size: 11, relativeTo: .caption2)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
+            }
+        }
+        .task { await HostCatalog.shared.refresh() }
+    }
+
+    @ViewBuilder
+    private func manageGroup<C: View>(_ title: String, model: String?, note: String?, answering: Bool, id: String,
+                                      @ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(appFont.font(size: 16, weight: .semibold, relativeTo: .subheadline)).foregroundStyle(AppearancePalette.ink)
+                    Text(model ?? "No model chosen").font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.65))
+                    if let note {
+                        Text(note).font(appFont.font(size: 11, relativeTo: .caption2)).foregroundStyle(AppearancePalette.ink.opacity(0.45))
+                    }
+                }
+                Spacer()
+                if answering {
+                    Label("Answering now", systemImage: "checkmark").labelStyle(.iconOnly)
+                        .foregroundStyle(Color(hexString: "1B59C2"))
+                }
+            }
+            content()
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14).fill(AppearancePalette.ink.opacity(0.04)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("manage.group.\(id)")
+    }
+
     private var modelsSubmenu: some View {
         submenuScroll(header: { submenuHeader(icon: "cpu", tint: "7A3FF2", title: "Models",
             blurb: "Choose who answers. Apple Intelligence works right away — everything here is optional.") }) {
+            // Step 7 — one page for every model, by where it runs.
+            NavigationLink(value: Dest.manageModels) {
+                macRowLabel(icon: "square.stack.3d.up", text: "Manage models", chevron: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("settings.manageModels")
             VStack(alignment: .leading, spacing: 16) {
                 sectionHeader("On this \(ModelRouter.deviceNoun)")
                 appleIntelligenceRow

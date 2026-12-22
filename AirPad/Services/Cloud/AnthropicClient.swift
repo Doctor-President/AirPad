@@ -151,9 +151,23 @@ enum AnthropicClient {
                                              pictures: r.draft.pictures, format: .anthropicBlocks),
         ]
         if !r.draft.system.isEmpty { b["system"] = r.draft.system }
+        // Step 6 — attached PDFs: document blocks before the question's text on the last user message (Anthropic's PDF
+        // guide: documents first).
+        if !r.draft.documents.isEmpty, var msgs = b["messages"] as? [[String: Any]], let i = msgs.lastIndex(where: { $0["role"] as? String == "user" }) {
+            var content: [[String: Any]] = (msgs[i]["content"] as? [[String: Any]]) ?? [["type": "text", "text": (msgs[i]["content"] as? String) ?? ""]]
+            let docs: [[String: Any]] = r.draft.documents.map { d in
+                ["type": "document", "title": d.name, "source": ["type": "base64", "media_type": "application/pdf", "data": d.base64]]
+            }
+            content.insert(contentsOf: docs, at: 0)
+            msgs[i]["content"] = content
+            b["messages"] = msgs
+        }
         // Step 5 — the search loop: the tool Claude may use, and the loop's later messages (Claude's blocks echoed back
         // exactly, then the tool results), after the sealed messages.
-        if let tools = r.draft.tools.wire { b["tools"] = tools }
+        if let tools = r.draft.tools.wire {
+            b["tools"] = tools
+            if r.noMoreTools { b["tool_choice"] = ["type": "none"] }   // review #2: the step limit, enforced
+        }
         if !r.tail.isEmpty, var msgs = b["messages"] as? [[String: Any]] {
             for t in r.tail { msgs.append(["role": t.role, "content": t.blocks]) }
             b["messages"] = msgs
@@ -163,8 +177,13 @@ enum AnthropicClient {
 
     /// "Show the last request": the exact body, with each picture's base64 replaced by what it is (the bytes are counted
     /// in its line under Pictures).
-    static func shownBody(_ body: Data, pictures: [ModelPicture]) -> String {
+    static func shownBody(_ body: Data, pictures: [ModelPicture], documents: [ModelDocument] = []) -> String {
         var s = String(decoding: body, as: UTF8.self)
+        for (i, d) in documents.enumerated() {
+            for form in [d.base64, d.base64.replacingOccurrences(of: "/", with: "\\/")] {
+                s = s.replacingOccurrences(of: form, with: "<file \(i + 1): \(d.summary)>")
+            }
+        }
         for (i, p) in pictures.enumerated() {
             // JSON may write base64's "/" as "\/": both forms are replaced.
             for form in [p.base64, p.base64.replacingOccurrences(of: "/", with: "\\/")] {
@@ -173,8 +192,9 @@ enum AnthropicClient {
         }
         return s
     }
-    static func pictureLines(_ pictures: [ModelPicture]) -> [String] {
+    static func pictureLines(_ pictures: [ModelPicture], documents: [ModelDocument] = []) -> [String] {
         pictures.map { "\($0.label) · \($0.summary) · ~\($0.claudeTokens.formatted()) tokens" }
+            + documents.map { "File · \($0.summary)" }
     }
 
     static func headers(key: String, workspace: String? = workspaceID) -> [String: String] {
@@ -216,8 +236,8 @@ enum AnthropicClient {
                     headers(key: key).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
                     req.httpBody = bodyData
                     let sentURL = req.url?.absoluteString ?? ""
-                    let shown = shownBody(bodyData, pictures: r.draft.pictures)
-                    let pictureLines = pictureLines(r.draft.pictures)
+                    let shown = shownBody(bodyData, pictures: r.draft.pictures, documents: r.draft.documents)
+                    let pictureLines = pictureLines(r.draft.pictures, documents: r.draft.documents)
                     await MainActor.run {
                         lastRequest = LastRequest(at: Date(), url: sentURL,
                                                   headers: headers(key: "…redacted").sorted { $0.key < $1.key }.map { ($0.key, $0.value) },

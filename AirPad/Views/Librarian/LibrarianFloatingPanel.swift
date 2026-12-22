@@ -69,7 +69,9 @@ final class LibrarianPanelLayout: FloatingPanelLayout {
     let initialState: FloatingPanelState = .hidden
     var anchors: [FloatingPanelState: FloatingPanelLayoutAnchoring] {
         [
-            .full: FloatingPanelLayoutAnchor(absoluteInset: 16, edge: .top, referenceGuide: .safeArea),
+            // Librarian rebuild step 6 (T 12-21, open point 9) — edge to edge at the top position (was 16 pt below the
+            // top safe area); the content keeps its own top safe-area inset, the corners go square there.
+            .full: FloatingPanelLayoutAnchor(absoluteInset: 0, edge: .top, referenceGuide: .superview),
             .half: FloatingPanelLayoutAnchor(fractionalInset: 0.5, edge: .bottom, referenceGuide: .safeArea),
             .tip:  FloatingPanelLayoutAnchor(absoluteInset: Self.peekDetentHeight, edge: .bottom, referenceGuide: .safeArea),
         ]

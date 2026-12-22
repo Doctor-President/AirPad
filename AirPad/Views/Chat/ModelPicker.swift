@@ -536,6 +536,65 @@ struct ModelPickerSheet: View {
     // honors think:false (measured). A model that reasons regardless never shows a toggle.
     private var canToggleThinking: Bool { catalog.active?.thinkingToggleable == true }
 
+    // MARK: Librarian rebuild step 7 (T 12-21, open point 8: "yes") — grouped by where a model runs
+
+    /// The quick switcher's groups: This iPhone, Claude, Your server, Your Mac — each one row (its model) until opened;
+    /// the group that answers now opens by itself. Settings' full surfaces (`fullControls`) aren't grouped. Structure
+    /// with today's styling; T art-directs the look.
+    @State private var openGroups: Set<String>?
+    private var answeringGroup: String {
+        switch catalog.answerer {
+        case .onDevice: return "iphone"
+        case .claude: return "claude"
+        case .endpoint: return "server"
+        case .mac: return "mac"
+        case .none: return ""
+        }
+    }
+    private func isOpen(_ key: String) -> Bool { (openGroups ?? [answeringGroup]).contains(key) }
+    private func toggle(_ key: String) {
+        var g = openGroups ?? [answeringGroup]
+        if g.contains(key) { g.remove(key) } else { g.insert(key) }
+        withAnimation(.easeInOut(duration: 0.2)) { openGroups = g }
+    }
+    /// One group: its header row (where it runs, the model it would answer with, a check when it answers now), then its
+    /// choices while open. In Settings' full surfaces the content shows as before.
+    @ViewBuilder
+    private func modelGroup<C: View>(_ key: String, _ title: String, model: String?, @ViewBuilder _ content: () -> C) -> some View {
+        if fullControls {
+            content()
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                Button { toggle(key) } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title).font(appFont.font(size: 16, weight: .semibold, relativeTo: .subheadline))
+                                .foregroundStyle(AppearancePalette.ink)
+                            if let model {
+                                Text(model).font(appFont.font(size: 12, relativeTo: .caption1))
+                                    .foregroundStyle(AppearancePalette.ink.opacity(0.55)).lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        if answeringGroup == key {
+                            Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color(hexString: "1B59C2"))
+                                .accessibilityLabel("Answering now")
+                        }
+                        Image(systemName: isOpen(key) ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(AppearancePalette.ink.opacity(0.35))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(AppearancePalette.ink.opacity(0.05)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("picker.group.\(key)")
+                if isOpen(key) { content() }
+            }
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -589,6 +648,7 @@ struct ModelPickerSheet: View {
                 // the pairing or the Mac's reachability: Apple Intelligence (with the reason when it isn't ready yet),
                 // the user's own server, then the Mac's models (greyed while it's away).
                 if !fullControls, catalog.onDeviceAvailable || catalog.onDeviceNote != nil {
+                    modelGroup("iphone", "This \(ModelRouter.deviceNoun)", model: ModelRouter.foundationModelName) {
                     section("ON THIS \(ModelRouter.deviceNoun.uppercased())") {
                         sourceRow(icon: "apple.logo", title: ModelRouter.foundationModelName,
                                   subtitle: catalog.onDeviceNote ?? "Private, on this \(ModelRouter.deviceNoun) · short notes and quick questions",
@@ -596,15 +656,19 @@ struct ModelPickerSheet: View {
                             catalog.useOnDevice()
                         }
                     }
+                    }
                 }
                 // Cloud keys first cut — Claude, with the user's key (testing builds): the models the API lists for it.
                 if !fullControls, FeatureFlags.cloudProviders, claude.state != .noKey {
+                    modelGroup("claude", "Claude", model: ClaudeCatalog.pickedModel.map { claude.name(for: $0) }) {
                     section("CLAUDE · ANTHROPIC") {
                         claudeRows
+                    }
                     }
                 }
                 if !fullControls, let endpoint = catalog.endpoint {
                     let server = HostCatalog.server
+                    modelGroup("server", "Your server", model: server.chosen.map { server.name($0) } ?? catalog.endpointName) {
                     section("YOUR SERVER") {
                         if catalog.endpointReachable, !server.installed.isEmpty {
                             // 1.1-D — every model on the server; the pick answers (a model that isn't loaded loads first).
@@ -625,12 +689,14 @@ struct ModelPickerSheet: View {
                             }
                         }
                     }
+                    }
                 }
                 if catalog.source == .server, !catalog.reachable, let err = catalog.serverError {
                     Text(err)
                         .font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
                         .accessibilityIdentifier("picker.serverUnreachable")
                 }
+                modelGroup("mac", "Your Mac", model: catalog.active.map { catalog.name($0) }) {
                 if catalog.isPaired, !catalog.reachable {
                     Text(catalog.models.isEmpty ? "Can't reach your Mac right now."
                                                 : "Can't reach your Mac right now. Its models are here for when it's back.")
@@ -682,6 +748,7 @@ struct ModelPickerSheet: View {
                         .font(appFont.font(size: 14, relativeTo: .subheadline)).foregroundStyle(AppearancePalette.ink.opacity(0.5))
                         .frame(maxWidth: .infinity).padding(.top, 40)
                 }
+                }   // the Mac group
                 // Brief AJ3 — quick switcher: a row into the full Settings → Models surface.
                 if !fullControls, let onManageModels {
                     Button { onManageModels() } label: {

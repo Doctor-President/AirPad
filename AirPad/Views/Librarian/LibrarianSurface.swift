@@ -95,6 +95,12 @@ struct LibrarianSurface: View {
     @State private var activeCallout: FirstRunCalloutKey?
     @State private var calloutTask: Task<Void, Never>?
     @FocusState private var isInputFocused: Bool
+    /// Librarian rebuild step 6 — the composer's sheets (the hand, "An entry from your library", the spacing tuner) and
+    /// its spacing values (testing builds tune them; T art-directs).
+    @State private var showHand = false
+    @State private var showEntryPicker = false
+    @State private var showComposerSpacing = false
+    @State private var rebuildSpacing = RebuildSpacing.current
     /// Live measured height of the Ask field (grows with wrapped lines). Drives
     /// the Messages-style corner: `min(height/2, singleLineHeight/2)` — a PILL at
     /// one line, pinning to the single-line half-height (→ rounded rect) as it
@@ -233,6 +239,9 @@ struct LibrarianSurface: View {
                     progress: panelModel.progress,
                     content: LibrarianPanelMaterial(isDragging: panelModel.isDragging,
                                                     activeAccent: activeAccent)
+                        // Step 6 — square at the top position (edge to edge), the 40 pt corner everywhere else.
+                        .environment(\.librarianPanelShape, panelModel.state == .full ? .phoneFull : .phone)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: panelModel.state == .full)
                         .allowsHitTesting(false)
                 )
 
@@ -549,7 +558,10 @@ struct LibrarianSurface: View {
         .onChange(of: hostScope) { _, _ in
             seedScopeFromHostIfNeeded(librarian: librarian)
         }
-        .onChange(of: panelModel.state) { _, newState in
+        .onChange(of: panelModel.state) { old, newState in
+            #if DEBUG
+            NSLog("[ComposerProbe] panel %@ → %@ (focused %d)", "\(old)", "\(newState)", isInputFocused ? 1 : 0)
+            #endif
             // Brief AG3 — first raise of the sheet in a room → its callout, one beat after present.
             // Dropping back to peek / hidden while it's up counts as the dismiss.
             if newState == .half || newState == .full {
@@ -573,6 +585,9 @@ struct LibrarianSurface: View {
             }
         }
         .onChange(of: isInputFocused) { _, focused in
+            #if DEBUG
+            NSLog("[ComposerProbe] ask focused %d · panel %@", focused ? 1 : 0, "\(panelModel.state)")
+            #endif
             // Promote-on-focus: never type at a detent shorter than
             // full. Apple sheet pattern, also resolves the keyboard
             // probe's half-panel keyboard-composition defect (Round 2)
@@ -585,6 +600,7 @@ struct LibrarianSurface: View {
                 Task { await librarian.refreshActiveModel() }
             }
             updateActiveAccent()
+            noteKeyboardOwner()
         }
         .onChange(of: isSearchFocused) { _, focused in
             // Mirror the chat input's promote-on-focus for the search
@@ -595,6 +611,7 @@ struct LibrarianSurface: View {
                 panelModel.expandToFull(animated: true)
             }
             updateActiveAccent()
+            noteKeyboardOwner()
         }
         .appSheet(item: $presentedCitation) { context in
             CitationSheet(
@@ -1244,6 +1261,12 @@ struct LibrarianSurface: View {
         .accessibilityLabel("Dismiss keyboard")
     }
 
+    /// Librarian rebuild step 6 — tells the rest of the app the Librarian's field has the keyboard (one Done).
+    private func noteKeyboardOwner() {
+        let owns = isInputFocused || isSearchFocused
+        if LibrarianKeyboard.shared.ownsKeyboard != owns { LibrarianKeyboard.shared.ownsKeyboard = owns }
+    }
+
     /// Recompute `activeAccent` from the two @FocusState bindings.
     /// Search wins if both are somehow set (shouldn't happen — focus
     /// is exclusive — but Search is the higher-up field, so a tie
@@ -1608,38 +1631,38 @@ struct LibrarianSurface: View {
         // spacing (8) + outer margins (14/14/10) — the same box Chat View mounts, so the pill→field
         // gap and the field width can't drift between the two surfaces. Values UNCHANGED from before.
         ComposerScaffold {
-            // ★ Corpus-aware toggle + active-model indicator — always visible above
-            // the Ask field so the user knows which mode the next question runs in AND
-            // which model will answer (hybrid-authorship: the system's behaviour is
-            // legible, never hidden). Leading-aligned near the feather.
-            // Brief CA — the Corpus toggle is handed INTO ModelPillRow as its `leading` control so the
-            // whole row (Corpus · Model · Thinking) is ONE layout and the model pill centres on the
-            // SCREEN (the BZ regression centred it only in the space to the right of the toggle).
-            // C4b2 (T ruling 2026-10-09) — ONE row whatever the pairing: the pill names who answers (Mac model, Apple
-            // Intelligence, the user's server) and is ALWAYS a button into the picker. Unpaired, it was a grey label
-            // that couldn't be tapped (T's phone), so Apple Intelligence couldn't be chosen or explained.
-            ModelPillRow(
-                catalog: HostCatalog.shared,
-                thinkEnabled: Binding(get: { librarian.thinkEnabled }, set: { librarian.thinkEnabled = $0 }),
-                onTapModel: {
-                    // AH3 — the FIRST model-chip tap teaches (coach-mark) instead of opening the
-                    // picker (a sheet would cover the callout); the next tap opens it.
-                    if !FirstRunCalloutKey.librarianModel.hasShown, activeCallout == nil {
-                        activeCallout = .librarianModel
-                    } else {
-                        showModelPicker = true
-                    }
-                },
-                includePrivate: false,
-                // Mac batch D3 — on the Mac the mode switch sits in the column's header.
-                leading: isMacColumn ? nil : AnyView(corpusModeToggle(librarian: librarian)),
-                // Vision — the picture control, only while the active model can see (no greyed version).
-                trailing: VisionCapability.shared.activeCanSee
-                    ? AnyView(PictureAttachPill { d in Task { await librarian.attachPicture(d) } }) : nil
-            )
-            // Mac D0.11 (T N8) — on the Mac and iPad the picker is a popover on the pill (the row centres it).
-            .pickerPopover(isPresented: $showModelPicker, onDismiss: modelPickerDismissed) { modelPicker(librarian) }
-            // Brief AI2 — the ring target lives on the model pill INSIDE ModelPillRow.
+            // ★ Librarian rebuild step 6 (design 1.4; T 12-20 "generally right") — ONE ROW AT REST (the plus, the Ask
+            // field with its hint, the mic); tapping Ask opens a SECOND ROW above it: the plus, the three-state pill, the
+            // model, and the hand (only with a cloud model). The Mac keeps both rows (it has the room); its pill sits in
+            // the column header. The row stays open while anything it opened is up or anything is attached.
+            if composerSecondRow(librarian) {
+                ModelPillRow(
+                    catalog: HostCatalog.shared,
+                    thinkEnabled: Binding(get: { librarian.thinkEnabled }, set: { librarian.thinkEnabled = $0 }),
+                    onTapModel: {
+                        // AH3 — the FIRST model-chip tap teaches (coach-mark) instead of opening the
+                        // picker (a sheet would cover the callout); the next tap opens it.
+                        if !FirstRunCalloutKey.librarianModel.hasShown, activeCallout == nil {
+                            activeCallout = .librarianModel
+                        } else {
+                            showModelPicker = true
+                        }
+                    },
+                    includePrivate: false,
+                    // Mac batch D3 — on the Mac the mode switch sits in the column's header (and the plus in the field row).
+                    leading: isMacColumn ? nil : AnyView(
+                        HStack(spacing: rebuildSpacing.composerControlSpacing) {
+                            composerPlus(librarian: librarian)
+                            corpusModeToggle(librarian: librarian)
+                        }),
+                    // The hand: only with a cloud model (its sheet: the card setting, the cost line, today's spend).
+                    trailing: HostCatalog.shared.answerer == .claude ? AnyView(composerHand) : nil
+                )
+                // Mac D0.11 (T N8) — on the Mac and iPad the picker is a popover on the pill (the row centres it).
+                .pickerPopover(isPresented: $showModelPicker, onDismiss: modelPickerDismissed) { modelPicker(librarian) }
+                .padding(.bottom, max(0, rebuildSpacing.composerRowGap - ComposerMetrics.rowSpacing))
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
 
             // STATE 2 — no free-text model on this device: gate Ask (send disabled via
             // `sendIsEnabled`) and say so, routing to Settings. Honest capability boundary,
@@ -1651,6 +1674,15 @@ struct LibrarianSurface: View {
             // Vision — the attached picture, waiting for the question.
             if let p = librarian.attachedPreview {
                 AttachedPictureChip(picture: p) { librarian.removeAttachedPicture() }
+            }
+            // Step 6 — the attached file, and what the chosen model will get of it.
+            if let d = librarian.attachedDocument {
+                AttachedFileChip(document: d, cloud: HostCatalog.shared.answerer == .claude) { librarian.removeAttachedDocument() }
+            }
+            if let note = librarian.attachNote {
+                Text(note).font(.system(size: 12)).foregroundStyle(AppearancePalette.ink.opacity(0.6))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("composer.file.note")
             }
 
             inputRow(librarian: librarian)
@@ -1698,6 +1730,65 @@ struct LibrarianSurface: View {
                                     set: { showModelPicker = $0 }), onDismiss: modelPickerDismissed) {
             modelPicker(librarian).sheetDetents([.medium, .large])
         }
+        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85), value: composerSecondRow(librarian))
+        // Step 6 — the hand's sheet (the same view as Settings › Models › Claude (testing) › "Cost and the card").
+        .sheet(isPresented: $showHand) {
+            NavigationStack {
+                ClaudeHandView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showHand = false } } }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showEntryPicker) {
+            ComposerEntryPicker { id in librarian.chooseEntry(id, chat: router.chat) }
+                .environment(store)
+        }
+        .sheet(isPresented: $showComposerSpacing) { RebuildSpacingSheet(group: .composer) }
+        .onReceive(NotificationCenter.default.publisher(for: RebuildSpacing.changed)) { _ in rebuildSpacing = RebuildSpacing.current }
+    }
+
+    /// Step 6 — the second row shows while the Ask field is in use (focused, typed into, something attached, one of its
+    /// sheets up); always on the Mac.
+    private func composerSecondRow(_ librarian: LibrarianState) -> Bool {
+        isMacColumn || isInputFocused || !librarian.inputText.isEmpty || showModelPicker || showHand || showEntryPicker
+            || librarian.attachedPreview != nil || librarian.attachedDocument != nil
+    }
+
+    /// Step 6 — the one plus: pictures (while the model can see), a file, an entry from the library.
+    private func composerPlus(librarian: LibrarianState) -> some View {
+        ComposerPlusMenu(
+            canSee: VisionCapability.shared.activeCanSee,
+            onPicture: { d in Task { await librarian.attachPicture(d) } },
+            onFile: { url in Task { await librarian.attachDocument(url) } },
+            onEntry: { showEntryPicker = true },
+            onSpacing: RebuildSpacing.tunable ? { showComposerSpacing = true } : nil
+        )
+    }
+
+    /// Step 6 — the hand (cloud models only): opens the cost-and-card sheet.
+    private var composerHand: some View {
+        Button { showHand = true } label: {
+            PickerPill {
+                Image(systemName: "hand.raised").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.7))
+                    .frame(height: 14)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Cost and the card")
+        .accessibilityIdentifier("composer.hand")
+    }
+
+    /// Step 6 — the Ask hint names what the next question reads (the pill's state): "Ask about <entry>" / "Ask your
+    /// library" / "Ask anything".
+    private func askHint(_ librarian: LibrarianState) -> String {
+        let chat = router.chat
+        let general = !(chat.mode.map { $0 == ChatSession.libraryMode } ?? librarian.corpusAware)
+        if general { return "Ask anything" }
+        if let n = chat.workingSet.lazy.compactMap({ id in store.nodes.first { $0.id == id && !store.isHidden($0) } }).first {
+            return "Ask about \(n.title.isEmpty ? "this entry" : n.title)"
+        }
+        return "Ask your library"
     }
 
     /// Brief AJ3 — the model chip is the QUICK SWITCHER (fullControls: false, the default): no Memory policy /
@@ -1934,25 +2025,25 @@ struct LibrarianSurface: View {
         // the FIRST line as the field wraps, rather than the whole row centring.
         // The trailing mic/send follow; adjusted below if that reads wrong.
         HStack(alignment: .top, spacing: 8) {
-            // Ask identity glyph — the feather (AirPadLogo), carrying the Klein
-            // BLUE gradient (like the Search magnifier's mango). 40pt frame.
-            Image("AirPadLogo")
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 40, height: 40)
-                .foregroundStyle(LibrarianPillChrome.accent(pillTextScheme(glassLook.ask.grade)))   // live-26 (2): solid Klein in light
-                .padding(.leading, 12)
-                // Optical: centre the 40pt feather on the FIRST line's box
-                // (`featherTopInset`, derived from the line height) so it reads
-                // centred at one line and stays on line one as the field grows.
-                .padding(.top, featherTopInset)
+            // Librarian rebuild step 6 (T 12-21, open point 5: "Agreed") — the feather leaves the composer (it is the
+            // Librarian's mark on the empty screen now); the plus sits here at rest, and moves up into the second row
+            // while the field is in use (the Mac keeps it here).
+            if isMacColumn || !composerSecondRow(librarian) {
+                composerPlus(librarian: librarian)
+                    .padding(.leading, max(0, rebuildSpacing.composerSidePadding - 4))
+                    .padding(.top, max(0, featherTopInset + 2))
+            } else {
+                Color.clear.frame(width: max(0, rebuildSpacing.composerSidePadding - 8), height: 1)
+            }
 
             TextField("Ask", text: Binding(
                 get: { librarian.inputText },
                 set: { librarian.inputText = $0 }
-            ), prompt: LibrarianPillChrome.placeholder("Ask", pillTextScheme(glassLook.ask.grade)), axis: .vertical)   // live-26 (2)
+            ), prompt: LibrarianPillChrome.placeholder(askHint(librarian), pillTextScheme(glassLook.ask.grade)), axis: .vertical)   // live-26 (2); step 6: the hint names what's read
                 .focused($isInputFocused)
+                .accessibilityIdentifier("librarian.askField")   // step 6: the hint changes with the pill; tests find it by this
+                .accessibilityLabel("Ask")                        // the field's name stays "Ask" (VoiceOver, the UI gates)
+                .accessibilityHint(askHint(librarian))
                 .font(.system(size: ComposerMetrics.fieldFontSize, weight: .regular))
                 .foregroundStyle(AppearancePalette.ink)
                 .tint(klein)
@@ -2076,6 +2167,9 @@ struct LibrarianSurface: View {
                             removal: .opacity))
                 }
 
+                // Librarian rebuild step 6 (open point 5) — the feather, out of the composer: the Librarian's mark on
+                // the empty screen. Today's styling; T art-directs the look (testing builds: long-press for its spacing).
+                librarianMark
                 if isMacColumn {
                     macEmptyState   // D fix-up F4 — not the phone's launcher tiles (the final design comes from the study)
                 } else {
@@ -2637,6 +2731,23 @@ struct LibrarianSurface: View {
 
     /// Batch E2 — the first open (no chat yet), T's v3 pick: one line on what it does, a few questions to try (they ask
     /// in Library mode, about the place the Librarian reads), the recent chats.
+    /// Step 6 — the feather as the empty screen's mark.
+    @State private var showMarkSpacing = false
+    private var librarianMark: some View {
+        Image("AirPadLogo")
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .frame(width: rebuildSpacing.markSize, height: rebuildSpacing.markSize)
+            .foregroundStyle(LibrarianPillChrome.accent(pillTextScheme(glassLook.ask.grade)))
+            .frame(maxWidth: .infinity)
+            .offset(y: rebuildSpacing.markTopOffset)
+            .accessibilityHidden(true)
+            .accessibilityIdentifier("librarian.mark")
+            .onLongPressGesture { if RebuildSpacing.tunable { showMarkSpacing = true } }
+            .sheet(isPresented: $showMarkSpacing) { RebuildSpacingSheet(group: .mark) }
+    }
+
     private var macEmptyState: some View {
         let librarian = router.librarian
         return VStack(alignment: .leading, spacing: 10) {

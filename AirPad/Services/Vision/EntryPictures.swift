@@ -54,7 +54,10 @@ extension CorpusStore {
         let made: [ModelPicture] = await Task.detached(priority: .userInitiated) {
             var out: [ModelPicture] = []
             for j in picked where out.count < max {
-                if let p = PictureKit.make(fileURL: j.url, origin: .entry, nodeID: j.nodeID, label: j.label, limits: limits) { out.append(p) }
+                if var p = PictureKit.make(fileURL: j.url, origin: .entry, nodeID: j.nodeID, label: j.label, limits: limits) {
+                    p.sourceFile = j.url.lastPathComponent   // fix-up 1 (B4)
+                    out.append(p)
+                }
             }
             return out
         }.value

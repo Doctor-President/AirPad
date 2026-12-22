@@ -19,6 +19,7 @@ enum RebuildSelfTest {
         step2(t)
         step4(t)
         step67(t)
+        fixup1(t)
         let pass = t.rows.filter { $0.hasPrefix("PASS") }.count
         let out = "REBUILD-SELFTEST \(t.fails == 0 ? "PASS" : "FAIL") — \(pass)/\(pass + t.fails)\n" + t.rows.joined(separator: "\n")
         if let path = UserDefaults.standard.string(forKey: "RebuildSelfTestOut") {
@@ -76,7 +77,7 @@ enum RebuildSelfTest {
         t.row("estimate: text = characters ÷ 3.5 (+ framing)", e.textTokens == 999 + 12 && e.textChars == 3_496, "\(e.textTokens) tokens")
         let about = (Double(e.inputTokens) * 2 + 600 * 10) / 1_000_000
         t.row("estimate: about = input + a typical answer at Sonnet 5.5's prices", abs((e.aboutUSD ?? 0) - about) < 1e-9, "\(e.aboutUSD ?? -1)")
-        t.row("estimate: up to = text +15 % and three typical answers", (e.upToUSD ?? 0) > (e.aboutUSD ?? 1) && e.answerHigh == 1_800)
+        t.row("estimate: up to = text +15 % and twice the typical answer (fix-up 1, A6)", (e.upToUSD ?? 0) > (e.aboutUSD ?? 1) && e.answerHigh == 1_200)
         let pic = ModelPicture(origin: .attached, nodeID: nil, label: "p", mediaType: "image/jpeg", data: Data([1]), width: 1568, height: 1045,
                                sourceHash: "a", sentHash: "b")
         let ep = CostEstimate.of(system: "", messages: ["hi"], pictures: [pic, pic], model: "claude-sonnet-5-5", typicalAnswer: 600, maxTokens: 8_192)
@@ -206,6 +207,85 @@ enum RebuildSelfTest {
         t.row("long entry: a later part that matched comes after, in document order", i9 != nil && i1 != nil && i1! < i9!)
         t.row("long entry: the gap is marked and the stop is said", r.contains("not read …]") && r.contains("[Read in order: parts 1–") && r.contains("of 10"))
         t.row("long entry: fits whole → no markers", !LibrarianState.readingOrderText(all: ["a", "b"], ranked: [], budget: 600).contains("["))
+    }
+}
+import PDFKit
+import UIKit
+
+extension RebuildSelfTest {
+    // MARK: Fix-up 1 — rows for what T's check found
+
+    static func fixup1(_ t: Rec) {
+        // A3 — a filled-in PDF form, written and read back through PDFKit (synthetic: an invented character sheet).
+        func form(filled: Bool) -> Data {
+            let doc = PDFDocument()
+            let page = PDFPage()
+            doc.insert(page, at: 0)
+            func field(_ name: String, _ y: CGFloat, _ value: String) {
+                let a = PDFAnnotation(bounds: CGRect(x: 72, y: y, width: 200, height: 20), forType: .widget, withProperties: nil)
+                a.widgetFieldType = .text
+                a.fieldName = name
+                a.widgetStringValue = value
+                page.addAnnotation(a)
+            }
+            field("CharacterName", 700, filled ? "Wren Ashdown" : "")
+            field("Class", 670, filled ? "Ranger" : "")
+            field("Notes", 640, "")
+            let box = PDFAnnotation(bounds: CGRect(x: 72, y: 610, width: 14, height: 14), forType: .widget, withProperties: nil)
+            box.widgetFieldType = .button
+            box.widgetControlType = .checkBoxControl
+            box.fieldName = "Inspiration"
+            box.buttonWidgetState = filled ? .onState : .offState
+            page.addAnnotation(box)
+            return doc.dataRepresentation() ?? Data()
+        }
+        let filled = ModelDocument.formFields(form(filled: true))
+        let blank = ModelDocument.formFields(form(filled: false))
+        t.row("A3: a filled-in PDF form's values are read (text fields + a ticked box; empty fields left out)",
+              filled.lines == ["CharacterName: Wren Ashdown", "Class: Ranger", "Inspiration: ticked"] && filled.unreadable == 0,
+              filled.lines.joined(separator: " | "))
+        t.row("A3: control — the same form left blank reads no values", blank.lines.isEmpty, blank.lines.joined(separator: " | "))
+
+        // A4 — a price for every model on Anthropic's page (read 2026-12-22), matched by family and version.
+        func p(_ m: String, _ tokens: Int = 0) -> String { ClaudePrices.price(for: m, promptTokens: tokens).map { "\($0.input)/\($0.output)" } ?? "none" }
+        let cases: [(String, String)] = [("claude-sonnet-5-6", "2.0/10.0"), ("claude-opus-5-6", "4.0/20.0"), ("claude-opus-5-5", "4.0/20.0"),
+                                         ("claude-opus-5", "5.0/25.0"), ("claude-fable-5-1", "10.0/50.0"), ("claude-fable-5", "10.0/50.0"),
+                                         ("claude-sonnet-5", "2.0/10.0"), ("claude-opus-4-8", "5.0/25.0"), ("claude-opus-4-1-20250805", "15.0/75.0"),
+                                         ("claude-opus-4-20250514", "15.0/75.0"), ("claude-sonnet-4-5-20250929", "3.0/15.0"),
+                                         ("claude-haiku-4-5", "1.0/5.0"), ("claude-haiku-5-5", "0.1/0.5"), ("claude-3-5-sonnet-20241022", "none")]
+        let wrong = cases.filter { p($0.0) != $0.1 }
+        t.row("A4: every listed model has its published price (dated IDs too); a Claude 3 model has none", wrong.isEmpty,
+              wrong.map { "\($0.0)=\(p($0.0))" }.joined(separator: ", "))
+        t.row("A4: Haiku 5.5 over 100,000 prompt tokens takes its higher price", p("claude-haiku-5-5", 120_000) == "0.5/2.5")
+        var day = CloudSpend.Day(); day.answers = 10; day.dollars = 0.22; day.unpriced = 2
+        t.row("A4: today names the answers with no price, never counts them as $0.00",
+              CloudSpend.todayLine(day).hasPrefix("$0.22 on 8 answers, and 2 more with no price on file"), CloudSpend.todayLine(day))
+        let info = CloudAnswerInfo(model: "claude-unknown-9", usage: .init(inputTokens: 1_000, outputTokens: 100), estimateUSD: nil,
+                                   priceTableDate: ClaudePrices.asOf, readEntries: [], historyTurns: 0, droppedHistoryTurns: 0)
+        let line = CloudAnswerFooter.costLine(info, chat: (0, 1, 1), today: day)
+        t.row("A4: an unpriced answer's line says the cost is unknown and what isn't counted",
+              line.contains("cost unknown (no price on file for claude-unknown-9)") && line.contains("this chat $0.00 + 1 not counted")
+                && line.contains("today $0.22 + 2 not counted"), line)
+        // A7 — Apple's line alone under a cut Apple answer; a server answer cut by leaving keeps the stop line.
+        var appleCut = ChatSession.Message(role: .assistant, text: "partial"); appleCut.stopped = .leftApp; appleCut.walkAwayNote = WalkAway.appleNeedsOpenNote
+        var serverCut = ChatSession.Message(role: .assistant, text: "partial"); serverCut.stopped = .leftApp
+        t.row("A7: under a cut Apple answer only Apple's line shows; other cut answers keep \"Stopped when you left AirPad\"",
+              !ChatTranscript.showsStopLine(appleCut) && ChatTranscript.showsStopLine(serverCut))
+        // A8 — the file label keeps its page count; the card's sub-line has one colon at most.
+        let fl = UserFileLabel.parts("A very long character sheet name for testing.pdf · 3 pages · 120 KB")
+        t.row("A8: the file label keeps the page count whole", fl.name == "A very long character sheet name for testing.pdf" && fl.pages == "3 pages")
+        // B5 — every group symbol and every candidate is in this build's symbol set.
+        let symbols = [ModelGroupSymbols.device, ModelGroupSymbols.cloud, "iphone", "ipad"] + ModelGroupSymbols.serverCandidates + ModelGroupSymbols.macCandidates
+        let missing = symbols.filter { UIImage(systemName: $0) == nil }
+        t.row("B5: iphone, cloud, server.rack, pc, desktopcomputer, macbook, macmini, macstudio all exist in this build", missing.isEmpty,
+              missing.isEmpty ? "all \(symbols.count) found" : "missing: " + missing.joined(separator: ", "))
+        // A5 — the search count on the cost line; the fee is in "about".
+        let searched = CloudAnswerInfo(model: "claude-sonnet-5-5", usage: .init(inputTokens: 10_095, outputTokens: 1_023, webSearches: 1),
+                                       estimateUSD: ClaudePrices.estimate(.init(inputTokens: 10_095, outputTokens: 1_023, webSearches: 1), model: "claude-sonnet-5-5"),
+                                       priceTableDate: ClaudePrices.asOf, readEntries: [], historyTurns: 0, droppedHistoryTurns: 0)
+        let sl = CloudAnswerFooter.costLine(searched, chat: (0.04, 1, 0), today: CloudSpend.Day())
+        t.row("A5: the cost line says \"1 search\" and its 1¢ is in the estimate", sl.contains(" · 1 search · about $0.04")
+                && abs((searched.estimateUSD ?? 0) - (10_095 * 2 + 1_023 * 10) / 1e6 - 0.01) < 1e-9, sl)
     }
 }
 #endif

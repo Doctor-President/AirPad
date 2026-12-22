@@ -164,15 +164,10 @@ struct ChatMessageRow: View {
                         .accessibilityLabel("Attached picture")
                         .accessibilityIdentifier("chat.user.picture")
                 }
-                // Step 6 — the file attached to this question, by name (today's styling; T art-directs it).
-                if let f = message.attachedFile {
-                    Label(f, systemImage: "doc.text")
-                        .font(.system(size: 12, weight: .medium))
-                        .lineLimit(2)
-                        .foregroundStyle(AppearancePalette.ink.opacity(0.6))
-                        .frame(maxWidth: 140, alignment: .trailing)
-                        .accessibilityIdentifier("chat.user.file")
-                }
+                VStack(alignment: .trailing, spacing: 4) {
+                // Step 6 — the file attached to this question, by name (today's styling; T art-directs it). Fix-up 1 (A8):
+                // above the bubble on one line (beside it, in 140 pt, it wrapped and cut the page count: "3 pag…").
+                if let f = message.attachedFile { UserFileLabel(summary: f) }
                 Text(message.text)
                     .font(ChatTypography.userBody)
                     .foregroundStyle(ChatTypography.userBubbleText)
@@ -194,6 +189,7 @@ struct ChatMessageRow: View {
                             Label("Copy", systemImage: "doc.on.doc")
                         }
                     }
+                }
             }
         case .assistant:
             VStack(alignment: .leading, spacing: 10) {
@@ -234,7 +230,7 @@ struct ChatMessageRow: View {
                 // Brief BN5 — "Read 1 entry in full · skimmed 6" / "Skimmed 9 entries".
                 readReceiptLine
                 // live-28 (1) — an answer a cap or Stop ended early says so, under what arrived.
-                if let stop = message.stopped {
+                if let stop = message.stopped, ChatTranscript.showsStopLine(message) {
                     Text(AnswerCap.line(for: stop))
                         .font(appFont.font(size: 13, relativeTo: .footnote))
                         .foregroundStyle(ChatTypography.secondaryText)
@@ -273,7 +269,7 @@ struct ChatMessageRow: View {
                 // Cloud keys first cut — under a Claude answer: what it cost and what it read (nothing for other answers).
                 CloudAnswerFooter(message: message, session: session, context: context, isLast: isLast)
                 // Vision — the pictures the model was shown for this answer (any route).
-                if let notes = message.pictures, !notes.isEmpty { PicturesShownLine(notes: notes, available: message.picturesAvailable) }
+                if let notes = message.pictures, !notes.isEmpty { PicturesShownLine(notes: notes, available: message.picturesAvailable, onOpenNode: context.onOpenNode) }
                 else if let n = message.picturesAvailable, n > 0 {
                     // Told what wasn't looked at (option (b)): this model can't see, or no picture could be read.
                     Text("Didn't look at the \(n == 1 ? "picture" : "\(n) pictures") in what it read: \(message.provenance.map { $0.name.isEmpty ? "this model" : $0.name } ?? "this model") can't see pictures")
@@ -618,5 +614,27 @@ struct ChatMessageRow: View {
         default:        q = "Default"
         }
         return "\(v.name) — \(q)"
+    }
+}
+
+/// Fix-up 1 (A8) — "Report.pdf · 3 pages" over the question: the name shortens in the middle, the page count always shows.
+struct UserFileLabel: View {
+    let summary: String   // ModelDocument.summary: "name · N pages · size"
+    static func parts(_ summary: String) -> (name: String, pages: String?) {
+        let p = summary.components(separatedBy: " · ")
+        let second = p.count > 1 ? p[1] : ""
+        return (p.first ?? summary, second.hasSuffix(" page") || second.hasSuffix(" pages") ? second : nil)
+    }
+    var body: some View {
+        let (name, pages) = Self.parts(summary)
+        HStack(spacing: 4) {
+            Image(systemName: "doc.text")
+            Text(name).lineLimit(1).truncationMode(.middle)
+            if let pages { Text("· \(pages)").lineLimit(1).fixedSize() }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(AppearancePalette.ink.opacity(0.6))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.user.file")
     }
 }

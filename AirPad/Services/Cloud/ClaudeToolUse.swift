@@ -50,7 +50,11 @@ enum ClaudeSearch {
         case ownKey, anthropic
         var settingsLabel: String { self == .ownKey ? "Your search key" : "Anthropic's search" }
     }
-    static let runnerKey = "claudeSearchRunner"
+    /// Fix-up 1 (B2, T 12-22: "Let's have it default to brave or [Tavily] if they're already filled out.") — the default
+    /// is the user's own key when one is saved, Anthropic's search only when none is. On T's phone, with a Brave key saved,
+    /// the setting read "Anthropic's search": a choice saved by an earlier build overrode the default. The choice is kept
+    /// under a new name, so one saved before this build is set aside once and the ruled default applies.
+    static let runnerKey = "claudeSearchRunner.v2"
     static let maxAnthropicSearches = 3
     static let maxContinuations = 3      // `pause_turn` (Anthropic's own loop paused): asked to go on at most this often
     static let maxClientSteps = 5        // as the server models' loop
@@ -346,6 +350,8 @@ struct ClaudeLoopState: @unchecked Sendable {
     var clientSteps = 0
     var continuations = 0
     var searched = false
+    /// Fix-up 1 (A5) — a page Claude asked AirPad to read (your key): the answer drew on the web even without a search.
+    var fetched = false
     var rateLimited = false
     /// Every web address the answer may show (the results, the pages read, what the user typed).
     var allowed: [String] = []
@@ -466,6 +472,13 @@ struct ClaudeLoopState: @unchecked Sendable {
                 return (result.textForModel, true)
             }
             allowed.append(url)
+            fetched = true
+            // Fix-up 1 (A5, T's F9) — a page read joins the sources (numbered, in the sources row, "+ web" on the model line);
+            // before, a turn that only fetched pages was labelled "From the model's general knowledge".
+            if !links.contains(where: { WebGrounding.normalize($0.url) == WebGrounding.normalize(url) }) {
+                let title = result.links.first?.title ?? URL(string: url)?.host ?? url
+                links.append(ToolLink(title: title, url: url, snippet: nil))
+            }
             let n = links.firstIndex { WebGrounding.normalize($0.url) == WebGrounding.normalize(url) }
             return (WebGrounding.fetchedPage(index: n.map { $0 + 1 }, title: n.map { links[$0].title }, url: url,
                                              text: String(result.textForModel.prefix(12_000))), false)

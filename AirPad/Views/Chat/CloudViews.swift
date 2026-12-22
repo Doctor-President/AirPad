@@ -97,12 +97,16 @@ struct CloudAnswerFooter: View {
         func n(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
         let tokensIn = info.usage.inputTokens + info.usage.cacheReadTokens + info.usage.cacheWriteTokens
         var s = "\(n(tokensIn)) in · \(n(info.usage.outputTokens)) out tokens"
+        // Fix-up 1 (A5) — Anthropic's searches are charged per search (1¢ each); the count shows and the fee is in "about".
+        if let w = info.usage.webSearches, w > 0 { s += " · \(w) \(w == 1 ? "search" : "searches")" }
         if let e = info.estimateUSD {
-            s += " · about \(ClaudePrices.dollars(e)) · this chat \(ClaudePrices.dollars(chat.dollars)) · today \(ClaudePrices.dollars(today.dollars))"
-            s += " (estimates, prices of \(ClaudePrices.asOfDisplay))"
+            s += " · about \(ClaudePrices.dollars(e))"
         } else {
-            s += " · no price on file for \(info.model), so no estimate"
+            s += " · cost unknown (no price on file for \(info.model))"   // A4 — never $0.00 for an answer that cost money
         }
+        func uncounted(_ k: Int) -> String { k > 0 ? " + \(k) not counted" : "" }
+        s += " · this chat \(ClaudePrices.dollars(chat.dollars))\(uncounted(chat.unpriced)) · today \(ClaudePrices.dollars(today.dollars))\(uncounted(today.unpriced))"
+        s += " (estimates, prices of \(ClaudePrices.asOfDisplay))"
         return s
     }
 

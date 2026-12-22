@@ -22,15 +22,18 @@ struct CostEstimate: Equatable, Sendable {
     static let textError = 0.15
     /// Each message's framing (role, separators), small but counted.
     static let perMessageTokens = 6
-    /// A typical answer, per route (design open point 7): a Library answer ~600 tokens, a General one ~400.
-    static func typicalAnswer(library: Bool) -> Int { library ? 600 : 400 }
+    /// A typical answer (design open point 7 set 600 Library / 400 General). Fix-up 1 (A6, T's F10): Claude's answers on
+    /// T's check ran 811–1,473 tokens out (four answers, mean ~1,130), and an output token costs five input tokens, so
+    /// three answers of three cost more than "about". Claude's typical answer is now 1,100 either way; "up to" is twice that.
+    static func typicalAnswer(library: Bool) -> Int { 1_100 }
+    static let highAnswerFactor = 2
 
     static func of(system: String, messages: [String], pictures: [ModelPicture], model: String,
                    typicalAnswer: Int, maxTokens: Int) -> CostEstimate {
         let chars = system.count + messages.reduce(0) { $0 + $1.count }
         let text = Int((Double(chars) / charsPerToken).rounded(.up)) + perMessageTokens * (messages.count + 1)
         let pics = pictures.reduce(0) { $0 + $1.claudeTokens }
-        let high = max(typicalAnswer, min(maxTokens, typicalAnswer * 3))
+        let high = max(typicalAnswer, min(maxTokens, typicalAnswer * highAnswerFactor))
         var e = CostEstimate(textChars: chars, textTokens: text, pictureTokens: pics, pictures: pictures.count,
                              answerTypical: typicalAnswer, answerHigh: high, model: model)
         if let p = ClaudePrices.price(for: model) {
@@ -65,18 +68,23 @@ struct CostEstimate: Equatable, Sendable {
     /// else none; "up to": the most the turn allows). Nil on a turn without the search tool.
     var searchesTypical: Int?
     var searchesMax: Int?
-    /// Anthropic's search: about 4,000 tokens of results a search (they count as input) plus 1¢. The user's key: the
-    /// ~3,000-token packet AirPad hands back, and one more request a step (each sends the turn so far again).
-    static let anthropicResultTokens = 4_000
+    /// Anthropic's search: about 7,000 tokens of results a search (they count as input; fix-up 1: T's 8-result search
+    /// came to 10,095 tokens in with the question) plus 1¢. The user's key: the ~3,000-token packet AirPad hands back,
+    /// and one more request a step (each sends the turn so far again).
+    static let anthropicResultTokens = 7_000
+    /// Fix-up 1 (A6) — "up to" counts two searches: the most T's check saw in a turn (the turn may allow more; a third is
+    /// rare, and counting every allowed one made the range useless: "about 1¢, up to 11¢").
+    static let searchesUpTo = 2
     static let ownKeyResultTokens = WebEvidence.claudeTokens
     static let toolCallTokens = 60
 
     func withSearch(_ runner: ClaudeSearch.Runner, likely: Bool) -> CostEstimate {
         var e = self
-        let typical = likely ? 1 : 0
-        // Review #5 — "up to": the most a turn allows (your key: every step searching; Anthropic's: its 3 searches, the
-        // results counted twice for a paused turn that goes on).
-        let most = runner == .anthropic ? ClaudeSearch.maxAnthropicSearches : ClaudeSearch.maxClientSteps
+        // Fix-up 1 (A6) — a turn with the search tool counts one search in "about" (on T's check Claude searched or fetched
+        // on every web question, `likely` or not) and two in "up to".
+        _ = likely
+        let typical = 1
+        let most = Self.searchesUpTo
         e.searchesTypical = typical
         e.searchesMax = most
         guard let p = ClaudePrices.price(for: model), let a = aboutUSD, let u = upToUSD else { return e }
@@ -84,8 +92,7 @@ struct CostEstimate: Equatable, Sendable {
             guard n > 0 else { return 0 }
             switch runner {
             case .anthropic:
-                let resend = inflate > 1 ? 2.0 : 1.0
-                return Double(n * Self.anthropicResultTokens) * inflate * resend * p.input / 1_000_000 + Double(n) * ClaudePrices.searchFeeUSD
+                return Double(n * Self.anthropicResultTokens) * inflate * p.input / 1_000_000 + Double(n) * ClaudePrices.searchFeeUSD
             case .ownKey:
                 // n steps: each resends the input so far, which grows by a packet a step.
                 let resent = Double(n) * Double(inputTokens) * inflate + Double(Self.ownKeyResultTokens * n * (n + 1) / 2)
@@ -117,7 +124,7 @@ struct CostEstimate: Equatable, Sendable {
 /// (the default). On a local model it shows only when a dated question's entries didn't all fit, to offer
 /// "Read them all (about N min)" (T 12-21, open point 1: offered, never the default).
 struct PlanCard: Identifiable, Equatable {
-    enum Choice: String, Sendable { case send, readAll, cancel }
+    enum Choice: String, Sendable { case send, readAll, cancel, withoutLibrary }
     let id = UUID()
     var cloud: Bool
     var modelName: String
@@ -133,6 +140,10 @@ struct PlanCard: Identifiable, Equatable {
     var pictures: Int
     /// Local models only: "Read them all (about N min)".
     var readAllMinutes: Int?
+    /// Fix-up 1 (B1, T 12-22 "Yes, agreed") — Claude: "Ask without them": the question goes with the chat so far and
+    /// nothing new from the library.
+    var offersWithout = false
+    static let withoutLabel = "Ask without them"
 
     static func == (a: PlanCard, b: PlanCard) -> Bool { a.id == b.id }
 
@@ -182,6 +193,8 @@ struct PlanContext {
     var rangeLabel: String?
     var rangeTotal: Int?
     var readAll: ReadAllPlan?
+    /// Fix-up 1 (B1) — the entries this turn reads whole (kept with a Claude answer, so a follow-up doesn't send them again).
+    var fullReadIDs: [String] = []
 }
 
 /// "Read them all (about N min)" (design open point 1, the pilot's way (d)): every in-range entry read whole, in rounds

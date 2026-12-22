@@ -516,7 +516,7 @@ struct SettingsView: View {
             blurb: "Every model AirPad can use, by where it runs. The check is the one answering now.") }) {
             VStack(alignment: .leading, spacing: 18) {
                 if cat.onDeviceAvailable || cat.onDeviceNote != nil || !RunningOnMac.isMac {
-                    manageGroup("This \(ModelRouter.deviceNoun)", model: ModelRouter.foundationModelName,
+                    manageGroup("This \(ModelRouter.deviceNoun)", symbol: ModelGroupSymbols.device, model: ModelRouter.foundationModelName,
                                 note: cat.onDeviceNote, answering: answering == .onDevice, id: "iphone") {
                         if answering != .onDevice, cat.onDeviceAvailable {
                             Button("Use \(ModelRouter.foundationModelName)") { cat.useOnDevice() }
@@ -525,8 +525,8 @@ struct SettingsView: View {
                         if !RunningOnMac.isMac { localModelSubsection }
                     }
                 }
-                if cat.isPaired {
-                    manageGroup("Your Mac", model: cat.active.map { cat.name($0) }, note: cat.reachable ? nil : "Not reachable right now",
+                if cat.macGroupSetUp {   // fix-up 1 (A8) — the same rule as the model menu
+                    manageGroup("Your Mac", symbol: ModelGroupSymbols.mac, model: cat.active.map { cat.name($0) }, note: cat.reachable ? nil : "Not reachable right now",
                                 answering: answering == .mac, id: "mac") {
                         NavigationLink(value: Dest.macModels) { macRowLabel(icon: "desktopcomputer", text: "The Mac's models", chevron: true) }
                             .buttonStyle(.plain)
@@ -534,7 +534,7 @@ struct SettingsView: View {
                 }
                 if let endpoint = cat.endpoint {
                     let server = HostCatalog.server
-                    manageGroup("Your server", model: server.chosen.map { server.name($0) } ?? cat.endpointName,
+                    manageGroup("Your server", symbol: ModelGroupSymbols.server, model: server.chosen.map { server.name($0) } ?? cat.endpointName,
                                 note: cat.endpointReachable ? (URL(string: endpoint)?.host ?? endpoint) : "Not reachable right now",
                                 answering: answering == .endpoint, id: "server") {
                         NavigationLink(value: Dest.serverModels) { macRowLabel(icon: "server.rack", text: "The server's models", chevron: true) }
@@ -544,7 +544,7 @@ struct SettingsView: View {
                     }
                 }
                 if FeatureFlags.cloudProviders, AnthropicClient.apiKey != nil {
-                    manageGroup("Claude", model: ClaudeCatalog.pickedModel.map { ClaudeCatalog.shared.name(for: $0) },
+                    manageGroup("Claude", symbol: ModelGroupSymbols.cloud, model: ClaudeCatalog.pickedModel.map { ClaudeCatalog.shared.name(for: $0) },
                                 note: CloudBoundary.hasConsent(.anthropic) ? nil : "Not switched on yet: pick a Claude model in the model menu",
                                 answering: answering == .claude, id: "claude") {
                         NavigationLink(value: Dest.claudeHand) { macRowLabel(icon: "hand.raised", text: "Cost and the card", chevron: true) }
@@ -559,10 +559,12 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private func manageGroup<C: View>(_ title: String, model: String?, note: String?, answering: Bool, id: String,
+    private func manageGroup<C: View>(_ title: String, symbol: String, model: String?, note: String?, answering: Bool, id: String,
                                       @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
+                Image(systemName: symbol).font(.system(size: 17)).foregroundStyle(AppearancePalette.ink.opacity(0.75))
+                    .frame(width: 26).accessibilityHidden(true)   // fix-up 1 (B5) — the group's symbol, as in the model menu
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(appFont.font(size: 16, weight: .semibold, relativeTo: .subheadline)).foregroundStyle(AppearancePalette.ink)
                     Text(model ?? "No model chosen").font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.65))
@@ -1007,6 +1009,8 @@ struct SettingsView: View {
                 if macFeelShown { MacFeelSwitchesPanel() }
                 #endif
                 #if DEBUG || DEVSWITCHES
+                if perfRecorderShown && !RunningOnMac.isMac { WalkAwayLogPanel() }   // fix-up 1 (A2) — "Leaving the app (testing)": Copy log
+                if perfRecorderShown { ModelMenuSymbolsTestingPanel() }   // fix-up 1 (B5) — "Model menu (testing)": the two open symbols
                 if perfRecorderShown { GoodFlowTestingPanel() }     // Good Flow 1 — the look's testing switch (both platforms)
                 if perfRecorderShown { BlobLookTestingPanel() }     // blob pilot — the Today blobs: engine A/B, Lab values
                 if perfRecorderShown && !RunningOnMac.isMac { LaunchHandoffTestingPanel() }   // launch hand-off — "Launch (testing)" (iPhone / iPad)

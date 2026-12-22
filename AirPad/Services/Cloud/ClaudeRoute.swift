@@ -59,9 +59,6 @@ final class ClaudeCatalog {
     }
 }
 
-/// The dated price table every cost estimate comes from (outcome 3). ONE place: change the date when prices change.
-/// Source: Anthropic's pricing page, read 2026-12-17 (per million tokens, input / output; Haiku's is the ≤100k-prompt
-/// price). Prompt caching isn't used by AirPad, so cache prices aren't listed.
 /// Librarian rebuild (T 12-21, open points 2 and 3) — the hand's one setting and the cost line. "Only above my cost line"
 /// shows the plan card only when a turn's estimate passes the line; "Always show me the card" shows it on every Claude turn.
 /// The line starts at 5 cents a turn and is the user's to change.
@@ -80,25 +77,57 @@ enum ClaudeHand {
     }
 }
 
+/// The dated price table every cost estimate comes from (outcome 3). ONE place: change the date when prices change.
 enum ClaudePrices {
-    static let asOf = "2026-12-17"
-    static let asOfDisplay = "17 Dec 2026"
-    struct Price: Sendable { let input: Double; let output: Double }   // USD per million tokens
-    static let table: [(prefix: String, price: Price)] = [
-        ("claude-opus-5-5", Price(input: 4, output: 20)),
-        ("claude-sonnet-5-5", Price(input: 2, output: 10)),
-        ("claude-haiku-5-5", Price(input: 0.10, output: 0.50)),
-        ("claude-fable-5-2", Price(input: 8, output: 40)),
-    ]
+    /// Fix-up 1 (A4, T's F2) — every model on Anthropic's pricing page, read 2026-12-22
+    /// (platform.claude.com/docs/en/about-claude/pricing): USD per million tokens, input / output. Matched by family and
+    /// version, so a dated ID ("claude-opus-4-1-20250805") or an alias finds its price. A model not on the page (the
+    /// Claude 3 models) has no price: its cost reads as unknown, never $0.00. Prompt caching isn't used by AirPad.
+    static let asOf = "2026-12-22"
+    static let asOfDisplay = "22 Dec 2026"
+    struct Price: Sendable, Equatable { let input: Double; let output: Double }   // USD per million tokens
+    struct Version: Hashable { let family: String; let major: Int; let minor: Int }
+    static let table: [Version: Price] = {
+        var t: [Version: Price] = [:]
+        func add(_ f: String, _ v: (Int, Int), _ i: Double, _ o: Double) { t[Version(family: f, major: v.0, minor: v.1)] = Price(input: i, output: o) }
+        add("fable", (5, 2), 8, 40);   add("fable", (5, 1), 10, 50);  add("fable", (5, 0), 10, 50)
+        add("mythos", (5, 2), 8, 40);  add("mythos", (5, 1), 10, 50); add("mythos", (5, 0), 10, 50)
+        add("opus", (5, 6), 4, 20);    add("opus", (5, 5), 4, 20);    add("opus", (5, 0), 5, 25)
+        for m in [8, 7, 6, 5] { add("opus", (4, m), 5, 25) }
+        add("opus", (4, 1), 15, 75);   add("opus", (4, 0), 15, 75)
+        add("sonnet", (5, 6), 2, 10);  add("sonnet", (5, 5), 2, 10);  add("sonnet", (5, 0), 2, 10)
+        add("sonnet", (4, 6), 3, 15);  add("sonnet", (4, 5), 3, 15);  add("sonnet", (4, 0), 3, 15)
+        add("haiku", (5, 5), 0.10, 0.50); add("haiku", (4, 5), 1, 5)
+        return t
+    }()
+    /// Haiku 5.5 is priced higher when the prompt is over 100,000 tokens ($0.50 / $2.50).
+    static let haikuLongPromptTokens = 100_000
+    static let haikuLong = Price(input: 0.50, output: 2.50)
+
+    /// "claude-opus-4-1-20250805" → opus 4.1; "claude-sonnet-5" → sonnet 5.0; "claude-3-5-sonnet-…" → nil (not on the page).
+    static func version(of model: String) -> Version? {
+        let parts = model.lowercased().split(separator: "-").map(String.init)
+        guard parts.count >= 3, parts[0] == "claude" else { return nil }
+        let family = parts[1]
+        guard ["fable", "mythos", "opus", "sonnet", "haiku"].contains(family), let major = Int(parts[2]) else { return nil }
+        var minor = 0
+        if parts.count > 3, parts[3].count <= 2, let m = Int(parts[3]) { minor = m }   // an 8-digit date is not a version
+        return Version(family: family, major: major, minor: minor)
+    }
+    static func price(for model: String, promptTokens: Int = 0) -> Price? {
+        guard let v = version(of: model), let p = table[v] else { return nil }
+        if v.family == "haiku", v.major == 5, promptTokens > haikuLongPromptTokens { return haikuLong }
+        return p
+    }
     /// Step 5 — Anthropic's web search tool: $10 per 1,000 searches on top of tokens (platform.claude.com web search
     /// tool page, read 2026-12-22); a failed search isn't billed.
     static let searchFeeUSD = 0.01
-    static func price(for model: String) -> Price? { table.first { model.hasPrefix($0.prefix) }?.price }
 
     /// Estimated USD for one answer's usage, or nil when the model has no price on file.
     static func estimate(_ u: AnthropicClient.Usage, model: String) -> Double? {
-        guard let p = price(for: model) else { return nil }
-        let input = Double(u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens)
+        let tokensIn = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens
+        guard let p = price(for: model, promptTokens: tokensIn) else { return nil }
+        let input = Double(tokensIn)
         return (input * p.input + Double(u.outputTokens) * p.output) / 1_000_000 + Double(u.webSearches ?? 0) * searchFeeUSD
     }
 
@@ -122,6 +151,15 @@ enum CloudSpend {
         return m
     }
     static func today() -> Day { all()[dayKey()] ?? Day() }
+    /// Fix-up 1 (A4) — "$0.24 on 10 answers (estimates, prices of 22 Dec 2026)"; answers on a model with no price on file
+    /// are named, never counted as $0.00: "$0.22 on 8 answers, and 2 more with no price on file".
+    static func todayLine(_ d: Day) -> String {
+        let priced = d.answers - min(d.unpriced, d.answers)
+        var s = "\(ClaudePrices.dollars(d.dollars)) on \(priced) \(priced == 1 ? "answer" : "answers")"
+        if d.unpriced > 0 { s += ", and \(d.unpriced) more with no price on file" }
+        if d.unpriced > 0 && priced == 0 { s = "Cost unknown: \(d.unpriced) \(d.unpriced == 1 ? "answer" : "answers") with no price on file" }
+        return s + " (estimates, prices of \(ClaudePrices.asOfDisplay))"
+    }
     static func record(_ u: AnthropicClient.Usage, model: String, countsAnswer: Bool = true) {
         var m = all()
         var day = m[dayKey()] ?? Day()
@@ -147,4 +185,7 @@ struct CloudAnswerInfo: Codable, Hashable, Sendable {
     var readEntries: [CloudReadEntry]
     var historyTurns: Int
     var droppedHistoryTurns: Int
+    /// Fix-up 1 (B1) — which of `readEntries` went whole (the rest as their one-line summaries). Nil on answers saved
+    /// before: read as all whole, so nothing they sent is sent again.
+    var readInFull: [String]? = nil
 }

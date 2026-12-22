@@ -64,6 +64,12 @@ struct PlanCardView: View {
             }
             .buttonStyle(.plain).accessibilityIdentifier("plan.readAll")
         }
+        if card.offersWithout {
+            Button { session.answerPlan(.withoutLibrary) } label: {
+                Text(PlanCard.withoutLabel).font(appFont.font(size: 15, relativeTo: .body)).foregroundStyle(klein)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("plan.without")
+        }
         if !card.entries.isEmpty || card.pictures > 0 {
             Button { listOpen.toggle() } label: {
                 Text(listOpen ? "Hide the list" : "See the list").font(appFont.font(size: 15, relativeTo: .body)).foregroundStyle(klein)
@@ -99,6 +105,9 @@ struct ClaudeHandView: View {
     @State private var mode = ClaudeHand.mode
     @State private var cents = Int((ClaudeHand.costLine * 100).rounded())
     @State private var today = CloudSpend.today()
+    /// Fix-up 1 (B3, T 12-22: "I agree with that placement") — who runs Claude's searches, the same setting as
+    /// Settings › Web search › "Claude's searches".
+    @AppStorage(ClaudeSearch.runnerKey) private var searchRunner: String = ""
     @Environment(\.appBodyFont) private var appFont
 
     static let modeLabels: [ClaudeHand.Mode: String] = [.always: "Always show me the card", .aboveLine: "Only above my cost line"]
@@ -135,9 +144,25 @@ struct ClaudeHandView: View {
             } footer: {
                 Text("With \"Only above my cost line\", the card shows when a question would cost more than this.")
             }
+            if WebSearchBackend.isEnabled {
+                let shown = searchRunner.isEmpty ? ClaudeSearch.chosen.rawValue : searchRunner
+                Section {
+                    Picker("Claude's searches", selection: Binding(get: { shown }, set: { searchRunner = $0 })) {
+                        ForEach(ClaudeSearch.Runner.allCases, id: \.rawValue) { Text($0.settingsLabel).tag($0.rawValue) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("hand.searchRunner")
+                } header: {
+                    Text("Claude's searches")
+                } footer: {
+                    Text(shown == ClaudeSearch.Runner.ownKey.rawValue
+                         ? (WebSearchBackend.hasKey ? "AirPad runs Claude's searches with your search key: no search fee from Anthropic."
+                                                    : "No search key saved, so Claude can't search. Add one in Settings › Web search, or choose Anthropic's search.")
+                         : "Anthropic runs Claude's searches: about 1¢ a search, added to the cost.")
+                }
+            }
             Section {
-                Text(today.answers == 0 ? "Nothing yet today."
-                     : "\(ClaudePrices.dollars(today.dollars)) on \(today.answers) \(today.answers == 1 ? "answer" : "answers") (estimates, prices of \(ClaudePrices.asOfDisplay))")
+                Text(today.answers == 0 ? "Nothing yet today." : CloudSpend.todayLine(today))
                     .accessibilityIdentifier("hand.today")
             } header: { Text("Today") }
             Section {

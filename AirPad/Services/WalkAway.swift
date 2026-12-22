@@ -282,7 +282,7 @@ enum WalkAway {
         private(set) var handedOff = false
         private var resigned = false
         private var foregroundStopped = false
-        private var bgTask: URLSessionUploadTask?
+        private var bgTask: URLSessionTask?
         private(set) var chars = 0
         private var ended = false
         private var streamDone = false
@@ -548,9 +548,74 @@ enum WalkAway {
         }
     }
 
+    // MARK: - Fix-up 1 (A1, F5/F6): on return, an answer the system isn't delivering is taken back
+
+    /// Measured (Simulator system log, fix-up 1): the system's transfer daemon cancels a background request that brings
+    /// in less than 1 KB/s for about ten seconds ("canceling because of low throughput monitoring … threshold: 1024
+    /// bytes/sec") and re-queues it as DISCRETIONARY: it runs again whenever the system chooses, minutes later or not
+    /// at all while the user is looking. A server that writes slowly, or reads a long prompt before its first word, trips
+    /// it. So "Finishing while you're away…" could stand over nothing (T's F6), and the answer arrive minutes later
+    /// (T's notification "after a couple minutes", F5).
+    ///
+    /// The rule: when a chat whose last answer is still handed over is in front of the user again, the copy gets a few
+    /// seconds to show it is arriving (new bytes). If it isn't (no request left, or no bytes for `stallSeconds`), it is
+    /// cancelled and the question is asked again here, live, with the "Asked again when you came back" line. An answer
+    /// that is arriving is left to land (the line stays true).
+    @MainActor enum Reconcile {
+        private static var watching: Set<UUID> = []
+        /// Claude's copy costs money to ask again and pauses while it searches: it gets longer to show progress.
+        static func stallSeconds(route: String?) -> Double { route == RouteKind.claude.rawValue ? 15 : 4 }
+
+        static func check(_ session: ChatSession) {
+            guard WalkAway.enabled, !session.isStreaming, let last = session.messages.last, last.role == .assistant,
+                  last.stopped == .handedOff else { return }
+            let id = last.id
+            guard watching.insert(id).inserted else { return }
+            Task { @MainActor in
+                defer { watching.remove(id) }
+                var lastBytes: Int64 = -1
+                var quietSince = Date()
+                while true {
+                    guard UIApplication.shared.applicationState != .background else {
+                        WalkAway.log("on return: left again while the copy was being checked: it carries on"); return
+                    }
+                    WalkAway.applyPending(to: session)
+                    guard session.messages.last?.id == id, session.messages.last?.stopped == .handedOff, !session.isStreaming else {
+                        return   // delivered (or the chat moved on)
+                    }
+                    let found = await Background.shared.task(forMessage: id)
+                    guard let (task, tag) = found, task.state == .running || task.state == .suspended else {
+                        if Turn.live.contains(where: { $0.messageID == id }) {
+                            // In this process: its completion (or failure) is on its way through the delegate.
+                            try? await Task.sleep(for: .seconds(1)); continue
+                        }
+                        WalkAway.log("on return: no background request left for the handed-over answer: asked again here")
+                        WalkAway.log("pick-up: " + (await session.walkAwayPickUp(messageID: id)))
+                        return
+                    }
+                    let got = task.countOfBytesReceived
+                    if got != lastBytes { lastBytes = got; quietSince = Date() }
+                    let quiet = Date().timeIntervalSince(quietSince)
+                    if quiet >= stallSeconds(route: tag.route) {
+                        WalkAway.log("on return: the background request isn't arriving (task \(task.taskIdentifier), \(got) bytes, none new for \(Int(quiet)) s): cancelled and asked again here")
+                        let live = Turn.live.first { $0.messageID == id }
+                        Background.shared.cancelledOnReturn.insert(task.taskIdentifier)
+                        task.cancel()
+                        if live == nil {
+                            // No turn in this process (AirPad was relaunched): nothing else will ask again.
+                            WalkAway.log("pick-up: " + (await session.walkAwayPickUp(messageID: id)))
+                        }   // else: the delegate's failure path arms the pick-up (`delivered(ok: false)`)
+                        return
+                    }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        }
+    }
+
     // MARK: - The system's background session
 
-    final class Background: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    final class Background: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
         static let shared = Background()
         private let lock = NSLock()
         private var buffers: [Int: Data] = [:]
@@ -574,22 +639,41 @@ enum WalkAway {
             var activities: [ChatSession.ToolActivity]? = nil
         }
 
-        @MainActor @discardableResult func start(_ r: Recipe, turn: Turn, late: Bool) -> URLSessionUploadTask? {
-            let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("walkaway", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let file = dir.appendingPathComponent("\(turn.messageID.uuidString).json")
-            do {
-                try (r.request.httpBody ?? Data()).write(to: file, options: [.completeFileProtectionUntilFirstUserAuthentication])
-            } catch { WalkAway.log("hand-over: couldn't write the body (\(WalkAway.describe(error)))"); return nil }
+        /// Fix-up 1 (A1, F5/F6) — the copy is a DOWNLOAD task: the system writes the whole reply to a file itself and wakes
+        /// AirPad once, at the end. As an upload task the reply was fed to AirPad's own process as it streamed, so a
+        /// server slower than the few seconds iOS leaves AirPad running stalled the moment AirPad was suspended (measured
+        /// in the Simulator: an LM Studio-style server at 12 words/s, the connection dropped 20 s in, the task left
+        /// "running" for good, in General and Library alike). The body goes in the request (a background download task
+        /// carries `httpBody`).
+        @MainActor @discardableResult func start(_ r: Recipe, turn: Turn, late: Bool) -> URLSessionTask? {
             var req = r.request
-            req.httpBody = nil
-            let task = session.uploadTask(with: req, fromFile: file)
+            if Self.silentServerCopy, r.route == .server, turn.continuation == nil, let b = req.httpBody,
+               var o = (try? JSONSerialization.jsonObject(with: b)) as? [String: Any], o["stream"] as? Bool == true {
+                o["stream"] = false
+                req.httpBody = try? JSONSerialization.data(withJSONObject: o)
+            }
+            let task = session.downloadTask(with: req)
             let tag = Tag(chatID: turn.chatID, messageID: turn.messageID, route: r.route.rawValue, model: r.model, candidates: turn.candidates,
                           loop: turn.continuation != nil ? true : nil)
             task.taskDescription = (try? JSONEncoder().encode(tag)).map { String(decoding: $0, as: UTF8.self) }
             task.resume()
             WalkAway.log("hand-over: background request started\(late ? " from the background" : "") (\(r.route.rawValue), \(r.request.httpBody?.count ?? 0) bytes, \(WalkAway.addressClass(r.request.url)), task \(task.taskIdentifier))")
             return task
+        }
+
+        /// Fix-up 1 experiment — the server's copy asks for the whole answer at once (no bytes until it is written).
+        static var silentServerCopy: Bool { UserDefaults.standard.string(forKey: "WalkAwayServerCopy") == "silent" }
+        /// Fix-up 1 — tasks cancelled by `Reconcile` (their failure is the take-back, logged as such).
+        @MainActor var cancelledOnReturn: Set<Int> = []
+        /// The system's task carrying this answer, with its tag.
+        @MainActor func task(forMessage id: UUID) async -> (URLSessionTask, Tag)? {
+            let tasks = await session.allTasks
+            for t in tasks {
+                guard let tag = t.taskDescription.flatMap({ try? JSONDecoder().decode(Tag.self, from: Data($0.utf8)) }),
+                      tag.messageID == id else { continue }
+                return (t, tag)
+            }
+            return nil
         }
 
         @MainActor func handleEvents(_ completion: @escaping () -> Void) {
@@ -600,6 +684,7 @@ enum WalkAway {
 
         @MainActor func appReturned() {
             WalkAway.applyPending()
+            for t in Turn.live { if let s = t.session { Reconcile.check(s) } }
             session.getAllTasks { tasks in
                 for t in tasks {
                     let st = ["running", "suspended", "canceling", "completed"][min(t.state.rawValue, 3)]
@@ -628,6 +713,17 @@ enum WalkAway {
             }
             if first { WalkAway.log("background task \(dataTask.taskIdentifier): first bytes \(WalkAway.since(WalkAway.leftAt)) after leaving") }
         }
+        /// The whole reply, written by the system (it deletes the file when this returns, so it is read now).
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+            let data = (try? Data(contentsOf: location)) ?? Data()
+            lock.withLock { buffers[downloadTask.taskIdentifier] = data }
+            WalkAway.log("background task \(downloadTask.taskIdentifier): reply written whole (\(data.count) bytes) \(WalkAway.since(WalkAway.leftAt)) after leaving")
+        }
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                        totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+            let first = lock.withLock { firstByte.insert(downloadTask.taskIdentifier).inserted }
+            if first { WalkAway.log("background task \(downloadTask.taskIdentifier): first bytes \(WalkAway.since(WalkAway.leftAt)) after leaving") }
+        }
         func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
             for t in metrics.transactionMetrics {
                 func ms(_ a: Date?, _ b: Date?) -> String { (a != nil && b != nil) ? String(format: "%.0f ms", b!.timeIntervalSince(a!) * 1000) : "–" }
@@ -641,6 +737,9 @@ enum WalkAway {
             WalkAway.log("background task \(task.taskIdentifier) done · HTTP \(status) · \(data.count) bytes\(error.map { " · error \(WalkAway.describe($0))" } ?? "")")
             Task { @MainActor in
                 guard let tag else { WalkAway.log("background request ended without its tag"); return }
+                if Background.shared.cancelledOnReturn.remove(task.taskIdentifier) != nil {
+                    WalkAway.log("background task \(task.taskIdentifier): taken back on return (asked again here)")
+                }
                 // Step 5 — a search-loop step: its continuation reads the reply (more searches, or the answer).
                 if let turn = Turn.live.first(where: { $0.messageID == tag.messageID }), let next = turn.continuation {
                     guard turn.currentTaskID == nil || turn.currentTaskID == task.taskIdentifier else {
@@ -706,6 +805,7 @@ enum WalkAway {
             model = model ?? o["model"] as? String
             if let m = o["message"] as? [String: Any], let t = m["content"] as? String { text += t }
             if let c = (o["choices"] as? [[String: Any]])?.first {
+                if let m = c["message"] as? [String: Any], let t = m["content"] as? String { text += t }   // a whole (non-streamed) reply
                 if let d = c["delta"] as? [String: Any], let t = d["content"] as? String { text += t }
                 if c["finish_reason"] is String { done = true }
             }
@@ -762,3 +862,42 @@ enum WalkAway {
         pending = left
     }
 }
+
+#if DEBUG || DEVSWITCHES
+import SwiftUI
+
+/// Fix-up 1 (A2, T's F7) — Settings › About › tap the version 5 times › "Leaving the app (testing)": the walk-away log,
+/// content-free (sizes, timings, address kinds), with Copy log. The file is the one the rebuild wrote, untouched, so
+/// lines written before this build was installed are still there.
+struct WalkAwayLogPanel: View {
+    @State private var lines = WalkAway.logLines
+    @State private var copied = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Leaving the app (testing)").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
+            Text("What happened to answers while you were away from AirPad: times and sizes only, never what you asked or what came back.")
+                .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
+            HStack(spacing: 16) {
+                Button(copied ? "Copied" : "Copy log") {
+                    lines = WalkAway.logLines
+                    UIPasteboard.general.string = lines.joined(separator: "\n")
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
+                }
+                .buttonStyle(.borderless).accessibilityIdentifier("walkAwayCopyLog")
+                Button("Refresh") { lines = WalkAway.logLines }
+                    .buttonStyle(.borderless).accessibilityIdentifier("walkAwayRefresh")
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink)
+            Text("\(lines.count) lines in the log").font(.system(size: 10)).foregroundStyle(AppearancePalette.ink.opacity(0.5))
+                .accessibilityIdentifier("walkAwayLogCount")
+            if !lines.isEmpty {
+                Text(lines.suffix(12).joined(separator: "\n"))
+                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(.top, 8)
+        .onAppear { lines = WalkAway.logLines }
+    }
+}
+#endif

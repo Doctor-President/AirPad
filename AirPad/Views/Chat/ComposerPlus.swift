@@ -138,9 +138,13 @@ struct AttachedFileChip: View {
 
     private var detail: String {
         let pages = document.pageCount.map { "\($0) \($0 == 1 ? "page" : "pages") · " } ?? ""
+        let unread = document.unreadableFields > 0 ? " · some form fields couldn't be read" : ""
         if cloud && document.claudeTakesWhole { return pages + "Claude reads it whole" }
-        if document.text.isEmpty { return pages + "no text could be read" }
-        return pages + "its text goes with your question"
+        if document.text.isEmpty { return pages + "no text could be read" + unread }
+        if document.filledFields > 0 {
+            return pages + "its text and \(document.filledFields) filled-in \(document.filledFields == 1 ? "field go" : "fields go") with your question" + unread
+        }
+        return pages + "its text goes with your question" + unread
     }
 }
 

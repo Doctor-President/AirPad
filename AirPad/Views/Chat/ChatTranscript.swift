@@ -22,6 +22,11 @@ import UIKit   // UIPasteboard — footer copy + user-bubble long-press copy
 ///     live-31: on send the question moves near the top ONCE; while the answer
 ///     streams nothing on screen moves (it grows beneath; ↓ when it passes the bottom).
 struct ChatTranscript: View {
+    /// Fix-up 1 (A7, T ruled 12-22: "Let's just keep the second line.") — under an Apple Intelligence answer cut by leaving,
+    /// Apple's own line stands alone: "Stopped when you left AirPad" is not shown above it.
+    static func showsStopLine(_ m: ChatSession.Message) -> Bool {
+        !(m.stopped == .leftApp && m.walkAwayNote == WalkAway.appleNeedsOpenNote)
+    }
 
     let session: ChatSession
     /// Whether to render the built-in composer. ChatView uses the default

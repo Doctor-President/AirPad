@@ -26,6 +26,9 @@ struct ModelPicture: Sendable, Hashable, Identifiable {
     /// A 64-bit difference hash of what the picture shows (survives re-encoding and resizing; nil for a near-blank
     /// picture, which has too little in it to compare). The cloud boundary matches it against Private entries' pictures.
     var dHash: UInt64? = nil
+    /// Fix-up 1 (B4) — the entry's file the picture was made from (its name only, kept on this device; never sent), so a
+    /// line under the answer can open the entry at that picture.
+    var sourceFile: String? = nil
 
     var id: String { sentHash }
     var bytes: Int { data.count }
@@ -50,8 +53,11 @@ struct PictureNote: Codable, Hashable, Sendable {
     var width: Int
     var height: Int
     var bytes: Int
+    /// Fix-up 1 (B4) — the entry's file this picture came from (name only), for "open it in its entry".
+    var sourceFile: String? = nil
     init(_ p: ModelPicture) {
         origin = p.origin; nodeID = p.nodeID; label = p.label; width = p.width; height = p.height; bytes = p.bytes
+        sourceFile = p.sourceFile
     }
     /// "Attached picture (1024×768 · 120 KB)"
     var line: String { "\(label) (\(width)×\(height) · \(PictureKit.kilobytes(bytes)))" }

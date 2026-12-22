@@ -97,10 +97,12 @@ extension CloudKeysSelfTest {
         let e0 = CostEstimate.of(system: "s", messages: [String(repeating: "x", count: 3_500)], pictures: [], model: "claude-sonnet-5-5",
                                  typicalAnswer: 400, maxTokens: 8_192)
         let eA = e0.withSearch(.anthropic, likely: true), eK = e0.withSearch(.ownKey, likely: true), eN = e0.withSearch(.anthropic, likely: false)
-        t.row("search · cost: Anthropic's search adds ~1¢ + its results to \"about\" when a search is likely; none when not",
-              (eA.aboutUSD ?? 0) - (e0.aboutUSD ?? 0) > 0.0175 && (eA.aboutUSD ?? 0) - (e0.aboutUSD ?? 0) < 0.02 && eN.aboutUSD == e0.aboutUSD,
+        // Fix-up 1 (A6) — one search in "about" whenever the tool goes with the turn (7,000 result tokens + 1¢), two in "up to".
+        t.row("search · cost: Anthropic's search adds 1¢ + ~7,000 tokens of results to \"about\" on a turn with the tool",
+              abs(((eA.aboutUSD ?? 0) - (e0.aboutUSD ?? 0)) - (0.01 + 7_000 * 2.0 / 1_000_000)) < 1e-9 && eN.aboutUSD == eA.aboutUSD,
               String(format: "%.4f → %.4f", e0.aboutUSD ?? 0, eA.aboutUSD ?? 0))
-        t.row("search · cost: \"up to\" counts the most the turn allows (3 searches)", (eA.upToUSD ?? 0) - (e0.upToUSD ?? 0) > 0.03 && eA.searchesMax == 3)
+        t.row("search · cost: \"up to\" counts two searches", eA.searchesMax == 2 && abs(((eA.upToUSD ?? 0) - (e0.upToUSD ?? 0)) - (2 * 7_000 * 1.15 * 2.0 / 1_000_000 + 0.02)) < 1e-9,
+              String(format: "+%.4f", (eA.upToUSD ?? 0) - (e0.upToUSD ?? 0)))
         t.row("search · cost: the user's key counts the extra request and the packet, no fee", (eK.aboutUSD ?? 0) > (e0.aboutUSD ?? 0) && (eK.aboutUSD ?? 0) < (eA.aboutUSD ?? 0))
         t.row("search · cost: a search is billed at 1¢ on the answer's cost",
               abs((ClaudePrices.estimate(.init(inputTokens: 0, outputTokens: 0, webSearches: 2), model: "claude-sonnet-5-5") ?? 0) - 0.02) < 1e-9)

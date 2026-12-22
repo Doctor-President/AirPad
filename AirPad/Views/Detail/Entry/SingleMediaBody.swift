@@ -149,6 +149,9 @@ struct SingleMediaBody: View {
         } message: {
             Text("They may be stored in iCloud and need to be downloaded first. Try again once they’ve finished downloading.")
         }
+        .onAppear {   // fix-up 1 (B4) — opened from a picture line under an answer: show the picture
+            if let p = primaryItem, p.mediaType == .image, PictureFocus.take(nodeID: nodeID, files: [p.file]) != nil { viewerStart = GalleryViewerStart(index: 0) }
+        }
         .appFullScreenCover(item: $viewerStart, onDismiss: handleViewerDismiss) { start in
             GalleryFullscreenViewer(
                 galleryItems: item.mediaItems ?? [],

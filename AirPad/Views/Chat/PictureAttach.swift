@@ -90,6 +90,8 @@ struct PicturesShownLine: View {
     let notes: [PictureNote]
     /// The pictures the entries read hold in all (option (b): "Looked at 4 of 7 pictures"); nil → the count alone.
     var available: Int? = nil
+    /// Fix-up 1 (B4, T 12-22) — opens an entry (the same route as "What it read"); a picture line opens its entry at it.
+    var onOpenNode: ((String) -> Void)? = nil
     @Environment(\.appBodyFont) private var appFont
     @State private var open = false
 
@@ -107,8 +109,24 @@ struct PicturesShownLine: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("answer.pictures")
             if open {
-                ForEach(Array(notes.enumerated()), id: \.offset) { _, n in
-                    Text(n.line).font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
+                ForEach(Array(notes.enumerated()), id: \.offset) { i, n in
+                    if let node = n.nodeID, let onOpenNode {
+                        Button {
+                            PictureFocus.request(nodeID: node, file: n.sourceFile)
+                            onOpenNode(node)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(n.line).multilineTextAlignment(.leading)
+                                Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                            }
+                            .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(Color(hexString: "1B59C2"))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens the picture in its entry")
+                        .accessibilityIdentifier("answer.pictures.open.\(i)")
+                    } else {
+                        Text(n.line).font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
+                    }
                 }
                 .accessibilityIdentifier("answer.pictures.list")
             }
@@ -128,5 +146,20 @@ struct ScopeNoteLine: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.trailing, 40)
             .accessibilityIdentifier("chat.scopeNote")
+    }
+}
+
+/// Fix-up 1 (B4) — "open this picture in its entry": the answer's line asks, the entry's gallery (or single picture) opens
+/// its viewer at that file when it appears. A request is good for a few seconds and for that entry only.
+@MainActor enum PictureFocus {
+    private static var pending: (nodeID: String, file: String?, at: Date)?
+    static func request(nodeID: String, file: String?) { pending = (nodeID, file, Date()) }
+    /// Whether a picture view holding `files` should open, and at which: consumed only on a match (an entry with two
+    /// galleries opens the one that holds the picture).
+    static func take(nodeID: String, files: [String]) -> Int? {
+        guard let p = pending, p.nodeID == nodeID, Date().timeIntervalSince(p.at) < 8, let f = p.file,
+              let i = files.firstIndex(where: { $0 == f || f.hasSuffix($0) || $0.hasSuffix(f) }) else { return nil }
+        pending = nil
+        return i
     }
 }

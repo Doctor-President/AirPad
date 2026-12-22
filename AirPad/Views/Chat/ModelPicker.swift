@@ -560,38 +560,31 @@ struct ModelPickerSheet: View {
     /// One group: its header row (where it runs, the model it would answer with, a check when it answers now), then its
     /// choices while open. In Settings' full surfaces the content shows as before.
     @ViewBuilder
-    private func modelGroup<C: View>(_ key: String, _ title: String, model: String?, @ViewBuilder _ content: () -> C) -> some View {
+    private func modelGroup<C: View>(_ key: String, _ title: String, symbol: String, model: String?, @ViewBuilder _ content: () -> C) -> some View {
         if fullControls {
             content()
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            // Fix-up 1 (B5, T 12-22: "Open in place") — the header and its models are one card: a hairline under the
+            // header, the rows inside the same shape, no caption between them. Structure with today's styling.
+            VStack(alignment: .leading, spacing: 0) {
                 Button { toggle(key) } label: {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(title).font(appFont.font(size: 16, weight: .semibold, relativeTo: .subheadline))
-                                .foregroundStyle(AppearancePalette.ink)
-                            if let model {
-                                Text(model).font(appFont.font(size: 12, relativeTo: .caption1))
-                                    .foregroundStyle(AppearancePalette.ink.opacity(0.55)).lineLimit(1)
-                            }
-                        }
-                        Spacer()
-                        if answeringGroup == key {
-                            Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Color(hexString: "1B59C2"))
-                                .accessibilityLabel("Answering now")
-                        }
-                        Image(systemName: isOpen(key) ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(AppearancePalette.ink.opacity(0.35))
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(AppearancePalette.ink.opacity(0.05)))
-                    .contentShape(Rectangle())
+                    ModelGroupHeader(title: title, symbol: symbol, model: model, answering: answeringGroup == key, open: isOpen(key))
+                        .padding(.horizontal, 14).padding(.vertical, 12)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("picker.group.\(key)")
-                if isOpen(key) { content() }
+                if isOpen(key) {
+                    Rectangle().fill(AppearancePalette.ink.opacity(0.12)).frame(height: 0.5).padding(.horizontal, 14)
+                        .accessibilityIdentifier("picker.group.\(key).hairline")
+                    VStack(alignment: .leading, spacing: 10) { content() }
+                        .environment(\.modelGroupCard, true)
+                        .padding(.bottom, 4)
+                }
             }
+            .background(RoundedRectangle(cornerRadius: 12).fill(AppearancePalette.ink.opacity(0.05)))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("picker.groupCard.\(key)")
         }
     }
 
@@ -648,8 +641,8 @@ struct ModelPickerSheet: View {
                 // the pairing or the Mac's reachability: Apple Intelligence (with the reason when it isn't ready yet),
                 // the user's own server, then the Mac's models (greyed while it's away).
                 if !fullControls, catalog.onDeviceAvailable || catalog.onDeviceNote != nil {
-                    modelGroup("iphone", "This \(ModelRouter.deviceNoun)", model: ModelRouter.foundationModelName) {
-                    section("ON THIS \(ModelRouter.deviceNoun.uppercased())") {
+                    modelGroup("iphone", "This \(ModelRouter.deviceNoun)", symbol: ModelGroupSymbols.device, model: ModelRouter.foundationModelName) {
+                    section(nil) {
                         sourceRow(icon: "apple.logo", title: ModelRouter.foundationModelName,
                                   subtitle: catalog.onDeviceNote ?? "Private, on this \(ModelRouter.deviceNoun) · short notes and quick questions",
                                   chosen: catalog.onDevice, enabled: catalog.onDeviceAvailable, id: "picker.appleIntelligence") {
@@ -658,47 +651,11 @@ struct ModelPickerSheet: View {
                     }
                     }
                 }
-                // Cloud keys first cut — Claude, with the user's key (testing builds): the models the API lists for it.
-                if !fullControls, FeatureFlags.cloudProviders, claude.state != .noKey {
-                    modelGroup("claude", "Claude", model: ClaudeCatalog.pickedModel.map { claude.name(for: $0) }) {
-                    section("CLAUDE · ANTHROPIC") {
-                        claudeRows
-                    }
-                    }
-                }
-                if !fullControls, let endpoint = catalog.endpoint {
-                    let server = HostCatalog.server
-                    modelGroup("server", "Your server", model: server.chosen.map { server.name($0) } ?? catalog.endpointName) {
-                    section("YOUR SERVER") {
-                        if catalog.endpointReachable, !server.installed.isEmpty {
-                            // 1.1-D — every model on the server; the pick answers (a model that isn't loaded loads first).
-                            ForEach(Array(server.installed.enumerated()), id: \.element.id) { i, m in
-                                if i > 0 { divider }
-                                sourceRow(icon: "server.rack", title: server.name(m),
-                                          subtitle: serverRowSubtitle(m, host: URL(string: endpoint)?.host ?? endpoint),
-                                          chosen: catalog.answerer == .endpoint && server.isChosen(m), enabled: true,
-                                          id: "picker.endpoint.\(m.tag)") {
-                                    Task { await server.use(m.tag) }
-                                }
-                            }
-                        } else {
-                            sourceRow(icon: "server.rack", title: catalog.endpointName,
-                                      subtitle: (catalog.endpointReachable ? "" : "Not reachable right now · ") + (URL(string: endpoint)?.host ?? endpoint),
-                                      chosen: catalog.answerer == .endpoint, enabled: catalog.endpointReachable, id: "picker.endpoint") {
-                                catalog.useEndpoint()
-                            }
-                        }
-                    }
-                    }
-                }
-                if catalog.source == .server, !catalog.reachable, let err = catalog.serverError {
-                    Text(err)
-                        .font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
-                        .accessibilityIdentifier("picker.serverUnreachable")
-                }
-                // A group shows only when it's set up: the Mac's only once one is paired (Settings' Mac page always).
-                if fullControls || catalog.isPaired {
-                modelGroup("mac", "Your Mac", model: catalog.active.map { catalog.name($0) }) {
+                // A group shows only when it's set up (Settings' Mac page always). Fix-up 1 (A8): set up = paired, the Host
+                // switched on, and a model to answer with; an old pairing alone (T's phone, from the Host arc) showed
+                // "Your Mac · No model chosen". Fix-up 1 (A8): the ruled order (12-21): This iPhone, Your Mac, Your server, Claude.
+                if fullControls || catalog.macGroupSetUp {
+                modelGroup("mac", "Your Mac", symbol: ModelGroupSymbols.mac, model: catalog.active.map { catalog.name($0) }) {
                 if catalog.isPaired, !catalog.reachable {
                     Text(catalog.models.isEmpty ? "Can't reach your Mac right now."
                                                 : "Can't reach your Mac right now. Its models are here for when it's back.")
@@ -751,6 +708,44 @@ struct ModelPickerSheet: View {
                         .frame(maxWidth: .infinity).padding(.top, 40)
                 }
                 }   // the Mac group
+                }
+                if !fullControls, let endpoint = catalog.endpoint {
+                    let server = HostCatalog.server
+                    modelGroup("server", "Your server", symbol: ModelGroupSymbols.server, model: server.chosen.map { server.name($0) } ?? catalog.endpointName) {
+                    section(nil) {
+                        if catalog.endpointReachable, !server.installed.isEmpty {
+                            // 1.1-D — every model on the server; the pick answers (a model that isn't loaded loads first).
+                            ForEach(Array(server.installed.enumerated()), id: \.element.id) { i, m in
+                                if i > 0 { divider }
+                                sourceRow(icon: "server.rack", title: server.name(m),
+                                          subtitle: serverRowSubtitle(m, host: URL(string: endpoint)?.host ?? endpoint),
+                                          chosen: catalog.answerer == .endpoint && server.isChosen(m), enabled: true,
+                                          id: "picker.endpoint.\(m.tag)") {
+                                    Task { await server.use(m.tag) }
+                                }
+                            }
+                        } else {
+                            sourceRow(icon: "server.rack", title: catalog.endpointName,
+                                      subtitle: (catalog.endpointReachable ? "" : "Not reachable right now · ") + (URL(string: endpoint)?.host ?? endpoint),
+                                      chosen: catalog.answerer == .endpoint, enabled: catalog.endpointReachable, id: "picker.endpoint") {
+                                catalog.useEndpoint()
+                            }
+                        }
+                    }
+                    }
+                }
+                if catalog.source == .server, !catalog.reachable, let err = catalog.serverError {
+                    Text(err)
+                        .font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
+                        .accessibilityIdentifier("picker.serverUnreachable")
+                }
+                // Cloud keys first cut — Claude, with the user's key (testing builds): the models the API lists for it.
+                if !fullControls, FeatureFlags.cloudProviders, claude.state != .noKey {
+                    modelGroup("claude", "Claude", symbol: ModelGroupSymbols.cloud, model: ClaudeCatalog.pickedModel.map { claude.name(for: $0) }) {
+                    section(nil) {
+                        claudeRows
+                    }
+                    }
                 }
                 // Brief AJ3 — quick switcher: a row into the full Settings → Models surface.
                 if !fullControls, let onManageModels {
@@ -1011,13 +1006,8 @@ struct ModelPickerSheet: View {
         }.buttonStyle(.plain)
     }
 
-    private func section<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(label).font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.4)).padding(.leading, 4)
-            VStack(spacing: 0) { content() }
-                .padding(.horizontal, 14)
-                .background(RoundedRectangle(cornerRadius: 18).fill(AppearancePalette.ink.opacity(0.05)))
-        }
+    private func section<C: View>(_ label: String?, @ViewBuilder _ content: () -> C) -> some View {
+        PickerSection(label: label, content: content())
     }
 
     // No walled garden: install any Ollama model by name (it arrives unverified, probed on load).
@@ -1347,5 +1337,128 @@ private struct MacReturnSendModifier: ViewModifier {
 }
 extension UIResponder {
     @objc func airpadCaptureFirstResponder() { FirstResponderProbe.current = self }
+}
+#endif
+
+// MARK: - Fix-up 1 (B5): the model menu's group header, its symbols, and sections inside a group's card
+
+extension EnvironmentValues {
+    /// Inside an open group's card: a section draws no card of its own.
+    @Entry var modelGroupCard: Bool = false
+}
+
+/// A section of model rows. Inside a group's card it is bare (the card is the group's); elsewhere its own card, as before.
+struct PickerSection<C: View>: View {
+    let label: String?
+    let content: C
+    @Environment(\.modelGroupCard) private var inCard
+    @Environment(\.appBodyFont) private var appFont
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let label {
+                Text(label).font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
+                    .padding(.leading, inCard ? 14 : 4).padding(.top, inCard ? 8 : 0)
+            }
+            if inCard {
+                VStack(spacing: 0) { content }.padding(.horizontal, 14)
+            } else {
+                VStack(spacing: 0) { content }
+                    .padding(.horizontal, 14)
+                    .background(RoundedRectangle(cornerRadius: 18).fill(AppearancePalette.ink.opacity(0.05)))
+            }
+        }
+    }
+}
+
+/// A group's header row: its symbol, where it runs, the model it would answer with, the check when it answers now.
+struct ModelGroupHeader: View {
+    let title: String
+    let symbol: String
+    let model: String?
+    var answering = false
+    var open: Bool? = nil
+    @Environment(\.appBodyFont) private var appFont
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 17)).foregroundStyle(AppearancePalette.ink.opacity(0.75))
+                .frame(width: 26)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(appFont.font(size: 16, weight: .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(AppearancePalette.ink)
+                if let model {
+                    Text(model).font(appFont.font(size: 12, relativeTo: .caption1))
+                        .foregroundStyle(AppearancePalette.ink.opacity(0.55)).lineLimit(1)
+                }
+            }
+            Spacer()
+            if answering {
+                Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(hexString: "1B59C2"))
+                    .accessibilityLabel("Answering now")
+            }
+            if let open {
+                Image(systemName: open ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(AppearancePalette.ink.opacity(0.35))
+            }
+        }
+    }
+}
+
+/// The symbol on each group (T 12-22): `iphone` for this device (not the Apple Intelligence mark), `cloud` for Claude.
+/// Your server and Your Mac are not ruled: a testing picker (Settings › About › the version ×5 › "Model menu (testing)")
+/// sets them so T can choose at real size.
+enum ModelGroupSymbols {
+    static let serverKey = "modelMenu.serverSymbol"
+    static let macKey = "modelMenu.macSymbol"
+    static let serverCandidates = ["server.rack", "pc"]
+    static let macCandidates = ["desktopcomputer", "macbook", "macmini", "macstudio"]
+    static var device: String { ModelRouter.deviceNoun == "iPad" ? "ipad" : "iphone" }
+    static let cloud = "cloud"
+    static var server: String { pick(serverKey, serverCandidates) }
+    static var mac: String { pick(macKey, macCandidates) }
+    private static func pick(_ key: String, _ candidates: [String]) -> String {
+        let v = UserDefaults.standard.string(forKey: key) ?? ""
+        return candidates.contains(v) ? v : candidates[0]
+    }
+}
+
+#if DEBUG || DEVSWITCHES
+/// Fix-up 1 (B5) — Settings › About › tap the version 5 times › "Model menu (testing)": the symbols for Your server and
+/// Your Mac (not ruled), each candidate shown as the menu's own header at real size; Copy values for the ruling.
+struct ModelMenuSymbolsTestingPanel: View {
+    @AppStorage(ModelGroupSymbols.serverKey) private var server = ModelGroupSymbols.serverCandidates[0]
+    @AppStorage(ModelGroupSymbols.macKey) private var mac = ModelGroupSymbols.macCandidates[0]
+    @State private var copied = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Model menu (testing)").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
+            Text("The symbol for Your server and for Your Mac in the model menu and on Manage models.")
+                .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
+            Picker("Your server", selection: $server) {
+                ForEach(ModelGroupSymbols.serverCandidates, id: \.self) { Label($0, systemImage: $0).tag($0) }
+            }
+            .pickerStyle(.segmented).accessibilityIdentifier("modelMenuTesting.server")
+            Picker("Your Mac", selection: $mac) {
+                ForEach(ModelGroupSymbols.macCandidates, id: \.self) { Image(systemName: $0).tag($0) }
+            }
+            .pickerStyle(.segmented).accessibilityIdentifier("modelMenuTesting.mac")
+            // The menu's own header rows at real size (Your Mac shows in the menu only when a Mac is set up).
+            VStack(spacing: 6) {
+                ModelGroupHeader(title: "Your server", symbol: server, model: "qwen3.5 9B")
+                ModelGroupHeader(title: "Your Mac", symbol: mac, model: "qwen3 8B")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 12).fill(AppearancePalette.ink.opacity(0.05)))
+            Button(copied ? "Copied" : "Copy values") {
+                UIPasteboard.general.string = "Your server: \(server)\nYour Mac: \(mac)"
+                copied = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
+            }
+            .buttonStyle(.borderless).font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink)
+            .accessibilityIdentifier("modelMenuTesting.copy")
+        }
+        .padding(.top, 8)
+    }
 }
 #endif

@@ -174,6 +174,9 @@ final class HostCatalog {
     /// Whether a Host is paired at all — the picker (pill row + sheet) is a HOST feature; FM/Ollama
     /// keep their plain provider label. Refreshed off-render (Keychain read, never in `body`).
     private(set) var isPaired = false
+    /// Fix-up 1 (A8) — the "Your Mac" group shows in the model menu and on Manage models only when it is set up: paired, the
+    /// Host switched on, and a model to answer with (one chosen, or the Mac reachable with models on it).
+    var macGroupSetUp: Bool { isPaired && HostAccess.enabled && (active != nil || (reachable && !installed.isEmpty)) }
     /// Brief AL1 — the paired record itself, cached off-render, so a view can read the pairing
     /// STATE + display NAME from ONE observable source instead of a per-view `@State` copy that
     /// a pushed `.navigationDestination` resolves against a stale (nil) snapshot. `displayHost`

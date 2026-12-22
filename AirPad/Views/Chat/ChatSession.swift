@@ -556,8 +556,13 @@ final class ChatSession {
     /// `generalKnowledge` (CH Session 2) — a General turn with no web search behind it: its answer streams through
     /// `WebAnswerFilter` (no tool ran, so only a URL the user typed may appear) and, when the question is FACTUAL
     /// (T ruling 2026-10-09), carries the app's general-knowledge line.
-    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil, pictures: [ModelPicture] = [], picturesAvailable: Int? = nil, scopeNote: String? = nil, planContext: PlanContext? = nil, documents: [ModelDocument] = [], attachedFile: String? = nil) async {
+    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil, pictures: [ModelPicture] = [], picturesAvailable: Int? = nil, scopeNote: String? = nil, planContext: PlanContext? = nil, documents: [ModelDocument] = [], attachedFile: String? = nil,
+              cardOnlyOverLine: Bool = false, withoutLibraryPrompt: String? = nil) async {
         guard !displayText.isEmpty, !isStreaming else { return }
+        // Fix-up 1 (B1) — "Ask without them" chosen on the card: this turn went with the chat so far and nothing from the
+        // library (no receipt, no entry chips, no library pictures on the answer).
+        var withoutLibrary = false
+        var sentPictures = pictures
         streamingScopeNote = scopeNote
 
         // New attempt clears any prior transient failure banner.
@@ -681,28 +686,54 @@ final class ChatSession {
                 draft.pictures = pictures   // vision — checked by `seal` (the fourth check), sent as image blocks
                 draft.documents = documents // step 6 — attached PDFs, checked by `seal` (text + the fifth check), sent whole
                 draft.userTypedHistory = history.filter { $0["role"] == "user" }.compactMap { $0["content"] }
-                let sealed = try await CloudBoundary.seal(draft)
+                var sealed = try await CloudBoundary.seal(draft)
                 // Librarian rebuild step 4 — the cost before sending, from the sealed request (what will really go). The
                 // card shows per the hand's setting; while it waits nothing is sent and the turn clock is off.
-                let estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: packetTurn))
+                var estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: packetTurn))
                 LibRec.set("plan", .row([("estInputTokens", .int(estimate.inputTokens)), ("estPictureTokens", .int(estimate.pictureTokens)),
                                          ("aboutMicroUSD", .int(Int((estimate.aboutUSD ?? -1) * 1_000_000))),
                                          ("upToMicroUSD", .int(Int((estimate.upToUSD ?? -1) * 1_000_000))),
                                          ("shown", .bool(PlanCard.showsForClaude(estimate)))]))
                 lastEstimate = estimate
-                if PlanCard.showsForClaude(estimate) {
-                    let card = PlanCard(cloud: true, modelName: ClaudeCatalog.shared.name(for: cloudModel),
+                // Fix-up 1 (B1) — a follow-up with nothing new from the library has no card ("the follow-up just goes"),
+                // unless it would cost more than the user's line.
+                if cardOnlyOverLine ? PlanCard.showsForClaude(estimate, mode: .aboveLine) : PlanCard.showsForClaude(estimate) {
+                    var card = PlanCard(cloud: true, modelName: ClaudeCatalog.shared.name(for: cloudModel),
                                         headline: PlanCard.headline(entries: cloudReads.count, range: planContext?.rangeLabel,
                                                                     rangeTotal: planContext?.rangeTotal, pictures: pictures.count,
-                                                                    cost: estimate.line ?? "about \(estimate.inputTokens.formatted()) tokens in",
+                                                                    cost: estimate.line ?? "cost unknown",
                                                                     filePages: estimate.documentPages),
                                         why: PlanCard.why(estimate), scope: scopeNote, estimate: estimate,
                                         entries: cloudReads, pictures: pictures.count, readAllMinutes: nil)
+                    card.offersWithout = packetTurn && withoutLibraryPrompt != nil
+                        && (!cloudReads.isEmpty || pictures.contains { $0.origin != .attached })
                     turnWatchdog?.cancel()
                     let choice = await awaitPlan(card)
                     if choice == .cancel || Task.isCancelled {
                         if stopRequest == nil { stopRequest = .notSent; walkAwayEndWhy = "cancelled on the plan card" }
                         throw CancellationError()
+                    }
+                    if choice == .withoutLibrary, let prompt = withoutLibraryPrompt {
+                        // Fix-up 1 (B1) — the question with the chat so far: the same history, the typed question, the plain
+                        // prompt; only an attached picture goes. Sealed again (the boundary checks every request).
+                        withoutLibrary = true
+                        cloudReads = []
+                        sentPictures = pictures.filter { $0.origin == .attached }
+                        var bare = CloudDraft(model: cloudModel, system: prompt,
+                                              messages: CloudDraft.alternating(history.map { .init(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
+                                                                               + [.init(role: "user", content: displayText)]),
+                                              maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: [])
+                        bare.pictures = sentPictures
+                        bare.userTypedHistory = draft.userTypedHistory
+                        sealed = try await CloudBoundary.seal(bare)
+                        estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: false))
+                        lastEstimate = estimate
+                        beginAnswerStream(candidates: [])
+                        if let u = messages.lastIndex(where: { $0.id == userID }) {
+                            messages[u].modelText = nil; messages[u].systemPrompt = nil; messages[u].threadStart = nil
+                        }
+                        CloudLedger.shared.notePacket(userID, nodeIDs: [])
+                        LibRec.set("planChoice", .token("withoutLibrary"))
                     }
                     rearmTurnLimit()
                 }
@@ -788,7 +819,7 @@ final class ChatSession {
             // live-29 (1b) — the absence guard: entries in the room name what was asked about, so an answer that says
             // there are none never reaches the transcript; what was found is listed instead (each entry cited).
             var guardedCitations: [Message.Citation]? = nil
-            if let absenceGuard, stopRequest == nil, let found = absenceGuard.apply(to: finalText) {
+            if let absenceGuard, !withoutLibrary, stopRequest == nil, let found = absenceGuard.apply(to: finalText) {
                 finalText = found.text
                 guardedCitations = found.citations
                 #if DEBUG
@@ -800,7 +831,7 @@ final class ChatSession {
                 // Sources are ONLY the ones the answer cited inline (BUG 7 / Part 2) — a passage becomes a
                 // citation only when the prose references it — plus the entries READ IN FULL (BS2/BU1), appended
                 // after the mentioned ones. One number per source (BH), so superscripts and chips always match.
-                if r.citations.isEmpty, let candidates = citations,
+                if r.citations.isEmpty, !withoutLibrary, let candidates = citations,
                    case let titleMatched = candidates.filter({ Self.titleMentioned($0.title, in: finalText) }),
                    !titleMatched.isEmpty {
                     // Deterministic citation fallback (T 2026-10-04): the answer wrote NO [n] (small models
@@ -871,8 +902,9 @@ final class ChatSession {
                 GauntletTap.shared.noteValue("provenance", answer.provenance?.caption ?? "none")   // live-27 (4)
                 #endif
             } else if let stop = stopRequest {
-                // live-28 (1) — stopped before any text arrived: the line alone, never a blank turn.
-                var kept = Message(id: streamingMessageID, role: .assistant, text: "", readReceipt: readReceipt)
+                // live-28 (1) — stopped before any text arrived: the line alone, never a blank turn. Fix-up 1 (A8): a turn
+                // cancelled on the card read and sent nothing, so it carries no receipt (it read as the answer above's).
+                var kept = Message(id: streamingMessageID, role: .assistant, text: "", readReceipt: stop == .notSent ? nil : readReceipt)
                 kept.provenance = Self.answerProvenance(web: false, library: packetTurn)
                 kept.stopped = stop
                 messages.append(kept)
@@ -895,7 +927,7 @@ final class ChatSession {
                 // Continue, no resume of the held runaway. Nothing arrived yet → the line alone, never a blank.
                 let r = numberer.result()
                 var kept = Message(id: streamingMessageID, role: .assistant, text: partial,
-                                   citations: partial.isEmpty || r.citations.isEmpty ? nil : r.citations, readReceipt: readReceipt)
+                                   citations: partial.isEmpty || r.citations.isEmpty ? nil : r.citations, readReceipt: stop == .notSent ? nil : readReceipt)
                 kept.provenance = Self.answerProvenance(web: false, library: packetTurn)
                 kept.stopped = stop
                 messages.append(kept)
@@ -922,10 +954,11 @@ final class ChatSession {
         }
 
         // Vision — the answer notes the pictures it was shown ("What it read" lists them).
-        if let i = messages.lastIndex(where: { $0.id == streamingMessageID && $0.role == .assistant }) {
-            if !pictures.isEmpty { messages[i].pictures = pictures.map(PictureNote.init) }
-            messages[i].picturesAvailable = picturesAvailable
-            messages[i].scopeNote = scopeNote
+        if let i = messages.lastIndex(where: { $0.id == streamingMessageID && $0.role == .assistant }), messages[i].stopped != .notSent {
+            if !sentPictures.isEmpty { messages[i].pictures = sentPictures.map(PictureNote.init) }
+            messages[i].picturesAvailable = withoutLibrary ? nil : picturesAvailable
+            messages[i].scopeNote = withoutLibrary ? nil : scopeNote
+            if withoutLibrary { messages[i].readReceipt = nil }
         }
         streamingScopeNote = nil
 
@@ -940,7 +973,8 @@ final class ChatSession {
                     CloudLedger.shared.recordAnswer(committed.id, CloudAnswerInfo(
                         model: answered, usage: u, estimateUSD: ClaudePrices.estimate(u, model: answered),
                         priceTableDate: ClaudePrices.asOf, readEntries: cloudReads,
-                        historyTurns: history.count, droppedHistoryTurns: cloudDropped))
+                        historyTurns: history.count, droppedHistoryTurns: cloudDropped,
+                        readInFull: withoutLibrary ? [] : (planContext?.fullReadIDs ?? [])))
                 }
             }
         }
@@ -1669,7 +1703,7 @@ final class ChatSession {
             if PlanCard.showsForClaude(estimate) {
                 let card = PlanCard(cloud: true, modelName: ClaudeCatalog.shared.name(for: cloudModel),
                                     headline: PlanCard.headline(entries: 0, range: nil, rangeTotal: nil, pictures: 0,
-                                                                cost: estimate.line ?? "about \(estimate.inputTokens.formatted()) tokens in"),
+                                                                cost: estimate.line ?? "cost unknown"),
                                     why: PlanCard.why(estimate), scope: nil, estimate: estimate, entries: [], pictures: 0, readAllMinutes: nil)
                 turnWatchdog?.cancel()
                 let choice = await awaitPlan(card)
@@ -1747,11 +1781,14 @@ final class ChatSession {
             n.settleAll()
             let r = n.result()
             if !r.text.isEmpty {
-                let line = WebGrounding.answerNote(question: displayText, searchRan: st.searched || !st.links.isEmpty,
+                // Fix-up 1 (A5, T's F9) — the older support check (`EvidenceSupport`, written for small models on AirPad's own
+                // search: an answer whose words the result snippets don't carry) is not run on Claude's search turns. Anthropic's
+                // results reach AirPad mostly without readable snippets, so it read a cited answer as unsupported ("The search
+                // results didn't confirm this." under seven source marks). Claude's citations come from the API: cited → no
+                // line; searched or read a page and cited nothing → the "didn't confirm" line.
+                let line = WebGrounding.answerNote(question: displayText, searchRan: st.searched || st.fetched || !st.links.isEmpty,
                                                    resultCount: st.links.count, citedCount: r.citations.count,
-                                                   rateLimited: false,
-                                                   supported: st.links.isEmpty ? nil : EvidenceSupport.supported(answer: r.text, question: displayText,
-                                                                                                                  passages: EvidenceSupport.text(st.links)))
+                                                   rateLimited: false, supported: nil)
                 var answer = Message(id: streamingMessageID, role: .assistant, text: r.text,
                                      citations: r.citations.isEmpty ? nil : r.citations, generalKnowledge: line != nil ? true : nil)
                 answer.provenance = Self.answerProvenance(web: !st.links.isEmpty, library: false)
@@ -2464,6 +2501,23 @@ final class ChatSession {
         if let resend = resendHandler { await resend(userText) } else { await send(userText) }
     }
 
+    // MARK: - Fix-up 1 (B1): what this chat has already sent Claude from the library
+
+    /// Entries whose words went to Claude in this chat (`any`), the ones that went whole (`full`), and the pictures sent
+    /// (by entry and label). A follow-up sends none of these again (T 12-22: "Yes, agreed").
+    func cloudAlreadySent() -> (any: Set<String>, full: Set<String>, pictures: Set<String>) {
+        var any = Set<String>(), full = Set<String>(), pics = Set<String>()
+        for m in messages where m.role == .assistant {
+            guard let info = CloudLedger.shared.answer(m.id) else { continue }
+            let ids = info.readEntries.map(\.nodeID)
+            any.formUnion(ids)
+            full.formUnion(info.readInFull ?? ids)
+            for p in m.pictures ?? [] where p.origin != .attached { pics.insert(Self.pictureKey(nodeID: p.nodeID, label: p.label)) }
+        }
+        return (any, full, pics)
+    }
+    static func pictureKey(nodeID: String?, label: String) -> String { "\(nodeID ?? "-")|\(label)" }
+
     // MARK: - Walk-away (Librarian rebuild): hand-over, pick-up, delivery
 
     /// Stop the running turn because it was handed to the system or iOS ended its time; what arrived is kept and the
@@ -2559,6 +2613,7 @@ final class ChatSession {
     /// banner. Idempotent + guarded (safe to call from both scenePhase and send()).
     func resumeHeldIfNeeded() async {
         WalkAway.applyPending(to: self)   // an answer that finished in the background while this chat was away
+        WalkAway.Reconcile.check(self)     // fix-up 1 — a handed-over answer that isn't arriving is asked again here
         guard !isStreaming, !isResuming else { return }
         guard let last = messages.last, last.role == .assistant,
               last.isPartial == true, let requestID = last.requestID else { return }

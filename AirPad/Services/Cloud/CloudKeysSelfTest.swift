@@ -441,6 +441,31 @@ enum CloudKeysSelfTest {
         t.row("plan card: a 1¢ line → the card shows exactly when the estimate is over it, and says why",
               overLine ? broad.chat.lastPlan?.card.why?.contains("Above your cost line of 1¢") == true : broad.chat.lastPlan == nil,
               "\(broad.chat.lastEstimate?.line ?? "-") · \(broad.chat.lastPlan?.card.why ?? "no card")")
+
+        // Fix-up 1 (B1, T 12-22) — a follow-up doesn't send again what the chat already sent; "Ask without them".
+        ClaudeHand.mode = .always; d.set("send", forKey: "PlanCardAuto")
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+        let chat = ChatSession()
+        await lib.groundedSend(query: "Summarise \"\(title)\" in two lines.", store: store, chat: chat)
+        let first = AnthropicClient.lastRequest
+        let titleNode = store.nodes.first { $0.title == title }?.id ?? "-"
+        let firstHadIt = first?.readEntries.contains { $0.nodeID == titleNode } == true
+        let cardBefore = chat.lastPlan?.card.id
+        await lib.groundedSend(query: "And what else does \"\(title)\" say? Two more lines.", store: store, chat: chat)
+        let follow = AnthropicClient.lastRequest
+        let newCard = chat.lastPlan?.card.id != cardBefore ? chat.lastPlan?.card : nil
+        let resent = follow?.readEntries.contains { $0.nodeID == titleNode } == true || newCard?.entries.contains { $0.nodeID == titleNode } == true
+        t.row("B1: a follow-up doesn't plan or send again an entry the chat already sent; nothing new → no card (with Always on)",
+              firstHadIt && !resent && (newCard == nil) == (follow?.readEntries.isEmpty == true) && follow?.at != first?.at,
+              "first sent it: \(firstHadIt) · follow-up entries \(follow?.readEntries.count ?? -1) · card \(newCard?.headline ?? "none")")
+        d.set(PlanCard.Choice.withoutLibrary.rawValue, forKey: "PlanCardAuto")
+        let without = await ask("What does \"\(title)\" say? One line.")
+        let wr = AnthropicClient.lastRequest
+        let ans = without.chat.messages.last
+        t.row("B1: \"Ask without them\" is offered; the question goes with no entries; the answer shows no receipt or reads",
+              without.chat.lastPlan?.card.offersWithout == true && without.sent && wr?.readEntries.isEmpty == true
+                && ans?.role == .assistant && ans?.readReceipt == nil && (ans.flatMap { CloudLedger.shared.answer($0.id)?.readEntries.isEmpty } ?? false),
+              "offered \(without.chat.lastPlan?.card.offersWithout == true) · entries sent \(wr?.readEntries.count ?? -1)")
     }
 }
 #endif

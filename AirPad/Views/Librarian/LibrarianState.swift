@@ -968,6 +968,32 @@ final class LibrarianState {
             candidates = candidates.filter { c in CloudBoundary.admit(store.nodes.first { $0.id == c.nodeID }) }
             if candidates.count != before { NSLog("[CloudBoundary] admit dropped %d private candidate(s) (layer 1 should have)", before - candidates.count) }
         }
+        // Fix-up 1 (B1, T 12-22 "Yes, agreed") — nothing this chat already sent Claude is sent or counted again: an entry
+        // that went whole is left out; one that went as its summary goes again only if it is now read in full. The card
+        // shows only what is new; with nothing new there is no card and the follow-up goes with the chat so far.
+        var cloudPriorPictures = Set<String>()
+        var alreadySent = 0
+        if cloud, lookupNothingFound == nil {
+            let prior = chat.cloudAlreadySent()
+            cloudPriorPictures = prior.pictures
+            if !prior.any.isEmpty {
+                let before = Set(candidates.map(\.nodeID))
+                candidates = candidates.filter { c in !prior.full.contains(c.nodeID) && (c.isEntryRead || !prior.any.contains(c.nodeID)) }
+                alreadySent = before.subtracting(candidates.map(\.nodeID)).count
+                if candidates.isEmpty, !before.isEmpty {
+                    Self.logGeneralTurn(query: query, scope: selectedScope, tool: "claude-from-chat", retry: false, store: store)
+                    LibRec.set("alreadySent", .int(alreadySent))
+                    await chat.send(displayText: query, modelText: query, systemPrompt: hostPrivateSystemPrompt + Self.fromChatLine,
+                                    citations: nil, pictures: attached.map { [$0] } ?? [], cardOnlyOverLine: true)
+                    return
+                }
+                if alreadySent > 0 {
+                    receipt = Self.receipt(for: candidates, store: store, partialModel: receipt?.partialModel)
+                    let line = "\(alreadySent) already read in this chat \(alreadySent == 1 ? "isn't" : "aren't") sent again."
+                    turnScopeNote = turnScopeNote.map { $0 + " " + line } ?? line
+                }
+            }
+        }
 
         // live-29 (1b) — nothing in the room names what the question asks about: the app says so itself (and where the
         // entries are, if the Sample Library has them). No model call — an unrelated survey is what a model misreads.
@@ -1040,15 +1066,21 @@ final class LibrarianState {
             return CloudReadEntry(nodeID: c.nodeID, title: store.nodes.first { $0.id == c.nodeID }?.title ?? "")
         }
         // Vision — a model that can see also gets the pictures in the entries this packet read (and the attached one).
-        let pictures = await turnPictures(attached: attached,
+        var pictures = await turnPictures(attached: attached,
                                           readFirst: candidates.filter(\.isEntryRead).map(\.nodeID),
                                           others: candidates.map(\.nodeID), store: store, cloud: cloud)
+        if !cloudPriorPictures.isEmpty {   // fix-up 1 (B1) — a picture this chat already sent Claude isn't sent again
+            pictures.shown = pictures.shown.filter { $0.origin == .attached || !cloudPriorPictures.contains(ChatSession.pictureKey(nodeID: $0.nodeID, label: $0.label)) }
+        }
+        var turnContext = planContext(query: plan.displayText, candidates: candidates, store: store) ?? PlanContext()
+        turnContext.fullReadIDs = Array(Set(candidates.filter(\.isEntryRead).map(\.nodeID)))
         await chat.send(displayText: plan.displayText, modelText: plan.modelText + Self.pictureNote(pictures.shown, available: pictures.available),
                         systemPrompt: plan.systemPrompt + Self.pictureSystemLine(pictures.shown), citations: plan.citations,
                         alwaysCiteIndices: plan.alwaysCiteIndices, readReceipt: plan.readReceipt, replayFrom: replayFrom,
                         absenceGuard: absenceGuard, packetReads: packetReads, pictures: pictures.shown,
                         picturesAvailable: pictures.available, scopeNote: turnScopeNote,
-                        planContext: planContext(query: plan.displayText, candidates: candidates, store: store))
+                        planContext: turnContext,
+                        withoutLibraryPrompt: cloud ? hostPrivateSystemPrompt + Self.fromChatLine : nil)
         // Brief AI5 — Library mode never searches, but when the EMPTY room meets a current-information
         // question the app OFFERS the web under the answer (App UI only — never model text/citation).
         // Set after the answer commits; the surface renders the offer bar, tapping it flips to General
@@ -3043,6 +3075,18 @@ final class LibrarianState {
     /// answered T's presidents table "as of now (June 2024)" with no caveat (gauntlet DK1). So this path gets the full
     /// dated paragraph; Apple Intelligence keeps the one line (its refusal rate is the constraint there).
     private var hostPrivateSystemPrompt: String { Self.hostGeneralPromptBase + standingVoiceSuffix }
+    /// Fix-up 1 (B1) — a Claude follow-up that goes without the library (nothing new to read, or "Ask without them").
+    static let fromChatLine = "\n\nThis question follows on from the chat above. Entries from the user's library that the chat already read are not sent again: answer from what the earlier answers say, and say plainly when something you'd need isn't in the chat."
+    /// The read/skim receipt for what a turn really sends (after leaving out what the chat already sent).
+    static func receipt(for candidates: [NumberedCandidate], store: CorpusStore, partialModel: String?) -> ChatSession.Message.ReadReceipt {
+        let full = Array(Set(candidates.filter(\.isEntryRead).map(\.nodeID)))
+        let skim = Set(candidates.filter { !$0.isEntryRead }.map(\.nodeID)).subtracting(full)
+        let partial = candidates.contains(where: \.isPartialRead)
+        var r = ChatSession.Message.ReadReceipt(readInFull: full.count, skimmed: skim.count, partial: partial)
+        r.readTitles = full.compactMap { id in store.nodes.first { $0.id == id }?.title }
+        if partial { r.partialModel = partialModel }
+        return r
+    }
     static let hostGeneralPromptBase = generalPromptBase + """
 
     DATED KNOWLEDGE: what you know comes from training data that stops at a cutoff, and you can't search. Facts that \
@@ -3790,13 +3834,14 @@ extension LibrarianState {
         let listed = Set(candidates.map(\.nodeID)).count
         let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "d MMM"
         let label = widened ? "the last 60 days (since \(df.string(from: start)); fewer than 3 entries in the last 30)"
-            : (w0.phrase == "lately" || w0.phrase == "recently") ? "lately: since \(df.string(from: start))" : w0.label
+            : (w0.phrase == "lately" || w0.phrase == "recently") ? "the last 30 days (since \(df.string(from: start)))" : w0.label
         turnRange = DatedRange(label: label, start: start, end: w0.end, total: entries.count, whole: whole, listed: listed, widened: widened)
         if profile.kind != .claude, whole < entries.count {
             turnReadAll = (ids, ids.reduce(0) { $0 + (full[$1] ?? 0) })
         }
         let summaries = listed - whole
-        var note = "\(entries.count) \(entries.count == 1 ? "entry" : "entries") from \(label): "
+        // Fix-up 1 (A8) — one colon at most: "13 entries from the last 30 days (since 23 Nov), all read in full."
+        var note = "\(entries.count) \(entries.count == 1 ? "entry" : "entries") from \(label), "
         if summaries == 0 { note += whole == 1 ? "read in full." : "all read in full." }
         else { note += "\(whole) read in full, \(summaries) from \(summaries == 1 ? "its" : "their") one-line summar\(summaries == 1 ? "y" : "ies")." }
         if listed < entries.count { note += " \(entries.count - listed) didn't fit and weren't read." }

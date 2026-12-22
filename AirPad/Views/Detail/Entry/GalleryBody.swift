@@ -228,6 +228,9 @@ struct GalleryBody: View {
                 GalleryReorderSheet(item: item, nodeID: nodeID)
                     .environment(store)
             }
+            .onAppear {   // fix-up 1 (B4) — opened from a picture line under an answer: show that picture
+                if let i = PictureFocus.take(nodeID: nodeID, files: galleryItems.map(\.file)) { viewerStart = GalleryViewerStart(index: i) }
+            }
             .appFullScreenCover(item: $viewerStart, onDismiss: flushPendingDeletion) { start in
                 GalleryFullscreenViewer(
                     galleryItems: galleryItems,

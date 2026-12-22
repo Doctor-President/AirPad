@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import PDFKit
 
 /// Librarian rebuild step 6 (T 12-21, open point 4: "Files through the plus, per model … yes"). A file the user attached
 /// in the composer, for the next question.
@@ -19,6 +20,10 @@ struct ModelDocument: Sendable, Equatable {
     let text: String
     let pageCount: Int?
     let sha256: String
+    /// Fix-up 1 (A3, T's F4) — a PDF form's filled-in fields (typed into the form, not printed on the page: the page text
+    /// alone read a filled-in sheet as blank), and the fields that couldn't be read (a signature, an XFA form).
+    var filledFields: Int = 0
+    var unreadableFields: Int = 0
 
     static let claudeMaxPages = 100          // Anthropic's limit on 200k-window models (the smallest Claude offered)
     static let claudeMaxBytes = 25_000_000   // under the 32 MB request limit, base64 included
@@ -51,10 +56,62 @@ struct ModelDocument: Sendable, Equatable {
         defer { try? FileManager.default.removeItem(at: tmp) }
         let x = await DocumentExtractionService().extract(fileURL: tmp, fileType: ext)
         if let thumb = x?.thumbnailTempURL { try? FileManager.default.removeItem(at: thumb) }
-        let text = (x?.extractedText ?? (ext == "txt" || ext == "md" || ext == "markdown" ? String(decoding: data, as: UTF8.self) : ""))
+        var text = (x?.extractedText ?? (ext == "txt" || ext == "md" || ext == "markdown" ? String(decoding: data, as: UTF8.self) : ""))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return ModelDocument(name: url.lastPathComponent, kind: ext == "pdf" ? .pdf : .text, data: data, text: text,
-                             pageCount: x?.pageCount, sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+        let form = ext == "pdf" ? formFields(data) : FormRead()
+        if !form.lines.isEmpty {
+            text += (text.isEmpty ? "" : "\n\n") + "Filled in on the form (typed into its fields):\n" + form.lines.joined(separator: "\n")
+        }
+        var d = ModelDocument(name: url.lastPathComponent, kind: ext == "pdf" ? .pdf : .text, data: data, text: text,
+                              pageCount: x?.pageCount, sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+        d.filledFields = form.lines.count
+        d.unreadableFields = form.unreadable
+        return d
+    }
+
+    struct FormRead { var lines: [String] = []; var unreadable = 0 }
+    /// Each filled-in field as "Label: value" (text, choice, a ticked box, a chosen radio button), in page order. Empty
+    /// fields are left out. A signature field, or a form PDFKit can't open (XFA, a form with no fields to read), counts
+    /// as unreadable.
+    static func formFields(_ data: Data) -> FormRead {
+        guard let doc = PDFDocument(data: data) else { return FormRead() }
+        var out = FormRead()
+        var seen = Set<String>()
+        var widgets = 0
+        for i in 0..<doc.pageCount {
+            guard let page = doc.page(at: i) else { continue }
+            for a in page.annotations where a.type == "Widget" {
+                widgets += 1
+                let label = Self.fieldLabel(a)
+                var value: String?
+                switch a.widgetFieldType {
+                case .text, .choice:
+                    value = a.widgetStringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                case .button:
+                    switch a.widgetControlType {
+                    case .checkBoxControl: value = a.buttonWidgetState == .onState ? "ticked" : nil
+                    case .radioButtonControl: value = a.buttonWidgetState == .onState ? (a.buttonWidgetStateString.isEmpty ? "chosen" : a.buttonWidgetStateString) : nil
+                    default: value = nil   // a push button carries no value
+                    }
+                case .signature:
+                    out.unreadable += 1
+                default:
+                    out.unreadable += 1
+                }
+                guard let v = value, !v.isEmpty else { continue }
+                let line = "\(label): \(v)"
+                if seen.insert(line).inserted { out.lines.append(line) }   // a field shown on two pages appears once
+            }
+        }
+        // An XFA form keeps its fields outside the PDF's own form: nothing above can see them.
+        if widgets == 0, data.range(of: Data("/XFA".utf8)) != nil { out.unreadable += 1 }
+        return out
+    }
+    private static func fieldLabel(_ a: PDFAnnotation) -> String {
+        let name = (a.fieldName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        let alt = (a.userName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)   // the field's tooltip (/TU)
+        return alt.isEmpty ? "Field" : alt
     }
 
     /// Whether Claude can take this PDF whole (else its text goes, like any other file).

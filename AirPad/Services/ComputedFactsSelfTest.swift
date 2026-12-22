@@ -134,6 +134,16 @@ enum ComputedFactsSelfTest {
         let dec = ComputedFacts.relativeWindow(question: "what did I save during December?", today: today, calendar: cal)
         check("W-december-is-last-year", dec?.label == "December 2025", "\(String(describing: dec))")
         check("W-month-with-year", ComputedFacts.relativeWindow(question: "notes from March 2024", today: today, calendar: cal)?.label == "March 2024")
+        // Librarian rebuild step 3 (gate fix) — fact questions that only name a time keep the usual path.
+        for q in ["When did I plant out the tomatoes this year?", "How many library positions were left unfilled last year?",
+                  "Did I go running last week?", "What was the price of the flat in June?"] {
+            check("F-fact-not-span: \(q)", ComputedFacts.asksForAFact(q))
+        }
+        for q in ["What was I thinking about in September?", "What happened in March?", "What was going on in January?",
+                  "What have I been up to lately?", "Why have I felt low lately?", "What did I do last month?",
+                  "What have I been thinking about since September?"] {
+            check("F-span-not-fact: \(q)", !ComputedFacts.asksForAFact(q))
+        }
         check("W-may-the-verb-is-not-a-month", ComputedFacts.relativeWindow(question: "May I ask what this means?", today: today, calendar: cal) == nil)
         check("W-march-the-verb-is-not-a-month", ComputedFacts.relativeWindow(question: "where did they march to", today: today, calendar: cal) == nil)
         check("W-year", ComputedFacts.relativeWindow(question: "what did I write in 2025?", today: today, calendar: cal)?.label == "2025")

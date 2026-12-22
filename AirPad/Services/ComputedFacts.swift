@@ -388,6 +388,20 @@ enum ComputedFacts {
     /// A RANGE question (design §2.6, narrowed by Companion): explicit range phrasing, OR a bare
     /// high/low/elevated/abnormal/flagged only together with a measurement word. "What were the high points
     /// of my year?" / "Why have I felt low lately?" are NOT range questions.
+    /// Librarian rebuild step 3 (gate fix) — a question that asks for ONE fact and only names a time ("When did I plant
+    /// out the tomatoes this year?", "How many positions were left unfilled last year?") is not a question about the
+    /// span: the dated path (every entry of the window) buried the one entry that answers it (bench F6 PASS → fail; a
+    /// saved article's "last year" is the article's, not the entry's date). Those keep the usual path. Span questions
+    /// ("What was I thinking about in June?", "Why have I felt low lately?", "What did I do last month?") take the dated path.
+    static func asksForAFact(_ q: String) -> Bool {
+        let s = questionSentence(q).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let lead = #"^(?:and |so |but |ok(?:ay)?,? )?"#
+        return matches(s, lead + #"(?:when|which|who|whom|whose|where|how (?:many|much|often|long|far|old|big))\b"#)
+            || matches(s, lead + #"(?:did|do|does|is|are|was|were|can|could|has|had|will|would)\b"#)
+            || matches(s, lead + #"what (?:time|day|date|year|number|price|amount|size|was the|is the|were the|are the|did (?:it|they|he|she|the) )\b"#)
+            || matches(s, lead + #"what(?:'s| is) (?:my|the)\b"#)
+    }
+
     static func looksLikeRangeQuestion(_ q: String) -> Bool {
         if matches(q, #"\bout of (?:the )?(?:normal |reference )?range\b|\bin (?:the )?(?:normal |reference )?range\b|\bnormal range\b|\breference range\b|\bwithin (?:the )?(?:normal|reference)\b"#) {
             return true

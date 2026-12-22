@@ -1550,7 +1550,8 @@ final class LibrarianState {
         // CHOOSES: every entry dated in it, then the ladder — all of them whole when they fit (Claude: under the cost
         // line; a local model: its read budget), else every one's title, date and one-line summary plus the most relevant
         // whole ones that fit. The model and the user are told which.
-        if !named, surveyOnly == nil, let w = ComputedFacts.relativeWindow(question: query, today: Date(), calendar: .current) {
+        if !named, surveyOnly == nil, !ComputedFacts.asksForAFact(query),
+           let w = ComputedFacts.relativeWindow(question: query, today: Date(), calendar: .current) {
             if let dated = await datedPacket(window: w, query: query, store: store, budget: budget, queryVector: qvec) {
                 carriedCandidates = dated.candidates; carriedChatID = chat.id
                 chat.workingSet = []   // a dated question surveys a span; no single entry stays open

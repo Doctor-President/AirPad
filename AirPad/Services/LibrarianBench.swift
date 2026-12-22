@@ -113,7 +113,8 @@ extension CorpusStore {
         NSLog("[LibrarianBench] START route=%@ model=%@ window=%d nodes=%d chats=%d webKey=%@ wikipedia=%@", routeName, librarian.activeModelLabel,
               ModelRouter.contextWindowTokens, nodes.count, chats.count, WebSearchBackend.hasKey ? "yes" : "no", WikipediaGrounding.isOn ? "on" : "off")
 
-        func mayName(_ id: String) -> Bool { id.hasPrefix(LibrarianBench.plantedPrefix) || sampleNodeIDs.contains(id) }
+        // The overnight pilot's synthetic library ("pilot-…" ids, Ops design-refs/overnight-pilot) may be named too.
+        func mayName(_ id: String) -> Bool { id.hasPrefix(LibrarianBench.plantedPrefix) || id.hasPrefix("pilot-") || sampleNodeIDs.contains(id) }
         var rows: [[String: Any]] = []
         for chatSpec in chats {
             let turns = chatSpec["turns"] as? [[String: Any]] ?? []

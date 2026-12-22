@@ -252,6 +252,11 @@ extension AnthropicClient {
         return (req, bodyData)
     }
 
+    #if DEBUG
+    /// Every search-turn request body sent this launch (the self-test reads the loop's later steps).
+    @MainActor static var debugBodies: [String] = []
+    #endif
+
     enum BlockEvent: @unchecked Sendable {
         case text(String)
         case toolStarted(name: String, server: Bool)
@@ -275,6 +280,9 @@ extension AnthropicClient {
                                                   headers: headers(key: "…redacted").sorted { $0.key < $1.key }.map { ($0.key, $0.value) },
                                                   body: shown, pictures: pictureLines,
                                                   readEntries: r.draft.readEntries, sentBytes: bodyData.count)
+                        #if DEBUG
+                        debugBodies.append(String(decoding: bodyData, as: UTF8.self))
+                        #endif
                     }
                     record.set(model: r.draft.model)
                     let (bytes, resp) = try await bytes(for: req)

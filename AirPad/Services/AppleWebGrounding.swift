@@ -31,11 +31,12 @@ enum AppleWebGrounding {
     /// The answered turns so far (a declined turn and its question never count), the last three.
     /// Librarian rebuild step 5 (web map (c)) — Library turns never count: their question and answer are full of the
     /// user's entries' words, which leaked into a later General search query ("And the price?" after a Library answer).
-    @MainActor static func priorTurns(_ chat: ChatSession) -> [(question: String, answer: String)] {
+    @MainActor static func priorTurns(_ chat: ChatSession) -> [(question: String, answer: String)] { priorTurns(chat.messages) }
+    static func priorTurns(_ messages: [ChatSession.Message]) -> [(question: String, answer: String)] {
         var out: [(String, String)] = []
         var pending: String?
         var pendingLibrary = false
-        for m in chat.messages {
+        for m in messages {
             switch m.role {
             case .user: pending = m.text; pendingLibrary = m.modelText != nil
             case .assistant:

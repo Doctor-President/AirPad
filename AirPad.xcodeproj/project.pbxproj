@@ -70,6 +70,7 @@
 		17F85DF35043F1C03EB655BD /* CaretMeasure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D22141DDFC181FE31634680 /* CaretMeasure.swift */; };
 		180A5BBD985A33703EA64E74 /* UMAP.swift in Sources */ = {isa = PBXBuildFile; fileRef = D685E8AE8B6D8F7C0D614C65 /* UMAP.swift */; };
 		1832AF68AE4CA858C63760C5 /* MacEntryDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CCC93A22A12ED7C8756A2CD /* MacEntryDrop.swift */; };
+		194E2BE7970D027EBA765384 /* ClaudeSearchSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0AE487614510CFEC173910E /* ClaudeSearchSelfTest.swift */; };
 		1A4B4683A0B01732DEC94DBF /* FieldDefinition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 003CEDBA7C8C183191D81F3E /* FieldDefinition.swift */; };
 		1A71668ACC87B6B9C0D804E7 /* Collection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 909B3DB690784E89652659ED /* Collection.swift */; };
 		1A9E8EF4E13EF3D1B9009EB8 /* ReviewQueueSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BDD458C42AD717CBB2269BE /* ReviewQueueSheet.swift */; };
@@ -1037,6 +1038,7 @@
 		AED306B4DA04619797F62E93 /* MacCardPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCardPicture.swift; sourceTree = "<group>"; };
 		B01CAFC639E0B10C51EF1BE3 /* ThreadService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadService.swift; sourceTree = "<group>"; };
 		B05B92C729C4833EC93C3A4A /* LibrarianState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarianState.swift; sourceTree = "<group>"; };
+		B0AE487614510CFEC173910E /* ClaudeSearchSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeSearchSelfTest.swift; sourceTree = "<group>"; };
 		B20EF4E941FCCBAAD328EFB8 /* MapWellsSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapWellsSelfTest.swift; sourceTree = "<group>"; };
 		B23C7965626A503B20C5D0FC /* CustomServerSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CustomServerSelfTest.swift; sourceTree = "<group>"; };
 		B24415EEC2FE0C0731396540 /* ScrollToLanding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollToLanding.swift; sourceTree = "<group>"; };
@@ -2108,6 +2110,7 @@
 			children = (
 				A3AE0804BEA1A4A8681A9FA9 /* AnthropicClient.swift */,
 				1FE28F10E055F88DF23C911B /* ClaudeRoute.swift */,
+				B0AE487614510CFEC173910E /* ClaudeSearchSelfTest.swift */,
 				BF7733A9BAB0A9D7071559C3 /* ClaudeToolUse.swift */,
 				161758190966C67EDC4363A1 /* CloudBoundary.swift */,
 				6F1063EDF4B267E36DB5B863 /* CloudKeysSelfTest.swift */,
@@ -2645,6 +2648,7 @@
 				DDC652824F3F6BCA24D1EE71 /* CitationReference.swift in Sources */,
 				98B5E99326DE7512F0B6C859 /* CitationSheet.swift in Sources */,
 				2DA5EBE3A82B9E01B4240E32 /* ClaudeRoute.swift in Sources */,
+				194E2BE7970D027EBA765384 /* ClaudeSearchSelfTest.swift in Sources */,
 				A02E4D04ED30B763F71FCA85 /* ClaudeToolUse.swift in Sources */,
 				86C3217B7B90105732A120FA /* ClipboardContentRouter.swift in Sources */,
 				FD2F516F643CD089B6E84F12 /* ClipboardContentRouterDiagnostic.swift in Sources */,

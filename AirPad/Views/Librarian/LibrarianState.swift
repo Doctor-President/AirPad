@@ -788,6 +788,14 @@ final class LibrarianState {
             case .ollama, .host: toolCapable = true
             default: toolCapable = false
             }
+            // Librarian rebuild step 5 (design 1.3; T 12-19) — Claude decides when to search: it gets the search tool (the
+            // user's key, run by AirPad, or Anthropic's search) and the app doesn't search for it. Small models: below,
+            // unchanged (the app decides).
+            if cloud, let runner = ClaudeSearch.current {
+                Self.logGeneralTurn(query: query, scope: selectedScope, tool: "claude-\(runner.rawValue)", retry: false, store: store)
+                await chat.sendClaudeSearch(displayText: query, systemPrompt: claudeSearchSystemPrompt(runner), runner: runner)
+                return
+            }
             // N12 (T 2026-11-18) — no web search and a time-sensitive question (today's news): the app says so plainly, on
             // every route. Wikipedia never stands in for it (it read an album's article for "What are today's top stories?").
             if !WebSearchBackend.hasKey, WebGrounding.isTimeSensitive(query) {
@@ -1172,8 +1180,10 @@ final class LibrarianState {
             name = await ModelRouter.resolveActiveModelName()       // "Claude Sonnet 5.5" (the list's own name)
             answering = nil                                          // no size to compare: never says a stronger brain exists
         }
-        let web: LibrarianSelfAnswer.Web = !WebSearchBackend.isEnabled ? .off
+        // Step 5 — Claude with Anthropic's search can search with no key of the user's.
+        var web: LibrarianSelfAnswer.Web = !WebSearchBackend.isEnabled ? .off
             : WebSearchBackend.hasKey ? .on : .needsKey(WebSearchBackend.provider.keyName)
+        if case .anthropic = route, ClaudeSearch.current != nil { web = .on }
         let available = Self.brainStrengths()
         let stronger = BrainStrength.strongerAvailable(answering: answering, available: available)
         MacProofLog.note("2.6", "stronger brain: answering \(answering.map { "\($0)" } ?? "unknown") · available \(available.map { $0.map { "\($0)" } ?? "?" }) → line \(stronger)")
@@ -3026,6 +3036,25 @@ final class LibrarianState {
         df.locale = Locale(identifier: "en_US")
         df.dateFormat = "EEEE, MMMM d, yyyy"
         return Self.toolChatBase(today: df.string(from: Date())) + standingVoiceSuffix
+    }
+    /// Step 5 — Claude with the search tool (either runner).
+    private func claudeSearchSystemPrompt(_ runner: ClaudeSearch.Runner) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US")
+        df.dateFormat = "EEEE, MMMM d, yyyy"
+        return Self.toolChatBase(today: df.string(from: Date()), anthropicSearch: runner == .anthropic) + standingVoiceSuffix
+    }
+    /// `anthropicSearch` (step 5): Anthropic runs the searches and attaches the sources itself, so there is no fetch_url
+    /// and no [n] to write; the rest is the same. The other runners' text is unchanged byte for byte (the gates compare
+    /// requests).
+    static func toolChatBase(today: String, anthropicSearch: Bool) -> String {
+        let base = toolChatBase(today: today)
+        guard anthropicSearch else { return base }
+        var t = base.replacingOccurrences(of: " (and fetch_url reads a page you found)", with: "")
+        if let r = t.range(of: "CITING SOURCES:") {
+            t = String(t[..<r.lowerBound]) + "CITING SOURCES: the app shows the sources you draw on from the search results; don't paste URLs or write a list of sources yourself."
+        }
+        return t
     }
     static func toolChatBase(today: String) -> String {
         """

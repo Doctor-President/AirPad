@@ -2073,7 +2073,8 @@ extension ModelRouter {
         tools: [[String: Any]]?,
         onContentDelta: @Sendable @escaping (String) -> Void,
         reasoningOff: Bool = false,
-        onReasoningDelta: @Sendable @escaping (String) -> Void = { _ in }
+        onReasoningDelta: @Sendable @escaping (String) -> Void = { _ in },
+        offer: (@Sendable (URLRequest) -> Void)? = nil
     ) async throws -> AgentTurn {
         guard let base = URL(string: endpoint) else { throw RouterError.ollamaBadEndpoint(endpoint) }
         // 1.1-D — Ollama: the tool turn goes over native /api/chat too, at the loaded window (the loop's later steps
@@ -2083,6 +2084,8 @@ extension ModelRouter {
             lastAnswerSource = AnswerSource(route: .server, model: model)
             let body = CustomServer.ollamaChatBody(model: model, messages: nativizeToolMessages(messages), numCtx: target.contextTokens,
                                                    think: target.thinking == true ? !reasoningOff : nil, stream: true, tools: tools)
+            // Walk-away rule 1 (step 5) — this step's request, streamed, for the system to carry if the user leaves.
+            offer?(CustomServer.request(base, "api/chat", method: "POST", body: body, timeout: 600))
             let r = try await CustomServer.streamOllamaChat(endpoint: endpoint, body: body,
                                                             onContent: onContentDelta, onThinking: onReasoningDelta)
             return AgentTurn(content: r.content, toolCalls: r.toolCalls)
@@ -2098,6 +2101,7 @@ extension ModelRouter {
         if let tools { body["tools"] = tools }
         if let effort { body["reasoning_effort"] = effort }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        if let offer { var copy = request; copy.timeoutInterval = 600; offer(copy) }
 
         let (bytes, response): (URLSession.AsyncBytes, URLResponse)
         do {
@@ -2133,6 +2137,57 @@ extension ModelRouter {
 }
 
 extension ModelRouter {
+    /// Librarian rebuild step 5 (walk-away) — a search-loop step's request built from the loop's messages, as
+    /// `streamAgentTurn` builds it (Ollama: native /api/chat at the loaded window; else /v1/chat/completions), for the
+    /// step the system carries while AirPad is away. Streamed, like every walk-away copy.
+    static func agentStepRequest(endpoint: String, model: String, messages: [[String: Any]], tools: [[String: Any]]?,
+                                 reasoningOff: Bool) async throws -> URLRequest {
+        guard let base = URL(string: endpoint) else { throw RouterError.ollamaBadEndpoint(endpoint) }
+        if let target = try? await CustomServer.chatTarget(endpoint: endpoint, maxAge: 300), target.kind.isOllama {
+            let body = CustomServer.ollamaChatBody(model: model, messages: nativizeToolMessages(messages), numCtx: target.contextTokens,
+                                                   think: target.thinking == true ? !reasoningOff : nil, stream: true, tools: tools)
+            return CustomServer.request(base, "api/chat", method: "POST", body: body, timeout: 600)
+        }
+        let effort = reasoningOff && !WikipediaGrounding.live31 ? await serverReasoningOff(base: base, model: model) : nil
+        var request = URLRequest(url: base.appendingPathComponent("v1/chat/completions"), timeoutInterval: 600)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        applyEndpointAuth(&request)
+        var body: [String: Any] = ["model": model, "stream": true, "messages": messages]
+        if let tools { body["tools"] = tools }
+        if let effort { body["reasoning_effort"] = effort }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return request
+    }
+
+    /// A search-loop step's reply read whole (the walk-away copy): Ollama's NDJSON or an OpenAI-style SSE stream. Nil
+    /// when it was cut short (no end marker).
+    static func parseAgentStep(_ data: Data) -> AgentTurn? {
+        var content = "", calls: [ToolCall] = [], done = false
+        var accum: [Int: (id: String, name: String, args: String)] = [:]
+        for raw in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("data:") {
+                let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                if payload == "[DONE]" { done = true; continue }
+                guard let o = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any],
+                      let c = (o["choices"] as? [[String: Any]])?.first else { continue }
+                if let d = c["delta"] as? [String: Any] {
+                    accumulateAgentDelta(d, content: &content, accum: &accum, onContentDelta: { _ in }, onReasoningDelta: { _ in })
+                }
+                if c["finish_reason"] is String { done = true }
+                continue
+            }
+            guard let l = CustomServer.parseChatLine(line) else { continue }
+            content += l.content
+            for c in l.toolCalls { calls.append(ToolCall(id: "call_\(calls.count)", name: c.name, argumentsJSON: c.args)) }
+            if l.done { done = true }
+        }
+        guard done else { return nil }
+        calls += accum.sorted { $0.key < $1.key }.map { idx, e in ToolCall(id: e.id.isEmpty ? "call_\(idx)" : e.id, name: e.name, argumentsJSON: e.args) }
+        return AgentTurn(content: content, toolCalls: calls)
+    }
+
     /// live-32 (2) — the `reasoning_effort` that turns a server model's thinking off (or as low as it goes), from LM Studio's
     /// model list (`/api/v1/models` → `capabilities.reasoning.allowed_options`): "off" → "none", else "low" when offered;
     /// nil for a model without the option or a server without the list (Ollama). Measured on T's qwen/qwen3.5-9b: a

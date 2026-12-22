@@ -104,6 +104,8 @@ struct SettingsView: View {
     @State private var quickSave = false   // 1.1-C (C1) — mirrors ShareShared.quickSave (App Group)
     /// live-28 (A2) — Web search on/off (the keys stay in the Keychain) and the provider.
     @AppStorage(WebSearchBackend.enabledKey) private var webSearchEnabled = true
+    /// Librarian rebuild step 5 — who runs Claude's searches ("" = the default: your key when one is saved).
+    @AppStorage(ClaudeSearch.runnerKey) private var claudeSearchRunner: String = ""
     @AppStorage(WebSearchBackend.providerKey) private var webSearchProvider = WebSearchBackend.Provider.brave.rawValue
     @State private var ollamaEndpoint = ""
     // Optional bearer token sent as `Authorization: Bearer <token>` on every request to
@@ -726,12 +728,33 @@ struct SettingsView: View {
                         Link("Get a Brave Search API key", destination: URL(string: "https://brave.com/search/api/")!)
                             .font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1)).tint(Color(hexString: "E8820A"))
                     }
+                    if FeatureFlags.cloudProviders { claudeSearchRunnerRow }
                 } else {
                     Text("Off: the Librarian answers General questions from the model's own knowledge and never searches. Your keys are kept.")
                         .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
                 }
             }
         }
+    }
+
+    /// Librarian rebuild step 5 (T 12-19) — Claude decides when to search; the user chooses who runs the search.
+    @ViewBuilder private var claudeSearchRunnerRow: some View {
+        let hasKey = !(webSearchProvider == WebSearchBackend.Provider.tavily.rawValue ? tavilySearchKey : braveSearchKey)
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let shown = claudeSearchRunner.isEmpty ? (hasKey ? ClaudeSearch.Runner.ownKey : .anthropic).rawValue : claudeSearchRunner
+        Text("Claude's searches")
+            .font(appFont.font(size: 15, weight: .semibold, relativeTo: .body))
+            .padding(.top, 10)
+        Picker("Claude's searches", selection: Binding(get: { shown }, set: { claudeSearchRunner = $0 })) {
+            ForEach(ClaudeSearch.Runner.allCases, id: \.rawValue) { Text($0.settingsLabel).tag($0.rawValue) }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("settings.claudeSearchRunner")
+        Text(shown == ClaudeSearch.Runner.ownKey.rawValue
+             ? (hasKey ? "Claude decides when to search; AirPad runs the search with your key above and hands Claude the results."
+                       : "Claude can't search until you add a key above, or choose Anthropic's search.")
+             : "Claude decides when to search; Anthropic runs the search. About 1¢ a search (up to \(ClaudeSearch.maxAnthropicSearches) a question), added to Claude's cost.")
+            .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
     }
 
     private var librarianSubmenu: some View {

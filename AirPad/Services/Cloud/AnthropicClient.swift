@@ -103,6 +103,18 @@ enum AnthropicClient {
         var outputTokens = 0
         var cacheReadTokens = 0
         var cacheWriteTokens = 0
+        /// Step 5 — searches Anthropic's web search tool ran for this answer (`usage.server_tool_use.web_search_requests`),
+        /// billed per search on top of tokens. Optional: answers saved before step 5 decode nil.
+        var webSearches: Int? = nil
+
+        /// A search turn's requests, added up (each request reports its own counts).
+        func adding(_ o: Usage) -> Usage {
+            var u = self
+            u.inputTokens += o.inputTokens; u.outputTokens += o.outputTokens
+            u.cacheReadTokens += o.cacheReadTokens; u.cacheWriteTokens += o.cacheWriteTokens
+            if o.webSearches != nil || u.webSearches != nil { u.webSearches = (u.webSearches ?? 0) + (o.webSearches ?? 0) }
+            return u
+        }
     }
 
     /// The last request that left the device, for "Show the last request" (testing builds): the exact body, the
@@ -139,6 +151,13 @@ enum AnthropicClient {
                                              pictures: r.draft.pictures, format: .anthropicBlocks),
         ]
         if !r.draft.system.isEmpty { b["system"] = r.draft.system }
+        // Step 5 — the search loop: the tool Claude may use, and the loop's later messages (Claude's blocks echoed back
+        // exactly, then the tool results), after the sealed messages.
+        if let tools = r.draft.tools.wire { b["tools"] = tools }
+        if !r.tail.isEmpty, var msgs = b["messages"] as? [[String: Any]] {
+            for t in r.tail { msgs.append(["role": t.role, "content": t.blocks]) }
+            b["messages"] = msgs
+        }
         return b
     }
 
@@ -269,6 +288,7 @@ enum AnthropicClient {
         if let v = j["output_tokens"] as? Int { u.outputTokens = v }
         if let v = j["cache_read_input_tokens"] as? Int { u.cacheReadTokens = v }
         if let v = j["cache_creation_input_tokens"] as? Int { u.cacheWriteTokens = v }
+        if let st = j["server_tool_use"] as? [String: Any], let v = st["web_search_requests"] as? Int { u.webSearches = v }
         return u
     }
 

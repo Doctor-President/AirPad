@@ -177,6 +177,23 @@ enum CloudBoundary {
         return SealedCloudRequest(draft: draft, checkedPrivateEntries: marks.count)
     }
 
+    /// Librarian rebuild step 5 — a later step of a Claude search turn: the sealed request plus what has happened since
+    /// (Claude's own blocks echoed back, the search results AirPad ran, Anthropic's search results). Every step passes
+    /// the same scan as `seal` (structural: no step of the loop leaves unchecked). Search results are the web's words,
+    /// not the library's, but a run of six words from a Private entry is refused wherever it comes from.
+    @MainActor static func extend(_ sealed: SealedCloudRequest, tail: [CloudTailTurn]) async throws -> SealedCloudRequest {
+        guard hasConsent(sealed.draft.provider) else { throw CloudBoundaryError.noConsent }
+        let marks = await privateEntries()
+        let f = fingerprints(marks)
+        let parts = tail.flatMap { CloudTailTurn.scannedText($0.content) }
+        if let hit = findPrivate(in: parts, exempt: sealed.draft.typedQuestion, fingerprints: f) {
+            refusals += 1
+            NSLog("[CloudBoundary] REFUSED a search step: it held %@", hit)
+            throw CloudBoundaryError.privateContent(hit)
+        }
+        return SealedCloudRequest(draft: sealed.draft, checkedPrivateEntries: marks.count, tail: tail)
+    }
+
     /// How many sends the guard refused this launch (the canary self-test expects 0: layers 1 and 2 must hold first).
     @MainActor static var refusals = 0
     #if DEBUG
@@ -223,6 +240,8 @@ struct CloudDraft: Sendable {
     var readEntries: [CloudReadEntry]
     /// Vision — this turn's pictures (they ride on the last user message). Checked by `seal`.
     var pictures: [ModelPicture] = []
+    /// Librarian rebuild step 5 — the search tool Claude gets for this turn (none on a Library turn).
+    var tools: ClaudeToolSet = .none
 
     /// Real roles, alternating, starting with a user turn (the Messages API refuses anything else): runs of the same
     /// role are joined, and a leading assistant turn is dropped.
@@ -246,11 +265,45 @@ struct CloudReadEntry: Codable, Hashable, Sendable {
 struct SealedCloudRequest: Sendable {
     let draft: CloudDraft
     let checkedPrivateEntries: Int
-    fileprivate init(draft: CloudDraft, checkedPrivateEntries: Int) {
+    /// Step 5 — the search loop's later messages (empty on the first request). Only `CloudBoundary.extend` adds them.
+    let tail: [CloudTailTurn]
+    fileprivate init(draft: CloudDraft, checkedPrivateEntries: Int, tail: [CloudTailTurn] = []) {
         self.draft = draft
         self.checkedPrivateEntries = checkedPrivateEntries
+        self.tail = tail
     }
     #if DEBUG
-    init(debugDraft: CloudDraft) { draft = debugDraft; checkedPrivateEntries = -1 }
+    init(debugDraft: CloudDraft, tail: [CloudTailTurn] = []) { draft = debugDraft; checkedPrivateEntries = -1; self.tail = tail }
     #endif
+}
+
+/// One message of a search loop's tail: a role and its content blocks as JSON (echoed back exactly as Anthropic sent
+/// them, or the tool results AirPad wrote).
+struct CloudTailTurn: Sendable, Equatable {
+    let role: String          // "assistant" | "user"
+    let content: Data         // a JSON array of content blocks
+
+    init(role: String, blocks: [[String: Any]]) {
+        self.role = role
+        self.content = (try? JSONSerialization.data(withJSONObject: blocks, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data("[]".utf8)
+    }
+    var blocks: [[String: Any]] { ((try? JSONSerialization.jsonObject(with: content)) as? [[String: Any]]) ?? [] }
+
+    /// Every readable string in the blocks (text, queries, tool results, titles, cited text) — not the opaque ones
+    /// (encrypted search content, signatures), which are Anthropic's own and carry no words.
+    static func scannedText(_ content: Data) -> [String] {
+        var out: [String] = []
+        func walk(_ v: Any, key: String?) {
+            if let s = v as? String {
+                if let key, ["encrypted_content", "encrypted_index", "signature", "data", "type", "id", "tool_use_id"].contains(key) { return }
+                out.append(s)
+            } else if let d = v as? [String: Any] {
+                for (k, x) in d { walk(x, key: k) }
+            } else if let a = v as? [Any] {
+                for x in a { walk(x, key: key) }
+            }
+        }
+        if let o = try? JSONSerialization.jsonObject(with: content) { walk(o, key: nil) }
+        return out
+    }
 }

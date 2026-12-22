@@ -46,6 +46,39 @@ struct CostEstimate: Equatable, Sendable {
            model: sealed.draft.model, typicalAnswer: typicalAnswer, maxTokens: sealed.draft.maxTokens)
     }
 
+    /// Step 5 — how many searches the estimate counts ("about": one when the question looks like one Claude would search,
+    /// else none; "up to": the most the turn allows). Nil on a turn without the search tool.
+    var searchesTypical: Int?
+    var searchesMax: Int?
+    /// Anthropic's search: about 4,000 tokens of results a search (they count as input) plus 1¢. The user's key: the
+    /// ~3,000-token packet AirPad hands back, and one more request a step (each sends the turn so far again).
+    static let anthropicResultTokens = 4_000
+    static let ownKeyResultTokens = WebEvidence.claudeTokens
+    static let toolCallTokens = 60
+
+    func withSearch(_ runner: ClaudeSearch.Runner, likely: Bool) -> CostEstimate {
+        var e = self
+        let typical = likely ? 1 : 0
+        let most = runner == .anthropic ? ClaudeSearch.maxAnthropicSearches : 3
+        e.searchesTypical = typical
+        e.searchesMax = most
+        guard let p = ClaudePrices.price(for: model), let a = aboutUSD, let u = upToUSD else { return e }
+        func extra(_ n: Int, inflate: Double) -> Double {
+            guard n > 0 else { return 0 }
+            switch runner {
+            case .anthropic:
+                return Double(n * Self.anthropicResultTokens) * inflate * p.input / 1_000_000 + Double(n) * ClaudePrices.searchFeeUSD
+            case .ownKey:
+                // n steps: each resends the input so far, which grows by a packet a step.
+                let resent = Double(n) * Double(inputTokens) * inflate + Double(Self.ownKeyResultTokens * n * (n + 1) / 2)
+                return (resent * p.input + Double(n * Self.toolCallTokens) * p.output) / 1_000_000
+            }
+        }
+        e.aboutUSD = a + extra(typical, inflate: 1)
+        e.upToUSD = u + extra(most, inflate: 1 + Self.textError)
+        return e
+    }
+
     /// "less than 1¢", "3¢", "$1.20".
     static func money(_ usd: Double) -> String {
         if usd < 0.005 { return "less than 1¢" }
@@ -96,7 +129,8 @@ struct PlanCard: Identifiable, Equatable {
     static func why(_ e: CostEstimate, mode: ClaudeHand.Mode = ClaudeHand.mode, line: Double = ClaudeHand.costLine) -> String {
         if mode == .always { return "You asked to see the card before every request." }
         if e.aboutUSD == nil { return "No price on file for \(e.model), so the cost can't be checked against your line." }
-        return "Above your cost line of \(CostEstimate.money(line)) a turn."
+        let searching = (e.searchesTypical ?? 0) > 0 ? " (counting one web search)" : ""
+        return "Above your cost line of \(CostEstimate.money(line)) a turn\(searching)."
     }
 
     /// "23 entries · June · about 3¢, up to 5¢" / "4 entries · 2 pictures · about 1¢" / "This chat · less than 1¢".

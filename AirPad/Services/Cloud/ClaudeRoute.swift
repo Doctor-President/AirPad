@@ -90,13 +90,16 @@ enum ClaudePrices {
         ("claude-haiku-5-5", Price(input: 0.10, output: 0.50)),
         ("claude-fable-5-2", Price(input: 8, output: 40)),
     ]
+    /// Step 5 — Anthropic's web search tool: $10 per 1,000 searches on top of tokens (platform.claude.com web search
+    /// tool page, read 2026-12-22); a failed search isn't billed.
+    static let searchFeeUSD = 0.01
     static func price(for model: String) -> Price? { table.first { model.hasPrefix($0.prefix) }?.price }
 
     /// Estimated USD for one answer's usage, or nil when the model has no price on file.
     static func estimate(_ u: AnthropicClient.Usage, model: String) -> Double? {
         guard let p = price(for: model) else { return nil }
         let input = Double(u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens)
-        return (input * p.input + Double(u.outputTokens) * p.output) / 1_000_000
+        return (input * p.input + Double(u.outputTokens) * p.output) / 1_000_000 + Double(u.webSearches ?? 0) * searchFeeUSD
     }
 
     static func dollars(_ v: Double) -> String {

@@ -124,6 +124,18 @@ enum WalkAway {
         let readEntries: [CloudReadEntry]
     }
 
+    /// Librarian rebuild step 5 (rule 1: "every step of the search loop handed over"). A search-loop step is offered with
+    /// what to do when its reply comes back while AirPad is away: run the searches the reply asks for (in the few seconds
+    /// iOS gives when the system's session wakes AirPad) and start the next step as a new background request, or deliver
+    /// the answer. In-process only: if iOS ended AirPad meanwhile, the reply can't be continued and pick-up asks again.
+    enum StepOutcome {
+        case answer(text: String, candidates: [ChatSession.Message.Citation], activities: [ChatSession.ToolActivity],
+                    usage: AnthropicClient.Usage?, model: String)
+        case next(Recipe, StepContinuation)
+        case failed(String)
+    }
+    typealias StepContinuation = @MainActor @Sendable (Data) async -> StepOutcome
+
     /// `ModelRouter` offers its server request here as it starts (any thread): the plain stream or a tool-loop step.
     static func offerServerRecipe(_ r: Recipe) {
         Task { @MainActor in Turn.current?.offer(r) }
@@ -297,6 +309,36 @@ enum WalkAway {
                 }
             }
             grace = id
+        }
+
+        /// Step 5 — what continues the loop after the handed-over step (nil on a plain turn).
+        private(set) var continuation: StepContinuation?
+        /// How many background steps this turn has run (the log and the self-test read it).
+        private(set) var backgroundSteps = 0
+
+        /// A search-loop step's request, with what follows it. Replaces the previous step's (a finished step is never
+        /// handed over: the next one is).
+        func offerStep(_ r: Recipe, next: @escaping StepContinuation) {
+            guard WalkAway.enabled, !ended, !handedOff else { return }
+            continuation = next
+            offer(r)
+        }
+
+        /// A loop step's reply has arrived on screen: that request is finished, so leaving now waits for the next step's
+        /// request (handed over the moment it forms) instead of sending this one again.
+        func stepDone() {
+            guard !handedOff else { return }
+            recipe = nil
+            continuation = nil
+        }
+
+        /// A background step came back with more to do: the next request goes out from here.
+        func continueInBackground(_ r: Recipe, next: @escaping StepContinuation) {
+            backgroundSteps += 1
+            continuation = next
+            WalkAway.log("search loop: step \(backgroundSteps + 1) handed over from the background")
+            bgTask = Background.shared.start(r, turn: self, late: true)
+            if bgTask == nil { delivered(ok: false) }
         }
 
         /// A request for this turn exists (the plain stream, a search step, Claude's sealed call). Kept as the one to
@@ -513,7 +555,14 @@ enum WalkAway {
             return URLSession(configuration: c, delegate: self, delegateQueue: nil)
         }()
 
-        struct Tag: Codable { let chatID: UUID; let messageID: UUID; let route: String; let model: String; var candidates: [ChatSession.Message.Citation]? }
+        struct Tag: Codable {
+            let chatID: UUID; let messageID: UUID; let route: String; let model: String
+            var candidates: [ChatSession.Message.Citation]?
+            /// Step 5 — a search-loop step (its reply may ask for more searches, so it is never read as the answer itself).
+            var loop: Bool? = nil
+            /// The search rows of the steps run while away (shown above the answer when it is delivered).
+            var activities: [ChatSession.ToolActivity]? = nil
+        }
 
         @MainActor @discardableResult func start(_ r: Recipe, turn: Turn, late: Bool) -> URLSessionUploadTask? {
             let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("walkaway", isDirectory: true)
@@ -525,7 +574,8 @@ enum WalkAway {
             var req = r.request
             req.httpBody = nil
             let task = session.uploadTask(with: req, fromFile: file)
-            let tag = Tag(chatID: turn.chatID, messageID: turn.messageID, route: r.route.rawValue, model: r.model, candidates: turn.candidates)
+            let tag = Tag(chatID: turn.chatID, messageID: turn.messageID, route: r.route.rawValue, model: r.model, candidates: turn.candidates,
+                          loop: turn.continuation != nil ? true : nil)
             task.taskDescription = (try? JSONEncoder().encode(tag)).map { String(decoding: $0, as: UTF8.self) }
             task.resume()
             WalkAway.log("hand-over: background request started\(late ? " from the background" : "") (\(r.route.rawValue), \(r.request.httpBody?.count ?? 0) bytes, \(WalkAway.addressClass(r.request.url)), task \(task.taskIdentifier))")
@@ -581,7 +631,27 @@ enum WalkAway {
             WalkAway.log("background task \(task.taskIdentifier) done · HTTP \(status) · \(data.count) bytes\(error.map { " · error \(WalkAway.describe($0))" } ?? "")")
             Task { @MainActor in
                 guard let tag else { WalkAway.log("background request ended without its tag"); return }
-                let parsed = (error == nil && status == 200) ? WalkAway.parse(data, route: tag.route) : nil
+                // Step 5 — a search-loop step: its continuation reads the reply (more searches, or the answer).
+                if let turn = Turn.live.first(where: { $0.messageID == tag.messageID }), let next = turn.continuation {
+                    let tid = UIApplication.shared.beginBackgroundTask(withName: "walkaway-loop-step") {}
+                    defer { UIApplication.shared.endBackgroundTask(tid) }
+                    guard error == nil, status == 200 else { WalkAway.deliver(tag: tag, parsed: nil); return }
+                    switch await next(data) {
+                    case .next(let r, let c):
+                        turn.continueInBackground(r, next: c)
+                    case .answer(let text, let candidates, let activities, let usage, let model):
+                        var t = tag
+                        t.candidates = candidates
+                        t.activities = activities
+                        WalkAway.deliver(tag: t, parsed: Parsed(text: text, usage: usage, model: model))
+                    case .failed(let why):
+                        WalkAway.log("search loop: the background step couldn't go on (\(why))")
+                        WalkAway.deliver(tag: tag, parsed: nil)
+                    }
+                    return
+                }
+                if tag.loop == true { WalkAway.log("search loop: a step came back after AirPad was relaunched; it can't go on (asked again on return)") }
+                let parsed = (error == nil && status == 200 && tag.loop != true) ? WalkAway.parse(data, route: tag.route) : nil
                 WalkAway.deliver(tag: tag, parsed: parsed)
             }
         }
@@ -644,7 +714,7 @@ enum WalkAway {
                 CloudSpend.record(u, model: parsed.model ?? tag.model, countsAnswer: false)   // a repeated request adds cost, not an answer
             }
             if let s = turn?.session, s.id == tag.chatID {
-                log(s.walkAwayDeliver(messageID: tag.messageID, text: parsed.text, usage: parsed.usage, model: parsed.model ?? tag.model, candidates: tag.candidates))
+                log(s.walkAwayDeliver(messageID: tag.messageID, text: parsed.text, usage: parsed.usage, model: parsed.model ?? tag.model, candidates: tag.candidates, activities: tag.activities ?? []))
             } else {
                 var all = pending; all.append(Pending(tag: tag, parsed: parsed)); pending = all
                 log("answer kept until its chat is open again")
@@ -670,7 +740,8 @@ enum WalkAway {
             let s = session ?? Turn.live.first { $0.chatID == p.tag.chatID }?.session
             if let s, s.id == p.tag.chatID {
                 log("kept answer applied: " + s.walkAwayDeliver(messageID: p.tag.messageID, text: p.parsed.text, usage: p.parsed.usage,
-                                                                 model: p.parsed.model ?? p.tag.model, candidates: p.tag.candidates))
+                                                                 model: p.parsed.model ?? p.tag.model, candidates: p.tag.candidates,
+                                                                 activities: p.tag.activities ?? []))
             } else { left.append(p) }
         }
         pending = left

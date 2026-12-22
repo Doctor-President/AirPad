@@ -134,6 +134,10 @@ enum WebEvidence {
         let k = max(topK, chars / (passageChars * 3 / 4))   // passages run ~¾ of `passageChars`
         return Budget(chars: chars, topK: k, perSource: max(perSource, k / 3), label: label)
     }
+    /// Librarian rebuild step 5 — Claude with the user's own search key: a bigger room than the largest local model (its
+    /// window is 200k+), still bounded so a three-search turn stays a few cents (~3,000 tokens a search).
+    static let claudeTokens = 3_000
+    static var claudeWebBudget: Budget { budget(tokens: claudeTokens, charsPerToken: 3.5, label: "claude ~\(claudeTokens) tok") }
     /// Apple Intelligence on-device (4,096-token window).
     static var appleWebBudget: Budget {
         Live37.selection ? budget(tokens: appleTokens, charsPerToken: appleCharsPerToken, label: "apple ~\(appleTokens) tok")

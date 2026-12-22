@@ -17,12 +17,32 @@ enum RebuildSelfTest {
         let t = Rec()
         step1(t)
         step2(t)
+        step4(t)
         let pass = t.rows.filter { $0.hasPrefix("PASS") }.count
         let out = "REBUILD-SELFTEST \(t.fails == 0 ? "PASS" : "FAIL") — \(pass)/\(pass + t.fails)\n" + t.rows.joined(separator: "\n")
         if let path = UserDefaults.standard.string(forKey: "RebuildSelfTestOut") {
             try? out.write(toFile: path, atomically: true, encoding: .utf8)
         }
         return out
+    }
+
+    // MARK: Step 4 — the privacy audit list (cost card rows join here)
+
+    static func step4(_ t: Rec) {
+        let base = Date(timeIntervalSince1970: 1_790_000_000)
+        var nodes: [Node] = []
+        for i in 0..<3_000 {
+            var n = Node(id: "audit-\(i)", createdAt: base.addingTimeInterval(Double(i) * 3_600), updatedAt: base, title: "Entry \(i)", summary: "", tags: [])
+            n.isPrivate = i % 50 == 0
+            nodes.append(n)
+        }
+        let t0 = Date()
+        let rows = PrivacyAudit.rows(from: nodes)
+        let ms = Date().timeIntervalSince(t0) * 1000
+        t.row("audit: 3,000 entries listed in under 100 ms", ms < 100 && rows.count == 3_000, String(format: "%.1f ms", ms))
+        t.row("audit: newest first", rows.first?.id == "audit-2999" && rows.last?.id == "audit-0")
+        t.row("audit: two sections from the one mark", rows.filter(\.isPrivate).count == 60 && rows.filter { !$0.isPrivate }.count == 2_940)
+        t.row("audit: the lower section says a cloud model may read them", PrivacyAudit.lowerSectionNote.contains("cloud model may read"))
     }
 
     // MARK: Step 1 — the pill, what was read, walk-away

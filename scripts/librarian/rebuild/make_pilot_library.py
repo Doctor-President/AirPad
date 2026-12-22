@@ -57,8 +57,9 @@ def make(rows, out, shift, summaries=None):
         n = {"collection_ids": [], "connections": [], "created_at": ts, "description_on_card": bool(summ), "domain_confirmed": False,
              "embedding_version": 0, "entry_schema_version": 4, "id": nid, "is_journal_entry": False, "is_meta": False,
              "is_private": False, "items": items, "needs_ai_processing": False, "needs_review": False,
-             "substrate_layout_version": 0, "summary": summ, "title_source": "user", "summary_source": "user" if summ else "",
+             "substrate_layout_version": 0, "summary": summ, "title_source": "user",
              "tag_sources": {}, "tags": [], "threads": [], "title": title_of(r), "updated_at": ts}
+        if summ: n["summary_source"] = "user"   # an empty string isn't a TagSource: the app refused the whole library
         json.dump(n, open(os.path.join(d, "node.json"), "w", encoding="utf-8"), indent=2, ensure_ascii=False)
 
 

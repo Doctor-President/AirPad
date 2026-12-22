@@ -722,6 +722,7 @@ struct DebugScreenHost: View {
         case "websearch": return .webSearch
         case "librarian": return .librarian
         case "privacy":   return .privacy
+        case "privatereview": return .privateReview   // Librarian rebuild — the privacy audit list
         case "about":     return .about
         case "appearance": return .appearance   // ws-fluted-glass — the glass toggles
         case "support":   return .support      // pro-build — the tip jar

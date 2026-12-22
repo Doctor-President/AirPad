@@ -41,6 +41,7 @@
 		0AA9E90E14FF4D0A7DF18E29 /* DisplayImageDiskCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CF2173782443812D024FDE3 /* DisplayImageDiskCache.swift */; };
 		0B85024B4DD95ADE1D73DF2E /* SourceSerif4-SemiboldItalic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 36746C9E05B99C06E6564DA4 /* SourceSerif4-SemiboldItalic.ttf */; };
 		0BDC0D9673887E9A870AAE8A /* GoodFlowSignals.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67B32C157AA0E730008265C2 /* GoodFlowSignals.swift */; };
+		0D086F71D71A2AB495B1A74C /* PrivacyAuditUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45C0E68BE35CBE5AE981270 /* PrivacyAuditUI.swift */; };
 		0D0F9BF7BDE19BC6BF4E9A29 /* MarkdownBlockParserSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 360B7A6DADF89ED7B6D1DD3E /* MarkdownBlockParserSelfTest.swift */; };
 		0DA4D90F51F7EBBB06AF43BF /* UMAPRandom.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EAC56542567C77B0E89E836 /* UMAPRandom.swift */; };
 		0DAFF676BA9C3EAA6A1D04FB /* RelatedNodesSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1418C24367159079E8597E6C /* RelatedNodesSection.swift */; };
@@ -455,6 +456,7 @@
 		BBA0C41339806A487FD74C7C /* FieldValueSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3555E8AE351646CB6D4A2886 /* FieldValueSelfTest.swift */; };
 		BC4D8EDC2E3EC93B74EF342F /* PeekPillStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF5E2E9E140FAB95C76681A3 /* PeekPillStyle.swift */; };
 		BCA2CD4B3F9EBD7C2D4FF631 /* GauntletTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23ECDDE27DD9E25B6ED253D9 /* GauntletTap.swift */; };
+		BCCADE2533D28378C021A43A /* PrivacyAuditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEDE96892BCCE18A7614F53F /* PrivacyAuditView.swift */; };
 		BCD5DDC7AA4CF6AB59A82FFA /* ShareImportItems.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CBFC13F8D66EB937FAA1B1E /* ShareImportItems.swift */; };
 		BCEA38610D7EEB032A314769 /* DocumentImportNaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41588CCE3CAAFC09130BFE25 /* DocumentImportNaming.swift */; };
 		BD1E22A497F298232CAB8ACC /* BlobLook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A9ACA42AACFB95AA7DAC122 /* BlobLook.swift */; };
@@ -1059,6 +1061,7 @@
 		BDC4C16B56698F279465B01A /* ChatTableSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTableSelfTest.swift; sourceTree = "<group>"; };
 		BE499E529F1B439D3EDD8816 /* UMAPGraph.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UMAPGraph.swift; sourceTree = "<group>"; };
 		BEA4AFE38DA4FFBCF4A88C9E /* AnswerCap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnswerCap.swift; sourceTree = "<group>"; };
+		BEDE96892BCCE18A7614F53F /* PrivacyAuditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyAuditView.swift; sourceTree = "<group>"; };
 		BFEEDFEDD44210E97589A4FE /* bigshouldersbold_msdf.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = bigshouldersbold_msdf.png; sourceTree = "<group>"; };
 		C24E73996610B9E23DEB38A1 /* LiveWebUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveWebUI.swift; sourceTree = "<group>"; };
 		C35140138304B4308B90A0F6 /* ChatPinning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatPinning.swift; sourceTree = "<group>"; };
@@ -1066,6 +1069,7 @@
 		C3FFA73288300E8E7B5FBA46 /* FeatureFlags.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeatureFlags.swift; sourceTree = "<group>"; };
 		C438DCDE3DCF26ECB6207FEA /* SourceSerif4-OFL.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "SourceSerif4-OFL.txt"; sourceTree = "<group>"; };
 		C444FABBF789F31A3347DE13 /* AppleDeclineSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleDeclineSheet.swift; sourceTree = "<group>"; };
+		C45C0E68BE35CBE5AE981270 /* PrivacyAuditUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyAuditUI.swift; sourceTree = "<group>"; };
 		C49FE808E3476860F4E68D4F /* CoverFlowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoverFlowView.swift; sourceTree = "<group>"; };
 		C55163905311AA6FA6394E78 /* BlobParityRig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlobParityRig.swift; sourceTree = "<group>"; };
 		C6CE4B33C6F4682BF9799EC2 /* SpriteKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SpriteKit.framework; path = System/Library/Frameworks/SpriteKit.framework; sourceTree = SDKROOT; };
@@ -1387,6 +1391,7 @@
 				7FC43A8B0D183F958015F2A8 /* PerfParity.swift */,
 				4771A71BAAF540EA68EAB025 /* PhotoHandoffName.swift */,
 				FB2DFB50C4CBFDAC9D650DE9 /* PlusCaptureOverlap.swift */,
+				C45C0E68BE35CBE5AE981270 /* PrivacyAuditUI.swift */,
 				066F0ECD5D6906ADAF3A2FDF /* ProScreenshots.swift */,
 				84A5A86127573E1A97D3BB7D /* RangeCitationChips.swift */,
 				87ABAE5EF1669794E0C9F8F8 /* RecorderRender.swift */,
@@ -1603,6 +1608,7 @@
 				360B7A6DADF89ED7B6D1DD3E /* MarkdownBlockParserSelfTest.swift */,
 				21D283503B6CC7FE116CC91F /* ModelPicker.swift */,
 				79E037887ACAB98E256B2A95 /* PictureAttach.swift */,
+				BEDE96892BCCE18A7614F53F /* PrivacyAuditView.swift */,
 			);
 			path = Chat;
 			sourceTree = "<group>";
@@ -2520,6 +2526,7 @@
 				11C42FC34B82CEE131822152 /* PerfParity.swift in Sources */,
 				0F4F8C758E92903FD2A05D23 /* PhotoHandoffName.swift in Sources */,
 				8F858857A22B2EBF7D206FCC /* PlusCaptureOverlap.swift in Sources */,
+				0D086F71D71A2AB495B1A74C /* PrivacyAuditUI.swift in Sources */,
 				EE930D753CB83240E0F65FCC /* ProScreenshots.swift in Sources */,
 				4D5DE03C0D6096C8DA1D7B6D /* RangeCitationChips.swift in Sources */,
 				8D6452684E76A0BC003DB116 /* RecorderRender.swift in Sources */,
@@ -2864,6 +2871,7 @@
 				95973AD12D5D10B23140EE1E /* PickedFolder.swift in Sources */,
 				F92612AD4EBCDCEC0EEF5719 /* PictureAttach.swift in Sources */,
 				8D99DC4617A52B993992A45E /* PlaybackAudioSession.swift in Sources */,
+				BCCADE2533D28378C021A43A /* PrivacyAuditView.swift in Sources */,
 				B5E9F4EDD8A5E613A198B1C0 /* PrivateEntries.swift in Sources */,
 				F1C72436EB4580D8A7AF7CB5 /* PrivateEntryPlaceholder.swift in Sources */,
 				1AA3141530F04F4090790F8C /* ProStore.swift in Sources */,

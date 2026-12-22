@@ -29,6 +29,7 @@ struct SettingsView: View {
         case library, tags, models, webSearch, librarian, appearance, privacy, about, support
         case macModels, advanced   // nested under Models
         case serverModels          // 1.1-D — nested under Your own models
+        case privateReview         // Librarian rebuild — the privacy audit list, nested under Privacy
         #if DEBUG
         case developer
         #endif
@@ -293,6 +294,7 @@ struct SettingsView: View {
         case .librarian: librarianSubmenu
         case .appearance: appearanceSubmenu
         case .privacy:   privacySubmenu
+        case .privateReview: PrivacyAuditView()
         case .about:     aboutSubmenu
         case .support:   submenuScroll(header: { submenuHeader(icon: "heart.fill", tint: "D6336C", title: "Support AirPad",
                              blurb: "Tips keep AirPad going. They unlock nothing.") }) { TipJarView() }
@@ -780,6 +782,25 @@ struct SettingsView: View {
         submenuScroll(header: { submenuHeader(icon: "lock.fill", tint: "3A8DDE", title: "Privacy",
             blurb: "What AirPad keeps, and where.") }) {
             appLockSection   // 1.1-A (A6)
+            // Librarian rebuild (T 12-21) — the privacy audit list: every entry, Private first, one tap to move one.
+            if FeatureFlags.cloudProviders {
+                NavigationLink(value: Dest.privateReview) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Review what's private").font(appFont.font(size: 15, weight: .medium, relativeTo: .subheadline))
+                                .foregroundStyle(AppearancePalette.ink)
+                            Text("Every entry in two lists, Private and everything else. A tap moves an entry between them.")
+                                .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.45))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(AppearancePalette.ink.opacity(0.3))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.privateReview")
+            }
             if !hasAnyFrontierKey {
                 HStack(spacing: 8) {
                     Image(systemName: "lock.fill").font(.caption).foregroundStyle(.green.opacity(0.8))

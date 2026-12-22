@@ -227,6 +227,36 @@ final class ChatSession {
         turnTask = Task { await work(); WalkAway.release(prep) }
     }
 
+    /// Librarian rebuild step 4 — the plan card waiting for the user (nil when none). The transcript shows it in the
+    /// answer's place; nothing has been sent while it shows, and the turn clock doesn't run.
+    private(set) var pendingPlan: PlanCard?
+    @ObservationIgnored private var planContinuation: CheckedContinuation<PlanCard.Choice, Never>?
+    /// What the last card offered and what was chosen (the self-tests and the recorder read it).
+    @ObservationIgnored private(set) var lastPlan: (card: PlanCard, choice: PlanCard.Choice)?
+
+    /// Show `card` and wait for Send / Read them all / Cancel. A Stop (or the turn ending) while it waits = Cancel.
+    private func awaitPlan(_ card: PlanCard) async -> PlanCard.Choice {
+        if let auto = PlanCard.autoChoice { lastPlan = (card, auto); return auto }
+        let choice: PlanCard.Choice = await withTaskCancellationHandler {
+            await withCheckedContinuation { c in
+                planContinuation = c
+                pendingPlan = card
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.answerPlan(.cancel) }
+        }
+        lastPlan = (card, choice)
+        return choice
+    }
+
+    /// The card's buttons.
+    func answerPlan(_ choice: PlanCard.Choice) {
+        guard let c = planContinuation else { return }
+        planContinuation = nil
+        pendingPlan = nil
+        c.resume(returning: choice)
+    }
+
     /// The Ask bar's Stop while an answer streams: keep what arrived, mark it stopped, end the turn.
     func stopAnswer() {
         guard isStreaming else { return }
@@ -266,6 +296,15 @@ final class ChatSession {
             self.stop(.tooLong)
         }
     }
+
+    /// The turn clock again after the plan card (it doesn't count the time the card waited). Keeps any stop already asked.
+    private func rearmTurnLimit() {
+        guard stopRequest == nil, !Task.isCancelled else { return }
+        armTurnLimit()
+    }
+
+    /// Librarian rebuild step 4 — the last Claude turn's estimate (the self-tests compare it with the exact usage).
+    @ObservationIgnored private(set) var lastEstimate: CostEstimate?
 
     private func endTurnLimit() {
         turnWatchdog?.cancel(); turnWatchdog = nil
@@ -512,7 +551,7 @@ final class ChatSession {
     /// `generalKnowledge` (CH Session 2) — a General turn with no web search behind it: its answer streams through
     /// `WebAnswerFilter` (no tool ran, so only a URL the user typed may appear) and, when the question is FACTUAL
     /// (T ruling 2026-10-09), carries the app's general-knowledge line.
-    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil, pictures: [ModelPicture] = [], picturesAvailable: Int? = nil, scopeNote: String? = nil) async {
+    func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil, pictures: [ModelPicture] = [], picturesAvailable: Int? = nil, scopeNote: String? = nil, planContext: PlanContext? = nil) async {
         guard !displayText.isEmpty, !isStreaming else { return }
         streamingScopeNote = scopeNote
 
@@ -636,16 +675,62 @@ final class ChatSession {
                 draft.pictures = pictures   // vision — checked by `seal` (the fourth check), sent as image blocks
                 draft.userTypedHistory = history.filter { $0["role"] == "user" }.compactMap { $0["content"] }
                 let sealed = try await CloudBoundary.seal(draft)
+                // Librarian rebuild step 4 — the cost before sending, from the sealed request (what will really go). The
+                // card shows per the hand's setting; while it waits nothing is sent and the turn clock is off.
+                let estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: packetTurn))
+                LibRec.set("plan", .row([("estInputTokens", .int(estimate.inputTokens)), ("estPictureTokens", .int(estimate.pictureTokens)),
+                                         ("aboutMicroUSD", .int(Int((estimate.aboutUSD ?? -1) * 1_000_000))),
+                                         ("upToMicroUSD", .int(Int((estimate.upToUSD ?? -1) * 1_000_000))),
+                                         ("shown", .bool(PlanCard.showsForClaude(estimate)))]))
+                lastEstimate = estimate
+                if PlanCard.showsForClaude(estimate) {
+                    let card = PlanCard(cloud: true, modelName: ClaudeCatalog.shared.name(for: cloudModel),
+                                        headline: PlanCard.headline(entries: cloudReads.count, range: planContext?.rangeLabel,
+                                                                    rangeTotal: planContext?.rangeTotal, pictures: pictures.count,
+                                                                    cost: estimate.line ?? "about \(estimate.inputTokens.formatted()) tokens in"),
+                                        why: PlanCard.why(estimate), scope: scopeNote, estimate: estimate,
+                                        entries: cloudReads, pictures: pictures.count, readAllMinutes: nil)
+                    turnWatchdog?.cancel()
+                    let choice = await awaitPlan(card)
+                    if choice == .cancel || Task.isCancelled {
+                        if stopRequest == nil { stopRequest = .notSent; walkAwayEndWhy = "cancelled on the plan card" }
+                        throw CancellationError()
+                    }
+                    rearmTurnLimit()
+                }
                 walkAway.claudeRecipe = WalkAway.claudeRecipe(sealed)   // the same sealed request, for the system to carry
                 let record = AnthropicClient.TurnRecord()
                 cloudRecord = record
                 ModelRouter.lastAnswerSource = .init(route: .server, model: ChatProvenance.cloudTag(cloudModel))
                 stream = AnthropicClient.stream(sealed, record: record)
             } else {
+                // Librarian rebuild step 4 (open point 1) — a dated question whose entries didn't all fit a local model:
+                // the card offers "Read them all (about N min)"; Send keeps the one-line summaries (the default).
+                var userContent = modelText
+                if let readAll = planContext?.readAll {
+                    let card = PlanCard(cloud: false, modelName: route.displayName,
+                                        headline: PlanCard.headline(entries: packetReads?.count ?? 0, range: planContext?.rangeLabel,
+                                                                    rangeTotal: planContext?.rangeTotal, pictures: pictures.count, cost: nil),
+                                        why: nil, scope: scopeNote, estimate: nil, entries: packetReads ?? [], pictures: pictures.count,
+                                        readAllMinutes: readAll.minutes)
+                    turnWatchdog?.cancel()
+                    let choice = await awaitPlan(card)
+                    if choice == .cancel || Task.isCancelled {
+                        if stopRequest == nil { stopRequest = .notSent; walkAwayEndWhy = "cancelled on the plan card" }
+                        throw CancellationError()
+                    }
+                    if choice == .readAll {
+                        prefillNotice = "Reading them all: round 1 of \(readAll.rounds)…"
+                        userContent = try await readAll.run { [weak self] i, n in self?.prefillNotice = "Reading them all: round \(i) of \(n)…" }
+                        prefillNotice = "Writing the answer from the notes…"
+                        LibRec.set("readAll", .row([("rounds", .int(readAll.rounds)), ("packetChars", .int(userContent.count))]))
+                    }
+                    rearmTurnLimit()
+                }
                 stream = ModelRouter.generateStreaming(
                     systemPrompt: systemPrompt,
                     history: history,
-                    userContent: modelText,
+                    userContent: userContent,
                     numCtx: numCtx,
                     maxTokens: maxTokens,
                     requestID: hostRequestID,

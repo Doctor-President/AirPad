@@ -23,7 +23,8 @@
 # started and only when no other registered run is alive, else it prints their PIDs and leaves them up.
 # Env: GATES_OLLAMA_BIN, GATES_OLLAMA_MODELS (CC's scratch Ollama + its model store), GATES_SIM_NAME,
 #      GATES_GAUNTLET_MODEL (qwen3.5:4b), GATES_SMALL (qwen3.5:4b), GATES_MID (qwen3.5:9b), GATES_FIXTURE,
-#      GATES_BENCH_ONLY (case IDs for bench.sh --only, a smoke run), GATES_GAUNTLET_ONLY (-GauntletOnly value).
+#      GATES_BENCH_ONLY (case IDs for bench.sh --only, a smoke run), GATES_GAUNTLET_ONLY (-GauntletOnly value),
+#      GATES_EXTRA_ARGS (more launch args for every bench route, e.g. "-PlanCardAuto readAll").
 #
 # The harness (bench.sh, bench.py, gauntlet_routes.sh, standin.py, scratch_host.sh, the cases) is the checkout this
 # script lives in, so copying it into the rebuild worktree measures that worktree's cases too.
@@ -163,6 +164,7 @@ if has $GATES bench; then
       claude) route=apple;  model=-;      extra=(-CloudStandinRoute YES $STANDIN_ARGS); need_standin ;;
       *) say "unknown route $r"; continue ;;
     esac
+    extra+=(${=GATES_EXTRA_ARGS:-})   # e.g. GATES_EXTRA_ARGS="-PlanCardAuto readAll" (step 4: the card's Read them all)
     fresh_app || exit 1   # route state persists in UserDefaults: a clean container per route
     for s in ${(s:,:)SETS}; do
       d=$OUT/bench/$s-$r

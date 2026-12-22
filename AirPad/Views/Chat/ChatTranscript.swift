@@ -454,6 +454,10 @@ struct StreamingTail: View {
                 // moment the first token lands. Falls back to the shimmer for private/general chat
                 // (no prefill notice). Keeps its own leading layout — not block-wrapped text.
                 VStack(alignment: .leading, spacing: 6) {
+                if let card = session.pendingPlan {
+                    // Librarian rebuild step 4 — the plan card waits in the answer's place; nothing is sent yet.
+                    PlanCardView(card: card, session: session)
+                } else {
                 if let note = session.streamingScopeNote { ScopeNoteLine(text: note) }
                 HStack(alignment: .top, spacing: 8) {
                     if let notice = session.prefillNotice {
@@ -464,6 +468,7 @@ struct StreamingTail: View {
                         ThinkingShimmerView()
                     }
                     Spacer(minLength: 40)
+                }
                 }
                 }
             } else {

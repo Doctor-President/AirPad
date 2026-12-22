@@ -362,6 +362,7 @@ enum CloudKeysSelfTest {
             }
         }
         PrivateEntries.shared.debugSetRevealed(false)
+        await planCard(store: store, publicTitles: pub.prefix(3).map(\.title), t: t)
         let refusals = CloudBoundary.refusals - refusalsBefore
         // A refusal is either the guard catching what layers 1–2 let through (a failure), or a PUBLIC entry that repeats a
         // private entry's words (the Sample Library has two drafts that open alike): the guard refuses those words
@@ -386,6 +387,58 @@ enum CloudKeysSelfTest {
         for p in priv {
             if let k = store.nodes.firstIndex(where: { $0.id == p.id }) { store.nodes[k].isPrivate = false; store.nodes[k].title = p.original }
         }
+    }
+
+    // MARK: - plan card (Librarian rebuild step 4), through the real turn
+
+    static func planCard(store: CorpusStore, publicTitles: [String], t: Rec) async {
+        let d = UserDefaults.standard
+        let saved = (mode: d.object(forKey: ClaudeHand.modeKey), line: d.object(forKey: ClaudeHand.costLineKey), auto: d.object(forKey: "PlanCardAuto"))
+        defer {
+            d.set(saved.mode, forKey: ClaudeHand.modeKey); d.set(saved.line, forKey: ClaudeHand.costLineKey); d.set(saved.auto, forKey: "PlanCardAuto")
+        }
+        guard let title = publicTitles.first else { t.row("plan card: a public entry to ask about", false); return }
+        func ask(_ q: String) async -> (chat: ChatSession, sent: Bool) {
+            let before = AnthropicClient.lastRequest?.body
+            let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+            let chat = ChatSession()
+            await lib.groundedSend(query: q, store: store, chat: chat)
+            let after = AnthropicClient.lastRequest?.body
+            return (chat, after != nil && after != before)
+        }
+        // Default hand, a small question: under 5¢ → no card, sent.
+        d.removeObject(forKey: ClaudeHand.modeKey); d.removeObject(forKey: ClaudeHand.costLineKey); d.set("send", forKey: "PlanCardAuto")
+        let small = await ask("Summarise \"\(title)\" for me.")
+        let est = small.chat.lastEstimate
+        t.row("plan card: default hand, a turn under 5¢ → no card, sent", small.chat.lastPlan == nil && small.sent && (est?.aboutUSD ?? 1) < 0.05,
+              est?.line ?? "no estimate")
+        // The estimate against the stand-in's count (characters ÷ 4 + pictures exact): same request, so ÷ 3.5 reads ~14 % higher.
+        let usage = small.chat.messages.last.flatMap { CloudLedger.shared.answer($0.id)?.usage.inputTokens } ?? 0
+        let ratio = usage > 0 ? Double(est?.inputTokens ?? 0) / Double(usage) : 0
+        t.row("plan card: the estimate is computed from the request that went (vs the stand-in's count: 1.0–1.3×)", ratio >= 1.0 && ratio <= 1.3,
+              "estimate \(est?.inputTokens ?? -1) · stand-in \(usage) · \(String(format: "%.2f", ratio))×")
+        // "Always show me the card" + Cancel → nothing sent, "Not sent" kept, no cost recorded.
+        ClaudeHand.mode = .always; d.set("cancel", forKey: "PlanCardAuto")
+        let spendBefore = CloudSpend.today()
+        let cancelled = await ask("Summarise \"\(title)\" for me.")
+        let last = cancelled.chat.messages.last
+        t.row("plan card: Always + Cancel → the card was offered and NOTHING was sent", cancelled.chat.lastPlan?.card.cloud == true && !cancelled.sent,
+              cancelled.chat.lastPlan?.card.headline ?? "no card")
+        t.row("plan card: the cancelled turn reads \"Not sent\", and no cost is recorded", last?.role == .assistant && last?.stopped == .notSent && last?.text.isEmpty == true
+              && CloudSpend.today() == spendBefore, "\(last?.stopped?.rawValue ?? "none")")
+        // Always + Send → card offered, sent; the card lists the entries that went.
+        d.set("send", forKey: "PlanCardAuto")
+        let sentTurn = await ask("Summarise \"\(title)\" in three lines.")   // a new question: a repeat would send the same bytes
+        let card = sentTurn.chat.lastPlan?.card
+        t.row("plan card: Always + Send → sent; See the list names what went", sentTurn.sent && card?.entries.contains { $0.title == title } == true
+              && card?.why?.contains("every request") == true, card.map { "\($0.headline) · \($0.entries.count) listed" } ?? "no card")
+        // Above the line: a 1¢ line and a broad question.
+        ClaudeHand.mode = .aboveLine; ClaudeHand.costLine = 0.01
+        let broad = await ask("Give me three ideas from my notes.")
+        let overLine = (broad.chat.lastEstimate?.aboutUSD ?? 1) > 0.01
+        t.row("plan card: a 1¢ line → the card shows exactly when the estimate is over it, and says why",
+              overLine ? broad.chat.lastPlan?.card.why?.contains("Above your cost line of 1¢") == true : broad.chat.lastPlan == nil,
+              "\(broad.chat.lastEstimate?.line ?? "-") · \(broad.chat.lastPlan?.card.why ?? "no card")")
     }
 }
 #endif

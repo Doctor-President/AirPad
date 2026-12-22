@@ -1,0 +1,165 @@
+import SwiftUI
+import UIKit
+
+// Librarian rebuild step 4 — the plan card (design 1.5 (4)) and the hand's sheet (T 12-21, open points 2 and 3).
+// Structure with today's styling; T rules the words and art-directs the look.
+
+/// The card in the answer's place before a turn is sent: what it reads, what it will cost, Send / See the list / Cancel
+/// (Claude), or Send / Read them all (about N min) / Cancel (a local model whose dated question didn't fit).
+struct PlanCardView: View {
+    let card: PlanCard
+    let session: ChatSession
+    @State private var listOpen = false
+    @Environment(\.appBodyFont) private var appFont
+    private let klein = Color(hexString: "1B59C2")
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(card.headline)
+                .font(appFont.font(size: 16, weight: .semibold, relativeTo: .body))
+                .foregroundStyle(AppearancePalette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("plan.headline")
+            if let scope = card.scope {
+                Text(scope).font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(ChatTypography.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let why = card.why {
+                Text(why).font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(ChatTypography.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("plan.why")
+            }
+            if card.cloud {
+                Text("Nothing has been sent yet. The exact cost shows under the answer.")
+                    .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(ChatTypography.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let m = card.readAllMinutes {
+                Text("Send uses the one-line summaries. Reading them all takes about \(m) min; keep AirPad open while it reads.")
+                    .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(ChatTypography.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if listOpen { list }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { buttons }
+                VStack(alignment: .leading, spacing: 8) { buttons }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AppearancePalette.ink.opacity(0.05)))
+        .padding(.trailing, 24)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("plan.card")
+    }
+
+    @ViewBuilder private var buttons: some View {
+        Button { session.answerPlan(.send) } label: {
+            Text("Send").font(appFont.font(size: 15, weight: .semibold, relativeTo: .body))
+                .padding(.horizontal, 18).padding(.vertical, 8)
+                .foregroundStyle(Color.white).background(Capsule().fill(klein))
+        }
+        .buttonStyle(.plain).accessibilityIdentifier("plan.send")
+        if let m = card.readAllMinutes {
+            Button { session.answerPlan(.readAll) } label: {
+                Text("Read them all (about \(m) min)").font(appFont.font(size: 15, relativeTo: .body)).foregroundStyle(klein)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("plan.readAll")
+        }
+        if !card.entries.isEmpty || card.pictures > 0 {
+            Button { listOpen.toggle() } label: {
+                Text(listOpen ? "Hide the list" : "See the list").font(appFont.font(size: 15, relativeTo: .body)).foregroundStyle(klein)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("plan.list")
+        }
+        Button { session.answerPlan(.cancel) } label: {
+            Text("Cancel").font(appFont.font(size: 15, relativeTo: .body)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
+        }
+        .buttonStyle(.plain).accessibilityIdentifier("plan.cancel")
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(card.entries, id: \.nodeID) { e in
+                Text(e.title.isEmpty ? "Untitled entry" : e.title)
+                    .font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.85))
+            }
+            if card.pictures > 0 {
+                Text("\(card.pictures) \(card.pictures == 1 ? "picture" : "pictures")")
+                    .font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(ChatTypography.secondaryText)
+            }
+        }
+        .padding(.leading, 8)
+        .accessibilityIdentifier("plan.listItems")
+    }
+}
+
+/// The hand's sheet, first version (T 12-21, open point 3): the one setting, the cost line, today's spend, "Show the last
+/// request", and the way into the audit list. No per-entry allow-list, no review step. Reached from Settings › Models ›
+/// Claude (testing) now; the composer's hand (step 6) opens it too.
+struct ClaudeHandView: View {
+    @State private var mode = ClaudeHand.mode
+    @State private var cents = Int((ClaudeHand.costLine * 100).rounded())
+    @State private var today = CloudSpend.today()
+    @Environment(\.appBodyFont) private var appFont
+
+    static let modeLabels: [ClaudeHand.Mode: String] = [.always: "Always show me the card", .aboveLine: "Only above my cost line"]
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach([ClaudeHand.Mode.aboveLine, .always], id: \.self) { m in
+                    Button {
+                        mode = m; ClaudeHand.mode = m
+                    } label: {
+                        HStack {
+                            Text(Self.modeLabels[m] ?? "").foregroundStyle(AppearancePalette.ink)
+                            Spacer()
+                            if mode == m { Image(systemName: "checkmark").foregroundStyle(Color(hexString: "1B59C2")) }
+                        }
+                    }
+                    .accessibilityIdentifier("hand.mode.\(m.rawValue)")
+                    .accessibilityAddTraits(mode == m ? .isSelected : [])
+                }
+            } header: {
+                Text("Before a question goes to Claude")
+            } footer: {
+                Text("The card shows what the question will read and about what it will cost, with Send and Cancel. Nothing is sent before you press Send.")
+            }
+            Section {
+                Stepper(value: Binding(get: { cents }, set: { cents = $0; ClaudeHand.costLine = Double($0) / 100 }), in: 1...200,
+                        step: cents < 10 ? 1 : 5) {
+                    Text("\(CostEstimate.money(Double(cents) / 100)) a question")
+                }
+                .accessibilityIdentifier("hand.costLine")
+            } header: {
+                Text("Cost line")
+            } footer: {
+                Text("With \"Only above my cost line\", the card shows when a question would cost more than this.")
+            }
+            Section {
+                Text(today.answers == 0 ? "Nothing yet today."
+                     : "\(ClaudePrices.dollars(today.dollars)) on \(today.answers) \(today.answers == 1 ? "answer" : "answers") (estimates, prices of \(ClaudePrices.asOfDisplay))")
+                    .accessibilityIdentifier("hand.today")
+            } header: { Text("Today") }
+            Section {
+                if CloudLastRequest.available {
+                    Button("Show the last request") { CloudLastRequest.present() }
+                        .accessibilityIdentifier("hand.lastRequest")
+                }
+                NavigationLink {
+                    PrivacyAuditView()
+                } label: {
+                    Text("Review what's private")
+                }
+                .accessibilityIdentifier("hand.privateReview")
+            } footer: {
+                Text("Entries marked Private are never sent to Claude.")
+            }
+        }
+        .font(appFont.font(size: 15, relativeTo: .body))
+        .scrollContentBackground(.hidden)
+        .background(AppearancePalette.bgBase.ignoresSafeArea())
+        .navigationTitle("Claude: cost and the card")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { mode = ClaudeHand.mode; cents = Int((ClaudeHand.costLine * 100).rounded()); today = CloudSpend.today() }
+    }
+}

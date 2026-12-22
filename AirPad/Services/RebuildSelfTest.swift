@@ -43,6 +43,58 @@ enum RebuildSelfTest {
         t.row("audit: newest first", rows.first?.id == "audit-2999" && rows.last?.id == "audit-0")
         t.row("audit: two sections from the one mark", rows.filter(\.isPrivate).count == 60 && rows.filter { !$0.isPrivate }.count == 2_940)
         t.row("audit: the lower section says a cloud model may read them", PrivacyAudit.lowerSectionNote.contains("cloud model") && PrivacyAudit.lowerSectionNote.contains("may read these"))
+        step4Cost(t)
+    }
+
+    // MARK: Step 4 — the cost estimate, the plan card, the hand
+
+    static func step4Cost(_ t: Rec) {
+        // The estimate (T 12-21, open point 7): text = chars ÷ 3.5, pictures exact, the answer a typical length → a range.
+        let text = String(repeating: "a", count: 3_493)
+        let e = CostEstimate.of(system: "sys", messages: [text], pictures: [], model: "claude-sonnet-5-5", typicalAnswer: 600, maxTokens: 8_192)
+        t.row("estimate: text = characters ÷ 3.5 (+ framing)", e.textTokens == 999 + 12 && e.textChars == 3_496, "\(e.textTokens) tokens")
+        let about = (Double(e.inputTokens) * 2 + 600 * 10) / 1_000_000
+        t.row("estimate: about = input + a typical answer at Sonnet 5.5's prices", abs((e.aboutUSD ?? 0) - about) < 1e-9, "\(e.aboutUSD ?? -1)")
+        t.row("estimate: up to = text +15 % and three typical answers", (e.upToUSD ?? 0) > (e.aboutUSD ?? 1) && e.answerHigh == 1_800)
+        let pic = ModelPicture(origin: .attached, nodeID: nil, label: "p", mediaType: "image/jpeg", data: Data([1]), width: 1568, height: 1045,
+                               sourceHash: "a", sentHash: "b")
+        let ep = CostEstimate.of(system: "", messages: ["hi"], pictures: [pic, pic], model: "claude-sonnet-5-5", typicalAnswer: 600, maxTokens: 8_192)
+        t.row("estimate: pictures counted exactly (2 × 2,128)", ep.pictureTokens == 4_256 && ep.pictures == 2, "\(ep.pictureTokens)")
+        let none = CostEstimate.of(system: "", messages: ["hi"], pictures: [], model: "claude-unknown-9", typicalAnswer: 600, maxTokens: 8_192)
+        t.row("estimate: no price on file → no figure, and the card shows", none.line == nil && PlanCard.showsForClaude(none, mode: .aboveLine, line: 0.05))
+        t.row("money: less than 1¢ / 2¢ / $1.20", CostEstimate.money(0.004) == "less than 1¢" && CostEstimate.money(0.023) == "2¢" && CostEstimate.money(1.2) == "$1.20",
+              "\(CostEstimate.money(0.004)) · \(CostEstimate.money(0.023)) · \(CostEstimate.money(1.2))")
+        var r = e; r.aboutUSD = 0.021; r.upToUSD = 0.038
+        t.row("range line: \"about 2¢, up to 4¢\"", r.line == "about 2¢, up to 4¢", r.line ?? "nil")
+        // The hand (open point 2): only above the line by default; always shows when asked.
+        var under = e; under.aboutUSD = 0.03
+        var over = e; over.aboutUSD = 0.06
+        t.row("hand: under the line → no card; over → card", !PlanCard.showsForClaude(under, mode: .aboveLine, line: 0.05) && PlanCard.showsForClaude(over, mode: .aboveLine, line: 0.05))
+        t.row("hand: \"Always show me the card\" → card on every turn", PlanCard.showsForClaude(under, mode: .always, line: 0.05))
+        let d = UserDefaults.standard
+        let saved = (d.object(forKey: ClaudeHand.modeKey), d.object(forKey: ClaudeHand.costLineKey))
+        d.removeObject(forKey: ClaudeHand.modeKey); d.removeObject(forKey: ClaudeHand.costLineKey)
+        t.row("hand: defaults are \"Only above my cost line\" at 5¢", ClaudeHand.mode == .aboveLine && ClaudeHand.costLine == 0.05)
+        ClaudeHand.costLine = 0; let floor = ClaudeHand.costLine
+        d.set(saved.0, forKey: ClaudeHand.modeKey); d.set(saved.1, forKey: ClaudeHand.costLineKey)
+        t.row("hand: the line never goes below 1¢", floor == 0.01)
+        t.row("hand: the two values read as ruled", ClaudeHandView.modeLabels[.always] == "Always show me the card" && ClaudeHandView.modeLabels[.aboveLine] == "Only above my cost line")
+        // The card's words.
+        let h = PlanCard.headline(entries: 5, range: "June 2026", rangeTotal: 23, pictures: 0, cost: "about 3¢, up to 5¢")
+        t.row("card headline: entries · span · cost", h == "23 entries · June 2026 · about 3¢, up to 5¢", h)
+        t.row("card headline: a General turn", PlanCard.headline(entries: 0, range: nil, rangeTotal: nil, pictures: 1, cost: "about 1¢") == "1 picture · about 1¢")
+        // Cancel: nothing sent; the empty "Not sent" answer and its question stay out of the next request.
+        t.row("cancel: the line reads \"Not sent\"", AnswerCap.line(for: .notSent) == "Not sent")
+        let q = ChatSession.Message(role: .user, text: "q1")
+        var a = ChatSession.Message(role: .assistant, text: ""); a.stopped = .notSent
+        let q2 = ChatSession.Message(role: .user, text: "q2")
+        t.row("cancel: the cancelled question never goes back to the model", ChatSession.withoutDeclined([q, a, q2]).map(\.text) == ["q2"])
+        // "Read them all (about N min)" (open point 1): the wait from the measured speed; rounds fit the model.
+        let m = ReadAllPlan.minutes(totalChars: 120_000, rounds: 4, prefillTokensPerSecond: 330)
+        t.row("read them all: 120k characters on a 4B ≈ 3 min (pilot: a year in 2 min on the 4B)", m >= 2 && m <= 4, "\(m) min")
+        t.row("read them all: a round fits the read budget less room for the notes", LibrarianState.readAllRoundChars(budget: 30_000) == 28_500
+              && LibrarianState.readAllRoundChars(budget: 2_500) == 2_000)
+        t.row("read them all: a reasoning model's thinking is left out of the notes", LibrarianState.stripThinking("<think>hm</think>\n- note [2]") == "- note [2]")
     }
 
     // MARK: Step 1 — the pill, what was read, walk-away

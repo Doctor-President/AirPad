@@ -11,7 +11,7 @@ enum AnswerCap {
     enum Route: String, Sendable { case general, library, table }
 
     /// Why an answer stopped early. Saved with the answer (`ChatSession.Message.stopped`).
-    enum Stop: String, Codable, Sendable { case tooLong, user, handedOff, leftApp }
+    enum Stop: String, Codable, Sendable { case tooLong, user, handedOff, leftApp, notSent }
 
     static let tooLongLine = "Stopped: the answer ran too long"
     static let userLine = "Stopped"
@@ -19,12 +19,15 @@ enum AnswerCap {
     static let handedOffLine = "Finishing while you're away…"
     /// Walk-away — the answer stopped after the user left; what arrived is kept.
     static let leftAppLine = "Stopped when you left AirPad"
+    /// Librarian rebuild step 4 — Cancel on the plan card: nothing left the device.
+    static let notSentLine = "Not sent"
     static func line(for stop: Stop) -> String {
         switch stop {
         case .tooLong: return tooLongLine
         case .user: return userLine
         case .handedOff: return handedOffLine
         case .leftApp: return leftAppLine
+        case .notSent: return notSentLine
         }
     }
 

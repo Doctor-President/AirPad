@@ -1,0 +1,150 @@
+import Foundation
+
+/// Librarian rebuild step 4 (design 1.5 (4); T 12-21, open points 1, 2, 3, 7) — what a turn will cost, worked out on
+/// this device before anything is sent. Text: characters ÷ 3.5 (Anthropic's tokenizer isn't on the phone, and asking
+/// Anthropic to count would send the text before the user said yes). Pictures: exact (`ModelPicture.claudeTokens`, the
+/// API's own formula). The answer: a typical length for the route, so the figure is a range ("about 2¢, up to 4¢").
+/// The exact counts come afterwards on the cost line (`CloudAnswerFooter.costLine`).
+struct CostEstimate: Equatable, Sendable {
+    var textChars: Int
+    var textTokens: Int
+    var pictureTokens: Int
+    var pictures: Int
+    var answerTypical: Int
+    var answerHigh: Int
+    var model: String
+    var aboutUSD: Double?
+    var upToUSD: Double?
+    var inputTokens: Int { textTokens + pictureTokens }
+
+    static let charsPerToken = 3.5
+    /// Text runs within about ±15 % for English prose; code, tables and other languages run higher.
+    static let textError = 0.15
+    /// Each message's framing (role, separators), small but counted.
+    static let perMessageTokens = 6
+    /// A typical answer, per route (design open point 7): a Library answer ~600 tokens, a General one ~400.
+    static func typicalAnswer(library: Bool) -> Int { library ? 600 : 400 }
+
+    static func of(system: String, messages: [String], pictures: [ModelPicture], model: String,
+                   typicalAnswer: Int, maxTokens: Int) -> CostEstimate {
+        let chars = system.count + messages.reduce(0) { $0 + $1.count }
+        let text = Int((Double(chars) / charsPerToken).rounded(.up)) + perMessageTokens * (messages.count + 1)
+        let pics = pictures.reduce(0) { $0 + $1.claudeTokens }
+        let high = max(typicalAnswer, min(maxTokens, typicalAnswer * 3))
+        var e = CostEstimate(textChars: chars, textTokens: text, pictureTokens: pics, pictures: pictures.count,
+                             answerTypical: typicalAnswer, answerHigh: high, model: model)
+        if let p = ClaudePrices.price(for: model) {
+            e.aboutUSD = (Double(text + pics) * p.input + Double(typicalAnswer) * p.output) / 1_000_000
+            e.upToUSD = ((Double(text) * (1 + textError)).rounded(.up) * p.input + Double(pics) * p.input + Double(high) * p.output) / 1_000_000
+        }
+        return e
+    }
+
+    /// From the sealed request itself: what will really go (system, history, this turn, pictures).
+    static func of(_ sealed: SealedCloudRequest, typicalAnswer: Int) -> CostEstimate {
+        of(system: sealed.draft.system, messages: sealed.draft.messages.map(\.content), pictures: sealed.draft.pictures,
+           model: sealed.draft.model, typicalAnswer: typicalAnswer, maxTokens: sealed.draft.maxTokens)
+    }
+
+    /// "less than 1¢", "3¢", "$1.20".
+    static func money(_ usd: Double) -> String {
+        if usd < 0.005 { return "less than 1¢" }
+        if usd < 0.995 { return "\(max(1, Int((usd * 100).rounded())))¢" }
+        return String(format: "$%.2f", usd)
+    }
+
+    /// "about 2¢, up to 4¢" (nil when the model has no price on file).
+    var line: String? {
+        guard let a = aboutUSD, let u = upToUSD else { return nil }
+        let am = Self.money(a), um = Self.money(u)
+        return am == um ? "about \(am)" : "about \(am), up to \(um)"
+    }
+}
+
+/// The plan card: one card before a turn is sent (design 1.5 (4)). On Claude it shows according to the hand's setting
+/// (`ClaudeHand`): every turn ("Always show me the card") or only when the estimate's "about" figure is over the cost line
+/// (the default). On a local model it shows only when a dated question's entries didn't all fit, to offer
+/// "Read them all (about N min)" (T 12-21, open point 1: offered, never the default).
+struct PlanCard: Identifiable, Equatable {
+    enum Choice: String, Sendable { case send, readAll, cancel }
+    let id = UUID()
+    var cloud: Bool
+    var modelName: String
+    /// "23 entries · June · about 3¢, up to 5¢"
+    var headline: String
+    /// Why the card is showing ("Above your cost line of 5¢").
+    var why: String?
+    /// What the turn reads, as the scope note says it ("23 entries from June 2026: 5 read in full, 18 from …").
+    var scope: String?
+    var estimate: CostEstimate?
+    /// "See the list": the entries whose words go with this turn, and the pictures.
+    var entries: [CloudReadEntry]
+    var pictures: Int
+    /// Local models only: "Read them all (about N min)".
+    var readAllMinutes: Int?
+
+    static func == (a: PlanCard, b: PlanCard) -> Bool { a.id == b.id }
+
+    /// Claude: whether the hand's setting shows the card for this estimate. A model with no price on file always shows
+    /// it (the cost can't be compared with the line).
+    static func showsForClaude(_ e: CostEstimate, mode: ClaudeHand.Mode = ClaudeHand.mode, line: Double = ClaudeHand.costLine) -> Bool {
+        if mode == .always { return true }
+        guard let about = e.aboutUSD else { return true }
+        return about > line
+    }
+
+    static func why(_ e: CostEstimate, mode: ClaudeHand.Mode = ClaudeHand.mode, line: Double = ClaudeHand.costLine) -> String {
+        if mode == .always { return "You asked to see the card before every request." }
+        if e.aboutUSD == nil { return "No price on file for \(e.model), so the cost can't be checked against your line." }
+        return "Above your cost line of \(CostEstimate.money(line)) a turn."
+    }
+
+    /// "23 entries · June · about 3¢, up to 5¢" / "4 entries · 2 pictures · about 1¢" / "This chat · less than 1¢".
+    static func headline(entries: Int, range: String?, rangeTotal: Int?, pictures: Int, cost: String?) -> String {
+        var parts: [String] = []
+        let n = rangeTotal ?? entries
+        if n > 0 { parts.append("\(n) \(n == 1 ? "entry" : "entries")") }
+        if let range { parts.append(range) }
+        if pictures > 0 { parts.append("\(pictures) \(pictures == 1 ? "picture" : "pictures")") }
+        if parts.isEmpty { parts.append("Your question and this chat") }
+        if let cost { parts.append(cost) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Harness runs answer the card themselves (`-PlanCardAuto send|cancel|readAll`; the bench, the gauntlet and the
+    /// cloud self-tests send), so a gate measures the same request it always did. Nil = a person answers.
+    static var autoChoice: Choice? {
+        #if DEBUG
+        if let s = UserDefaults.standard.string(forKey: "PlanCardAuto"), let c = Choice(rawValue: s) { return c }
+        let a = ProcessInfo.processInfo.arguments
+        if a.contains("-LibrarianBench") || a.contains("-LibrarianGauntlet") || a.contains("-CloudKeysSelfTest") || a.contains("-VisionSelfTest") { return .send }
+        #endif
+        return nil
+    }
+}
+
+/// What the Librarian hands `ChatSession.send` for the card: the dated span (if any) and, on a local model whose
+/// dated question didn't fit, the way to read every entry in rounds.
+struct PlanContext {
+    var rangeLabel: String?
+    var rangeTotal: Int?
+    var readAll: ReadAllPlan?
+}
+
+/// "Read them all (about N min)" (design open point 1, the pilot's way (d)): every in-range entry read whole, in rounds
+/// that fit the model, each round writing notes that bear on the question; the answer is then written from the notes.
+struct ReadAllPlan {
+    var entries: Int
+    var rounds: Int
+    var minutes: Int
+    /// Runs the rounds; `progress(round, of)` before each. Returns the turn's new packet (the notes, then the question).
+    var run: @MainActor (_ progress: @escaping @MainActor (Int, Int) -> Void) async throws -> String
+
+    /// The wait, from this device's measured prefill speed: each round's text, plus ~600 tokens of notes written at
+    /// about a sixth of the prefill rate, plus the answer. Rounded up to whole minutes.
+    static func minutes(totalChars: Int, rounds: Int, prefillTokensPerSecond tps: Double) -> Int {
+        let decode = max(8, tps / 6)
+        let seconds = Double(totalChars) / 3 / tps + Double(rounds + 1) * 600 / decode
+        return max(1, Int((seconds / 60).rounded(.up)))
+    }
+}

@@ -1008,7 +1008,8 @@ final class LibrarianState {
                         systemPrompt: plan.systemPrompt + Self.pictureSystemLine(pictures.shown), citations: plan.citations,
                         alwaysCiteIndices: plan.alwaysCiteIndices, readReceipt: plan.readReceipt, replayFrom: replayFrom,
                         absenceGuard: absenceGuard, packetReads: packetReads, pictures: pictures.shown,
-                        picturesAvailable: pictures.available, scopeNote: turnScopeNote)
+                        picturesAvailable: pictures.available, scopeNote: turnScopeNote,
+                        planContext: planContext(query: plan.displayText, candidates: candidates, store: store))
         // Brief AI5 — Library mode never searches, but when the EMPTY room meets a current-information
         // question the app OFFERS the web under the answer (App UI only — never model text/citation).
         // Set after the answer commits; the surface renders the offer bar, tapping it flips to General
@@ -1399,6 +1400,7 @@ final class LibrarianState {
         let budget = fullBudget - Self.factsAllowance(budget: fullBudget)
         turnScopeNote = nil
         turnRange = nil
+        turnReadAll = nil
 
         // S2 — retrieval query = current question + the previous USER turn in this chat (first turn:
         // bare question), so a follow-up keeps its subject — S3: only when it IS a follow-up (`retrievalQuery`).
@@ -3140,6 +3142,9 @@ final class LibrarianState {
     /// the plan card say ("23 entries · June 2026").
     struct DatedRange: Equatable { let label: String; let start: Date; let end: Date; let total: Int; let whole: Int; let listed: Int; let widened: Bool }
     var turnRange: DatedRange?
+    /// Librarian rebuild step 4 — on a local model, a dated question whose entries didn't all go whole: every in-range
+    /// entry (date order) and their whole length, for "Read them all (about N min)" on the card. Nil otherwise.
+    var turnReadAll: (ids: [String], totalChars: Int)?
     static func letGoNote(titles: [String], named: Bool = true) -> String {
         let t = titles.first.map { $0.isEmpty ? "the entry" : "*\($0)*" } ?? "the entry"
         return "No longer reading \(titles.count > 1 ? "\(t) and \(titles.count - 1) more" : t): "
@@ -3709,6 +3714,9 @@ extension LibrarianState {
         let label = widened ? "the last 60 days (since \(df.string(from: start)); fewer than 3 entries in the last 30)"
             : (w0.phrase == "lately" || w0.phrase == "recently") ? "lately: since \(df.string(from: start))" : w0.label
         turnRange = DatedRange(label: label, start: start, end: w0.end, total: entries.count, whole: whole, listed: listed, widened: widened)
+        if profile.kind != .claude, whole < entries.count {
+            turnReadAll = (ids, ids.reduce(0) { $0 + (full[$1] ?? 0) })
+        }
         let summaries = listed - whole
         var note = "\(entries.count) \(entries.count == 1 ? "entry" : "entries") from \(label): "
         if summaries == 0 { note += whole == 1 ? "read in full." : "all read in full." }
@@ -3719,6 +3727,105 @@ extension LibrarianState {
     }
 
     /// A typical answer's length on the Library route (the cost estimate's output side; design open point 7).
-    static let typicalAnswerTokens = 600
+    static var typicalAnswerTokens: Int { CostEstimate.typicalAnswer(library: true) }
+
+    /// Librarian rebuild step 4 — what the card needs from this turn: the dated span, and on a local model whose dated
+    /// question didn't fit, "Read them all (about N min)" (the pilot's way (d): every in-range entry read whole in rounds
+    /// that fit the model, each round writing notes that bear on the question; the answer is written from the notes).
+    func planContext(query: String, candidates: [NumberedCandidate], store: CorpusStore) -> PlanContext? {
+        guard let range = turnRange else { return nil }
+        var ctx = PlanContext(rangeLabel: range.label, rangeTotal: range.total, readAll: nil)
+        if let ra = turnReadAll, ModelProfile.active.kind != .claude {
+            let cap = Self.readAllRoundChars(budget: askContextCharBudget())
+            let rounds = max(1, Int((Double(ra.totalChars) / Double(cap)).rounded(.up)))
+            let minutes = ReadAllPlan.minutes(totalChars: ra.totalChars, rounds: rounds, prefillTokensPerSecond: PrefillSpeed.tokensPerSecond())
+            ctx.readAll = ReadAllPlan(entries: ra.ids.count, rounds: rounds, minutes: minutes) { [weak self] progress in
+                guard let self else { throw CancellationError() }
+                return try await self.readAllRounds(query: query, ids: ra.ids, label: range.label, candidates: candidates,
+                                                    store: store, progress: progress)
+            }
+        }
+        return ctx
+    }
+
+    /// One round's text: the model's whole read budget, less room for the instructions and the notes it writes.
+    static func readAllRoundChars(budget: Int) -> Int { max(2_000, budget - 1_500) }
+    static let readAllInstructions = "You read a person's own notes to answer their question. Note only what bears on the question; never guess. End every note with the entry number it rests on, like [3]."
+
+    /// Every in-range entry whole, in date order, cut into rounds that fit; notes per round; folded when they don't fit
+    /// the answer's packet. Returns the turn's packet: the notes, the computed facts, the question last.
+    fileprivate func readAllRounds(query: String, ids: [String], label: String, candidates: [NumberedCandidate], store: CorpusStore,
+                                   progress: @escaping @MainActor (Int, Int) -> Void) async throws -> String {
+        let budget = askContextCharBudget()
+        let cap = Self.readAllRoundChars(budget: budget)
+        var number: [String: Int] = [:]
+        for c in candidates where number[c.nodeID] == nil { number[c.nodeID] = c.number }
+        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.dateFormat = "d MMM yyyy"
+        var pieces: [String] = []
+        for id in ids {
+            guard let n = store.nodes.first(where: { $0.id == id }) else { continue }
+            let head = "\(number[id].map { "[\($0)] " } ?? "")\(n.title.isEmpty ? "Untitled entry" : n.title) (\(df.string(from: n.createdAt)))"
+            var rest = Substring(await store.readInFullText(nodeID: id))
+            var part = 0
+            repeat {
+                let chunk = rest.prefix(max(500, cap - head.count - 40))
+                rest = rest.dropFirst(chunk.count)
+                pieces.append(head + (part > 0 ? " (continued)" : "") + "\n" + chunk)
+                part += 1
+            } while !rest.isEmpty
+        }
+        var batches: [String] = []
+        var cur = ""
+        for p in pieces {
+            if !cur.isEmpty, cur.count + p.count + 2 > cap { batches.append(cur); cur = "" }
+            cur += p + "\n\n"
+        }
+        if !cur.isEmpty { batches.append(cur) }
+        var notes: [String] = []
+        for (i, b) in batches.enumerated() {
+            try Task.checkCancellation()
+            progress(i + 1, batches.count)
+            let r = try await ModelRouter.generate(systemPrompt: Self.readAllInstructions,
+                                                   userPrompt: "The question: \(query)\n\nEntries:\n\(b)\nNotes that bear on the question, one per line, each ending with its entry number:",
+                                                   maxTokens: 600)
+            notes.append(Self.stripThinking(r))
+        }
+        // Fold the notes until they fit the answer's packet (two at a time; at most a few passes).
+        let factsRoom = Self.factsAllowance(budget: budget)
+        let notesCap = max(1_000, budget - factsRoom - 600)
+        var passes = 0
+        while notes.joined(separator: "\n").count > notesCap, notes.count > 1, passes < 4 {
+            try Task.checkCancellation()
+            passes += 1
+            var merged: [String] = []
+            var i = 0
+            while i < notes.count {
+                if i + 1 < notes.count {
+                    let r = try await ModelRouter.generate(systemPrompt: Self.readAllInstructions,
+                                                           userPrompt: "The question: \(query)\n\nNotes:\n\(notes[i])\n\(notes[i + 1])\n\nCombine into one list of notes, keeping every entry number:",
+                                                           maxTokens: 700)
+                    merged.append(Self.stripThinking(r)); i += 2
+                } else { merged.append(notes[i]); i += 1 }
+            }
+            notes = merged
+        }
+        var notesText = notes.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if notesText.count > notesCap, let cut = notesText.prefix(notesCap).lastIndex(of: "\n") { notesText = String(notesText[..<cut]) }
+        let facts = computedFacts(query: query, candidates: candidates, store: store, allowance: factsRoom)
+        return """
+        Some of your notes were retrieved for you — they may or may not be relevant to the question:
+
+        Notes made by reading all \(ids.count) entries from \(label) in full, in rounds. Each note ends with the number of the entry it rests on:
+        \(notesText)
+        \(facts.map { "\n" + $0 + "\n" } ?? "")
+        \(Self.packetEnd)Question: \(query)
+        """
+    }
+
+    /// A reasoning model's one-shot reply can carry its `<think>…</think>`; the notes keep only what follows.
+    static func stripThinking(_ s: String) -> String {
+        if let r = s.range(of: "</think>") { return String(s[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 

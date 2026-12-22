@@ -213,10 +213,10 @@ actor iCloudDriveService {
         let root = caches.appendingPathComponent("AirPadSampleDemoScratch")
         do {
             // Start clean each launch so the demo always reflects the current bundle — never a
-            // stale prior seed whose marker would block re-seeding.
-            if FileManager.default.fileExists(atPath: root.path) {
-                try FileManager.default.removeItem(at: root)
-            }
+            // stale prior seed whose marker would block re-seeding. Librarian rebuild (s52) — ONCE per process, as
+            // the UI-test scratch does: ChatStore runs setup() when the first chat is saved, and that second wipe
+            // deleted the seeded library under the running app (a second question read 75, then 4 of 210 entries).
+            _ = Self.sampleDemoScratchWipe
             try FileManager.default.createDirectory(
                 at: root.appendingPathComponent("nodes"),
                 withIntermediateDirectories: true
@@ -234,6 +234,12 @@ actor iCloudDriveService {
             return false
         }
     }
+
+    /// `-SampleSeedDemo`'s per-launch wipe, once per process (a `static let` initialiser runs exactly once).
+    private static let sampleDemoScratchWipe: Void = {
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        try? FileManager.default.removeItem(at: caches.appendingPathComponent("AirPadSampleDemoScratch"))
+    }()
 
     /// A `static let` initialiser runs exactly once, and a concurrent second caller waits for it to finish.
     private static let uiTestScratchFreshWipe: Void = {

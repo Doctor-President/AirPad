@@ -30,6 +30,7 @@ struct SettingsView: View {
         case macModels, advanced   // nested under Models
         case serverModels          // 1.1-D — nested under Your own models
         case privateReview         // Librarian rebuild — the privacy audit list, nested under Privacy
+        case claudeHand            // Librarian rebuild step 4 — the hand's sheet, nested under Models › Claude
         #if DEBUG
         case developer
         #endif
@@ -295,6 +296,7 @@ struct SettingsView: View {
         case .appearance: appearanceSubmenu
         case .privacy:   privacySubmenu
         case .privateReview: PrivacyAuditView()
+        case .claudeHand: ClaudeHandView()
         case .about:     aboutSubmenu
         case .support:   submenuScroll(header: { submenuHeader(icon: "heart.fill", tint: "D6336C", title: "Support AirPad",
                              blurb: "Tips keep AirPad going. They unlock nothing.") }) { TipJarView() }
@@ -531,6 +533,12 @@ struct SettingsView: View {
                         .accessibilityIdentifier("settings.claude.workspace")
                     // Vision amend (c) — say at once whether the key works.
                     ClaudeKeyStatusLine(key: anthropicKey, workspace: anthropicWorkspace)
+                    // Librarian rebuild step 4 — the hand's sheet (the composer's hand opens it too, step 6).
+                    NavigationLink(value: Dest.claudeHand) {
+                        macRowLabel(icon: "hand.raised", text: "Cost and the card", chevron: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.claudeHand")
                     Text("With a key, Claude appears in the model menu. Entries marked Private are never sent to it. Checking the key sends only the key to Anthropic, nothing from your library; Claude still asks before your first question.")
                         .font(appFont.font(size: 11, relativeTo: .caption2)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
                 }

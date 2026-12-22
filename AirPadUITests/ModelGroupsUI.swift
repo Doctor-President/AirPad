@@ -28,6 +28,9 @@ final class ModelGroupsUI: XCTestCase {
         note("groups shown: \(groups)")
         XCTAssertFalse(groups.contains("mac"), "no Mac is paired here, so no Mac group")
         XCTAssertTrue(app.buttons["picker.claude.claude-sonnet-5-5"].exists, "the answering group (Claude) is open")
+        // Fix-up 1 (B5) — the open list is part of its group's card: a hairline under the header, no caption between.
+        XCTAssertTrue(app.descendants(matching: .any)["picker.group.claude.hairline"].exists, "a hairline under the open group's header")
+        XCTAssertFalse(app.staticTexts["CLAUDE · ANTHROPIC"].exists, "no caption between the header and its models")
         if app.buttons["picker.group.iphone"].exists {
             XCTAssertFalse(app.buttons["picker.appleIntelligence"].exists, "a group not answering stays one row")
             app.buttons["picker.group.iphone"].tap()

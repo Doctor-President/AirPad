@@ -301,6 +301,13 @@ enum VisionSelfTest {
         t.row("\(name): an entry's picture is looked at on a Library turn (\"red\"), and the answer lists it",
               names(bns?.text, "red") && bns?.pictures?.contains { $0.nodeID == node.id } == true,
               "\(bns.map { String($0.text.prefix(120)) } ?? b.lastError ?? "no answer") · pictures \(bns?.pictures?.map(\.label) ?? [])")
+        // Fix-up 1 (B4) — the picture line knows its entry's file, and that entry's picture view opens at it.
+        let note = bns?.pictures?.first { $0.nodeID == node.id }
+        let files = await store.pictureFileURLs(for: node).map(\.lastPathComponent)
+        PictureFocus.request(nodeID: node.id, file: note?.sourceFile)
+        let at = PictureFocus.take(nodeID: node.id, files: files)
+        t.row("\(name): B4 — the answer's picture line carries its entry's file, and the entry's picture view opens at it",
+              note?.sourceFile != nil && at != nil, "file \(note?.sourceFile ?? "none") · index \(at.map(String.init) ?? "none") of \(files.count)")
     }
 
     static func serverRoute(_ t: Rec, store: CorpusStore) async {

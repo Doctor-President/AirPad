@@ -3735,7 +3735,7 @@ extension LibrarianState {
     func planContext(query: String, candidates: [NumberedCandidate], store: CorpusStore) -> PlanContext? {
         guard let range = turnRange else { return nil }
         var ctx = PlanContext(rangeLabel: range.label, rangeTotal: range.total, readAll: nil)
-        if let ra = turnReadAll, ModelProfile.active.kind != .claude {
+        if let ra = turnReadAll, Self.offersReadAll(ModelProfile.active.kind) {
             let cap = Self.readAllRoundChars(budget: askContextCharBudget())
             let rounds = max(1, Int((Double(ra.totalChars) / Double(cap)).rounded(.up)))
             let minutes = ReadAllPlan.minutes(totalChars: ra.totalChars, rounds: rounds, prefillTokensPerSecond: PrefillSpeed.tokensPerSecond())
@@ -3747,6 +3747,12 @@ extension LibrarianState {
         }
         return ctx
     }
+
+    /// Where "Read them all" is offered (s52, measured on cases-dates, the 217-entry synthetic library): the user's own
+    /// server models — 4B 7/8 (= Send), 9B 7/8 (Send 6/8). Not Apple's on-device model: its ~4K window can't hold the
+    /// summaries and the notes together (3/8 against Send's 7/8, three times as slow; the pilot's (d) 3.0 vs (b) 4.2).
+    /// Not Claude (the ladder sends whole entries under the cost line instead). Raised with Companion as an amend request.
+    static func offersReadAll(_ kind: ModelProfile.Kind) -> Bool { kind == .server || kind == .host || kind == .local }
 
     /// One round's text: the model's whole read budget, less room for the instructions and the notes it writes.
     static func readAllRoundChars(budget: Int) -> Int { max(2_000, budget - 1_500) }
@@ -3790,9 +3796,20 @@ extension LibrarianState {
                                                    maxTokens: 600)
             notes.append(Self.stripThinking(r))
         }
-        // Fold the notes until they fit the answer's packet (two at a time; at most a few passes).
+        // The packet keeps what Send carries — every in-range entry's date, title and one-line summary (the ladder's
+        // rung 3) — and the notes fill the room left (s52: notes alone, 3.1k tokens against Send's 7.8k, lost the
+        // details: cases-dates 5/8 vs 7/8 on the 4B). Then fold the notes until they fit (two at a time; a few passes).
+        var summaryLines: [String] = []
+        for id in ids {
+            guard let n = store.nodes.first(where: { $0.id == id }) else { continue }
+            let sum = (n.substrateSummary?.isEmpty == false ? n.substrateSummary! : n.summary).trimmingCharacters(in: .whitespacesAndNewlines)
+            summaryLines.append("\(number[id].map { "[\($0)] " } ?? "")\(n.title.isEmpty ? "Untitled entry" : n.title) (\(df.string(from: n.createdAt))): \(sum.isEmpty ? "(no summary)" : String(sum.prefix(220)))")
+        }
         let factsRoom = Self.factsAllowance(budget: budget)
-        let notesCap = max(1_000, budget - factsRoom - 600)
+        var summaries = summaryLines.joined(separator: "\n")
+        let summaryCap = (budget - factsRoom) / 2
+        if summaries.count > summaryCap, let cut = summaries.prefix(summaryCap).lastIndex(of: "\n") { summaries = String(summaries[..<cut]) }
+        let notesCap = max(1_000, budget - factsRoom - summaries.count - 900)
         var passes = 0
         while notes.joined(separator: "\n").count > notesCap, notes.count > 1, passes < 4 {
             try Task.checkCancellation()
@@ -3815,7 +3832,10 @@ extension LibrarianState {
         return """
         Some of your notes were retrieved for you — they may or may not be relevant to the question:
 
-        Notes made by reading all \(ids.count) entries from \(label) in full, in rounds. Each note ends with the number of the entry it rests on:
+        Every entry from \(label), with its date and one-line summary:
+        \(summaries)
+
+        Notes made by reading all \(ids.count) of them in full, in rounds. Each note ends with the number of the entry it rests on:
         \(notesText)
         \(facts.map { "\n" + $0 + "\n" } ?? "")
         \(Self.packetEnd)Question: \(query)

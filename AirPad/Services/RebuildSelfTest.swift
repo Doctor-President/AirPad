@@ -94,6 +94,8 @@ enum RebuildSelfTest {
         t.row("read them all: 120k characters on a 4B ≈ 3 min (pilot: a year in 2 min on the 4B)", m >= 2 && m <= 4, "\(m) min")
         t.row("read them all: a round fits the read budget less room for the notes", LibrarianState.readAllRoundChars(budget: 30_000) == 28_500
               && LibrarianState.readAllRoundChars(budget: 2_500) == 2_000)
+        t.row("read them all: offered on the user's own server models, not Apple's or Claude", LibrarianState.offersReadAll(.server)
+              && LibrarianState.offersReadAll(.host) && !LibrarianState.offersReadAll(.apple) && !LibrarianState.offersReadAll(.claude))
         t.row("read them all: a reasoning model's thinking is left out of the notes", LibrarianState.stripThinking("<think>hm</think>\n- note [2]") == "- note [2]")
     }
 

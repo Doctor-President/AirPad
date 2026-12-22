@@ -42,7 +42,7 @@ enum RebuildSelfTest {
         t.row("audit: 3,000 entries listed in under 100 ms", ms < 100 && rows.count == 3_000, String(format: "%.1f ms", ms))
         t.row("audit: newest first", rows.first?.id == "audit-2999" && rows.last?.id == "audit-0")
         t.row("audit: two sections from the one mark", rows.filter(\.isPrivate).count == 60 && rows.filter { !$0.isPrivate }.count == 2_940)
-        t.row("audit: the lower section says a cloud model may read them", PrivacyAudit.lowerSectionNote.contains("cloud model may read"))
+        t.row("audit: the lower section says a cloud model may read them", PrivacyAudit.lowerSectionNote.contains("cloud model") && PrivacyAudit.lowerSectionNote.contains("may read these"))
     }
 
     // MARK: Step 1 — the pill, what was read, walk-away

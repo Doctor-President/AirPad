@@ -244,6 +244,8 @@ struct LibrarianSurface: View {
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: panelModel.state == .full)
                         .allowsHitTesting(false)
                 )
+                // Step 6 — the surface runs under the status bar at the top position (the content keeps its inset).
+                .ignoresSafeArea(.container, edges: panelModel.state == .full && !isMacColumn ? .top : [])
 
                 // Born-in chrome. Header + chips + transcript/results
                 // + input row + footer. The search field is NOT in here
@@ -559,9 +561,6 @@ struct LibrarianSurface: View {
             seedScopeFromHostIfNeeded(librarian: librarian)
         }
         .onChange(of: panelModel.state) { old, newState in
-            #if DEBUG
-            NSLog("[ComposerProbe] panel %@ → %@ (focused %d)", "\(old)", "\(newState)", isInputFocused ? 1 : 0)
-            #endif
             // Brief AG3 — first raise of the sheet in a room → its callout, one beat after present.
             // Dropping back to peek / hidden while it's up counts as the dismiss.
             if newState == .half || newState == .full {
@@ -585,9 +584,6 @@ struct LibrarianSurface: View {
             }
         }
         .onChange(of: isInputFocused) { _, focused in
-            #if DEBUG
-            NSLog("[ComposerProbe] ask focused %d · panel %@", focused ? 1 : 0, "\(panelModel.state)")
-            #endif
             // Promote-on-focus: never type at a detent shorter than
             // full. Apple sheet pattern, also resolves the keyboard
             // probe's half-panel keyboard-composition defect (Round 2)

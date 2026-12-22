@@ -696,6 +696,8 @@ struct ModelPickerSheet: View {
                         .font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
                         .accessibilityIdentifier("picker.serverUnreachable")
                 }
+                // A group shows only when it's set up: the Mac's only once one is paired (Settings' Mac page always).
+                if fullControls || catalog.isPaired {
                 modelGroup("mac", "Your Mac", model: catalog.active.map { catalog.name($0) }) {
                 if catalog.isPaired, !catalog.reachable {
                     Text(catalog.models.isEmpty ? "Can't reach your Mac right now."
@@ -749,6 +751,7 @@ struct ModelPickerSheet: View {
                         .frame(maxWidth: .infinity).padding(.top, 40)
                 }
                 }   // the Mac group
+                }
                 // Brief AJ3 — quick switcher: a row into the full Settings → Models surface.
                 if !fullControls, let onManageModels {
                     Button { onManageModels() } label: {

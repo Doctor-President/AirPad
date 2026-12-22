@@ -157,8 +157,8 @@ struct ScopeNoteLine: View {
     /// Whether a picture view holding `files` should open, and at which: consumed only on a match (an entry with two
     /// galleries opens the one that holds the picture).
     static func take(nodeID: String, files: [String]) -> Int? {
-        guard let p = pending, p.nodeID == nodeID, Date().timeIntervalSince(p.at) < 8, let f = p.file,
-              let i = files.firstIndex(where: { $0 == f || f.hasSuffix($0) || $0.hasSuffix(f) }) else { return nil }
+        guard let p = pending, p.nodeID == nodeID, Date().timeIntervalSince(p.at) < 8, let f = p.file, !f.isEmpty,
+              let i = files.firstIndex(where: { ($0 as NSString).lastPathComponent == (f as NSString).lastPathComponent }) else { return nil }
         pending = nil
         return i
     }

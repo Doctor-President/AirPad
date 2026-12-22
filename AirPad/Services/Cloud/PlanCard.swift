@@ -36,7 +36,7 @@ struct CostEstimate: Equatable, Sendable {
         let high = max(typicalAnswer, min(maxTokens, typicalAnswer * highAnswerFactor))
         var e = CostEstimate(textChars: chars, textTokens: text, pictureTokens: pics, pictures: pictures.count,
                              answerTypical: typicalAnswer, answerHigh: high, model: model)
-        if let p = ClaudePrices.price(for: model) {
+        if let p = ClaudePrices.price(for: model, promptTokens: text + pics) {
             e.aboutUSD = (Double(text + pics) * p.input + Double(typicalAnswer) * p.output) / 1_000_000
             e.upToUSD = ((Double(text) * (1 + textError)).rounded(.up) * p.input + Double(pics) * p.input + Double(high) * p.output) / 1_000_000
         }

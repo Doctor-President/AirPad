@@ -138,6 +138,9 @@ final class ChatSession {
         var picturesAvailable: Int?
         /// Step 6 — on a user turn: the file attached to it ("Report.pdf · 12 pages · 340 KB"). Nil elsewhere.
         var attachedFile: String?
+        /// Fix-up 1 (B1, review #1) — this question was sent with "Ask without them": a re-ask (↻, a walk-away pick-up)
+        /// goes without the library too.
+        var askedWithoutLibrary: Bool?
         /// Librarian rebuild step 5 (web map (c)) — the web results behind this answer (the cited first, at most
         /// `carriedSourceLimit`), so the next question can see them ("what about the second one?"). Nil when none.
         var webSources: [ToolLink]?
@@ -731,7 +734,13 @@ final class ChatSession {
                         beginAnswerStream(candidates: [])
                         if let u = messages.lastIndex(where: { $0.id == userID }) {
                             messages[u].modelText = nil; messages[u].systemPrompt = nil; messages[u].threadStart = nil
+                            messages[u].askedWithoutLibrary = true
                         }
+                        // Review #4 — nothing from the library on this turn: no library chips for a handed-over copy,
+                        // no scope or "Reading…" line while it writes.
+                        walkAway.candidates = []
+                        streamingScopeNote = nil
+                        prefillNotice = nil
                         CloudLedger.shared.notePacket(userID, nodeIDs: [])
                         LibRec.set("planChoice", .token("withoutLibrary"))
                     }
@@ -958,7 +967,10 @@ final class ChatSession {
             if !sentPictures.isEmpty { messages[i].pictures = sentPictures.map(PictureNote.init) }
             messages[i].picturesAvailable = withoutLibrary ? nil : picturesAvailable
             messages[i].scopeNote = withoutLibrary ? nil : scopeNote
-            if withoutLibrary { messages[i].readReceipt = nil }
+            if withoutLibrary {
+                messages[i].readReceipt = nil
+                messages[i].provenance = Self.answerProvenance(web: false, library: false)
+            }
         }
         streamingScopeNote = nil
 
@@ -2496,6 +2508,7 @@ final class ChatSession {
         }
         RetryTrace.note("↻ accepted", rows: messages)
         let userText = messages[ex.start].text
+        pendingWithoutLibrary = messages[ex.start].askedWithoutLibrary == true   // review #1 — the re-ask keeps the choice
         messages.removeSubrange(ex.start...)   // the question, its search row(s) and the answer (send re-appends the question)
         // BU1 — ↻ is a re-send too: route it through the owning pipeline, not the plain lane.
         if let resend = resendHandler { await resend(userText) } else { await send(userText) }
@@ -2507,7 +2520,10 @@ final class ChatSession {
     /// (by entry and label). A follow-up sends none of these again (T 12-22: "Yes, agreed").
     func cloudAlreadySent() -> (any: Set<String>, full: Set<String>, pictures: Set<String>) {
         var any = Set<String>(), full = Set<String>(), pics = Set<String>()
-        for m in messages where m.role == .assistant {
+        // Review #5 — an answer that wrote nothing (stopped at once, declined) is left out of the history Claude gets,
+        // so what its request carried doesn't count as read.
+        for m in messages where m.role == .assistant && m.declined != true
+            && !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let info = CloudLedger.shared.answer(m.id) else { continue }
             let ids = info.readEntries.map(\.nodeID)
             any.formUnion(ids)
@@ -2517,6 +2533,10 @@ final class ChatSession {
         return (any, full, pics)
     }
     static func pictureKey(nodeID: String?, label: String) -> String { "\(nodeID ?? "-")|\(label)" }
+    /// Review #1 — set by a re-ask of a question sent with "Ask without them"; read once by the Librarian.
+    @ObservationIgnored var pendingWithoutLibrary = false
+    func takePendingWithoutLibrary() -> Bool { defer { pendingWithoutLibrary = false }; return pendingWithoutLibrary }
+    func markAskedWithoutLibrary(at i: Int) { guard messages.indices.contains(i) else { return }; messages[i].askedWithoutLibrary = true; flush() }
 
     // MARK: - Walk-away (Librarian rebuild): hand-over, pick-up, delivery
 

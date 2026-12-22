@@ -24,6 +24,9 @@ struct ModelDocument: Sendable, Equatable {
     /// alone read a filled-in sheet as blank), and the fields that couldn't be read (a signature, an XFA form).
     var filledFields: Int = 0
     var unreadableFields: Int = 0
+    /// The filled-in fields as lines ("Label: value"), also sent beside a PDF Claude reads whole (review #6: a field with
+    /// no drawn appearance shows blank on the page image).
+    var formText: String = ""
 
     static let claudeMaxPages = 100          // Anthropic's limit on 200k-window models (the smallest Claude offered)
     static let claudeMaxBytes = 25_000_000   // under the 32 MB request limit, base64 included
@@ -66,6 +69,7 @@ struct ModelDocument: Sendable, Equatable {
                               pageCount: x?.pageCount, sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
         d.filledFields = form.lines.count
         d.unreadableFields = form.unreadable
+        if !form.lines.isEmpty { d.formText = "Filled in on the form (typed into its fields):\n" + form.lines.joined(separator: "\n") }
         return d
     }
 

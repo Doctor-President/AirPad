@@ -575,6 +575,7 @@ enum WalkAway {
                 defer { watching.remove(id) }
                 var lastBytes: Int64 = -1
                 var quietSince = Date()
+                var waitedForLateDelivery = false
                 while true {
                     guard UIApplication.shared.applicationState != .background else {
                         WalkAway.log("on return: left again while the copy was being checked: it carries on"); return
@@ -585,10 +586,14 @@ enum WalkAway {
                     }
                     let found = await Background.shared.task(forMessage: id)
                     guard let (task, tag) = found, task.state == .running || task.state == .suspended else {
-                        if Turn.live.contains(where: { $0.messageID == id }) {
+                        if let live = Turn.live.first(where: { $0.messageID == id }), live.session === session {
                             // In this process: its completion (or failure) is on its way through the delegate.
                             try? await Task.sleep(for: .seconds(1)); continue
                         }
+                        // Review #3 — after a relaunch a task that finished while AirPad was gone is no longer listed, but
+                        // its answer may still be on its way through the delegate: give it a moment before asking again.
+                        if !waitedForLateDelivery { waitedForLateDelivery = true; try? await Task.sleep(for: .seconds(3)); continue }
+                        Turn.live.removeAll { $0.messageID == id }
                         WalkAway.log("on return: no background request left for the handed-over answer: asked again here")
                         WalkAway.log("pick-up: " + (await session.walkAwayPickUp(messageID: id)))
                         return
@@ -600,11 +605,15 @@ enum WalkAway {
                         WalkAway.log("on return: the background request isn't arriving (task \(task.taskIdentifier), \(got) bytes, none new for \(Int(quiet)) s): cancelled and asked again here")
                         let live = Turn.live.first { $0.messageID == id }
                         Background.shared.cancelledOnReturn.insert(task.taskIdentifier)
-                        task.cancel()
-                        if live == nil {
-                            // No turn in this process (AirPad was relaunched): nothing else will ask again.
+                        if live == nil || live?.session !== session {
+                            // No turn in this process (relaunched), or its chat object isn't the one on screen (review #2):
+                            // the delegate can't reach this chat, so the take-back asks again here itself.
+                            Turn.live.removeAll { $0.messageID == id }
+                            task.cancel()
                             WalkAway.log("pick-up: " + (await session.walkAwayPickUp(messageID: id)))
-                        }   // else: the delegate's failure path arms the pick-up (`delivered(ok: false)`)
+                        } else {
+                            task.cancel()   // the delegate's failure path arms the pick-up (`delivered(ok: false)`)
+                        }
                         return
                     }
                     try? await Task.sleep(for: .seconds(1))
@@ -646,13 +655,7 @@ enum WalkAway {
         /// "running" for good, in General and Library alike). The body goes in the request (a background download task
         /// carries `httpBody`).
         @MainActor @discardableResult func start(_ r: Recipe, turn: Turn, late: Bool) -> URLSessionTask? {
-            var req = r.request
-            if Self.silentServerCopy, r.route == .server, turn.continuation == nil, let b = req.httpBody,
-               var o = (try? JSONSerialization.jsonObject(with: b)) as? [String: Any], o["stream"] as? Bool == true {
-                o["stream"] = false
-                req.httpBody = try? JSONSerialization.data(withJSONObject: o)
-            }
-            let task = session.downloadTask(with: req)
+            let task = session.downloadTask(with: r.request)
             let tag = Tag(chatID: turn.chatID, messageID: turn.messageID, route: r.route.rawValue, model: r.model, candidates: turn.candidates,
                           loop: turn.continuation != nil ? true : nil)
             task.taskDescription = (try? JSONEncoder().encode(tag)).map { String(decoding: $0, as: UTF8.self) }
@@ -661,8 +664,6 @@ enum WalkAway {
             return task
         }
 
-        /// Fix-up 1 experiment — the server's copy asks for the whole answer at once (no bytes until it is written).
-        static var silentServerCopy: Bool { UserDefaults.standard.string(forKey: "WalkAwayServerCopy") == "silent" }
         /// Fix-up 1 — tasks cancelled by `Reconcile` (their failure is the take-back, logged as such).
         @MainActor var cancelledOnReturn: Set<Int> = []
         /// The system's task carrying this answer, with its tag.

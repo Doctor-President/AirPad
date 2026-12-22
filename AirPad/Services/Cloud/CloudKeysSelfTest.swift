@@ -142,7 +142,7 @@ enum CloudKeysSelfTest {
         let u = AnthropicClient.Usage(inputTokens: 10_000, outputTokens: 1_000)
         t.row("price: Sonnet 5.5 = 10k in × $2 + 1k out × $10 per million = $0.03", abs((ClaudePrices.estimate(u, model: "claude-sonnet-5-5") ?? 0) - 0.03) < 1e-9)
         t.row("price: a model with no price on file has no estimate", ClaudePrices.estimate(u, model: "claude-unknown-9") == nil)
-        t.row("price table is dated", ClaudePrices.asOf == "2026-12-17")
+        t.row("price table is dated (fix-up 1: read 22 Dec 2026)", ClaudePrices.asOf == "2026-12-22")
         t.row("names: an unlisted id reads as a name", ClaudeCatalog.fallbackName("claude-sonnet-5-5") == "Claude Sonnet 5.5", ClaudeCatalog.fallbackName("claude-sonnet-5-5"))
 
         // Fresh-eyes review — the user's own earlier question naming a private title doesn't block the rest of the chat.

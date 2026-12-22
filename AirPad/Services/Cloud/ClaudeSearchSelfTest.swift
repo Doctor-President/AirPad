@@ -233,7 +233,7 @@ extension CloudKeysSelfTest {
         let lsReply = ClaudeBlockAssembler.parse(Data(ls.utf8))
         t.row("review #8: a title holding U+2028 doesn't cut its block out of the reply", lsReply?.blocks.count == 1 && lsReply?.complete == true)
         let eK5 = e0.withSearch(.ownKey, likely: true)
-        t.row("review #5: \"up to\" for your key counts every step searching", eK5.searchesMax == ClaudeSearch.maxClientSteps)
+        t.row("fix-up 1 (A6): \"up to\" for your key counts two searches (was every step allowed)", eK5.searchesMax == CostEstimate.searchesUpTo)
     }
 
     // MARK: - Librarian rebuild step 6: files through the plus

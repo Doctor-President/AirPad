@@ -166,7 +166,7 @@ enum CloudSpend {
         if countsAnswer { day.answers += 1 }   // walk-away: a repeated request adds tokens and cost, not an answer
         day.inputTokens += u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens
         day.outputTokens += u.outputTokens
-        if let e = ClaudePrices.estimate(u, model: model) { day.dollars += e } else { day.unpriced += 1 }
+        if let e = ClaudePrices.estimate(u, model: model) { day.dollars += e } else if countsAnswer { day.unpriced += 1 }   // review #8
         m[dayKey()] = day
         // Keep 60 days.
         if m.count > 60 { for k in m.keys.sorted().prefix(m.count - 60) { m.removeValue(forKey: k) } }

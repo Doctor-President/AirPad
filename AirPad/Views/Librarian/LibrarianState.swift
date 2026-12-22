@@ -727,6 +727,7 @@ final class LibrarianState {
 
     private func groundedSendTurn(query rawQuery: String, store: CorpusStore, chat: ChatSession, cloud: Bool) async {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let askWithoutLibrary = chat.takePendingWithoutLibrary()   // fix-up 1 (review #1) — a re-ask of "Ask without them"
         guard !query.isEmpty else { return }
         // ★ Brief BU1 — CLAIM the re-send entry points (Retry, ↻) for THIS pipeline. Without it they
         // fell through to `ChatSession.send(_ raw:)`, a plain chat: a retry of a failed Library turn
@@ -771,7 +772,8 @@ final class LibrarianState {
         if let document = takeAttachedDocument() {
             let whole = cloud && document.claudeTakesWhole
             let room = cloud ? 150_000 : max(2_000, askContextCharBudget() - query.count - 600)
-            let model = whole ? query : document.turnText(maxChars: room) + "\n\nQuestion: " + query
+            let model = whole ? (document.formText.isEmpty ? query : document.formText + "\n\nQuestion: " + query)
+                : document.turnText(maxChars: room) + "\n\nQuestion: " + query
             let system = (cloud ? hostPrivateSystemPrompt : privateSystemPrompt) + ModelDocument.systemLine
                 + (attached.map { Self.pictureSystemLine([$0]) } ?? "")
             Self.logGeneralTurn(query: query, scope: selectedScope, tool: whole ? "file-whole" : "file-text", retry: false, store: store)
@@ -973,6 +975,13 @@ final class LibrarianState {
         // shows only what is new; with nothing new there is no card and the follow-up goes with the chat so far.
         var cloudPriorPictures = Set<String>()
         var alreadySent = 0
+        if cloud, askWithoutLibrary {
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "claude-without-library", retry: false, store: store)
+            await chat.send(displayText: query, modelText: query, systemPrompt: hostPrivateSystemPrompt + Self.fromChatLine,
+                            citations: nil, pictures: attached.map { [$0] } ?? [], cardOnlyOverLine: true)
+            if let u = chat.messages.lastIndex(where: { $0.role == .user }) { chat.markAskedWithoutLibrary(at: u) }
+            return
+        }
         if cloud, lookupNothingFound == nil {
             let prior = chat.cloudAlreadySent()
             cloudPriorPictures = prior.pictures

@@ -176,7 +176,7 @@ final class HostCatalog {
     private(set) var isPaired = false
     /// Fix-up 1 (A8) — the "Your Mac" group shows in the model menu and on Manage models only when it is set up: paired, the
     /// Host switched on, and a model to answer with (one chosen, or the Mac reachable with models on it).
-    var macGroupSetUp: Bool { isPaired && HostAccess.enabled && (active != nil || (reachable && !installed.isEmpty)) }
+    var macGroupSetUp: Bool { isPaired && HostAccess.enabled && (active != nil || !installed.isEmpty || answerer == .mac) }
     /// Brief AL1 — the paired record itself, cached off-render, so a view can read the pairing
     /// STATE + display NAME from ONE observable source instead of a per-view `@State` copy that
     /// a pushed `.navigationDestination` resolves against a stale (nil) snapshot. `displayHost`

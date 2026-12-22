@@ -144,6 +144,10 @@ enum ComputedFactsSelfTest {
                   "What have I been thinking about since September?"] {
             check("F-span-not-fact: \(q)", !ComputedFacts.asksForAFact(q))
         }
+        let since = ComputedFacts.relativeWindow(question: "What have I been thinking about since June?", today: today, calendar: cal)
+        check("W-since-month-runs-to-today", since.map { ComputedFacts.dayString($0.start, calendar: cal) }?.hasSuffix("-06-01") == true && since?.end == cal.startOfDay(for: today) && since?.label.hasPrefix("since June") == true, "\(String(describing: since))")
+        let sinceY = ComputedFacts.relativeWindow(question: "what changed since 2025?", today: today, calendar: cal)
+        check("W-since-year-runs-to-today", sinceY?.end == cal.startOfDay(for: today) && sinceY?.label == "since 2025", "\(String(describing: sinceY))")
         check("W-may-the-verb-is-not-a-month", ComputedFacts.relativeWindow(question: "May I ask what this means?", today: today, calendar: cal) == nil)
         check("W-march-the-verb-is-not-a-month", ComputedFacts.relativeWindow(question: "where did they march to", today: today, calendar: cal) == nil)
         check("W-year", ComputedFacts.relativeWindow(question: "what did I write in 2025?", today: today, calendar: cal)?.label == "2025")

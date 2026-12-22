@@ -356,6 +356,10 @@ enum ComputedFacts {
                 comps.year = (mi + 1) > tm ? ty - 1 : ty
             }
             guard let first = cal.date(from: comps), let iv = cal.dateInterval(of: .month, for: first) else { return nil }
+            // "since September" runs from that month to today (it read as "in September": DT7, 1 month of 3).
+            if frag.hasPrefix("since") {
+                return Window(phrase: frag.trimmingCharacters(in: .whitespaces), label: "since \(mf.string(from: iv.start))", start: iv.start, end: day0)
+            }
             let end = cal.date(byAdding: .day, value: -1, to: iv.end)!
             return Window(phrase: frag.trimmingCharacters(in: .whitespaces), label: mf.string(from: iv.start), start: iv.start, end: end)
         }
@@ -364,6 +368,7 @@ enum ComputedFacts {
             let frag = String(s[r])
             if let y = Int(frag.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()),
                let first = cal.date(from: DateComponents(year: y, month: 1, day: 1)), let iv = cal.dateInterval(of: .year, for: first) {
+                if frag.hasPrefix("since") { return Window(phrase: frag, label: "since \(y)", start: iv.start, end: day0) }
                 let end = cal.date(byAdding: .day, value: -1, to: iv.end)!
                 return Window(phrase: frag, label: String(y), start: iv.start, end: end)
             }

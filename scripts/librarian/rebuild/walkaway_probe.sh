@@ -4,7 +4,8 @@
 # LEAVE seconds and brought back after AWAY seconds; results.json + the walk-away log land in <outroot>/<tag>.
 # Env: QUESTION, MODEL (server; default qwen3.5:4b), LIB_SRC (a synthetic library to copy; else Sample Library),
 #      LIBRARY=YES (ask in Library mode), STANDIN (Claude stand-in base URL, default http://127.0.0.1:8790),
-#      PREP=<seconds> (DEBUG: hold the turn's preparation that long, to leave before the request is formed).
+#      PREP=<seconds> (DEBUG: hold the turn's preparation that long, to leave before the request is formed),
+#      EXTRA="<more launch args>" (step 5: e.g. "-WebSearchMock YES -claudeSearchRunner ownKey -GeneralPrefetch off").
 # The server is CC's own Ollama on 127.0.0.1:11500 — never 11434.
 set -u
 UDID=$1; APP=$2; ROUTE=$3; TAG=$4; ROOT=$5; LEAVE=${6:-8}; AWAY=${7:-90}
@@ -18,6 +19,7 @@ ARGS=(-EmbedCPUOnly -WalkAwayProbe "$Q" -WalkAwayProbeOut $OUT -WalkAwayProbeWai
 if [[ -n ${LIB_SRC:-} ]]; then rm -rf $OUT/lib; cp -R $LIB_SRC $OUT/lib; ARGS+=(-TwoDeviceRoot $OUT/lib -UITestLibrary); else ARGS+=(-SampleSeedDemo); fi
 [[ ${LIBRARY:-NO} == YES ]] || ARGS+=(-WalkAwayProbeGeneral YES)
 [[ -n ${PREP:-} ]] && ARGS+=(-WalkAwayProbePrepDelay $PREP)
+[[ -n ${EXTRA:-} ]] && ARGS+=(${=EXTRA})
 case $ROUTE in
   server) ARGS+=(-DebugEndpointModel ${MODEL:-qwen3.5:4b} -DebugEndpointURL http://127.0.0.1:11500 -airpadLibrarianRoute endpoint -ClearHostPairing YES) ;;
   apple)  ARGS+=(-airpadLibrarianRoute onDevice -ClearHostPairing YES) ;;

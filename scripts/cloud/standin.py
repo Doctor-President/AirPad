@@ -22,6 +22,19 @@ Keys (the `authorization: Bearer <key>` or `x-api-key` header) choose the behavi
   anything else              401
 Model "claude-withdrawn-1" → 404 not_found_error.
 
+Search (Librarian rebuild step 5):
+  * `tools` are checked as the API does: Anthropic's `web_search_20250305` (name web_search, max_uses ≥ 1) or a custom
+    tool ({name, description, input_schema}); anything else → 400.
+  * Echoed assistant blocks are checked: no empty text block; a `thinking` block's signature and a search result's
+    `encrypted_content` must come back exactly as this stand-in sent them (else 400, like the API); a user turn's
+    `tool_result` must answer a `tool_use` id of the assistant turn before it.
+  * A question that reads like one to search ("latest", "current", "today", "news", "search", "price", "who is",
+    "pause", "twice") is searched: with Anthropic's tool → a thinking block, a short preamble, `server_tool_use`, a
+    `web_search_tool_result` (two results), then text with `web_search_result_location` citations and
+    `usage.server_tool_use.web_search_requests`; "pause" in the question → `pause_turn` after the results (the answer
+    comes on the continuation); "twice" → two searches. With a custom web_search tool → text + `tool_use` (stop
+    `tool_use`); once the user turn carries the tool_result → an answer citing [1]. --search-delay holds each search.
+
 Vision (2026-12-18):
   * image blocks are validated as the API does (base64 source, jpeg/png/gif/webp, the bytes match the media type,
     ≤ 5 MB decoded, ≤ 8000 px a side, ≤ 100 a request); a bad one gets the API's 400.
@@ -74,12 +87,35 @@ def picture_size(data, media):
     return (1, 1)
 
 
+ISSUED = {"signatures": set(), "encrypted": set()}   # what this stand-in sent, so an echo can be checked
+
+
+def check_tools(tools):
+    if tools is None:
+        return None
+    if not isinstance(tools, list):
+        return "tools: must be a list"
+    for t in tools:
+        if t.get("type") == "web_search_20250305":
+            if t.get("name") != "web_search" or not isinstance(t.get("max_uses", 1), int) or t.get("max_uses", 1) < 1:
+                return "tools: web_search_20250305 needs name web_search and max_uses >= 1"
+        elif "type" in t and t.get("type") != "custom":
+            return f"tools: unknown tool type {t.get('type')}"
+        else:
+            if not t.get("name") or not isinstance(t.get("input_schema"), dict) or t["input_schema"].get("type") != "object":
+                return "tools: a custom tool needs a name and an object input_schema"
+    return None
+
+
 def check_images(msgs):
-    """The API's picture rules. Returns (error message or None, [(w, h, bytes, sha256)])."""
+    """The API's picture rules and the tool-turn rules. Returns (error message or None, [(w, h, bytes, sha256)])."""
     seen = []
+    prev_tool_ids = set()
     for m in msgs:
         c = m.get("content")
+        ids_here = set()
         if isinstance(c, str):
+            prev_tool_ids = set()
             continue
         if not isinstance(c, list):
             return "messages: content must be a string or a list of blocks", seen
@@ -88,6 +124,26 @@ def check_images(msgs):
             if t == "text":
                 if not isinstance(b.get("text"), str):
                     return "text block: text must be a string", seen
+                if b["text"] == "":
+                    return "messages: text content blocks must be non-empty", seen
+                continue
+            if t in ("thinking",):
+                if b.get("signature") not in ISSUED["signatures"]:
+                    return "messages: thinking block signature is invalid (blocks must be passed back unchanged)", seen
+                continue
+            if t == "tool_use" or t == "server_tool_use":
+                if m.get("role") != "assistant":
+                    return f"{t} only in assistant turns", seen
+                ids_here.add(b.get("id"))
+                continue
+            if t == "web_search_tool_result":
+                for r in b.get("content") if isinstance(b.get("content"), list) else []:
+                    if r.get("encrypted_content") not in ISSUED["encrypted"]:
+                        return "web_search_tool_result: encrypted_content is missing or modified", seen
+                continue
+            if t == "tool_result":
+                if m.get("role") != "user" or b.get("tool_use_id") not in prev_tool_ids:
+                    return "tool_result: tool_use_id must answer a tool_use in the previous assistant turn", seen
                 continue
             if t != "image":
                 return f"unsupported block type: {t}", seen
@@ -111,6 +167,7 @@ def check_images(msgs):
             if max(wh) > 8000:
                 return "image dimensions exceed max allowed size: 8000 pixels", seen
             seen.append((wh[0], wh[1], len(data), hashlib.sha256(data).hexdigest()))
+        prev_tool_ids = ids_here
     if len(seen) > 100:
         return "too many images: at most 100 per request", seen
     return None, seen
@@ -245,6 +302,13 @@ class H(BaseHTTPRequestHandler):
                 SCAN["images"] += 1
                 SCAN["canaryHits"] += h in SCAN["canary"]
                 SCAN["controlHits"] += h in SCAN["control"]
+        terr = check_tools(body.get("tools"))
+        if terr:
+            return self.error(400, "invalid_request_error", terr)
+        if body.get("tools") and key == "sk-ant-standin-ok":
+            done = self.tool_turn(body, model, msgs)
+            if done:
+                return
         lc = msgs[-1].get("content")
         last = lc if isinstance(lc, str) else "\n".join(b.get("text", "") for b in lc if b.get("type") == "text")
         cites = sorted(set(re.findall(r"\[(\d{1,2})\]", last)), key=int)[:2]
@@ -256,7 +320,7 @@ class H(BaseHTTPRequestHandler):
         words += ["(stand-in)."]
         # Text at ~4 characters a token; each picture as the API bills it: ceil(w/28) * ceil(h/28).
         text_chars = len(json.dumps(body.get("system", ""))) + sum(
-            len(m["content"]) if isinstance(m.get("content"), str) else sum(len(b.get("text", "")) for b in m["content"]) for m in msgs)
+            len(m["content"]) if isinstance(m.get("content"), str) else sum(len(str(b.get("text", b.get("content", "")))) for b in m["content"]) for m in msgs)
         in_tokens = max(1, text_chars // 4) + sum(-(-w // 28) * -(-h // 28) for (w, h, _, _) in pics)
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
@@ -287,6 +351,134 @@ class H(BaseHTTPRequestHandler):
         self.close_connection = True
 
 
+SEARCH_CUES = ("latest", "current", "today", "news", "search", "price", "who is", "pause", "twice")
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    return "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
+
+
+def tool_turn_impl(self, body, model, msgs):
+    """A request with tools. Returns True when it answered (else the plain answer runs)."""
+    tools = body["tools"]
+    anthropic = any(t.get("type") == "web_search_20250305" for t in tools)
+    first_user = next((m for m in reversed(msgs) if m.get("role") == "user" and (isinstance(m.get("content"), str)
+                       or not any(b.get("type") == "tool_result" for b in m["content"]))), None)
+    question = text_of(first_user.get("content")) if first_user else ""
+    q = question.lower()
+    last = msgs[-1]
+    lastc = last.get("content")
+    continuing = last.get("role") == "assistant"          # pause_turn continuation
+    has_results = last.get("role") == "user" and isinstance(lastc, list) and any(b.get("type") == "tool_result" for b in lastc)
+    if not continuing and not has_results and not any(c in q for c in SEARCH_CUES):
+        return False
+    self.send_response(200)
+    self.send_header("content-type", "text/event-stream")
+    self.send_header("cache-control", "no-cache")
+    self.send_header("connection", "close")
+    self.end_headers()
+    idx = [0]
+
+    def ev(name, obj):
+        self.wfile.write(f"event: {name}\ndata: {json.dumps(obj)}\n\n".encode())
+        self.wfile.flush()
+
+    def start(block):
+        ev("content_block_start", {"type": "content_block_start", "index": idx[0], "content_block": block})
+
+    def stop():
+        ev("content_block_stop", {"type": "content_block_stop", "index": idx[0]})
+        idx[0] += 1
+
+    def text_block(t, citations=None):
+        start({"type": "text", "text": ""})
+        for i, w in enumerate(t.split(" ")):
+            ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "text_delta", "text": (" " if i else "") + w}})
+            time.sleep(ARGS.delay)
+        for c in citations or []:
+            ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "citations_delta", "citation": c}})
+        stop()
+
+    def thinking():
+        sig = "sig-" + hashlib.sha256(f"{time.time()}{idx[0]}".encode()).hexdigest()[:24]
+        with LOCK:
+            ISSUED["signatures"].add(sig)
+        start({"type": "thinking", "thinking": "", "signature": ""})
+        ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "signature_delta", "signature": sig}})
+        stop()
+
+    searches = 0
+    ev("message_start", {"type": "message_start", "message": {"id": "msg_standin_tools", "type": "message", "role": "assistant",
+        "model": model, "content": [], "stop_reason": None,
+        "usage": {"input_tokens": 400 + len(json.dumps(msgs)) // 4, "output_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}})
+    if anthropic:
+        results = []
+        if not continuing:
+            thinking()
+            text_block("I'll search for that.")
+            n = 2 if "twice" in q else 1
+            for k in range(n):
+                sid = f"srvtoolu_standin_{int(time.time() * 1000)}_{k}"
+                start({"type": "server_tool_use", "id": sid, "name": "web_search", "input": {}})
+                ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"query": question[:60] + (f" part {k + 1}" if n > 1 else "")})}})
+                stop()
+                time.sleep(ARGS.search_delay)
+                res = []
+                for j in range(2):
+                    enc = "enc-" + hashlib.sha256(f"{sid}{j}".encode()).hexdigest()[:32]
+                    with LOCK:
+                        ISSUED["encrypted"].add(enc)
+                    res.append({"type": "web_search_result", "url": f"https://example.org/standin/{k + 1}-{j + 1}", "title": f"Stand-in result {k + 1}.{j + 1}",
+                                "encrypted_content": enc, "page_age": "December 21, 2026"})
+                start({"type": "web_search_tool_result", "tool_use_id": sid, "content": res})
+                stop()
+                results += res
+                searches += 1
+            if "pause" in q:
+                ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": "pause_turn", "stop_sequence": None},
+                                     "usage": {"output_tokens": 40, "server_tool_use": {"web_search_requests": searches}}})
+                ev("message_stop", {"type": "message_stop"})
+                self.close_connection = True
+                return True
+        else:
+            for b in last.get("content") or []:
+                if b.get("type") == "web_search_tool_result" and isinstance(b.get("content"), list):
+                    results += b["content"]
+        cite = [{"type": "web_search_result_location", "url": r["url"], "title": r["title"], "encrypted_index": "idx-" + r["encrypted_content"][-8:],
+                 "cited_text": f"The stand-in page {r['title']} says the answer is 42."} for r in results[:1]]
+        text_block("Stand-in found that the answer is 42", citations=cite)
+        text_block(f", from {len(results)} results (stand-in).")
+        ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                             "usage": {"output_tokens": 60, "server_tool_use": {"web_search_requests": searches}}})
+    else:
+        if has_results:
+            got = next((b for b in lastc if b.get("type") == "tool_result"), {})
+            content = got.get("content") if isinstance(got.get("content"), str) else json.dumps(got.get("content"))
+            first = re.search(r"\[(\d+)\] ([^\n]{0,60})", content or "")
+            mark = f" [{first.group(1)}]" if first else ""
+            text_block(f"Stand-in read the results: {first.group(2) if first else 'nothing usable'}{mark} (stand-in).")
+            stop_reason = "end_turn"
+        else:
+            thinking()
+            text_block("Let me look that up.")
+            time.sleep(ARGS.search_delay)   # Claude deciding (lets a walk-away probe leave during this step)
+            tid = f"toolu_standin_{int(time.time() * 1000)}"
+            start({"type": "tool_use", "id": tid, "name": "web_search", "input": {}})
+            ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"query": question[:60]})[:10]}})
+            ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"query": question[:60]})[10:]}})
+            stop()
+            stop_reason = "tool_use"
+        ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None}, "usage": {"output_tokens": 50}})
+    ev("message_stop", {"type": "message_stop"})
+    self.close_connection = True
+    return True
+
+
+H.tool_turn = tool_turn_impl
+
+
 def openai_chat_impl(self, u, body):
     if u.path != "/v1/chat/completions":
         return self.error(404, "not_found_error", "no such path")
@@ -311,6 +503,7 @@ def main():
     p.add_argument("--port", type=int, default=8790)
     p.add_argument("--log", default=None)
     p.add_argument("--delay", type=float, default=0.01)
+    p.add_argument("--search-delay", type=float, default=0.2)
     p.add_argument("--openai", choices=["sees", "blind", "hang"], default=None)
     ARGS = p.parse_args()
     srv = ThreadingHTTPServer(("127.0.0.1", ARGS.port), H)

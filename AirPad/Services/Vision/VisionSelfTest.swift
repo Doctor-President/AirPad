@@ -303,11 +303,12 @@ enum VisionSelfTest {
               "\(bns.map { String($0.text.prefix(120)) } ?? b.lastError ?? "no answer") · pictures \(bns?.pictures?.map(\.label) ?? [])")
         // Fix-up 1 (B4) — the picture line knows its entry's file, and that entry's picture view opens at it.
         let note = bns?.pictures?.first { $0.nodeID == node.id }
-        let files = await store.pictureFileURLs(for: node).map(\.lastPathComponent)
+        // The entry's view matches by exact file name: a near-miss name ("1" + the file) beside it must not be picked.
+        let file = note?.sourceFile ?? ""
         PictureFocus.request(nodeID: node.id, file: note?.sourceFile)
-        let at = PictureFocus.take(nodeID: node.id, files: files)
-        t.row("\(name): B4 — the answer's picture line carries its entry's file, and the entry's picture view opens at it",
-              note?.sourceFile != nil && at != nil, "file \(note?.sourceFile ?? "none") · index \(at.map(String.init) ?? "none") of \(files.count)")
+        let at = PictureFocus.take(nodeID: node.id, files: ["1" + file, file])
+        t.row("\(name): B4 — the answer's picture line carries its entry's file, and the entry's picture view opens at exactly that one",
+              note?.sourceFile != nil && at == 1, "file \(note?.sourceFile ?? "none") · index \(at.map(String.init) ?? "none")")
     }
 
     static func serverRoute(_ t: Rec, store: CorpusStore) async {

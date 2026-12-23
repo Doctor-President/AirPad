@@ -39,7 +39,11 @@ struct NodeDetailView: View {
     /// fresh node opens with one empty text item; a non-empty note or any
     /// non-text entry counts.
     private func hasCaptured(_ node: Node) -> Bool {
-        node.items.contains { item in
+        // Fix-up 1 · A9 (T 12-22: "an entry with only a title and a summary is a real entry") — a title or a summary is
+        // something to keep: the bar offers Done (and Delete), never Cancel, which deletes the entry.
+        let typed = [editedTitle, editedSummary, node.title, node.summary]
+        if typed.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { return true }
+        return node.items.contains { item in
             if item.type == .text {
                 return !(item.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
@@ -387,6 +391,15 @@ struct NodeDetailView: View {
         }
         .onDisappear {
             saveIfChanged()
+            // Fix-up 1 · A9 (T 12-22: "Done" and "Delete" left in a reopened entry, dead) — leaving a new entry ANY way
+            // (Back, a swipe, Done) ends its new-entry state. It was ended only by Done, so an entry left by Back (one
+            // with just a title and a summary, say) reopened as an unfinished capture with the capture bar. A second
+            // later, so this entry's own leave-save (`TextEntryBody`) still reads it as new and names it as before.
+            let leavingID = nodeID, store = store
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                store.endComposing(nodeID: leavingID)
+            }
             #if targetEnvironment(macCatalyst)
             MacClickEndsFieldEditing.clearHeaderField(owner: nodeID)   // 2c · 2.4
             #endif

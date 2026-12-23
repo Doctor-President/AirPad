@@ -395,6 +395,7 @@
 		A13084DE621F1F87415AC97F /* BatchParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD4733E2421E070A68925125 /* BatchParser.swift */; };
 		A1F8BD95EB7CD927BD0FB491 /* WebSearchSwitchUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F80671DEB365A3C8A199A71 /* WebSearchSwitchUI.swift */; };
 		A2C5037009821DE621FC3B03 /* LiveDictationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9113DD140BEEB334F5D52DA8 /* LiveDictationService.swift */; };
+		A2F62E122C8914F9DEA57E4D /* A9CaptureBarUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = D620FFE9107980EE48EB32CC /* A9CaptureBarUI.swift */; };
 		A3E698D765C180092E891E83 /* VerticalScrollView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45A1B85265CDBCD7A2E66288 /* VerticalScrollView.swift */; };
 		A4118547F7A788C436020011 /* ChatTableSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDC4C16B56698F279465B01A /* ChatTableSelfTest.swift */; };
 		A4ACEF08A068469D547004DA /* IPadEditorKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C5A469A992FC38A144111C7 /* IPadEditorKeys.swift */; };
@@ -1121,6 +1122,7 @@
 		D4FBCF8B7AC3CF84A924B74F /* HeroHeaderFlash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeroHeaderFlash.swift; sourceTree = "<group>"; };
 		D513DE977AA6A0B607CE5508 /* HDBSCANCluster.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HDBSCANCluster.swift; sourceTree = "<group>"; };
 		D614F84BAC8F765D56D821FB /* LibraryWatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryWatcher.swift; sourceTree = "<group>"; };
+		D620FFE9107980EE48EB32CC /* A9CaptureBarUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A9CaptureBarUI.swift; sourceTree = "<group>"; };
 		D64A6E1AD17AAB5CA64D4C88 /* DocumentNamingInputSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentNamingInputSelfTest.swift; sourceTree = "<group>"; };
 		D678F017464AFFF3BD65064D /* MapMetal.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = MapMetal.metal; sourceTree = "<group>"; };
 		D685E8AE8B6D8F7C0D614C65 /* UMAP.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UMAP.swift; sourceTree = "<group>"; };
@@ -1361,6 +1363,7 @@
 		1FD4D705EF0E64DD9326D5C6 /* AirPadUITests */ = {
 			isa = PBXGroup;
 			children = (
+				D620FFE9107980EE48EB32CC /* A9CaptureBarUI.swift */,
 				4BBD207713633D26703AEE75 /* AppearanceTunerUI.swift */,
 				2C50052E35D01E7BA42393F1 /* AppleDeclineChat.swift */,
 				C444FABBF789F31A3347DE13 /* AppleDeclineSheet.swift */,
@@ -2506,6 +2509,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A2F62E122C8914F9DEA57E4D /* A9CaptureBarUI.swift in Sources */,
 				AA372D98B2CE6A919091975B /* AppStoreLookStills.swift in Sources */,
 				5643368053997E604509A1A7 /* AppearanceTunerUI.swift in Sources */,
 				3A0DA40D5693012561ABFE15 /* AppleDeclineChat.swift in Sources */,

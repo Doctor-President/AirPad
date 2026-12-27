@@ -715,7 +715,9 @@ final class ChatSession {
                                        maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: cloudReads)
                 draft.pictures = pictures   // vision — checked by `seal` (the fourth check), sent as image blocks
                 draft.documents = documents // step 6 — attached PDFs, checked by `seal` (text + the fifth check), sent whole
-                var sealed = try await CloudBoundary.seal(draft)
+                var sealed: SealedCloudRequest
+                do { sealed = try await CloudBoundary.seal(draft) }
+                catch let e as CloudBoundaryError where e.hit != nil { throw await Self.stopped(e, draft: draft) }   // Part K (K3)
                 // Librarian rebuild step 4 — the cost before sending, from the sealed request (what will really go). The
                 // card shows per the hand's setting; while it waits nothing is sent and the turn clock is off.
                 var estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: packetTurn))
@@ -754,7 +756,8 @@ final class ChatSession {
                                               messages: CloudDraft.alternating(cloudTurns + [.init(role: "user", content: displayText, typed: [displayText])]),
                                               maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: [])
                         bare.pictures = sentPictures
-                        sealed = try await CloudBoundary.seal(bare)
+                        do { sealed = try await CloudBoundary.seal(bare) }
+                        catch let e as CloudBoundaryError where e.hit != nil { throw await Self.stopped(e, draft: bare) }   // Part K (K3)
                         estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: false))
                         lastEstimate = estimate
                         beginAnswerStream(candidates: [])
@@ -2092,6 +2095,7 @@ final class ChatSession {
         let route = ModelRouter.active
         guard case .anthropic(let cloudModel) = route else { return }
         lastError = nil
+        privateStop = nil
         let priorTurns = messages
         let userID = UUID()
         var full = ClaudeChat.message(material: t.material, turnLine: ClaudeChat.turnLine(t.facts), question: t.displayText)
@@ -2966,6 +2970,7 @@ final class ChatSession {
         // model, a request the boundary refused).
         if let e = error as? CloudError { return e.errorDescription ?? "Anthropic couldn't answer. Try again." }
         if let e = error as? CloudBoundaryError { return e.errorDescription ?? "Nothing was sent." }
+        if let s = error as? SealStopped { return s.error.errorDescription ?? "Nothing was sent." }
         // Brief AD2 — "offline or asleep" is ONLY for a genuine COULDN'T-CONNECT: no
         // route, connection refused, DNS/tunnel failure to establish. Anything AFTER a
         // successful connect — an HTTP status, a protocol error, a timeout, a
@@ -3053,6 +3058,7 @@ final class ChatSession {
         lastError = nil
         loadOfferTag = nil
         claudeKeyError = false
+        privateStop = nil
     }
 
     /// ★ C4a — the model the banner offers to load ("Load and ask"), set only when the ask failed because
@@ -3061,9 +3067,30 @@ final class ChatSession {
     private(set) var loadOfferTag: String? = nil
     /// Vision amend (c) — the last error is a Claude key problem (the banner offers "Open Claude settings").
     private(set) var claudeKeyError = false
+    /// ★ Part K (K3) — the Private check stopped this question: what it matched (named on this screen only) and the way on.
+    /// The banner offers "Continue without it" and "Open the entry", never Retry (the same request would stop again).
+    private(set) var privateStop: PrivateStop? = nil
 
     /// Show a failed ask in the banner, with the one-tap load offer when the failure was "not loaded".
     private func surface(_ error: Error) {
+        // Part K (K3) — a Private stop: the banner names the entry and offers the ways on (no Retry); one content-free line.
+        if let s = error as? SealStopped {
+            lastError = Self.humanError(for: s.error)
+            claudeKeyError = false; loadOfferTag = nil
+            if let hit = s.error.hit {
+                privateStop = PrivateStop(hit: hit, wayOn: s.wayOn)
+                PrivateCheckLog.note(.stopped, hit)
+            }
+            return
+        }
+        if let e = error as? CloudBoundaryError, let hit = e.hit {
+            lastError = Self.humanError(for: e)
+            claudeKeyError = false; loadOfferTag = nil
+            privateStop = PrivateStop(hit: hit, wayOn: .resend)
+            PrivateCheckLog.note(.stopped, hit)
+            return
+        }
+        privateStop = nil
         lastError = Self.humanError(for: error)
         // Vision amend (c) — a Claude key problem: the banner's button opens the key field instead of retrying.
         claudeKeyError = (CloudError.wrap(error) as? CloudError)?.isKeyProblem == true
@@ -3879,13 +3906,15 @@ extension ChatSession {
             do {
                 return (try await CloudBoundary.seal(draft), work, hits)
             } catch let e as CloudBoundaryError {
-                guard let hit = e.hit, hits.count < maxLeftOut else { throw e }
+                guard let hit = e.hit else { throw e }
                 if f == nil { f = CloudBoundary.fingerprints(await CloudBoundary.privateEntries()) }
                 let fp = f!, own = draft.ownWords
                 let holds: (CloudDraft.Turn) -> Bool = { turn in
                     turn.scanned.map { CloudBoundary.matchPrivate(in: [$0], exempt: nil, ownWords: own, fingerprints: fp) != nil } ?? false
                 }
-                guard leaveOut(hit, messages: draft.messages, from: &work, holds: holds) else { throw e }
+                guard hits.count < maxLeftOut, leaveOut(hit, messages: draft.messages, from: &work, holds: holds) else {
+                    throw SealStopped(error: e, wayOn: wayOn(for: hit, in: draft, holds: holds))
+                }
                 PrivateCheckLog.note(.leftOut, hit)
                 hits.append(hit)
             }
@@ -3997,4 +4026,132 @@ enum PrivateCheckLog {
     static func text() -> String {
         lock.withLock { lines.isEmpty ? "(the Private check stopped or left out nothing yet)" : "Private check:\n" + lines.joined(separator: "\n") }
     }
+}
+
+
+// MARK: - Part K (K3) — a stop names the entry and always has a way on
+
+/// A request the Private check stopped, with the way on the banner offers. Its description is content-free (K6).
+struct SealStopped: Error, CustomStringConvertible, CustomDebugStringConvertible {
+    let error: CloudBoundaryError
+    let wayOn: ChatSession.PrivateStop.WayOn
+    var description: String { error.description }
+    var debugDescription: String { error.description }
+}
+
+extension ChatSession {
+    /// What the banner shows for a stop (on this device only: the entry's name and the matched words) and its way on.
+    struct PrivateStop: Equatable {
+        enum WayOn: Equatable {
+            /// Ask the question again: what the user attached or chose for it was taken once and isn't sent again.
+            case resend
+            /// Leave these exchanges (message ids) out of what is sent from now on; they stay on screen, marked.
+            case exclude([UUID])
+            /// Take a carried picture or file out of the chat (Part E's key), then ask again.
+            case dropKey(String)
+            /// Nothing can be left out (AirPad's own instructions): only "Open the entry".
+            case none
+        }
+        var hit: CloudBoundary.Hit
+        var wayOn: WayOn
+        var canContinue: Bool { wayOn != .none }
+        var entryID: String? { hit.entryID.flatMap { $0.isEmpty ? nil : $0 } }
+
+        // Drafts, T's to art-direct.
+        static let continueLabel = "Continue without it"
+        static let openLabel = "Open the entry"
+        /// "Nothing was sent: an earlier answer in this chat matched “Lantern quay ledger”, an entry marked Private."
+        var headline: String {
+            let whose = (hit.entryTitle?.isEmpty == false) ? "\u{201C}\(hit.entryTitle!)\u{201D}, an entry marked Private" : "an entry marked Private"
+            return "Nothing was sent: \(whereText) matched \(whose)."
+        }
+        var whereText: String {
+            switch hit.place {
+            case .answer: return wayOn == .resend ? "this answer" : "an earlier answer in this chat"
+            case .carried: return "something an earlier question read"
+            case .thisTurn: return hit.rule == .readEntry ? "an entry this question read" : "what this question reads"
+            case .picture: if case .dropKey = wayOn { return "a picture attached earlier in this chat" } else { return "the attached picture" }
+            case .file: if case .dropKey = wayOn { return "a file attached earlier in this chat" } else { return "the attached file" }
+            case .toolResult: return "a look-up's result"
+            case .system: return "AirPad's instructions to Claude"
+            case .search: return "a search's words"
+            }
+        }
+        /// "Matched: “counts eleven lamps along the quay”" (on this device only).
+        var detail: String? {
+            switch hit.rule {
+            case .words, .title, .fileName: return hit.matched.isEmpty ? nil : "Matched: \u{201C}\(hit.matched)\u{201D}"
+            case .id: return "Matched: the entry's id"
+            case .pictureByte: return "Matched: the same picture"
+            case .pictureLook: return "Matched: a picture that looks the same"
+            case .pictureEntry: return "Matched: a picture from that entry"
+            case .fileByte: return "Matched: the same file"
+            case .readEntry: return "It was marked Private while the card waited"
+            case .listing: return nil
+            }
+        }
+    }
+
+    /// A Private stop from a plain `seal` (the plain lane): the error with its way on.
+    @MainActor static func stopped(_ e: CloudBoundaryError, draft: CloudDraft) async -> Error {
+        guard let hit = e.hit else { return e }
+        let fp = CloudBoundary.fingerprints(await CloudBoundary.privateEntries())
+        let own = draft.ownWords
+        return SealStopped(error: e, wayOn: wayOn(for: hit, in: draft, holds: { turn in
+            turn.scanned.map { CloudBoundary.matchPrivate(in: [$0], exempt: nil, ownWords: own, fingerprints: fp) != nil } ?? false
+        }))
+    }
+
+    /// The way on for a stop: what "Continue without it" leaves out.
+    @MainActor static func wayOn(for hit: CloudBoundary.Hit, in draft: CloudDraft, holds: (CloudDraft.Turn) -> Bool) -> PrivateStop.WayOn {
+        let last = draft.messages.count - 1
+        switch hit.place {
+        case .answer, .carried:
+            guard let i = hit.messageIndex, i < last else { return .resend }
+            return .exclude(excludedExchanges(draft, from: i, holds: holds))
+        case .picture:
+            if let i = hit.messageIndex, i < last, let h = hit.pictureHash { return .dropKey("pic:" + h) }
+            return .resend
+        case .file:
+            if let i = hit.messageIndex, i < last, let sha = hit.fileSHA { return .dropKey("file:" + sha) }
+            return .resend
+        case .system:
+            return .none
+        default:
+            return .resend
+        }
+    }
+
+    /// K4 — the exchanges "Continue without it" leaves out: the one the match is in, and every other earlier exchange
+    /// whose answer (or question's material) holds a Private match on its own, so the chat stops once, not once per answer.
+    /// An exchange is a question and its answer.
+    nonisolated static func excludedExchanges(_ draft: CloudDraft, from index: Int, holds: (CloudDraft.Turn) -> Bool) -> [UUID] {
+        let msgs = draft.messages
+        let last = msgs.count - 1
+        var hitIdx = Set([index])
+        for i in 0..<max(0, last) where holds(msgs[i]) { hitIdx.insert(i) }
+        var out: [UUID] = []
+        for i in hitIdx.sorted() {
+            var take = [i]
+            if msgs[i].role == "assistant", i > 0, msgs[i - 1].role == "user" { take.append(i - 1) }
+            if msgs[i].role == "user", i + 1 < last, msgs[i + 1].role == "assistant" { take.append(i + 1) }
+            for k in take { for id in msgs[k].sourceIDs where !out.contains(id) { out.append(id) } }
+        }
+        return out
+    }
+
+    /// ★ K3/K4 — "Continue without it": leave out what the stop matched (as its way on says), then ask the question again.
+    func continueWithoutPrivate() async {
+        guard let stop = privateStop, stop.canContinue, !isStreaming else { return }
+        switch stop.wayOn {
+        case .exclude(let ids): for m in ids { ChatReading.shared.drop(chat: id, key: Self.notSentKey(m)) }
+        case .dropKey(let k): ChatReading.shared.drop(chat: id, key: k)
+        case .resend, .none: break
+        }
+        clearError()
+        await retryLastUserTurn()
+    }
+    /// K4 — the sidecar key of a message left out of what goes to Claude ("Continue without it"): by message id, so it works
+    /// for a chat made on a build that kept no record of it.
+    nonisolated static func notSentKey(_ m: UUID) -> String { "msg:" + m.uuidString }
 }

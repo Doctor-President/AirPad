@@ -252,6 +252,65 @@ struct PrivateLeftOutLine: View {
     }
 }
 
+/// ★ Part K (K3) — the banner for a question the Private check stopped: what it matched, named on this screen only (the
+/// entry's title and the matched words), and the two ways on — "Continue without it" (leave that out, ask again) and
+/// "Open the entry" (where its Private mark can be changed). No Retry: the same request would stop again. Today's banner
+/// styling (structure only); wordings are drafts, T's.
+struct PrivateStopBanner: View {
+    let stop: ChatSession.PrivateStop
+    var busy = false
+    let onContinue: () -> Void
+    let onOpen: (() -> Void)?
+    let onDismiss: () -> Void
+    @Environment(\.appBodyFont) private var appFont
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14))
+                .foregroundStyle(Color(hexString: "E8820A"))
+            VStack(alignment: .leading, spacing: 6) {
+                Text(stop.headline)
+                    .font(appFont.font(size: 13, relativeTo: .footnote))
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.9))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let d = stop.detail {
+                    Text(d)
+                        .font(appFont.font(size: 12, relativeTo: .caption1))
+                        .foregroundStyle(AppearancePalette.ink.opacity(0.6))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 16) {
+                    if stop.canContinue {
+                        Button(ChatSession.PrivateStop.continueLabel, action: onContinue)
+                            .disabled(busy)
+                            .accessibilityIdentifier("chat.privateStop.continue")
+                    }
+                    if let onOpen {
+                        Button(ChatSession.PrivateStop.openLabel, action: onOpen)
+                            .accessibilityIdentifier("chat.privateStop.open")
+                    }
+                }
+                .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                .foregroundStyle(Color(hexString: "00BFFF"))
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.5))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(hexString: "E8820A").opacity(0.12))
+        .accessibilityIdentifier("chat.privateStop")
+    }
+}
+
 /// "Show the last request" (testing builds): the exact request that last left the device for Anthropic — the address,
 /// the headers (the key redacted), the body byte for byte (each picture shown as its size), and the pictures: dimensions, bytes, tokens.
 enum CloudLastRequest {

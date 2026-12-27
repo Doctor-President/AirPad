@@ -634,7 +634,9 @@ final class ChatSession {
         var cloudTurns: [CloudDraft.Turn] = []   // Part A — the same history with its tags (what the user typed)
         if cloudModel != nil {
             let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
-            let h = Self.cloudHistory(priorTurns, privateIDs: privateIDs, ledger: CloudLedger.shared)
+            // Part K (K4) — exchanges left out with "Continue without it" aren't sent on this lane either.
+            let notSent = Set(ChatReading.shared.record(id)?.dropped ?? [])
+            let h = Self.cloudHistory(priorTurns.filter { !notSent.contains(Self.notSentKey($0.id)) }, privateIDs: privateIDs, ledger: CloudLedger.shared)
             history = h.turns.map { ["role": $0.role, "content": $0.content] }
             cloudTurns = h.turns
             cloudDropped = h.dropped
@@ -1218,6 +1220,8 @@ final class ChatSession {
         var readEntries: [CloudReadEntry] = []
         /// Exchanges left out (an entry since marked Private or deleted: that exchange and everything after it).
         var dropped = 0
+        /// Part K (K4) — messages the user left out with "Continue without it" (not sent to Claude from then on).
+        var notSent = 0
         /// Questions carried as typed because no record says what they read (asked on an older version of AirPad).
         var olderVersion = 0
         var olderVersionIDs: [UUID] = []
@@ -1315,6 +1319,9 @@ final class ChatSession {
             askedQ = nil
         }
         for m in chat {
+            // ★ Part K (K4) — an exchange the user left out with "Continue without it" (it matched a Private entry) is not
+            // sent from then on; it stays on screen, marked. Keyed by message id, so a chat made before the sidecar works.
+            if droppedKeys.contains(notSentKey(m.id)) { out.notSent += 1; continue }
             if tainted { out.dropped += 1; continue }
             if m.role == .user {
                 lastUser = m
@@ -2084,6 +2091,10 @@ final class ChatSession {
     /// AirPad): the transcript says so under each (worked out with each Claude carry; not saved).
     private(set) var olderVersionQuestions: Set<UUID> = []
     static let olderVersionNote = "Asked on an older version of AirPad"
+    /// Part K (K4) — under an exchange left out of what goes to Claude (draft wording, T's).
+    static let notSentNote = "Not sent to Claude: matched an entry marked Private"
+    /// Is this message left out of what goes to Claude ("Continue without it")? Read from the sidecar.
+    func isNotSentToClaude(_ m: UUID) -> Bool { ChatReading.shared.record(id)?.dropped?.contains(Self.notSentKey(m)) == true }
     private func noteOlderVersion(_ c: ClaudeCarry) {
         let ids = Set(c.olderVersionIDs)
         if ids != olderVersionQuestions { olderVersionQuestions = ids }

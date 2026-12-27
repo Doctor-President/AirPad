@@ -153,6 +153,12 @@ struct ChatMessageRow: View {
     /// go at Return, with the question's move to the top, not 2–3 s later when the question's message lands (measured: the
     /// row shrank then and everything under it hopped 25 pt).
     private var isLast: Bool { message.id == session.messages.last?.id && session.pendingUser == nil }
+    /// Part K (K4) — the answer after this question is left out of what goes to Claude (its label says so for both).
+    private var answerIsNotSent: Bool {
+        guard let i = session.messages.firstIndex(where: { $0.id == message.id }) else { return false }
+        guard let a = session.messages[(i + 1)...].first(where: { $0.role != .activity }), a.role == .assistant else { return false }
+        return session.isNotSentToClaude(a.id)
+    }
 
     var body: some View {
         switch message.role {
@@ -191,6 +197,13 @@ struct ChatMessageRow: View {
                             Label("Copy", systemImage: "doc.on.doc")
                         }
                     }
+                // Part K (K4) — an exchange left out of what goes to Claude: said under its answer, or here when it has none.
+                if session.isNotSentToClaude(message.id), !answerIsNotSent {
+                    Text(ChatSession.notSentNote)
+                        .font(appFont.font(size: 12, relativeTo: .caption1))
+                        .foregroundStyle(ChatTypography.secondaryText)
+                        .accessibilityIdentifier("chat.notSentToClaude")
+                }
                 // Review fix 15 — Claude got this question as typed (nothing records what it read): said under it.
                 if session.olderVersionQuestions.contains(message.id) {
                     Text(ChatSession.olderVersionNote)
@@ -238,6 +251,13 @@ struct ChatMessageRow: View {
                 }
                 // Brief BN5 — "Read 1 entry in full · skimmed 6" / "Skimmed 9 entries".
                 readReceiptLine
+                // Part K (K4) — this exchange is left out of what goes to Claude ("Continue without it"); it stays here.
+                if session.isNotSentToClaude(message.id) {
+                    Text(ChatSession.notSentNote)
+                        .font(appFont.font(size: 12, relativeTo: .caption1))
+                        .foregroundStyle(ChatTypography.secondaryText)
+                        .accessibilityIdentifier("chat.notSentToClaude")
+                }
                 // live-28 (1) — an answer a cap or Stop ended early says so, under what arrived.
                 if let stop = message.stopped, ChatTranscript.showsStopLine(message) {
                     Text(AnswerCap.line(for: stop))

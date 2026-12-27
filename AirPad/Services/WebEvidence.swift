@@ -70,11 +70,19 @@ extension WebEvidence {
             if !added.isEmpty { raw = nil; how = "rewrite added \(added.joined(separator: ", "))" }
         }
         if raw == nil {
-            raw = AppleWebQuery.fallbackQuery(previousQuery: turns.isEmpty ? nil : AppleWebGrounding.previousSearchQuery(chat),
-                                              question: strippedQuestion(question))
+            // Part J (Tier 1) — a leaning follow-up with no earlier search still carries what the chat was about.
+            let previous = turns.isEmpty ? nil : (AppleWebGrounding.previousSearchQuery(chat) ?? turns.last.map { strippedQuestion($0.question) })
+            raw = AppleWebQuery.fallbackQuery(previousQuery: previous, question: strippedQuestion(question))
             how = how.hasPrefix("rewrite ") ? how + " → request words removed" : "request words removed"
         }
-        let base = raw ?? question
+        var base = raw ?? question
+        // ★ Part J (Tier 1, T 12-27 standing rule 2) — a question that leans on the chat is never searched without the chat's
+        // subject: whoever wrote the words (Apple's rewrite, the answering model's, the last resort), the names the user typed
+        // earlier go in when the query lacks them (T's "What about the Bald Eagle story?" was searched as bald eagles).
+        if !prior.isEmpty, AppleWebQuery.needsContext(question) {
+            let carried = AppleWebQuery.carrySubject(base, priorQuestions: prior.map(\.question))
+            if carried != base { base = carried; how += " + the chat's subject" }
+        }
         // live-35 (1) — today's year goes back on a CURRENT-STATE query only (measured best in live-34: 27/40 results
         // carried the current fact vs 23/40 with no year and 22/40 with Tavily's past-year filter). News keeps the
         // provider's freshness window and gets no year (decided by the query, like `SearchFreshness.forTurn`); timeless

@@ -68,10 +68,24 @@ enum AppleWebQuery {
         }
         let numberWords = ["one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8",
                            "nine": "9", "ten": "10", "eleven": "11", "twelve": "12", "fifteen": "15", "twenty": "20"]
-        let said = Set(words(conversation).flatMap { w -> [String] in let l = w.lowercased(); return [l] + (numberWords[l].map { [$0] } ?? []) })
+        // Part J (Tier 1, T 12-27: "no rule may throw the chat's subject away") — a name the chat has in another spelling or
+        // spacing is said: "MrBeast" for "Mr. beast", "Mr Beast" for "MrBeast" (camel-case pieces, and the conversation
+        // with its spaces and dots taken out for a name of five letters or more).
+        func camelPieces(_ w: String) -> [String] {
+            w.replacingOccurrences(of: #"(?<=[a-z])(?=[A-Z])"#, with: " ", options: .regularExpression).split(separator: " ").map { $0.lowercased() }
+        }
+        let said = Set(words(conversation).flatMap { w -> [String] in
+            let l = w.lowercased(); return [l] + camelPieces(w) + (numberWords[l].map { [$0] } ?? [])
+        })
+        let squashed = conversation.lowercased().filter { $0.isLetter || $0.isNumber }
         func isSaid(_ w: String) -> Bool {
             let l = w.lowercased()
             if said.contains(l) { return true }
+            if !l.contains(where: \.isNumber) {
+                if l.count >= 5, squashed.contains(l) { return true }
+                let pieces = camelPieces(w)
+                if pieces.count > 1, pieces.allSatisfy({ said.contains($0) }) { return true }
+            }
             guard l.count >= 4, !l.contains(where: \.isNumber) else { return false }
             return said.contains { $0.count >= 4 && (l.hasPrefix($0) || $0.hasPrefix(l)) && min(l.count, $0.count) >= max(l.count, $0.count) - 3 }
         }
@@ -118,6 +132,68 @@ enum AppleWebQuery {
             .trimmingCharacters(in: .whitespaces)
         if let mark = topic.firstIndex(of: "?") { topic = String(topic[...mark]) }
         return topic + " " + q
+    }
+
+    /// Part J (Tier 1, T 12-27 standing rule 2: "when AirPad does write one, it is written with the chat in view. A question
+    /// that leans on the chat is never searched by its own words alone, and no rule may throw the chat's subject away") —
+    /// the names the user typed in the chat's earlier questions (newest first): "Mr. beast", "Lakeview Observatory", "iPhone".
+    static func chatSubject(priorQuestions: [String]) -> [String] {
+        for q in priorQuestions.reversed() {
+            let n = names(in: q)
+            if !n.isEmpty { return n }
+        }
+        return []
+    }
+    static func names(in text: String) -> [String] {
+        var out: [String] = []
+        let ns = text as NSString
+        // An honorific and the word after it, whatever its case ("Mr. beast").
+        let hon = try! NSRegularExpression(pattern: #"\b(?:Mr|Mrs|Ms|Dr|St|Mx)\.?\s+[A-Za-z][\w'-]*"#)
+        for m in hon.matches(in: text, range: NSRange(location: 0, length: ns.length)) { out.append(ns.substring(with: m.range)) }
+        // Runs of capitalised words that aren't the sentence's first word, words with a capital inside ("MrBeast", "iPhone"),
+        // and acronyms ("NASA").
+        let tokens = text.split(whereSeparator: { $0.isWhitespace }).map { String($0) }
+        var run: [String] = []
+        func flush() { if !run.isEmpty { out.append(run.joined(separator: " ")); run = [] } }
+        for (i, raw) in tokens.enumerated() {
+            let w = raw.trimmingCharacters(in: .punctuationCharacters)
+            guard let f = w.first else { flush(); continue }
+            let inner = w.dropFirst().contains(where: \.isUppercase) && w.contains(where: \.isLowercase)
+            let acronym = w.count >= 2 && w.allSatisfy { $0.isUppercase || $0.isNumber } && w.contains(where: \.isLetter)
+            let cap = f.isUppercase && i > 0 && !["I", "I'm", "I've", "I'd"].contains(w)
+            if (cap || inner || acronym), !["Mr", "Mrs", "Ms", "Dr", "St", "Mx"].contains(w) { run.append(w) } else { flush() }
+            if raw.last.map({ ".?!,;:".contains($0) }) == true { flush() }
+        }
+        flush()
+        // Keep the longest of overlapping names ("Mr. beast" over "beast").
+        let squash: (String) -> String = { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
+        var kept: [String] = []
+        for n in out.sorted(by: { $0.count > $1.count }) where !kept.contains(where: { squash($0).contains(squash(n)) }) { kept.append(n) }
+        return kept
+    }
+    /// The query with the chat's subject in it: unchanged when it already names it (in any spelling or spacing), else the
+    /// subject goes first. A follow-up whose chat names nothing keeps the previous search's topic (`fallbackQuery`).
+    static func carrySubject(_ query: String, priorQuestions: [String]) -> String {
+        let subject = chatSubject(priorQuestions: priorQuestions)
+        guard !subject.isEmpty else { return query }
+        let squash: (String) -> String = { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let q = squash(query)
+        let named = subject.contains { n in
+            let core = squash(n.replacingOccurrences(of: #"^(?:Mr|Mrs|Ms|Dr|St|Mx)\.?\s+"#, with: "", options: .regularExpression))
+            return q.contains(squash(n)) || (core.count >= 4 && q.contains(core))
+        }
+        if named { return query }
+        // The query already carries the chat in other words ("capital of Germany" after a question about France's capital):
+        // it isn't the follow-up's own words alone, so nothing is added.
+        let stop: Set<String> = ["what", "which", "when", "where", "whose", "does", "have", "about", "there", "their", "this", "that",
+                                 "these", "those", "with", "from", "into", "your", "more", "some", "been", "were", "will", "would",
+                                 "could", "should", "tell", "show", "list", "give", "also", "then", "than", "just", "like", "much",
+                                 "many", "other", "only", "over", "very", "know", "please", "search", "find", "look"]
+        func content(_ s: String) -> Set<String> {
+            Set(s.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 4 && !stop.contains($0) })
+        }
+        if !content(query).isDisjoint(with: content(priorQuestions.joined(separator: " "))) { return query }
+        return subject.prefix(2).joined(separator: " ") + " " + query
     }
 
     /// live-31 — does the question lean on the conversation (a pronoun for something said before, an elliptical opener,
@@ -255,6 +331,16 @@ enum AppleWebQuery {
             && addedTerms("Last 10 U.S. presidents list 2024", conversation: "a table of the last ten US presidents").isEmpty,
             addedTerms("Last 10 U.S. presidents list 2024", conversation: "a table of the last ten US presidents").joined(separator: ","))
         row("rewrite-refusal-is-no-query", cleanRewrite("I'm sorry, but I can't help with that.") == nil && cleanRewrite("  ") == nil)
+        // Part J (Tier 1) — T's follow-up (12-27): the rewrite "MrBeast …" is not an added name; the chat's subject is carried.
+        row("J: a name the chat has in another spelling isn't added", addedTerms("MrBeast bald eagle nest story", conversation: "Has Mr. beast engaged in any fishy or sinister behavior?\nWhat about the Bald Eagle story?").isEmpty
+            && addedTerms("Mr Beast eagle", conversation: "What has MrBeast done?").isEmpty
+            && addedTerms("How many days has Angela Merkel been in office", conversation: "how many days has the German chancellor been in office?") == ["Angela", "Merkel"],
+            addedTerms("MrBeast bald eagle nest story", conversation: "Has Mr. beast engaged in any fishy or sinister behavior?\nWhat about the Bald Eagle story?").joined(separator: ","))
+        row("J: a leaning follow-up's query carries the chat's subject", carrySubject("Bald Eagle story", priorQuestions: ["Has Mr. beast engaged in any fishy or sinister behavior?"]) == "Mr. beast Bald Eagle story"
+            && carrySubject("MrBeast bald eagle nest", priorQuestions: ["Has Mr. beast engaged in any fishy or sinister behavior?"]) == "MrBeast bald eagle nest"
+            && carrySubject("Who won?", priorQuestions: ["When does the Lakeview Observatory open its new telescope?"]) == "Lakeview Observatory Who won?"
+            && carrySubject("capital of Germany", priorQuestions: ["What is the capital of France?"]) == "capital of Germany",
+            carrySubject("Bald Eagle story", priorQuestions: ["Has Mr. beast engaged in any fishy or sinister behavior?"]))
         row("fallback-carries-the-previous-query", fallbackQuery(previousQuery: "Lakeview Observatory telescope 2026", question: "Who won?")
             == "Lakeview Observatory telescope Who won?", fallbackQuery(previousQuery: "Lakeview Observatory telescope 2026", question: "Who won?"))
         row("a-standalone-question-isn't-a-follow-up", !isFollowUpQuestion("What is the scientific name of the colossal squid?")

@@ -32,6 +32,13 @@ enum AppleWebGrounding {
     /// Librarian rebuild step 5 (web map (c)) — Library turns never count: their question and answer are full of the
     /// user's entries' words, which leaked into a later General search query ("And the price?" after a Library answer).
     @MainActor static func priorTurns(_ chat: ChatSession) -> [(question: String, answer: String)] { priorTurns(chat.messages) }
+    /// Review fix 11 — every question the user typed in the chat before this one, oldest first (the question itself, if
+    /// already appended, left out).
+    @MainActor static func typedQuestions(_ chat: ChatSession, before question: String) -> [String] {
+        var qs = chat.messages.filter { $0.role == .user }.map(\.text)
+        if qs.last?.trimmingCharacters(in: .whitespacesAndNewlines) == question.trimmingCharacters(in: .whitespacesAndNewlines) { qs.removeLast() }
+        return qs
+    }
     static func priorTurns(_ messages: [ChatSession.Message]) -> [(question: String, answer: String)] {
         var out: [(String, String)] = []
         var pending: String?
@@ -127,6 +134,20 @@ enum AppleWebSelfTest {
             && pk.results[2].title == "Result 3" && pk.citations.allSatisfy { $0.snippet.count <= 300 }, pk.results.map(\.title).joined(separator: ", "))
         // live-30 (A1) — pure rows (also run by the Mac harness).
         for r in AppleWebQuery.selfTestRows(now: fixedNow) { row(r.name, r.ok, r.detail) }
+        // Review fix 11 — through the real query writer: a third leaning follow-up after "Mr. beast" → "Bald Eagle" still
+        // searches with MrBeast in it, whatever the rewrite dropped.
+        do {
+            let c = ChatSession()
+            c.debugAppendUser("Has Mr. beast engaged in any fishy or sinister behavior?")
+            c.debugAppendAnswer("Some reports say so.", web: true)
+            c.debugAppendUser("What about the Bald Eagle story?")
+            c.debugAppendAnswer("The story was about a nest.", web: true)
+            WebEvidence.debugRewrite = .some("team statement about the eagle story")
+            let sq = await WebEvidence.searchQuery(for: "And what did his team say about it?", chat: c, now: fixedNow)
+            WebEvidence.debugRewrite = nil
+            row("J fix 11: \"And what did his team say about it?\" (third question) is searched with MrBeast",
+                sq.query.lowercased().contains("mr. beast") || sq.query.lowercased().contains("mrbeast"), "\(sq.how): \(sq.query)")
+        }
         let social = [ToolLink(title: "Clip", url: "https://www.youtube.com/watch?v=1", snippet: "a"),
                       ToolLink(title: "Post", url: "https://www.instagram.com/p/1", snippet: "b")] + links
         let pkS = AppleWebGrounding.packet(links: social, now: fixedNow)

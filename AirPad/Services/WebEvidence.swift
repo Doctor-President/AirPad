@@ -79,9 +79,9 @@ extension WebEvidence {
         // ★ Part J (Tier 1, T 12-27 standing rule 2) — a question that leans on the chat is never searched without the chat's
         // subject: whoever wrote the words (Apple's rewrite, the answering model's, the last resort), the names the user typed
         // earlier go in when the query lacks them (T's "What about the Bald Eagle story?" was searched as bald eagles).
-        // Review fix 11 — the subject comes from every question the user typed earlier in the chat (not only the last few
-        // web exchanges): the earliest named subject persists.
-        let typedEarlier = AppleWebGrounding.typedQuestions(chat, before: question)
+        // Review fix R2-2 — the subject is the current thread of the chat's WEB turns (`AppleWebGrounding.webQuestions`: the
+        // turns `priorTurns` admits, all of them; never a Library turn's typed words).
+        let typedEarlier = AppleWebGrounding.webQuestions(chat)
         if !typedEarlier.isEmpty, AppleWebQuery.needsContext(question) {
             let carried = AppleWebQuery.carrySubject(base, priorQuestions: typedEarlier)
             if carried != base { base = carried; how += " + the chat's subject" }

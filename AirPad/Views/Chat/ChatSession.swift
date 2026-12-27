@@ -2695,6 +2695,14 @@ final class ChatSession {
         messages.append(Message(role: .assistant, text: text))
     }
 
+    /// Review fix R2-2's row — a settled Library turn (its question sent with a packet, a library answer).
+    func debugAppendLibraryTurn(question: String, answer: String) {
+        messages.append(Message(role: .user, text: question, modelText: "Some of your notes were retrieved for you:\n[1] a note\n\nQuestion: " + question))
+        var m = Message(role: .assistant, text: answer)
+        m.provenance = ChatProvenance(route: .host, model: "", name: "", library: true)
+        messages.append(m)
+    }
+
     /// live-37 (4) — `-WebRetrievalRun`: a settled answer that did (or didn't) come from a search, as a follow-up sees it.
     func debugAppendAnswer(_ text: String, web: Bool) {
         var m = Message(role: .assistant, text: text)

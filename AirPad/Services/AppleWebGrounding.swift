@@ -32,14 +32,14 @@ enum AppleWebGrounding {
     /// Librarian rebuild step 5 (web map (c)) — Library turns never count: their question and answer are full of the
     /// user's entries' words, which leaked into a later General search query ("And the price?" after a Library answer).
     @MainActor static func priorTurns(_ chat: ChatSession) -> [(question: String, answer: String)] { priorTurns(chat.messages) }
-    /// Review fix 11 — every question the user typed in the chat before this one, oldest first (the question itself, if
-    /// already appended, left out).
-    @MainActor static func typedQuestions(_ chat: ChatSession, before question: String) -> [String] {
-        var qs = chat.messages.filter { $0.role == .user }.map(\.text)
-        if qs.last?.trimmingCharacters(in: .whitespacesAndNewlines) == question.trimmingCharacters(in: .whitespacesAndNewlines) { qs.removeLast() }
-        return qs
-    }
+    /// ★ Review fix R2-2 — the questions of every answered turn `priorTurns` admits (never a Library turn: its typed words,
+    /// a Private title among them, never feed a web search), oldest first, not only the last three: the thread the chat's
+    /// subject is read from (`AppleWebQuery.chatSubject`). The question being asked has no answer yet, so it isn't here.
+    @MainActor static func webQuestions(_ chat: ChatSession) -> [String] { admittedTurns(chat.messages).map(\.question) }
     static func priorTurns(_ messages: [ChatSession.Message]) -> [(question: String, answer: String)] {
+        Array(admittedTurns(messages).suffix(3))
+    }
+    static func admittedTurns(_ messages: [ChatSession.Message]) -> [(question: String, answer: String)] {
         var out: [(String, String)] = []
         var pending: String?
         var pendingLibrary = false
@@ -53,7 +53,7 @@ enum AppleWebGrounding {
             case .activity: break
             }
         }
-        return Array(out.suffix(3)).map { (question: $0.0, answer: $0.1) }
+        return out.map { (question: $0.0, answer: $0.1) }
     }
 
     /// The query the last search row shows.
@@ -147,6 +147,25 @@ enum AppleWebSelfTest {
             WebEvidence.debugRewrite = nil
             row("J fix 11: \"And what did his team say about it?\" (third question) is searched with MrBeast",
                 sq.query.lowercased().contains("mr. beast") || sq.query.lowercased().contains("mrbeast"), "\(sq.how): \(sq.query)")
+        }
+        // Review fix R2-2 — through the real query writer: the subject is the current thread (a topic change leaves MrBeast
+        // behind), and a Library turn's typed words (here a title) never reach a web search.
+        do {
+            let c = ChatSession()
+            c.debugAppendUser("Has Mr. beast engaged in any fishy or sinister behavior?")
+            c.debugAppendAnswer("Some reports say so.", web: true)
+            c.debugAppendUser("Who is the current CEO of Tesla?")
+            c.debugAppendAnswer("Its CEO is named in the results.", web: true)
+            WebEvidence.debugRewrite = .some("net worth")
+            let sq = await WebEvidence.searchQuery(for: "And what is his net worth?", chat: c, now: fixedNow)
+            c.debugAppendLibraryTurn(question: "What does my Quillon Harbour Ledger say about it?", answer: "Your ledger lists three entries.")
+            let sq2 = await WebEvidence.searchQuery(for: "And what is his net worth?", chat: c, now: fixedNow)
+            WebEvidence.debugRewrite = nil
+            let l1 = sq.query.lowercased(), l2 = sq2.query.lowercased()
+            row("R2-2: after a topic change (MrBeast → Tesla) \"And what is his net worth?\" is searched with Tesla, not MrBeast",
+                l1.contains("tesla") && !l1.contains("beast"), "\(sq.how): \(sq.query)")
+            row("R2-2: a Library turn's typed title never reaches a later web search (the thread skips Library turns)",
+                l2.contains("tesla") && !l2.contains("quillon") && !l2.contains("ledger"), "\(sq2.how): \(sq2.query)")
         }
         let social = [ToolLink(title: "Clip", url: "https://www.youtube.com/watch?v=1", snippet: "a"),
                       ToolLink(title: "Post", url: "https://www.instagram.com/p/1", snippet: "b")] + links

@@ -137,15 +137,26 @@ enum AppleWebQuery {
     /// Part J (Tier 1, T 12-27 standing rule 2: "when AirPad does write one, it is written with the chat in view. A question
     /// that leans on the chat is never searched by its own words alone, and no rule may throw the chat's subject away") —
     /// the names the user typed in the chat's earlier questions: "Mr. beast", "Lakeview Observatory", "iPhone".
-    /// ★ Review fix 11 — the EARLIEST named subject persists (not only the newest question's): the first name the chat ever
-    /// named, then the names of the newest question that names something ("Mr. beast" → "Bald Eagle" → a third follow-up
-    /// still carries Mr. beast).
+    /// ★ Review fix R2-2 (replaces fix 11's "the first name the chat ever named") — the subject is the CURRENT THREAD:
+    /// walk back from the newest prior question while each question leans on the chat (`needsContext`); the first one going
+    /// back that doesn't lean is the thread's root. The root's names, then the names of the newest question in the thread
+    /// that names something. "Mr. beast" → "What about the Bald Eagle story?" → a third follow-up carries Mr. beast and Bald
+    /// Eagle; "Mr. beast" → "Who is the current CEO of Tesla?" (a new thread) → "And what is his net worth?" carries Tesla.
+    /// `priorQuestions` are the questions of the chat's web turns only (`AppleWebGrounding.webQuestions`), oldest first.
     static func chatSubject(priorQuestions: [String]) -> [String] {
-        let named = priorQuestions.map(names(in:)).filter { !$0.isEmpty }
-        guard let first = named.first?.first, let newest = named.last else { return [] }
+        var thread: [String] = []
+        for q in priorQuestions.reversed() {
+            thread.insert(q, at: 0)
+            if !needsContext(q) { break }
+        }
+        guard let root = thread.first else { return [] }
+        let rootNames = names(in: root)
+        let newest = thread.reversed().lazy.map(names(in:)).first { !$0.isEmpty } ?? []
         let squash: (String) -> String = { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
         var out: [String] = []
-        for n in [first] + newest where !out.contains(where: { squash($0) == squash(n) }) { out.append(n) }
+        for n in Array(rootNames.prefix(1)) + newest + Array(rootNames.dropFirst()) where !out.contains(where: { squash($0) == squash(n) }) {
+            out.append(n)
+        }
         return out
     }
     static func names(in text: String) -> [String] {
@@ -175,12 +186,14 @@ enum AppleWebQuery {
         for n in out.sorted(by: { $0.count > $1.count }) where !kept.contains(where: { squash($0).contains(squash(n)) }) { kept.append(n) }
         return kept
     }
-    /// The query with the chat's subject in it: each subject name the query doesn't already carry goes first (the earliest
+    /// The query with the chat's subject in it: each subject name the query doesn't already carry goes first (the root's
     /// first, at most two). A name counts as carried in any spelling or spacing ("MrBeast" for "Mr. beast"), or when the
     /// query shares one of the name's own words of four letters or more ("observatory hours" carries "Lakeview Observatory").
     /// Review fix 11 — only a SUBJECT name counts: a query sharing some other four-letter word with an earlier question
-    /// ("capital") no longer counts as carrying the chat. A follow-up whose chat names nothing keeps the previous search's
+    /// ("capital") doesn't count as carrying the chat. A follow-up whose chat names nothing keeps the previous search's
     /// topic (`fallbackQuery`).
+    /// Review fix R2-2 — 11b's sibling exit is gone (it threw the subject away; T's rule 2: no rule may): "capital of
+    /// Germany" for a leaning follow-up after "What is the capital of France?" is searched "France capital of Germany".
     static func carrySubject(_ query: String, priorQuestions: [String]) -> String {
         let subject = Array(chatSubject(priorQuestions: priorQuestions).prefix(2))
         guard !subject.isEmpty else { return query }
@@ -196,23 +209,6 @@ enum AppleWebQuery {
         }
         let missing = subject.filter { !carried($0) }
         if missing.isEmpty { return query }
-        // s65 — a SIBLING question ("capital of Germany" after "What is the capital of France?"): the query names something
-        // the chat never named AND shares a plain word with an earlier question, so it has moved to a new subject of the
-        // same kind; nothing is added. ("Bald Eagle story" after the MrBeast question shares no plain word: MrBeast goes in.)
-        let earlier = priorQuestions.joined(separator: " ")
-        let newNames = names(in: query).filter { !squash(earlier).contains(squash($0)) }
-        if !newNames.isEmpty {
-            let nameWords = Set((newNames + subject).flatMap { $0.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init) })
-            let stop: Set<String> = ["what", "which", "when", "where", "whose", "does", "have", "about", "there", "their", "this", "that",
-                                     "these", "those", "with", "from", "into", "your", "more", "some", "been", "were", "will", "would",
-                                     "could", "should", "tell", "show", "list", "give", "also", "then", "than", "just", "like", "much",
-                                     "many", "other", "only", "over", "very", "know", "please", "search", "find", "look", "story", "news"]
-            func plain(_ s: String) -> Set<String> {
-                Set(s.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
-                    .filter { $0.count >= 4 && !stop.contains($0) && !nameWords.contains($0) })
-            }
-            if !plain(query).isDisjoint(with: plain(earlier)) { return query }
-        }
         return missing.joined(separator: " ") + " " + query
     }
 
@@ -367,10 +363,17 @@ enum AppleWebQuery {
         row("J fix 11: a third leaning follow-up still carries the chat's first subject (MrBeast)",
             chatSubject(priorQuestions: mrBeast) == ["Mr. beast", "Bald Eagle"] && third.hasPrefix("Mr. beast")
                 && carrySubject("Bald Eagle team response", priorQuestions: mrBeast) == "Mr. beast Bald Eagle team response", third)
-        row("J fix 11: a sibling question (new name + a shared plain word) is left alone; a subject name counts as carried",
-            carrySubject("capital of Germany", priorQuestions: ["What is the capital of France?"]) == "capital of Germany"
+        // Review fix R2-2 — 11b reverted (a CHANGED case: "capital of Germany" after France carries France again); the subject
+        // is the current thread (a new standalone question starts one).
+        row("R2-2: \"capital of Germany\" after the France question carries France (changed case: 11b's sibling exit reverted); a subject name counts as carried",
+            carrySubject("capital of Germany", priorQuestions: ["What is the capital of France?"]) == "France capital of Germany"
                 && carrySubject("MrBeast bald eagle nest", priorQuestions: mrBeast) == "MrBeast bald eagle nest",
             carrySubject("capital of Germany", priorQuestions: ["What is the capital of France?"]))
+        let tesla = ["Has Mr. beast engaged in any fishy or sinister behavior?", "Who is the current CEO of Tesla?"]
+        row("R2-2: after a topic change the thread's subject is carried (Tesla), not the chat's first (MrBeast)",
+            chatSubject(priorQuestions: tesla) == ["Tesla", "CEO"] && carrySubject("net worth", priorQuestions: tesla) == "Tesla CEO net worth"
+                && carrySubject("net worth", priorQuestions: tesla + ["And how old is he?"]) == "Tesla CEO net worth",
+            carrySubject("net worth", priorQuestions: tesla))
         row("fallback-carries-the-previous-query", fallbackQuery(previousQuery: "Lakeview Observatory telescope 2026", question: "Who won?")
             == "Lakeview Observatory telescope Who won?", fallbackQuery(previousQuery: "Lakeview Observatory telescope 2026", question: "Who won?"))
         row("a-standalone-question-isn't-a-follow-up", !isFollowUpQuestion("What is the scientific name of the colossal squid?")

@@ -653,6 +653,26 @@ extension ChatRemembersSelfTest {
                   chat6.lastPlan != nil && b6.map { !has($0, probeA) } == true,
                   b6 == nil ? "nothing sent: \(chat6.lastError ?? "-")" : "card \(chat6.lastPlan != nil)")
         }
+
+        // Fix 7 — sitting 1's centre case: question 3 brings nothing new and cites [n] from question 1 → the chip opens that
+        // entry, the sidecar records the mark, and the answer isn't marked general knowledge. (The stand-in cites the [n]s it
+        // finds in the last message, so the question names the number the chat gave the entry.)
+        let chat7 = ChatSession()
+        await lib.groundedSend(query: "Summarise \"\(a.title)\" in two lines.", store: store, chat: chat7)
+        let n7 = ChatReading.shared.record(chat7.id)?.questions.first?.reads.first { $0.id == a.id }?.n
+        await lib.groundedSend(query: "Thanks. What is the capital of France?", store: store, chat: chat7)
+        if let n7 {
+            await lib.groundedSend(query: "Remind me what [\(n7)] said, in one line.", store: store, chat: chat7)
+            let a3 = chat7.messages.last { $0.role == .assistant }
+            let u3 = chat7.messages.last { $0.role == .user }
+            let q3 = u3.flatMap { ChatReading.shared.record(chat7.id)?.question($0.id) }
+            let chip = a3?.citations?.first { $0.nodeID == a.id }
+            t.row("fix 7 · question 3 brings nothing new and cites [n] from question 1: chip present, mark recorded, not general knowledge",
+                  chip != nil && (q3?.marks ?? [:]).values.contains(n7) && a3?.generalKnowledge != true,
+                  "chip \(chip != nil) · marks \(q3?.marks ?? [:]) · new reads \(q3?.reads.count ?? -1) · general \(a3?.generalKnowledge == true)")
+        } else {
+            t.row("fix 7 · question 1 recorded the entry's number", false)
+        }
     }
 }
 #endif

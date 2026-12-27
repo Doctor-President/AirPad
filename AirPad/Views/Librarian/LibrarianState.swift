@@ -1151,6 +1151,11 @@ final class LibrarianState {
         let runner = ClaudeLibraryRunner(store: store, state: self, chat: chat, on: libOn)
         t.library = runner
         let carry = await chat.claudeCarry(existingIDs: existing)
+        // Review fix 7 — what the chat holds can be cited by its chat-wide number (the chip opens that entry).
+        t.heldCitations = carry.numbers.sorted { $0.value < $1.value }.compactMap { id, n in
+            guard let node = store.nodes.first(where: { $0.id == id }), CloudBoundary.admit(node) else { return nil }
+            return ChatSession.Message.Citation(index: n, nodeID: id, title: node.title, snippet: "")
+        }
         if let attached { t.pictures = [attached] }
 
         // Step 6 — a question with a file attached is about the file: no first pass. Claude takes a PDF whole.

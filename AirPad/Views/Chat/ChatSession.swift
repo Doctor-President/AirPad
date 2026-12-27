@@ -1220,6 +1220,9 @@ final class ChatSession {
         var olderVersionIDs: [UUID] = []
         /// The highest material number in the conversation (new material is numbered after it).
         var maxNumber = 0
+        /// Review fix 7 — the entries the conversation holds as material, by their chat-wide number (entry id → [n]): a
+        /// follow-up may cite them, and Claude's read_entry finds them under that number (fix 10).
+        var numbers: [String: Int] = [:]
         /// Pictures or files a carried message held whose bytes aren't on this device (that message went without them).
         var missingBytes = 0
         /// Part D — entries Claude read with read_entry for the last answer, not yet in the conversation (the next
@@ -1248,6 +1251,7 @@ final class ChatSession {
         let droppedKeys = Set(record?.dropped ?? [])
         func removed(_ id: String) -> Bool { droppedKeys.contains("entry:" + id) || (existingIDs.map { !$0.contains(id) } ?? false) }
         var previousQ: ChatReadingRecord.Question? = nil
+        var lastNumbered: [String] = []   // the numbers the last carried question added (taken back if its answer taints it)
         // ★ Review fix 2 (s65, CC's decision) — only a question Claude answered carries its packet: that packet is the one
         // Claude was sent, built inside the Private boundary. A question answered on any other route (his server, the Mac,
         // Apple's model, a released build) goes to Claude as typed with its answer (as before Part B), never its packet: a
@@ -1320,10 +1324,14 @@ final class ChatSession {
                     t.documents.append(ModelDocument(name: f.name, kind: ModelDocument.Kind(rawValue: f.kind) ?? .pdf, data: d, text: "",
                                                      pageCount: f.pages, sha256: f.sha))
                 }
+                lastNumbered = []
                 for r in q?.reads ?? [] where !removed(r.id) {
                     out.heldAny.insert(r.id)
                     if r.whole { out.heldWhole[r.id] = max(out.heldWhole[r.id] ?? 0, r.mod ?? 0) }
-                    if let n = r.n { out.maxNumber = max(out.maxNumber, n) }
+                    if let n = r.n {
+                        out.maxNumber = max(out.maxNumber, n)
+                        if out.numbers[r.id] == nil { out.numbers[r.id] = n; lastNumbered.append(r.id) }
+                    }
                 }
                 for id in ids where !removed(id) && seenRead.insert(id).inserted { out.readEntries.append(CloudReadEntry(nodeID: id, title: titles[id] ?? "")) }
                 for r in q?.toolReads ?? [] { if let n = r.n { out.maxNumber = max(out.maxNumber, n) } }
@@ -1336,9 +1344,13 @@ final class ChatSession {
                 if (m.citations ?? []).contains(where: { $0.nodeID.map(privateIDs.contains) == true }) { tainted = true }
                 if ledger.answerReadIDs(m.id).contains(where: privateIDs.contains) { tainted = true }
                 if tainted {
-                    if let last = out.turns.last, last.role == "user" { out.turns.removeLast(); out.dropped += 1 }
+                    if let last = out.turns.last, last.role == "user" {
+                        out.turns.removeLast(); out.dropped += 1
+                        for id in lastNumbered { out.numbers.removeValue(forKey: id) }   // its material left with it
+                    }
                     out.dropped += 1; continue
                 }
+                lastNumbered = []
                 let marks = lastQuestion?.answer == m.id.uuidString ? lastQuestion?.marks : nil
                 out.turns.append(.init(role: "assistant", content: carriedAnswer(m, marks: marks)))
             }
@@ -1908,6 +1920,8 @@ final class ChatSession {
         var web: Bool                                   // the chat lists the web tools
         var material = ""                               // this question's library material (sections + facts)
         var citations: [Message.Citation] = []          // the material's numbered entries
+        /// Review fix 7 — what the chat already holds, by its chat-wide number: an answer may cite it.
+        var heldCitations: [Message.Citation] = []
         var alwaysCiteIndices: Set<Int> = []
         var readReceipt: Message.ReadReceipt? = nil
         var reads: [ChatReadingRecord.Read] = []        // for the sidecar
@@ -1970,7 +1984,9 @@ final class ChatSession {
         ModelRouter.lastAnswerSource = nil
         let libraryTurn = !t.material.isEmpty || t.pictures.contains { $0.origin == .entry }
         let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route, path: "Claude chat")
-        walkAway.candidates = t.citations
+        // ★ Review fix 7 — valid citations: this question's new material and everything the chat holds (its chat-wide numbers).
+        let library = t.citations + t.heldCitations.filter { h in !t.citations.contains { $0.index == h.index } }
+        walkAway.candidates = library
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
                                        existingIDs: t.existingIDs, ledger: CloudLedger.shared)
@@ -2011,7 +2027,7 @@ final class ChatSession {
         }
         /// Library candidates first (their chat-wide numbers), then the web results, numbered after them.
         func candidates(_ st: ClaudeLoopState?) -> [Message.Citation] {
-            t.citations + (st?.found ?? [])
+            library + (st?.found ?? [])
         }
 
         do {
@@ -2147,7 +2163,7 @@ final class ChatSession {
                 beginAnswerStream(candidates: candidates(st))
                 if let recipe = WalkAway.claudeRecipe(st.sealed) {
                     walkAway.offerStep(recipe, next: Self.claudeContinuation(st.handedOver(shown: st.activities.count), executor: executor,
-                                                                             messageID: streamingMessageID, library: t.citations))
+                                                                             messageID: streamingMessageID, library: library))
                 }
                 record = AnthropicClient.TurnRecord()
                 var reply: ClaudeReply? = nil
@@ -2213,7 +2229,7 @@ final class ChatSession {
             if let g = t.absenceGuard, stopRequest == nil, let found = g.apply(to: text) { text = found.text; guarded = found.citations }
             if !text.isEmpty {
                 // A title named in the answer with no mark still gets its chip (as on the other routes).
-                if r.citations.isEmpty, guarded == nil, case let titled = (t.citations + st.libraryCitations).filter({ Self.titleMentioned($0.title, in: text) }), !titled.isEmpty {
+                if r.citations.isEmpty, guarded == nil, case let titled = (library + st.libraryCitations).filter({ Self.titleMentioned($0.title, in: text) }), !titled.isEmpty {
                     r = n.result(alwaysInclude: Set(titled.map(\.index)))
                 }
                 if let guarded { r.citations = guarded }
@@ -2222,11 +2238,13 @@ final class ChatSession {
                     ? WebGrounding.answerNote(question: t.displayText, searchRan: st.searched || st.fetched || webUsed,
                                               resultCount: st.links.count, citedCount: r.citations.filter { $0.url != nil }.count,
                                               rateLimited: false, supported: nil) : nil
-                let general = line != nil && !libraryTurn && st.libraryCitations.isEmpty
+                // Review fix 7 — an answer citing what the chat holds is from the library, not general knowledge.
+                let citesLibrary = r.citations.contains { $0.nodeID != nil }
+                let general = line != nil && !libraryTurn && st.libraryCitations.isEmpty && !citesLibrary
                 var answer = Message(id: streamingMessageID, role: .assistant, text: text,
                                      citations: r.citations.isEmpty ? nil : r.citations,
                                      readReceipt: libraryTurn ? t.readReceipt : nil, generalKnowledge: general ? true : nil)
-                answer.provenance = Self.answerProvenance(web: webUsed, library: libraryTurn || !st.libraryCitations.isEmpty)
+                answer.provenance = Self.answerProvenance(web: webUsed, library: libraryTurn || !st.libraryCitations.isEmpty || citesLibrary)
                 if general, line?.dated == true { answer.datedKnowledge = true }
                 if general, line?.unconfirmed == true { answer.searchUnconfirmed = true }
                 answer.webSources = Self.carriedSources(st.links, cited: r.citations)

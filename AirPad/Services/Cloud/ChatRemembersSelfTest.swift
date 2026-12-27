@@ -608,6 +608,30 @@ extension ChatRemembersSelfTest {
               short5.scanned == packet5 && (long5.scanned ?? "").trimmingCharacters(in: .whitespaces) == "Question:",
               String((short5.scanned ?? "nil").prefix(40)))
 
+        // Fix 8 — two devices' edits of one chat both survive the sidecar's merge (per question the newer wins; dropped is
+        // united; the library switch and a notice choice by their own timestamps).
+        let cid = UUID()
+        var devA = R(id: cid.uuidString)
+        devA.questions = [R.Question(id: "q-a", reads: [.init(id: "e-1", whole: true, n: 1, at: 1)], updated: 10)]
+        devA.libraryOn = false; devA.libraryOnAt = 30; devA.updated = 30
+        var devB = R(id: cid.uuidString)
+        devB.questions = [R.Question(id: "q-b", reads: [.init(id: "e-2", whole: true, n: 2, at: 2)], updated: 20),
+                          R.Question(id: "q-a", reads: [], updated: 5)]
+        devB.dropped = ["entry:e-9"]; devB.notices = ["e-9": "kept"]; devB.noticesAt = ["e-9": 25]
+        devB.libraryOn = true; devB.libraryOnAt = 20; devB.updated = 40
+        ChatReading.shared.debugReplace(Array(ChatReading.shared.records.values.filter { $0.id != cid.uuidString }) + [devA])
+        ChatReading.shared.mergeIncoming([devB])
+        let m8 = ChatReading.shared.record(cid)
+        t.row("fix 8 · two devices' edits of one chat both survive (questions united, newer question wins, dropped united, switch by its time)",
+              Set(m8?.questions.map(\.id) ?? []) == ["q-a", "q-b"] && m8?.question(forKey: "q-a")?.reads.count == 1
+                && m8?.dropped == ["entry:e-9"] && m8?.notices?["e-9"] == "kept" && m8?.libraryOn == false && m8?.updated == 40,
+              "questions \(m8?.questions.map(\.id) ?? []) · dropped \(m8?.dropped ?? []) · library \(String(describing: m8?.libraryOn))")
+        let m8b = ChatReadingRecord.merged(devB, devA)
+        t.row("fix 8 · the merge is the same whichever side it starts from (for what each side changed)",
+              Set(m8b.questions.map(\.id)) == ["q-a", "q-b"] && m8b.question(forKey: "q-a")?.reads.count == 1 && m8b.libraryOn == false
+                && m8b.dropped == ["entry:e-9"])
+        ChatReading.shared.removeChat(cid)
+
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries
         store.registerCloudBoundary()

@@ -22,6 +22,10 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
     var summary: String? = nil              // Part F — Apple's model: the earlier part of the chat as a short summary
     var questions: [Question] = []
     var updated: Double = 0
+    /// Review fix 8 — when each chat-level choice was last set, so two devices' edits merge by "the newer wins" per field.
+    var libraryOnAt: Double? = nil
+    var noticesAt: [String: Double]? = nil
+    var summaryAt: Double? = nil
 
     struct Question: Codable, Equatable, Sendable {
         var id: String                      // the user message's id
@@ -34,6 +38,8 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         var toolReads: [Read]? = nil
         /// Part C — asked with "Ask without them" (a re-ask keeps the choice). Was `Message.askedWithoutLibrary` in chats.json.
         var withoutLibrary: Bool? = nil
+        /// Review fix 8 — when this question's record last changed (two devices' records of one question: the newer wins).
+        var updated: Double? = nil
     }
     struct Read: Codable, Equatable, Sendable {
         var id: String                      // entry id
@@ -61,6 +67,44 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
     }
 
     func question(_ id: UUID) -> Question? { questions.first { $0.id == id.uuidString } }
+    func question(forKey key: String) -> Question? { questions.first { $0.id == key } }
+
+    /// ★ Review fix 8 — two devices' records of one chat, merged so neither loses the other's: questions united by id (per
+    /// question the newer record wins); what the user took back (`dropped`) and what was set aside united; the library
+    /// switch, each notice choice and Apple's summary by their own timestamps (the newer wins; a tie keeps `a`).
+    static func merged(_ a: ChatReadingRecord, _ b: ChatReadingRecord) -> ChatReadingRecord {
+        var out = a
+        var qs = a.questions
+        for qb in b.questions {
+            if let i = qs.firstIndex(where: { $0.id == qb.id }) {
+                if (qb.updated ?? 0) > (qs[i].updated ?? 0) { qs[i] = qb }
+            } else { qs.append(qb) }
+        }
+        out.questions = qs
+        func union(_ x: [String]?, _ y: [String]?) -> [String]? {
+            var u = x ?? []
+            for k in y ?? [] where !u.contains(k) { u.append(k) }
+            return u.isEmpty ? nil : u
+        }
+        out.dropped = union(a.dropped, b.dropped)
+        out.setAside = union(a.setAside, b.setAside)
+        if (b.libraryOnAt ?? 0) > (a.libraryOnAt ?? 0) || (a.libraryOn == nil && a.libraryOnAt == nil) {
+            if b.libraryOn != nil { out.libraryOn = b.libraryOn; out.libraryOnAt = b.libraryOnAt }
+        }
+        if (b.summaryAt ?? 0) > (a.summaryAt ?? 0) || (a.summary == nil && a.summaryAt == nil) {
+            if b.summary != nil || b.summaryAt != nil { out.summary = b.summary; out.summaryAt = b.summaryAt }
+        }
+        var notices = a.notices ?? [:], at = a.noticesAt ?? [:]
+        for (k, v) in b.notices ?? [:] {
+            let tb = b.noticesAt?[k] ?? 0
+            if notices[k] == nil || tb > (at[k] ?? 0) { notices[k] = v; if tb > 0 { at[k] = tb } }
+        }
+        out.notices = notices.isEmpty ? nil : notices
+        out.noticesAt = at.isEmpty ? nil : at
+        out.tools = a.tools ?? b.tools
+        out.updated = max(a.updated, b.updated)
+        return out
+    }
 }
 
 @MainActor @Observable
@@ -96,12 +140,20 @@ final class ChatReading {
         #endif
         guard let data = try? await service.loadChatReading(),
               let list = try? JSONDecoder().decode([ChatReadingRecord].self, from: data) else { return }
-        var out: [String: ChatReadingRecord] = [:]
-        for r in list { out[r.id] = r }
-        // A save of ours still waiting keeps its newer records (the next write merges with disk anyway).
-        for (k, v) in records where (out[k]?.updated ?? 0) < v.updated { out[k] = v }
-        records = out
+        mergeIncoming(list)
     }
+    /// ★ Review fix 8 — what another device wrote joins what this one holds, record by record (`ChatReadingRecord.merged`):
+    /// nothing of either is dropped. (Before: a newer record in memory replaced the disk's whole, and the next save wrote
+    /// over the other device's questions.) A chat this device removed stays removed.
+    func mergeIncoming(_ list: [ChatReadingRecord]) {
+        var out = records
+        for r in list where !removed.contains(r.id) {
+            out[r.id] = out[r.id].map { ChatReadingRecord.merged($0, r) } ?? r
+        }
+        if out != records { records = out }
+    }
+    /// Chats whose record this device removed (a deleted chat, the week-gone prune): never merged back in this run.
+    @ObservationIgnored private var removed = Set<String>()
 
     // MARK: - Reading
 
@@ -127,9 +179,10 @@ final class ChatReading {
         scheduleSave()
     }
     private func editQuestion(_ chatID: UUID, _ questionID: UUID, _ change: (inout ChatReadingRecord.Question) -> Void) {
+        let now = Date().timeIntervalSince1970
         edit(chatID) { r in
-            if let i = r.questions.firstIndex(where: { $0.id == questionID.uuidString }) { change(&r.questions[i]) }
-            else { var q = ChatReadingRecord.Question(id: questionID.uuidString); change(&q); r.questions.append(q) }
+            if let i = r.questions.firstIndex(where: { $0.id == questionID.uuidString }) { change(&r.questions[i]); r.questions[i].updated = now }
+            else { var q = ChatReadingRecord.Question(id: questionID.uuidString); change(&q); q.updated = now; r.questions.append(q) }
         }
     }
 
@@ -165,19 +218,24 @@ final class ChatReading {
     func forgetPictures(chat: UUID, of entries: Set<String>) {
         guard !entries.isEmpty, let r = record(chat),
               r.questions.contains(where: { q in (q.pictures ?? []).contains { $0.node.map(entries.contains) == true } }) else { return }
+        let now = Date().timeIntervalSince1970
         edit(chat) { r in
             for i in r.questions.indices {
                 let kept = (r.questions[i].pictures ?? []).filter { !($0.node.map(entries.contains) ?? false) }
-                r.questions[i].pictures = kept.isEmpty ? nil : kept
+                let next = kept.isEmpty ? nil : kept
+                if next != r.questions[i].pictures { r.questions[i].pictures = next; r.questions[i].updated = now }
             }
         }
     }
     /// Part E (ruling 10, "Remove those answers") — the entry leaves every question's record of this chat.
     func forgetEntry(chat: UUID, entry: String) {
+        let now = Date().timeIntervalSince1970
         edit(chat) { r in
             for i in r.questions.indices {
+                let before = r.questions[i]
                 r.questions[i].reads.removeAll { $0.id == entry }
                 if r.questions[i].toolReads != nil { r.questions[i].toolReads!.removeAll { $0.id == entry } }
+                if r.questions[i] != before { r.questions[i].updated = now }
             }
         }
     }
@@ -220,14 +278,20 @@ final class ChatReading {
         editQuestion(chat, question) { $0.toolReads = reads }
     }
     func markWithoutLibrary(chat: UUID, question: UUID) { editQuestion(chat, question) { $0.withoutLibrary = true } }
-    func setLibrary(chat: UUID, on: Bool) { edit(chat) { $0.libraryOn = on } }
+    func setLibrary(chat: UUID, on: Bool) { let now = Date().timeIntervalSince1970; edit(chat) { $0.libraryOn = on; $0.libraryOnAt = now } }
     func setTools(chat: UUID, signature: String) { edit(chat) { $0.tools = signature } }
     func drop(chat: UUID, key: String) { edit(chat) { r in var d = r.dropped ?? []; if !d.contains(key) { d.append(key) }; r.dropped = d } }
     func undrop(chat: UUID, key: String) { edit(chat) { r in r.dropped = (r.dropped ?? []).filter { $0 != key }; if r.dropped?.isEmpty == true { r.dropped = nil } } }
-    func setNotice(chat: UUID, entry: String, state: String) { edit(chat) { r in var n = r.notices ?? [:]; n[entry] = state; r.notices = n } }
+    func setNotice(chat: UUID, entry: String, state: String) {
+        let now = Date().timeIntervalSince1970
+        edit(chat) { r in
+            var n = r.notices ?? [:]; n[entry] = state; r.notices = n
+            var at = r.noticesAt ?? [:]; at[entry] = now; r.noticesAt = at
+        }
+    }
     func setAside(chat: UUID, ids: [String]) { edit(chat) { $0.setAside = ids.isEmpty ? nil : ids } }
-    func setSummary(chat: UUID, _ s: String?) { edit(chat) { $0.summary = s } }
-    func removeChat(_ chatID: UUID) { records.removeValue(forKey: chatID.uuidString); scheduleSave() }
+    func setSummary(chat: UUID, _ s: String?) { let now = Date().timeIntervalSince1970; edit(chat) { $0.summary = s; $0.summaryAt = now } }
+    func removeChat(_ chatID: UUID) { removed.insert(chatID.uuidString); records.removeValue(forKey: chatID.uuidString); scheduleSave() }
 
     /// Copies a question's ids from the device-only ledger (packets recorded before this build) into the sidecar.
     func adoptLedger(chat: UUID, question: UUID, ids: [String]) {
@@ -247,7 +311,15 @@ final class ChatReading {
         }
     }
     func saveNow() async {
-        let list = records.values.sorted { $0.id < $1.id }
+        // Review fix 8 — never a "clean" save over what another device wrote since this one read the file: what is on disk
+        // now is merged in first (record by record), then the whole is written.
+        #if DEBUG
+        if debugInMemory { return }
+        #endif
+        if let data = try? await service.loadChatReading(), let disk = try? JSONDecoder().decode([ChatReadingRecord].self, from: data) {
+            mergeIncoming(disk)
+        }
+        let list = records.values.filter { !removed.contains($0.id) }.sorted { $0.id < $1.id }
         guard let data = try? JSONEncoder().encode(list) else { return }
         try? await service.saveChatReading(data)
     }

@@ -783,6 +783,36 @@ extension ChatRemembersSelfTest {
         t.row("fix 15 · a carried picture or file whose bytes aren't on this device is said in the turn line",
               ClaudeChat.turnLine(facts15).contains(ClaudeChat.missingCarriedLine) && !ClaudeChat.turnLine(ClaudeChat.TurnFacts()).contains(ClaudeChat.missingCarriedLine))
 
+        // R2-8 — ids adopted from the device ledger: not whole, an old stamp (a real record always wins), and a removed one
+        // with no number never drops the whole exchange (the question goes as typed, its answer stays).
+        do {
+            let chat8 = UUID(), q8 = UUID()
+            ChatReading.shared.adoptLedger(chat: chat8, question: q8, ids: ["e-led"])
+            let adopted = ChatReading.shared.record(chat8)?.question(q8)
+            let heldWhole = ChatReading.shared.heldWhole(chat8)
+            var real = R(id: chat8.uuidString)
+            real.questions = [R.Question(id: q8.uuidString, reads: [.init(id: "e-led", whole: false, n: 4, at: 1)], updated: 5)]
+            real.updated = 5
+            ChatReading.shared.mergeIncoming([real])
+            let afterMerge = ChatReading.shared.record(chat8)?.question(q8)
+            ChatReading.shared.removeChat(chat8)
+            let lq = M(role: .user, text: "What did the tide table say?", modelText: claudePacket(1, "Tide table", "the ebb runs slack at noon", q: "What did the tide table say?"))
+            let la = claudeAnswer("High water at six.")
+            let lq2 = M(role: .user, text: "And tomorrow?")
+            let la2 = claudeAnswer("Probably seven.")
+            var rec8 = R(id: UUID().uuidString)
+            rec8.questions = [R.Question(id: lq.id.uuidString, reads: [.init(id: "e-tide", whole: false, n: nil, at: 0)], answer: la.id.uuidString,
+                                         updated: ChatReading.adoptedStamp)]
+            let h8 = ChatSession.claudeHistory([lq, la, lq2, la2], record: rec8, privateIDs: [], deletedIDs: ["e-tide"], ledger: noLedger)
+            t.row("R2-8 · ledger ids are adopted not-whole with an old stamp; a real record syncing later wins",
+                  adopted?.reads.first?.whole == false && (adopted?.updated ?? 0) < 0 && heldWhole.isEmpty && afterMerge?.reads.first?.n == 4,
+                  "whole \(String(describing: adopted?.reads.first?.whole)) · stamp \(adopted?.updated ?? 0) · held whole \(heldWhole.count) · after merge n \(String(describing: afterMerge?.reads.first?.n))")
+            t.row("R2-8 · a deleted entry with no number: its question goes as typed, nothing else is left out",
+                  h8.dropped == 0 && h8.turns.count == 4 && h8.turns[0].content == lq.text && h8.turns[1].content.contains("High water")
+                    && !h8.turns.contains { $0.content.contains("ebb runs slack") },
+                  "turns \(h8.turns.count) · dropped \(h8.dropped)")
+        }
+
         // Fix 16 — the small ones.
         t.row("fix 16 · a saved \"anthropic\" runner reads as the user's own key while Anthropic's search isn't offered",
               ClaudeHandView.shownRunner(saved: ClaudeSearch.Runner.anthropic.rawValue, offered: false) == ClaudeSearch.Runner.ownKey.rawValue

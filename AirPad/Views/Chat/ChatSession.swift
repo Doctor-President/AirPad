@@ -1342,13 +1342,19 @@ final class ChatSession {
                     if (q.files ?? []).contains(where: { !$0.whole && droppedKeys.contains("file:" + $0.sha) }) {
                         out.turns.append(.init(role: "user", content: m.text, typed: [m.text])); continue
                     }
-                    // A removed entry with no number (ids adopted from the device ledger) can't be cut: the exchange goes.
-                    if q.reads.contains(where: { removed($0.id) && $0.n == nil }) { tainted = true; out.dropped += 1; continue }
+                    // ★ Review fix R2-8 — a removed entry with no number (ids adopted from the device ledger) can't be cut by
+                    // number: the question goes as typed (its answer follows, scanned) — it never drops the exchange and
+                    // everything after by itself (Private still does, above).
+                    if q.reads.contains(where: { removed($0.id) && $0.n == nil }) {
+                        out.turns.append(.init(role: "user", content: m.text, typed: [m.text])); continue
+                    }
                     var numbers = Set(q.reads.filter { removed($0.id) }.compactMap(\.n))
                     numbers.formUnion((prevQ?.toolReads ?? []).filter { removed($0.id) }.compactMap(\.n))
                     if !numbers.isEmpty { packet = PacketCut.remove(numbers, from: packet) }
                 } else if ids.contains(where: deletedIDs.contains) {
-                    tainted = true; out.dropped += 1; continue   // an older version's question: nothing says where to cut
+                    // An older version's question (the ledger's ids, no numbers): nothing says where to cut, so it goes as
+                    // typed (R2-8: never the exchange and everything after by itself).
+                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text])); continue
                 }
                 // Review fix 14 — set aside: one line per entry and the question (its numbers still stand); nothing of it is
                 // held whole any more, so a later question that needs it reads it again.

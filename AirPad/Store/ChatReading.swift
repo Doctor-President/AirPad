@@ -334,9 +334,19 @@ final class ChatReading {
     func removeChat(_ chatID: UUID) { removed.insert(chatID.uuidString); records.removeValue(forKey: chatID.uuidString); scheduleSave() }
 
     /// Copies a question's ids from the device-only ledger (packets recorded before this build) into the sidecar.
+    /// ★ Review fix R2-8 — the ledger knows only WHICH entries a packet read, not how: each is recorded not-whole (a
+    /// passage-only read never counts as held whole), with no number, and the record carries `adoptedStamp` — older than
+    /// any real record (a real one's stamp is its time, or 0 from a build before stamps), so a real record of the same
+    /// question, from this device or syncing in later, always wins the merge.
+    static let adoptedStamp: Double = -1
     func adoptLedger(chat: UUID, question: UUID, ids: [String]) {
         guard record(chat)?.question(question) == nil else { return }
-        editQuestion(chat, question) { q in q.reads = ids.map { .init(id: $0, whole: true, n: nil, at: 0, mod: nil) } }
+        edit(chat) { r in
+            var q = ChatReadingRecord.Question(id: question.uuidString)
+            q.reads = ids.map { .init(id: $0, whole: false, n: nil, at: 0, mod: nil) }
+            q.updated = Self.adoptedStamp
+            r.questions.append(q)
+        }
     }
 
     private func scheduleSave() {

@@ -195,6 +195,8 @@ final class ChatSession {
     /// never cross rooms. `nil` = the generic chat lane (ChatView / Chats-list "New").
     var room: String? = nil
 
+    /// Part C — no longer read or written by the Librarian (the pill's entry state is gone; what a chat holds is in the
+    /// sidecar). Kept so a chat's saved value round-trips for older builds.
     /// Brief BN4 — the WORKING SET: node ids the Librarian has READ IN FULL in this conversation.
     /// They stay "open" for follow-ups: "analyze that document" / "tell me more" re-reads these same
     /// entries in full with NO fresh similarity search (LibrarianState.corpusCandidates), unless the
@@ -202,12 +204,6 @@ final class ChatSession {
     /// reloaded conversation keeps what was open. Written by LibrarianState each Librarian turn (the
     /// entries read that turn, empty on a survey). Reset on `reset()`.
     var workingSet: [String] = []
-    /// Librarian rebuild step 1 — the pill's General / Library choice for THIS chat (`generalMode` / `libraryMode`),
-    /// saved with it so a reopened chat reads the way it did. Nil until the chat's first turn or flip (it then takes the
-    /// setting). An entry in the pill is `workingSet` under Library. Reset on `reset()`.
-    var mode: String? = nil
-    static let generalMode = "general"
-    static let libraryMode = "library"
 
     /// Permanent transcript. Each completed turn appends one user message
     /// then one assistant message; `streamingText` is the in-flight tail
@@ -589,7 +585,15 @@ final class ChatSession {
         messages.append(userTurn)
         // Cloud keys first cut — every Library question (any route) notes which entries its packet carried, on this device,
         // so a later Claude turn can leave out an exchange that read an entry that is private by then.
-        if packetTurn, let packetReads { CloudLedger.shared.notePacket(userID, nodeIDs: packetReads.map(\.nodeID)) }
+        if packetTurn, let packetReads {
+            CloudLedger.shared.notePacket(userID, nodeIDs: packetReads.map(\.nodeID))
+            // Part C — what a small model's library question read goes in the sidecar too, so "what the chat holds" is one
+            // derivation on every route (and continues on another device).
+            let whole = Set(planContext?.fullReadIDs ?? []), now = Date().timeIntervalSince1970
+            ChatReading.shared.noteReads(chat: id, question: userID, reads: packetReads.map { r in
+                .init(id: r.nodeID, whole: whole.contains(r.nodeID), n: citations?.first { $0.nodeID == r.nodeID }?.index, at: now)
+            })
+        }
         // live-30 (A1) — an app-routed search shows the same "Searched the web" row the Host path's tool call does.
         if let searchActivity { messages.append(Message(role: .activity, text: searchActivity.label, activity: searchActivity)) }
         pendingUser = nil
@@ -735,7 +739,7 @@ final class ChatSession {
                         beginAnswerStream(candidates: [])
                         if let u = messages.lastIndex(where: { $0.id == userID }) {
                             messages[u].modelText = nil; messages[u].systemPrompt = nil; messages[u].threadStart = nil
-                            messages[u].askedWithoutLibrary = true
+                            ChatReading.shared.markWithoutLibrary(chat: id, question: userID)   // Part C: the sidecar, not chats.json
                         }
                         // Review #4 — nothing from the library on this turn: no library chips for a handed-over copy,
                         // no scope or "Reading…" line while it writes.
@@ -1792,240 +1796,6 @@ final class ChatSession {
         return didRetryWeb
     }
 
-    /// Librarian rebuild step 5 (design 1.3) — a General turn on Claude with the search tool: Claude decides whether to
-    /// search. `runner` picks who runs the searches (the user's key: AirPad, as a client tool; Anthropic's search: a
-    /// server tool). Every request is sealed (`CloudBoundary.seal`, then `extend` for each later step); the plan card
-    /// shows per the hand's setting, with the searches counted; each step's request is offered to walk-away with what
-    /// follows it, so a turn left mid-search finishes while away.
-    func sendClaudeSearch(displayText: String, systemPrompt: String, runner: ClaudeSearch.Runner) async {
-        guard !displayText.isEmpty, !isStreaming else { return }
-        let route = ModelRouter.active
-        guard case .anthropic(let cloudModel) = route else {
-            await send(displayText: displayText, modelText: displayText, systemPrompt: systemPrompt, generalKnowledge: true)
-            return
-        }
-        lastError = nil
-        let priorTurns = messages
-        messages.append(Message(role: .user, text: displayText))
-        pendingUser = nil
-        isStreaming = true
-        filterAllowed = WebGrounding.urls(in: displayText)
-        answerFilter = WebAnswerFilter(allowed: filterAllowed)
-        beginAnswerStream(candidates: [])
-        streamingThinking = ""
-        streamingMessageID = UUID()
-        ModelRouter.lastAnswerSource = nil
-        let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route,
-                                          path: "Claude search (\(runner == .anthropic ? "Anthropic's search" : "your key"))")
-        let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
-        let h = Self.cloudHistory(priorTurns, privateIDs: privateIDs, ledger: CloudLedger.shared)
-        let history = h.turns.map { ["role": $0.role, "content": $0.content] }
-        let cloudTurns = h.turns
-        let maxTokens = ModelProfile.profile(for: route).answerCap(AnswerCap.route(question: displayText, library: false), think: false) ?? 4_096
-        toolRunaway = RunawayGuard()
-        armTurnLimit()
-        #if DEBUG
-        GauntletTap.shared.beginTurn(requestID: nil, think: false, systemPrompt: systemPrompt, history: history,
-                                     userContent: displayText, numCtx: ModelRouter.contextWindowTokens)
-        GauntletTap.shared.notePath("claude-search-\(runner.rawValue)")
-        WebTrace.shared.beginTurn(displayText)
-        WebTrace.shared.note("plan", ["path": "claude-search", "runner": runner.rawValue])
-        #endif
-        let executor: ToolExecutor? = runner == .ownKey ? WebSearchBackend.make() : nil
-        var usage = AnthropicClient.Usage()
-        var answeredBy = cloudModel
-        var shownActivities = 0
-        var state: ClaudeLoopState? = nil
-        var finalAnswer: String? = nil
-        var record = AnthropicClient.TurnRecord()
-
-        /// New search rows join the transcript as they happen (above the answer).
-        func showActivities(_ st: ClaudeLoopState) {
-            while shownActivities < st.activities.count {
-                let a = st.activities[shownActivities]
-                messages.append(Message(role: .activity, text: a.label, activity: a))
-                shownActivities += 1
-            }
-        }
-
-        do {
-            var draft = CloudDraft(model: cloudModel, system: systemPrompt,
-                                   messages: CloudDraft.alternating(cloudTurns + [.init(role: "user", content: displayText, typed: [displayText])]),
-                                   maxTokens: maxTokens, typedQuestion: displayText, readEntries: [])
-            draft.tools = ClaudeSearch.toolSet(runner)
-            let sealed = try await CloudBoundary.seal(draft)
-            // The cost before sending (step 4), with the searches counted (one when the question looks searchable).
-            let likely = WebGrounding.isFactualQuestion(displayText) || WebGrounding.asksCurrentState(displayText)
-                || WebGrounding.isTimeSensitive(displayText) || LibrarianState.looksLikeSearchIntent(displayText)
-            let estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: false)).withSearch(runner, likely: likely)
-            lastEstimate = estimate
-            LibRec.set("plan", .row([("estInputTokens", .int(estimate.inputTokens)), ("searchesTypical", .int(estimate.searchesTypical ?? 0)),
-                                     ("aboutMicroUSD", .int(Int((estimate.aboutUSD ?? -1) * 1_000_000))),
-                                     ("upToMicroUSD", .int(Int((estimate.upToUSD ?? -1) * 1_000_000))),
-                                     ("shown", .bool(PlanCard.showsForClaude(estimate)))]))
-            if PlanCard.showsForClaude(estimate) {
-                let card = PlanCard(cloud: true, modelName: ClaudeCatalog.shared.name(for: cloudModel),
-                                    headline: PlanCard.headline(entries: 0, range: nil, rangeTotal: nil, pictures: 0,
-                                                                cost: estimate.line ?? "cost unknown"),
-                                    why: PlanCard.why(estimate), scope: nil, estimate: estimate, entries: [], pictures: 0, readAllMinutes: nil)
-                turnWatchdog?.cancel()
-                walkAway.waitingAtCard = true   // fix-up 2 (D, oddity ii): no request yet, nothing to hand over
-                    let choice = await awaitPlan(card)
-                    walkAway.waitingAtCard = false
-                if choice == .cancel || Task.isCancelled {
-                    if stopRequest == nil { stopRequest = .notSent; walkAwayEndWhy = "cancelled on the plan card" }
-                    throw CancellationError()
-                }
-                rearmTurnLimit()
-            }
-            ModelRouter.lastAnswerSource = .init(route: .server, model: ChatProvenance.cloudTag(cloudModel))
-            var st = ClaudeLoopState(sealed: sealed, runner: runner, question: displayText)
-            st.allowed = filterAllowed
-            state = st
-            var step = 0
-            while finalAnswer == nil {
-                step += 1
-                beginAnswerStream(candidates: Self.webCandidates(st.links))
-                // Walk-away rule 1 — this step's request, and what follows it, for the system to carry if the user leaves.
-                if let recipe = WalkAway.claudeRecipe(st.sealed) {
-                    walkAway.offerStep(recipe, next: Self.claudeContinuation(st.handedOver(shown: st.activities.count), executor: executor,
-                                                                             messageID: streamingMessageID))
-                }
-                record = AnthropicClient.TurnRecord()
-                var reply: ClaudeReply? = nil
-                for try await ev in AnthropicClient.streamBlocks(st.sealed, record: record) {
-                    switch ev {
-                    case .text(let t):
-                        if prefillNotice != nil { prefillNotice = nil }
-                        appendAnswerDelta(t)
-                        walkAway.progress(chars: streamingText.count)
-                        if toolRunaway.feed(t) { walkAwayEndWhy = walkAwayEndWhy ?? "the loop guard"; stopRequest = stopRequest ?? .tooLong }
-                    case .toolStarted(let name, _):
-                        // What Claude wrote so far was it saying what it will look up: the answer starts after the search.
-                        prefillNotice = Self.toolStatus(name, [:]) ?? "Searching the web…"
-                        beginAnswerStream(candidates: Self.webCandidates(st.links))
-                    case .searchResults:
-                        break
-                    case .reply(let r):
-                        reply = r
-                    }
-                    if stopRequest != nil { break }
-                }
-                if stopRequest != nil { throw CancellationError() }
-                guard let reply, reply.complete else { throw CloudError.badResponse }
-                walkAway.stepDone()
-                if reply.stopReason == "max_tokens" {
-                    walkAwayEndWhy = walkAwayEndWhy ?? "the answer cap (\(maxTokens) tokens)"
-                    stopRequest = stopRequest ?? .tooLong
-                }
-                #if DEBUG
-                WebTrace.shared.note("step", ["step": step, "stop": reply.stopReason ?? "", "blocks": reply.blocks.map { ($0["type"] as? String) ?? "?" },
-                                              "searches": reply.searches.map(\.query), "toolUses": reply.toolUses.map(\.name)])
-                #endif
-                let (next, outcome) = try await st.advance(reply, executor: executor, background: false,
-                                                           onStatus: { [weak self] line in self?.prefillNotice = line })
-                st = next
-                state = st
-                showActivities(st)
-                filterAllowed = st.allowed
-                if answerFilter != nil { answerFilter = WebAnswerFilter(allowed: filterAllowed) }
-                switch outcome {
-                case .answer(let a): finalAnswer = a
-                case .request(let n): st = n; state = n
-                }
-                if stopRequest != nil { break }
-            }
-            walkAway.markStreamDone()
-            usage = st.usage
-            if !st.model.isEmpty { answeredBy = st.model }
-            // Review #2 — a turn that searched and wrote nothing says so (a banner with Retry), never silence.
-            if stopRequest == nil, (finalAnswer ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw CloudError.badResponse }
-            // The answer, numbered against every source found (Anthropic's cited ones joined the list as they were cited).
-            var n = CitationNumberer(candidates: Self.webCandidates(st.links))
-            n.feed(WebAnswerFilter.apply(Self.stripThinkTags(finalAnswer ?? ""), allowed: st.allowed))
-            n.settleAll()
-            let r = n.result()
-            if !r.text.isEmpty {
-                // Fix-up 1 (A5, T's F9) — the older support check (`EvidenceSupport`, written for small models on AirPad's own
-                // search: an answer whose words the result snippets don't carry) is not run on Claude's search turns. Anthropic's
-                // results reach AirPad mostly without readable snippets, so it read a cited answer as unsupported ("The search
-                // results didn't confirm this." under seven source marks). Claude's citations come from the API: cited → no
-                // line; searched or read a page and cited nothing → the "didn't confirm" line.
-                let line = WebGrounding.answerNote(question: displayText, searchRan: st.searched || st.fetched || !st.links.isEmpty,
-                                                   resultCount: st.links.count, citedCount: r.citations.count,
-                                                   rateLimited: false, supported: nil)
-                var answer = Message(id: streamingMessageID, role: .assistant, text: r.text,
-                                     citations: r.citations.isEmpty ? nil : r.citations, generalKnowledge: line != nil ? true : nil)
-                answer.provenance = Self.answerProvenance(web: !st.links.isEmpty, library: false)
-                if line?.dated == true { answer.datedKnowledge = true }
-                if line?.unconfirmed == true { answer.searchUnconfirmed = true }
-                answer.webSources = Self.carriedSources(st.links, cited: r.citations)
-                answer.stopped = stopRequest
-                messages.append(answer)
-                #if DEBUG
-                GauntletTap.shared.noteValue("provenance", answer.provenance?.caption ?? "none")
-                WebTrace.shared.note("answer", ["text": r.text, "cited": r.citations.compactMap(\.url), "line": line.map { "\($0)" } ?? "",
-                                                "caption": answer.provenance?.caption ?? "", "searches": st.activities.count])
-                #endif
-            } else if let stop = stopRequest {
-                var kept = Message(id: streamingMessageID, role: .assistant, text: "")
-                kept.provenance = Self.answerProvenance(web: false, library: false)
-                kept.stopped = stop
-                messages.append(kept)
-            }
-        } catch {
-            settleAnswer()
-            if let st = state { usage = st.usage; showActivities(st) }
-            usage = usage.adding(record.usage)   // the step that was running when the turn stopped
-            if stopRequest == nil || !(error is CancellationError) { walkAwayEndWhy = walkAwayEndWhy ?? "error: \(WalkAway.describe(error))" }
-            let r = numberer.result()
-            let partial = WebAnswerFilter.apply(r.text, allowed: filterAllowed).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let stop = stopRequest {
-                var kept = Message(id: streamingMessageID, role: .assistant, text: partial,
-                                   citations: partial.isEmpty || r.citations.isEmpty ? nil : r.citations)
-                kept.provenance = Self.answerProvenance(web: !(state?.links.isEmpty ?? true), library: false)
-                kept.stopped = stop
-                messages.append(kept)
-            } else if !partial.isEmpty {
-                var kept = Message(id: streamingMessageID, role: .assistant, text: partial, isPartial: true)
-                kept.provenance = Self.answerProvenance(web: false, library: false)
-                messages.append(kept)
-            } else {
-                surface(error)
-            }
-        }
-        // What it cost (exact counts from every request of the turn; searches at 1¢ each).
-        if usage.inputTokens + usage.outputTokens > 0 {
-            CloudSpend.record(usage, model: answeredBy)
-            if let committed = messages.last, committed.role == .assistant, committed.id == streamingMessageID {
-                CloudLedger.shared.recordAnswer(committed.id, CloudAnswerInfo(
-                    model: answeredBy, usage: usage, estimateUSD: ClaudePrices.estimate(usage, model: answeredBy),
-                    priceTableDate: ClaudePrices.asOf, readEntries: [], historyTurns: history.count, droppedHistoryTurns: h.dropped))
-            }
-        }
-        #if DEBUG
-        do {
-            let committed = messages.last.flatMap { $0.role == .assistant && $0.id == streamingMessageID ? $0 : nil }
-            GauntletTap.shared.noteValue("stopped", committed?.stopped?.rawValue ?? "none")
-            GauntletTap.shared.endTurn(finalText: committed?.text, citations: committed?.citations, receipt: nil,
-                                       thinking: "", lastError: lastError, isPartial: committed?.isPartial == true)
-        }
-        #endif
-        do {
-            let committed = messages.last.flatMap { $0.role == .assistant && $0.id == streamingMessageID ? $0 : nil }
-            let done = committed != nil && committed?.stopped == nil && committed?.isPartial != true && !(committed?.text.isEmpty ?? true)
-            walkAway.end(finished: done, why: walkAwayEndWhy ?? (done ? "finished" : committed == nil ? "no answer kept" : "ended early with no stop"))
-            walkAwayEndWhy = nil
-        }
-        inflightCut = nil
-        streamingText = ""
-        isStreaming = false
-        endTurnLimit()
-        prefillNotice = nil
-        flush()
-        scheduleTitleGenerationIfNeeded()
-    }
-
     // MARK: - Chat remembers (Parts B–D) — one Claude turn for every question
 
     /// What the Librarian hands a Claude turn: the question, the chat's opening and tool list, and — when the question
@@ -3055,35 +2825,16 @@ final class ChatSession {
         }
         RetryTrace.note("↻ accepted", rows: messages)
         let userText = messages[ex.start].text
-        pendingWithoutLibrary = messages[ex.start].askedWithoutLibrary == true   // review #1 — the re-ask keeps the choice
+        pendingWithoutLibrary = ChatReading.shared.question(messages[ex.start].id)?.withoutLibrary == true   // review #1 — the re-ask keeps the choice (Part C: read from the sidecar)
         messages.removeSubrange(ex.start...)   // the question, its search row(s) and the answer (send re-appends the question)
         // BU1 — ↻ is a re-send too: route it through the owning pipeline, not the plain lane.
         if let resend = resendHandler { await resend(userText) } else { await send(userText) }
     }
 
-    // MARK: - Fix-up 1 (B1): what this chat has already sent Claude from the library
-
-    /// Entries whose words went to Claude in this chat (`any`), the ones that went whole (`full`), and the pictures sent
-    /// (by entry and label). A follow-up sends none of these again (T 12-22: "Yes, agreed").
-    func cloudAlreadySent() -> (any: Set<String>, full: Set<String>, pictures: Set<String>) {
-        var any = Set<String>(), full = Set<String>(), pics = Set<String>()
-        // Review #5 — an answer that wrote nothing (stopped at once, declined) is left out of the history Claude gets,
-        // so what its request carried doesn't count as read.
-        for m in messages where m.role == .assistant && m.declined != true
-            && !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard let info = CloudLedger.shared.answer(m.id) else { continue }
-            let ids = info.readEntries.map(\.nodeID)
-            any.formUnion(ids)
-            full.formUnion(info.readInFull ?? ids)
-            for p in m.pictures ?? [] where p.origin != .attached { pics.insert(Self.pictureKey(nodeID: p.nodeID, label: p.label)) }
-        }
-        return (any, full, pics)
-    }
     nonisolated static func pictureKey(nodeID: String?, label: String) -> String { "\(nodeID ?? "-")|\(label)" }
     /// Review #1 — set by a re-ask of a question sent with "Ask without them"; read once by the Librarian.
     @ObservationIgnored var pendingWithoutLibrary = false
     func takePendingWithoutLibrary() -> Bool { defer { pendingWithoutLibrary = false }; return pendingWithoutLibrary }
-    func markAskedWithoutLibrary(at i: Int) { guard messages.indices.contains(i) else { return }; messages[i].askedWithoutLibrary = true; flush() }
 
     // MARK: - Walk-away (Librarian rebuild): hand-over, pick-up, delivery
 
@@ -3364,7 +3115,6 @@ final class ChatSession {
         createdAt = Date()
         room = nil   // AH2 — a fresh chat has no room until a host stamps it
         workingSet = []   // BN4 — a fresh chat has nothing open
-        mode = nil        // rebuild step 1 — a fresh chat takes the setting at its first turn
         // A fresh chat must not be replaced by the most-recent record
         // on the next ChatView appearance — mark restore consumed.
         didRestore = true
@@ -3392,7 +3142,6 @@ final class ChatSession {
         messages = chat.messages
         room = chat.room   // AH2 — the opened chat carries its room tag
         workingSet = chat.workingSet   // BN4 — the opened chat keeps what was read in full
-        mode = chat.mode               // rebuild step 1 — and reads the way it did
         streamingText = ""
         pendingUser = nil
         isStreaming = false
@@ -3452,7 +3201,6 @@ final class ChatSession {
         let snapshotCreatedAt = createdAt
         let snapshotRoom = room
         let snapshotWorkingSet = workingSet   // BN4 — persist what's open with the chat
-        let snapshotMode = mode
         Task {
             let chat = Chat(
                 id: snapshotID,
@@ -3461,8 +3209,7 @@ final class ChatSession {
                 updatedAt: Date(),
                 messages: snapshotMessages,
                 room: snapshotRoom,
-                workingSet: snapshotWorkingSet,
-                mode: snapshotMode
+                workingSet: snapshotWorkingSet
             )
             store.upsert(chat)
             await store.save()
@@ -3490,7 +3237,6 @@ final class ChatSession {
         messages = chat.messages
         room = chat.room   // AH2 — the resumed chat keeps its room tag
         workingSet = chat.workingSet   // BN4 — the resumed chat keeps what was read in full
-        mode = chat.mode
     }
 
     /// Header / list display title. Reads the stored title from

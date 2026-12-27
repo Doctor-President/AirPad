@@ -142,7 +142,7 @@ enum AppleWebSelfTest {
         // live-33 — a first turn is rewritten too; the stub rewrites only a Lakeview follow-up, so this is the last resort.
         row("first-turn-query-is-the-pipeline's", AppleWebGrounding.debugLastQuery == WebEvidence.strippedQuestion(q1) + (Live34.red ? " 2026" : "")   // live-34: no year added
             && AppleWebGrounding.debugLastHow == "request words removed",
-            "\(AppleWebGrounding.debugLastHow): \(AppleWebGrounding.debugLastQuery)")
+            "\(AppleWebGrounding.debugLastHow): \(AppleWebGrounding.debugLastQuery) · answer: \(a1?.text.prefix(120) ?? "-") · hasKey=\(WebSearchBackend.hasKey) route=\(ModelRouter.active)")
         row("results-are-labelled-as-the-app's-search", ModelRouter.debugLastApplePrompt.hasPrefix("Web results the app found today")
             && ModelRouter.debugLastApplePrompt.contains("[1] ") && ModelRouter.debugLastApplePrompt.hasSuffix("Question: \(q1)")
             && ModelRouter.debugLastAppleInstructions.contains("not from the user"), "prompt=\(ModelRouter.debugLastApplePrompt.prefix(60))")

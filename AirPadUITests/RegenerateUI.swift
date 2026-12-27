@@ -25,9 +25,9 @@ final class RegenerateUI: XCTestCase {
     }
     private func ask(_ app: XCUIApplication, _ q: String, general: Bool = true) {
         if general {
-            let lib = app.buttons["Library mode"]
+            let lib = app.buttons["Library access on"]
             if lib.waitForExistence(timeout: 30) { lib.tap() }
-            XCTAssertTrue(app.buttons["General mode"].waitForExistence(timeout: 5), "could not switch to General")
+            XCTAssertTrue(app.buttons["Library access off"].waitForExistence(timeout: 5), "could not switch to General")
         }
         let f = field(app); f.tap()
         if !app.keyboards.element.waitForExistence(timeout: 3) { Thread.sleep(forTimeInterval: 1); f.tap() }

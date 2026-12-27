@@ -35,9 +35,9 @@ final class ChatScrollLiveUI: XCTestCase {
                                "-DebugHostModel", "qwen3:4b-instruct-2507-q4_K_M", "-ScrollGeoLog", "YES", "-StdoutToFile"]
             + host.split(separator: " ").map(String.init)
         app.launch()
-        let lib = app.buttons["Library mode"]
+        let lib = app.buttons["Library access on"]
         if lib.waitForExistence(timeout: 30) { lib.tap() }
-        XCTAssertTrue(app.buttons["General mode"].waitForExistence(timeout: 5), "could not switch to General")
+        XCTAssertTrue(app.buttons["Library access off"].waitForExistence(timeout: 5), "could not switch to General")
         var firstFail: String? = nil
         for k in 1...7 {
             let field = askField(app)

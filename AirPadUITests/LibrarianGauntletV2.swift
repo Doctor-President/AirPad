@@ -72,11 +72,11 @@ final class LibrarianGauntletV2: XCTestCase {
                     // (the gauntlet launch resets it to Library), then ask. The mode reached is recorded (V5).
                     // Rebuild step 1 — the pill has a third state (an entry, "Reading <title>"): a tap returns it to
                     // Library, a second tap to General.
-                    for _ in 0..<2 where !app.buttons["General mode"].exists {
+                    for _ in 0..<2 where !app.buttons["Library access off"].exists {
                         let pill = app.buttons["librarian.scopeToggle"]
                         if pill.waitForExistence(timeout: 15) { pill.tap(); Thread.sleep(forTimeInterval: 0.6) }
                     }
-                    if app.buttons["General mode"].waitForExistence(timeout: 5) {
+                    if app.buttons["Library access off"].waitForExistence(timeout: 5) {
                         mode = "general"
                         ask(app, t.question)
                         // CH (T 2026-10-09) — the live tool status line while a tool runs (`-WebSearchMockDelayMs`
@@ -88,11 +88,11 @@ final class LibrarianGauntletV2: XCTestCase {
                     // CH C2b (T 2026-10-09) — back to Library INSIDE the same chat (Library → General → Library).
                     // Rebuild step 1 — an entry in the pill ("Reading <title>") is Library mode with that entry open.
                     let reading = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reading '")).firstMatch
-                    if !app.buttons["Library mode"].exists, !reading.exists {
-                        let gen = app.buttons["General mode"]
+                    if !app.buttons["Library access on"].exists, !reading.exists {
+                        let gen = app.buttons["Library access off"]
                         if gen.waitForExistence(timeout: 15) { gen.tap() }
                     }
-                    if app.buttons["Library mode"].waitForExistence(timeout: 5) || reading.exists {
+                    if app.buttons["Library access on"].waitForExistence(timeout: 5) || reading.exists {
                         mode = "library"
                         ask(app, t.question)
                     } else { note = "NO MODE TOGGLE (could not switch back to Library)" }
@@ -559,9 +559,9 @@ final class ModelPillChecks: XCTestCase {
     }
 
     private func toGeneralAndAsk(_ app: XCUIApplication, _ q: String) {
-        let lib = app.buttons["Library mode"]
+        let lib = app.buttons["Library access on"]
         if lib.waitForExistence(timeout: 20) { lib.tap() }
-        XCTAssertTrue(app.buttons["General mode"].waitForExistence(timeout: 5), "could not switch to General")
+        XCTAssertTrue(app.buttons["Library access off"].waitForExistence(timeout: 5), "could not switch to General")
         let pred = NSPredicate(format: "placeholderValue == 'Ask' OR label == 'Ask'")
         var field = app.textViews.matching(pred).firstMatch
         if !field.waitForExistence(timeout: 5) { field = app.textFields.matching(pred).firstMatch }
@@ -586,7 +586,7 @@ final class ModelPillChecks: XCTestCase {
     func testLongNameNeverSqueezesNeighbours() throws {
         let long = "Qwen3 30B-A3B Instruct 2507 · Extended Context Long Name Edition"
         let app = try launch(["-GauntletPillName", long])
-        let lib = app.buttons["Library mode"]
+        let lib = app.buttons["Library access on"]
         XCTAssertTrue(lib.waitForExistence(timeout: 30), "no Library toggle")
         let p = pill(app)
         XCTAssertTrue(p.waitForExistence(timeout: 20), "no model pill")
@@ -785,8 +785,8 @@ final class C2cAppleIntelligenceRoute: XCTestCase {
         ai.tap()
         XCTAssertTrue(app.buttons["Model Apple Intelligence, on this iPhone"].waitForExistence(timeout: 10), "pill didn't switch")
         func timedAsk(_ q: String, general: Bool) {
-            if general, app.buttons["Library mode"].exists { app.buttons["Library mode"].tap() }
-            if !general, app.buttons["General mode"].exists { app.buttons["General mode"].tap() }
+            if general, app.buttons["Library access on"].exists { app.buttons["Library access on"].tap() }
+            if !general, app.buttons["Library access off"].exists { app.buttons["Library access off"].tap() }
             let before = app.descendants(matching: .any).matching(identifier: "chat.answer").count
             let t0 = Date()
             ask(app, q)

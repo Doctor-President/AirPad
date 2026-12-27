@@ -27,7 +27,7 @@ final class AppleDeclineChat: XCTestCase {
                                "-EmbedCPUOnly"]
         app.launch()
         _ = askField(app)
-        if app.buttons["Library mode"].exists { app.buttons["Library mode"].tap() }   // → General
+        if app.buttons["Library access on"].exists { app.buttons["Library access on"].tap() }   // → General
         ask(app, "Give me a table of US presidents by year and party")
         let declined = app.descendants(matching: .any)["chat.declined"]
         XCTAssertTrue(declined.waitForExistence(timeout: 30), "the decline shows as a decline")

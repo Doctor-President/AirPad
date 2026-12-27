@@ -787,242 +787,63 @@ final class LibrarianState {
             await claudeChatTurn(query: query, store: store, chat: chat, attached: attached, askWithoutLibrary: askWithoutLibrary)
             return
         }
-        // Librarian rebuild step 6 (open point 4) — a question with a file attached is about the file, in either mode: no
-        // retrieval, no web search. Claude takes a PDF whole (document blocks, sealed and estimated like the rest); every
-        // other case sends the file's text, cut to the model's room with a line saying so.
+        // Librarian rebuild step 6 (open point 4) — a question with a file attached is about the file: no retrieval, no web
+        // search. The file's text goes, cut to the model's room with a line saying so.
         if let document = takeAttachedDocument() {
-            let whole = cloud && document.claudeTakesWhole
-            let room = documentRoom(cloud: cloud, query: query)
-            let model = whole ? (document.formText.isEmpty ? query : document.formText + "\n\nQuestion: " + query)
-                : document.turnText(maxChars: room) + "\n\nQuestion: " + query
-            let system = (cloud ? hostPrivateSystemPrompt : privateSystemPrompt) + ModelDocument.systemLine
-                + (attached.map { Self.pictureSystemLine([$0]) } ?? "")
-            Self.logGeneralTurn(query: query, scope: selectedScope, tool: whole ? "file-whole" : "file-text", retry: false, store: store)
+            let model = document.turnText(maxChars: documentRoom(cloud: false, query: query)) + "\n\nQuestion: " + query
+            let system = privateSystemPrompt + ModelDocument.systemLine + (attached.map { Self.pictureSystemLine([$0]) } ?? "")
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "file-text", retry: false, store: store)
             await chat.send(displayText: query, modelText: model, systemPrompt: system, citations: nil,
-                            packetReads: [], pictures: attached.map { [$0] } ?? [], documents: whole ? [document] : [],
-                            attachedFile: document.summary)
+                            packetReads: [], pictures: attached.map { [$0] } ?? [], attachedFile: document.summary)
             return
         }
 
-        // ★ Private mode (DEFAULT, corpusAware == false): do NOT retrieve. Send the
-        // bare question with a plain assistant prompt — no passages, no citation
-        // chips, no "answer from your notes" framing. On T's corpus BGE scores
-        // everything 0.5–0.7, so forced retrieval feeds hard-negative noise into
-        // every Ask and a small model drowns in it; grounding is now a mode the
-        // user turns ON only when interrogating their notes. `corpusAware` is a
-        // stored+persisted property read live here, so a toggle flip lands on the
-        // very next send.
-        guard corpusAware else {
-            // C2b (T device 2026-10-09: switching Library ↔ General inside one chat "causes errors") — a General
-            // turn ENDS the Library thread: nothing a Library turn opened stays open, and the stable [n] carry
-            // restarts. Measured before this: Library (lab) → General (oarfish) → Library "do any of my entries
-            // mention that?" re-read the lab entry (BX carry) and cited it under an oarfish answer.
-            chat.workingSet = []
-            carriedCandidates = []
-            carriedChatID = nil
-            // Vision — a General question with a picture attached is about the picture: the model looks at it and answers
-            // (no web search for this turn).
-            if let attached {
-                Self.logGeneralTurn(query: query, scope: selectedScope, tool: "picture", retry: false, store: store)
-                await chat.send(displayText: query, modelText: query,
-                                systemPrompt: (cloud ? hostPrivateSystemPrompt : privateSystemPrompt) + Self.pictureSystemLine([attached]),
-                                citations: nil, pictures: [attached])
+        // ★ Part C (T 11-20 "Library / General modes go. One Librarian; the two switches are permissions"; design note §6)
+        // — a small model's question, in this order, with no new model call: the app's own answers and an attached file
+        // (above); an attached picture; library off; plain words asking to search the web; the phone's search; then the
+        // web or a plain answer. Never library material and web results in one request.
+        // An attached picture is about the picture: the model looks at it and answers (no retrieval, no web search).
+        if let attached {
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "picture", retry: false, store: store)
+            await chat.send(displayText: query, modelText: query,
+                            systemPrompt: privateSystemPrompt + Self.pictureSystemLine([attached]),
+                            citations: nil, pictures: [attached])
+            return
+        }
+        let libOn = libraryOn(chat) && !askWithoutLibrary && !skipLibraryOnce
+        let webInstead = skipLibraryOnce
+        skipLibraryOnce = false
+        if !libOn {
+            // Library off: nothing new is read. A question that reaches for an entry the chat doesn't hold gets the app's
+            // notice alone (a small model would invent the note) and no model call.
+            // Plain words asking for the web (news, "search …") go to the web with the library off, whatever they name.
+            let wantsWeb = Self.looksLikeSearchIntent(query) && WebSearchBackend.isEnabled
+            if !webInstead, !askWithoutLibrary, !wantsWeb,
+               await questionReachesLibrary(query: query, store: store, held: heldEntries(chat, store: store)) {
+                Self.logGeneralTurn(query: query, scope: selectedScope, tool: "library-off-notice", retry: false, store: store)
+                chat.appendLibraryNotice(userText: query, text: ChatSession.libraryOffNoticeText)
                 return
             }
-            // ★ Private mode. REMOTE endpoint → agentic web-search loop (the tool
-            // schema is attached and the model may call web_search / fetch_url). FM
-            // → plain chat with NO tools (different tool API, not the near-term
-            // target — behaves exactly as before). A non-tool remote model simply
-            // never calls a tool and answers normally, so this degrades silently.
-            // The agentic web-search loop runs over a direct .ollama endpoint OR the sealed .host
-            // pairing (previously .ollama-ONLY — which is why web search never worked over a paired
-            // Host). FM has no tool API → plain chat.
-            let toolCapable: Bool
-            switch ModelRouter.active {
-            case .ollama, .host: toolCapable = true
-            default: toolCapable = false
-            }
-            // Librarian rebuild step 5 (design 1.3; T 12-19) — Claude decides when to search: it gets the search tool (the
-            // user's key, run by AirPad, or Anthropic's search) and the app doesn't search for it. Small models: below,
-            // unchanged (the app decides).
-            if cloud, let runner = ClaudeSearch.current {
-                Self.logGeneralTurn(query: query, scope: selectedScope, tool: "claude-\(runner.rawValue)", retry: false, store: store)
-                await chat.sendClaudeSearch(displayText: query, systemPrompt: claudeSearchSystemPrompt(runner), runner: runner)
-                return
-            }
-            // N12 (T 2026-11-18) — no web search and a time-sensitive question (today's news): the app says so plainly, on
-            // every route. Wikipedia never stands in for it (it read an album's article for "What are today's top stories?").
-            if !WebSearchBackend.hasKey, WebGrounding.isTimeSensitive(query) {
-                Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none-news", retry: false, store: store)
-                chat.appendWebSearchKeyNotice(userText: query, news: true)
-                return
-            }
-            guard toolCapable else {
-                // live-29 (B5) — Apple Intelligence + web: the APP searches (`AppleWebGrounding`) — the same rule, switch and
-                // "Web search is off" as the Host path; the on-device model only reads the numbered results.
-                // live-30 (A1) — a real follow-up question to an answer that searched is searched again (not "thanks").
-                let followUpRule = !AppleWebGrounding.live29 && AppleWebGrounding.lastAnswerSearched(chat) && AppleWebQuery.isFollowUpQuestion(query)
-                if AppleWebGrounding.shouldSearch(query, searchIntent: Self.looksLikeSearchIntent(query)) || followUpRule {
-                    if WebSearchBackend.hasKey {
-                        Self.logGeneralTurn(query: query, scope: selectedScope, tool: "app-apple-search", retry: false, store: store)
-                        await appleWebSend(query: query, chat: chat)
-                        return
-                    }
-                    // live-32 (2) — no search key: Wikipedia alone grounds a factual or current-state question (keyless);
-                    // the "add a key" notice only when Wikipedia has nothing for it.
-                    if WikipediaGrounding.isOn, await appleWebSend(query: query, chat: chat, webKey: false) {
-                        Self.logGeneralTurn(query: query, scope: selectedScope, tool: "app-wikipedia", retry: false, store: store)
-                        return
-                    }
-                    if Self.looksLikeSearchIntent(query) {
-                        Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none", retry: false, store: store)
-                        chat.appendWebSearchKeyNotice(userText: query)
-                        return
-                    }
-                }
-                // FM (no tool API) → plain private chat, exactly as before. Claude (cloud keys first cut) the same, with
-                // the prompt the user's own bigger models get.
-                Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none", retry: false, store: store)
-                await chat.send(displayText: query, modelText: query,
-                                systemPrompt: cloud ? hostPrivateSystemPrompt : privateSystemPrompt, citations: nil, generalKnowledge: true)
-                return
-            }
-
-            // Brief AF1 + AF3 — the APP owns the no-key state, not the model. With NO
-            // Brave key there is no working web tool, so we must NOT declare it or hint
-            // at it (AF1: "declare nothing, say nothing about search"):
-            //   • a search-intent message → the app answers in ONE line pointing at
-            //     Settings, and NO model call is made (AF3);
-            //   • any other message → a plain private chat with the tool-free prompt,
-            //     so the model never advertises a capability it can't use.
-            guard WebSearchBackend.hasKey else {
-                Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none", retry: false, store: store)
-                if WikipediaGrounding.isOn,
-                   WebGrounding.hostPrefetch(query, searchIntent: Self.looksLikeSearchIntent(query),
-                                             lastAnswerSearched: AppleWebGrounding.lastAnswerSearched(chat)).prefetch != "none",
-                   await appleWebSend(query: query, chat: chat, webKey: false) {
-                    // live-32 (2) — no search key: Wikipedia alone grounds a factual or current-state question (keyless),
-                    // through the app-routed turn the Apple path uses (the passage in the turn, the search row, [n] chips);
-                    // the "add a key" notice only when Wikipedia has nothing for it.
-                } else if Self.looksLikeSearchIntent(query) {
-                    chat.appendWebSearchKeyNotice(userText: query)
-                } else {
-                    await chat.send(displayText: query, modelText: query,
-                                    systemPrompt: hostPrivateSystemPrompt, citations: nil, generalKnowledge: true)
-                }
-                return
-            }
-
-            // Key present → the agentic tool loop. It steers with the tool-aware prompt
-            // (real date + "trust the live results, don't hedge") — NOT the plain private
-            // prompt, which told the model to answer "from your own knowledge" (the bug).
-            //
-            // Brief AI4 — the APP decides when to search. A current-information question
-            // (`looksLikeSearchIntent`) REQUIRES the web tool for THIS turn; every other
-            // question leaves it merely declared (the model's judgment, as before).
-            // `tool_choice` is verified INERT on this stack (curl'd on this Mac: Ollama
-            // 0.13.2 ignores it on BOTH `/api/chat` and `/v1/chat/completions`, and the
-            // Host decode-struct drops the field before it reaches Ollama), so "require"
-            // is a NUDGE appended to the model turn — `sendWithTools(forceWebSearch:)`.
-            // That call also runs the refusal guard (a no-tool "I can't access the web"
-            // answer on an intent turn → ONE web retry), returning whether it fired.
-            // live-27 (3) — a request about the current state of the world (who holds an office, who is living, the
-            // latest, this year — make / list / table requests included) is searched too.
-            // CH Session 2 (T 2026-10-08) — the APP searches before the model answers: a current-information
-            // question is searched; a factual question is searched AND its top result read (page text, not just
-            // snippets). Anything else stays the model's call (and is labelled general knowledge if it doesn't search).
-            // live-31 (3) — the same rule as the Apple path (T: a presidents / causes-of-death list came back unsearched,
-            // missing a president who died after the model's training): deaths and recent years count as current state,
-            // a real follow-up to an answer that searched is searched again, and the query is the app's — the A1
-            // standalone rewrite for a follow-up, the year rule — with the results handed over IN the turn.
-            let plan = WebGrounding.hostPrefetch(query, searchIntent: Self.looksLikeSearchIntent(query),
-                                                 lastAnswerSearched: AppleWebGrounding.lastAnswerSearched(chat))
-            let forceWeb = plan.prefetch == "search"
-            // Sweep 2b · 1f — the question needs the web (the app would search it first), search is on, but the model
-            // answering is measured not to use tools: one plain sentence, no model call. (A factual "search and read" turn
-            // is not "needed": it falls back to the model's own answer as before.)
-            if forceWeb, Self.answeringModelCantSearch() {
-                Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none-cant-search", retry: false, store: store)
-                chat.appendAppAnswer(userText: query, text: LibrarianSelfAnswer.cantSearchLine, kind: "cant-search")
-                return
-            }
-            var prefetch = ChatSession.WebPrefetch(rawValue: plan.prefetch) ?? .none
-            #if DEBUG
-            if UserDefaults.standard.string(forKey: "GeneralPrefetch") == "off" { prefetch = .none }   // A/B latency
-            #endif
-            #if DEBUG
-            WebTrace.shared.beginTurn(query)
-            WebTrace.shared.note("plan", ["prefetch": plan.prefetch, "followUp": plan.followUp,
-                                          "asksCurrentState": WebGrounding.asksCurrentState(query),
-                                          "searchIntent": Self.looksLikeSearchIntent(query),
-                                          "factual": WebGrounding.isFactualQuestion(query)])
-            #endif
-            // live-33 — every search the app runs is the rewrite's query (`WebEvidence.searchQuery`), Wikipedia the same.
-            var appQuery: (query: String, wikiQuery: String)? = nil
-            if prefetch != .none, !WebGrounding.live30 {
-                let q = await WebEvidence.searchQuery(for: query, chat: chat)
-                appQuery = (q.query, q.wikiQuery)
-                #if DEBUG
-                AppleWebGrounding.debugLastQuery = q.query
-                AppleWebGrounding.debugLastHow = q.how
-                NSLog("[HostWeb] query (%@%@): %@", q.how, plan.followUp ? ", follow-up" : "", q.query)
-                WebTrace.shared.note("query", ["query": q.query, "wikiQuery": q.wikiQuery, "how": q.how, "rewriteMs": q.ms])
-                #endif
-            }
-            let didRetry = await chat.sendWithTools(displayText: query,
-                                                    systemPrompt: toolChatSystemPrompt,
-                                                    executor: WebSearchBackend.make(),
-                                                    forceWebSearch: forceWeb,
-                                                    prefetch: prefetch,
-                                                    appQuery: appQuery?.query, wikiQuery: appQuery?.wikiQuery)
-            Self.logGeneralTurn(query: query, scope: selectedScope,
-                                tool: prefetch != .none ? "app-\(prefetch.rawValue)" : (forceWeb ? "required" : "declared"),
-                                retry: didRetry, store: store)
+            await webOrPlainTurn(query: query, store: store, chat: chat)
+            return
+        }
+        // Plain words asking to search the web, no entry named, web on: a web turn.
+        if Self.looksLikeSearchIntent(query), WebSearchBackend.isEnabled,
+           Self.pinnedNodeIDs(question: query, nodes: store.nodes(in: selectedScope)).isEmpty,
+           Self.titleMatchedEntryIDs(question: query, nodes: store.nodes(in: selectedScope)).isEmpty,
+           entryChosenForNext?.chatID != chat.id {
+            await webOrPlainTurn(query: query, store: store, chat: chat)
             return
         }
 
-        // ★ Corpus mode (corpusAware == true). Route the turn (Brief BN2 read-vs-survey), build the
-        // numbered candidate list (BN3 read-in-full within a model-derived budget; S2 carry, S3 pin,
-        // BN4 working set), then send with the read/skim receipt (BN5).
-        var (candidates, empty, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
-        // Cloud keys first cut (P1, layer 1b) — the candidates a cloud packet is built from: never a private entry.
-        if cloud {
-            let before = candidates.count
-            candidates = candidates.filter { c in CloudBoundary.admit(store.nodes.first { $0.id == c.nodeID }) }
-            if candidates.count != before { NSLog("[CloudBoundary] admit dropped %d private candidate(s) (layer 1 should have)", before - candidates.count) }
-        }
-        // Fix-up 1 (B1, T 12-22 "Yes, agreed") — nothing this chat already sent Claude is sent or counted again: an entry
-        // that went whole is left out; one that went as its summary goes again only if it is now read in full. The card
-        // shows only what is new; with nothing new there is no card and the follow-up goes with the chat so far.
-        var cloudPriorPictures = Set<String>()
-        var alreadySent = 0
-        if cloud, askWithoutLibrary {
-            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "claude-without-library", retry: false, store: store)
-            await chat.send(displayText: query, modelText: query, systemPrompt: hostPrivateSystemPrompt + Self.fromChatLine,
-                            citations: nil, pictures: attached.map { [$0] } ?? [], cardOnlyOverLine: true)
-            if let u = chat.messages.lastIndex(where: { $0.role == .user }) { chat.markAskedWithoutLibrary(at: u) }
+        // The phone's search (Brief BN2 read-vs-survey), the numbered candidate list (BN3 read-in-full within a
+        // model-derived budget; S2 carry, S3 pin), then the library turn with the read/skim receipt (BN5).
+        let (candidates, empty, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
+        // Nothing matched and the question isn't about the user's own things: the web sorter decides, else a plain answer
+        // ("No matching entries" only when the question was about their own things).
+        if empty, lookupNothingFound == nil, !Self.looksLikeOwnershipQuestion(query) {
+            await webOrPlainTurn(query: query, store: store, chat: chat)
             return
-        }
-        if cloud, lookupNothingFound == nil {
-            let prior = chat.cloudAlreadySent()
-            cloudPriorPictures = prior.pictures
-            if !prior.any.isEmpty {
-                let before = Set(candidates.map(\.nodeID))
-                candidates = candidates.filter { c in !prior.full.contains(c.nodeID) && (c.isEntryRead || !prior.any.contains(c.nodeID)) }
-                alreadySent = before.subtracting(candidates.map(\.nodeID)).count
-                if candidates.isEmpty, !before.isEmpty {
-                    Self.logGeneralTurn(query: query, scope: selectedScope, tool: "claude-from-chat", retry: false, store: store)
-                    LibRec.set("alreadySent", .int(alreadySent))
-                    await chat.send(displayText: query, modelText: query, systemPrompt: hostPrivateSystemPrompt + Self.fromChatLine,
-                                    citations: nil, pictures: attached.map { [$0] } ?? [], cardOnlyOverLine: true)
-                    return
-                }
-                if alreadySent > 0 {
-                    receipt = Self.receipt(for: candidates, store: store, partialModel: receipt?.partialModel)
-                    let line = "\(alreadySent) already read in this chat \(alreadySent == 1 ? "isn't" : "aren't") sent again."
-                    turnScopeNote = turnScopeNote.map { $0 + " " + line } ?? line
-                }
-            }
         }
 
         // live-29 (1b) — nothing in the room names what the question asks about: the app says so itself (and where the
@@ -1049,9 +870,7 @@ final class LibrarianState {
         // turn in between has its own prompt — the cached prefix is gone anyway).
         var plan = makeTurnPlan(query: query, candidates: candidates, empty: empty, receipt: receipt, store: store)
         var replayFrom: UUID? = nil
-        // Cloud keys first cut — a Claude turn never points back to a packet in the history (its history carries the words
-        // on screen, not packets): it sends what it reads.
-        if !cloud, let prev = chat.lastLibraryTurn() {
+        if let prev = chat.lastLibraryTurn() {
             let threadPackets = chat.replayedPackets(from: prev.threadStart, reserveChars: plan.systemPrompt.count + 4_000, windowTokens: window)
             let reuse = makeTurnPlan(query: query, candidates: candidates, empty: empty, receipt: receipt, store: store,
                                      previous: (threadPackets, prev.systemPrompt))
@@ -1089,19 +908,16 @@ final class LibrarianState {
             if !found.isEmpty { absenceGuard = AbsenceGuard(subject: subject, found: found) }
         }
         LibRec.set("absenceGuardArmed", .bool(absenceGuard != nil))
-        // Cloud keys first cut — the entries this packet carries ("What it read"; and noted for the cloud history).
+        // The entries this packet carries ("What it read"; the sidecar, and a later Claude turn's history).
         var seenRead = Set<String>()
         let packetReads: [CloudReadEntry] = candidates.compactMap { c in
             guard seenRead.insert(c.nodeID).inserted else { return nil }
             return CloudReadEntry(nodeID: c.nodeID, title: store.nodes.first { $0.id == c.nodeID }?.title ?? "")
         }
         // Vision — a model that can see also gets the pictures in the entries this packet read (and the attached one).
-        var pictures = await turnPictures(attached: attached,
+        let pictures = await turnPictures(attached: nil,
                                           readFirst: candidates.filter(\.isEntryRead).map(\.nodeID),
-                                          others: candidates.map(\.nodeID), store: store, cloud: cloud)
-        if !cloudPriorPictures.isEmpty {   // fix-up 1 (B1) — a picture this chat already sent Claude isn't sent again
-            pictures.shown = pictures.shown.filter { $0.origin == .attached || !cloudPriorPictures.contains(ChatSession.pictureKey(nodeID: $0.nodeID, label: $0.label)) }
-        }
+                                          others: candidates.map(\.nodeID), store: store, cloud: false)
         var turnContext = planContext(query: plan.displayText, candidates: candidates, store: store) ?? PlanContext()
         turnContext.fullReadIDs = Array(Set(candidates.filter(\.isEntryRead).map(\.nodeID)))
         await chat.send(displayText: plan.displayText, modelText: plan.modelText + Self.pictureNote(pictures.shown, available: pictures.available),
@@ -1109,8 +925,7 @@ final class LibrarianState {
                         alwaysCiteIndices: plan.alwaysCiteIndices, readReceipt: plan.readReceipt, replayFrom: replayFrom,
                         absenceGuard: absenceGuard, packetReads: packetReads, pictures: pictures.shown,
                         picturesAvailable: pictures.available, scopeNote: turnScopeNote,
-                        planContext: turnContext,
-                        withoutLibraryPrompt: cloud ? hostPrivateSystemPrompt + Self.fromChatLine : nil)
+                        planContext: turnContext)
         // Brief AI5 — Library mode never searches, but when the EMPTY room meets a current-information
         // question the app OFFERS the web under the answer (App UI only — never model text/citation).
         // Set after the answer commits; the surface renders the offer bar, tapping it flips to General
@@ -1130,11 +945,166 @@ final class LibrarianState {
         #endif
     }
 
+    /// Part C — a small model's question that isn't a library turn: the web (the app's sorter decides when to search,
+    /// with the user's key) or a plain answer from the model's own knowledge. Was the General path.
+    private func webOrPlainTurn(query: String, store: CorpusStore, chat: ChatSession) async {
+        // ★ Private mode. REMOTE endpoint → agentic web-search loop (the tool
+        // schema is attached and the model may call web_search / fetch_url). FM
+        // → plain chat with NO tools (different tool API, not the near-term
+        // target — behaves exactly as before). A non-tool remote model simply
+        // never calls a tool and answers normally, so this degrades silently.
+        // The agentic web-search loop runs over a direct .ollama endpoint OR the sealed .host
+        // pairing (previously .ollama-ONLY — which is why web search never worked over a paired
+        // Host). FM has no tool API → plain chat.
+        let toolCapable: Bool
+        switch ModelRouter.active {
+        case .ollama, .host: toolCapable = true
+        default: toolCapable = false
+        }
+        // N12 (T 2026-11-18) — no web search and a time-sensitive question (today's news): the app says so plainly, on
+        // every route. Wikipedia never stands in for it (it read an album's article for "What are today's top stories?").
+        if !WebSearchBackend.hasKey, WebGrounding.isTimeSensitive(query) {
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none-news", retry: false, store: store)
+            chat.appendWebSearchKeyNotice(userText: query, news: true)
+            return
+        }
+        guard toolCapable else {
+            // live-29 (B5) — Apple Intelligence + web: the APP searches (`AppleWebGrounding`) — the same rule, switch and
+            // "Web search is off" as the Host path; the on-device model only reads the numbered results.
+            // live-30 (A1) — a real follow-up question to an answer that searched is searched again (not "thanks").
+            let followUpRule = !AppleWebGrounding.live29 && AppleWebGrounding.lastAnswerSearched(chat) && AppleWebQuery.isFollowUpQuestion(query)
+            if AppleWebGrounding.shouldSearch(query, searchIntent: Self.looksLikeSearchIntent(query)) || followUpRule {
+                if WebSearchBackend.hasKey {
+                    Self.logGeneralTurn(query: query, scope: selectedScope, tool: "app-apple-search", retry: false, store: store)
+                    await appleWebSend(query: query, chat: chat)
+                    return
+                }
+                // live-32 (2) — no search key: Wikipedia alone grounds a factual or current-state question (keyless);
+                // the "add a key" notice only when Wikipedia has nothing for it.
+                if WikipediaGrounding.isOn, await appleWebSend(query: query, chat: chat, webKey: false) {
+                    Self.logGeneralTurn(query: query, scope: selectedScope, tool: "app-wikipedia", retry: false, store: store)
+                    return
+                }
+                if Self.looksLikeSearchIntent(query) {
+                    Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none", retry: false, store: store)
+                    chat.appendWebSearchKeyNotice(userText: query)
+                    return
+                }
+            }
+            // FM (no tool API) → plain private chat, exactly as before.
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none", retry: false, store: store)
+            await chat.send(displayText: query, modelText: query,
+                            systemPrompt: privateSystemPrompt, citations: nil, generalKnowledge: true)
+            return
+        }
+
+        // Brief AF1 + AF3 — the APP owns the no-key state, not the model. With NO
+        // Brave key there is no working web tool, so we must NOT declare it or hint
+        // at it (AF1: "declare nothing, say nothing about search"):
+        //   • a search-intent message → the app answers in ONE line pointing at
+        //     Settings, and NO model call is made (AF3);
+        //   • any other message → a plain private chat with the tool-free prompt,
+        //     so the model never advertises a capability it can't use.
+        guard WebSearchBackend.hasKey else {
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none", retry: false, store: store)
+            if WikipediaGrounding.isOn,
+               WebGrounding.hostPrefetch(query, searchIntent: Self.looksLikeSearchIntent(query),
+                                         lastAnswerSearched: AppleWebGrounding.lastAnswerSearched(chat)).prefetch != "none",
+               await appleWebSend(query: query, chat: chat, webKey: false) {
+                // live-32 (2) — no search key: Wikipedia alone grounds a factual or current-state question (keyless),
+                // through the app-routed turn the Apple path uses (the passage in the turn, the search row, [n] chips);
+                // the "add a key" notice only when Wikipedia has nothing for it.
+            } else if Self.looksLikeSearchIntent(query) {
+                chat.appendWebSearchKeyNotice(userText: query)
+            } else {
+                await chat.send(displayText: query, modelText: query,
+                                systemPrompt: hostPrivateSystemPrompt, citations: nil, generalKnowledge: true)
+            }
+            return
+        }
+
+        // Key present → the agentic tool loop. It steers with the tool-aware prompt
+        // (real date + "trust the live results, don't hedge") — NOT the plain private
+        // prompt, which told the model to answer "from your own knowledge" (the bug).
+        //
+        // Brief AI4 — the APP decides when to search. A current-information question
+        // (`looksLikeSearchIntent`) REQUIRES the web tool for THIS turn; every other
+        // question leaves it merely declared (the model's judgment, as before).
+        // `tool_choice` is verified INERT on this stack (curl'd on this Mac: Ollama
+        // 0.13.2 ignores it on BOTH `/api/chat` and `/v1/chat/completions`, and the
+        // Host decode-struct drops the field before it reaches Ollama), so "require"
+        // is a NUDGE appended to the model turn — `sendWithTools(forceWebSearch:)`.
+        // That call also runs the refusal guard (a no-tool "I can't access the web"
+        // answer on an intent turn → ONE web retry), returning whether it fired.
+        // live-27 (3) — a request about the current state of the world (who holds an office, who is living, the
+        // latest, this year — make / list / table requests included) is searched too.
+        // CH Session 2 (T 2026-10-08) — the APP searches before the model answers: a current-information
+        // question is searched; a factual question is searched AND its top result read (page text, not just
+        // snippets). Anything else stays the model's call (and is labelled general knowledge if it doesn't search).
+        // live-31 (3) — the same rule as the Apple path (T: a presidents / causes-of-death list came back unsearched,
+        // missing a president who died after the model's training): deaths and recent years count as current state,
+        // a real follow-up to an answer that searched is searched again, and the query is the app's — the A1
+        // standalone rewrite for a follow-up, the year rule — with the results handed over IN the turn.
+        let plan = WebGrounding.hostPrefetch(query, searchIntent: Self.looksLikeSearchIntent(query),
+                                             lastAnswerSearched: AppleWebGrounding.lastAnswerSearched(chat))
+        let forceWeb = plan.prefetch == "search"
+        // Sweep 2b · 1f — the question needs the web (the app would search it first), search is on, but the model
+        // answering is measured not to use tools: one plain sentence, no model call. (A factual "search and read" turn
+        // is not "needed": it falls back to the model's own answer as before.)
+        if forceWeb, Self.answeringModelCantSearch() {
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none-cant-search", retry: false, store: store)
+            chat.appendAppAnswer(userText: query, text: LibrarianSelfAnswer.cantSearchLine, kind: "cant-search")
+            return
+        }
+        var prefetch = ChatSession.WebPrefetch(rawValue: plan.prefetch) ?? .none
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "GeneralPrefetch") == "off" { prefetch = .none }   // A/B latency
+        #endif
+        #if DEBUG
+        WebTrace.shared.beginTurn(query)
+        WebTrace.shared.note("plan", ["prefetch": plan.prefetch, "followUp": plan.followUp,
+                                      "asksCurrentState": WebGrounding.asksCurrentState(query),
+                                      "searchIntent": Self.looksLikeSearchIntent(query),
+                                      "factual": WebGrounding.isFactualQuestion(query)])
+        #endif
+        // live-33 — every search the app runs is the rewrite's query (`WebEvidence.searchQuery`), Wikipedia the same.
+        var appQuery: (query: String, wikiQuery: String)? = nil
+        if prefetch != .none, !WebGrounding.live30 {
+            let q = await WebEvidence.searchQuery(for: query, chat: chat)
+            appQuery = (q.query, q.wikiQuery)
+            #if DEBUG
+            AppleWebGrounding.debugLastQuery = q.query
+            AppleWebGrounding.debugLastHow = q.how
+            NSLog("[HostWeb] query (%@%@): %@", q.how, plan.followUp ? ", follow-up" : "", q.query)
+            WebTrace.shared.note("query", ["query": q.query, "wikiQuery": q.wikiQuery, "how": q.how, "rewriteMs": q.ms])
+            #endif
+        }
+        let didRetry = await chat.sendWithTools(displayText: query,
+                                                systemPrompt: toolChatSystemPrompt,
+                                                executor: WebSearchBackend.make(),
+                                                forceWebSearch: forceWeb,
+                                                prefetch: prefetch,
+                                                appQuery: appQuery?.query, wikiQuery: appQuery?.wikiQuery)
+        Self.logGeneralTurn(query: query, scope: selectedScope,
+                            tool: prefetch != .none ? "app-\(prefetch.rawValue)" : (forceWeb ? "required" : "declared"),
+                            retry: didRetry, store: store)
+        return
+    }
+
     // MARK: - Chat remembers (Parts B–D) — the Claude turn
 
     /// Part C — the chat's library switch (per chat, in the sidecar). A new chat starts with it on; only the user's tap
     /// changes it.
     func libraryOn(_ chat: ChatSession) -> Bool { ChatReading.shared.record(chat.id)?.libraryOn ?? true }
+    /// Part C — what the chat holds: the entries its questions read whole (any route, the sidecar), newest first, minus
+    /// what the user dropped and anything now hidden or deleted (a local model may read a Private entry; Claude's carry
+    /// has its own Private rule). One derivation for every small-model route.
+    func heldEntries(_ chat: ChatSession, store: CorpusStore) -> Set<String> {
+        Set(ChatReading.shared.heldWhole(chat.id).filter { id in
+            guard let n = store.nodes.first(where: { $0.id == id }) else { return false }
+            return !store.isHidden(n)
+        })
+    }
     /// The chat's tool list: the web tools are listed when the chat began with a search key saved (the list then stays
     /// the same for the whole chat; a key added later shows from the next chat).
     func chatListsWeb(_ chat: ChatSession) -> Bool {
@@ -1552,7 +1522,7 @@ final class LibrarianState {
     func acceptWebSearchOffer(store: CorpusStore, chat: ChatSession) async {
         guard let query = pendingWebSearchOffer else { return }
         pendingWebSearchOffer = nil
-        corpusAware = false
+        skipLibraryOnce = true   // Part C — this one question goes to the web; the chat's library switch doesn't move
         chat.showPendingQuestion(query)   // sweep 1 · 1.2
         await groundedSend(query: query, store: store, chat: chat)
         chat.endPendingQuestion(query)
@@ -1712,7 +1682,7 @@ final class LibrarianState {
         // exactly like a pin for THIS turn, then clears. Otherwise BN2 trigger #1 — PIN: a quoted
         // title, or a title verbatim in the question (`pinnedNodeIDs`); detect against the CURRENT
         // question, not the augmented query.
-        let forcedID = forcedReadNodeID
+        let forcedID = takeChosenEntry(chat) ?? forcedReadNodeID   // Part C — the plus's entry is read first, then held
         forcedReadNodeID = nil
         let pinnedIDs: [String] = {
             if let forcedID, store.nodes.contains(where: { $0.id == forcedID && !store.isHidden($0) }) { return [forcedID] }
@@ -1739,7 +1709,6 @@ final class LibrarianState {
                     lookupNothingFound = Self.nothingFoundAnswer(subject: subject, roomName: lookupRoomName(store: store),
                                                                  sampleCount: await sampleEntriesNaming(lookup, store: store))
                     carriedCandidates = []; carriedChatID = chat.id
-                    chat.workingSet = []   // nothing found → nothing stays open
                     LibRec.set("decision", .token("none(subject)"))
                     NSLog("[LibrarianRouting] turn=%d mode=none(subject) subject=\"%@\" room=%@", chat.messages.filter { $0.role == .user }.count + 1,
                           subject, lookupRoomName(store: store))
@@ -1794,60 +1763,11 @@ final class LibrarianState {
                 readTargets: readTargets, rankedPassages: restPassages, cards: restCards,
                 carried: carriedAll.filter { !$0.isCard }, budget: budget, queryVector: qvec, store: store)
             carriedCandidates = candidates; carriedChatID = chat.id
-            chat.workingSet = candidates.filter { $0.isEntryRead }.map { $0.nodeID }
             let empty = candidates.isEmpty
             Self.logRouting(turnIndex: turnIndex, query: retrievalQuery, mode: "read(subject)",
                             candidates: candidates, receipt: receipt, budget: budget,
                             scope: selectedScope, store: store)
             return (candidates, empty, empty ? nil : receipt)
-        }
-
-        // ★ Librarian rebuild step 1 (rules map option (a); T 12-19 / 12-21) — THE PILL IS WHAT THE NEXT MESSAGE READS.
-        // An entry in the pill (the chat's focus, `chat.workingSet`) is read again on every follow-up, whatever the
-        // question's words, until: the question NAMES another entry (a pin or a title match: read below, the pill moves);
-        // the question names its own subject (a subject lookup or a collection survey, above); the question names
-        // something the entry doesn't mention (it lets go: the pill goes back to Library and the answer says so); or the
-        // user taps the pill / starts a new chat. Replaces BX's similarity margin (0.08), the follow-up word list and the
-        // "a different entry dominates" switch, which guessed and drifted (T 12-18: "it went off the rails and started
-        // looking at other entries that weren't related").
-        let focus = chat.workingSet.filter { id in store.nodes.contains { $0.id == id && !store.isHidden($0) } }   // 1.1-C
-        if !focus.isEmpty, !named, surveyOnly == nil {
-            let names = Self.namedTerms(query)
-            let words = Self.contentWords(query)
-            var missing: [String] = []
-            var aboutNothingInIt = false
-            if !names.isEmpty || !words.isEmpty {
-                var focusText = ""
-                for id in focus { focusText += await store.fullEntryText(nodeID: id) + "\n" + (store.nodes.first { $0.id == id }?.title ?? "") }
-                missing = names.filter { !ComputedFacts.mentions(focusText, $0) }
-                // Bench SLU4 (s50): "What's the chemical symbol for gold?" names nothing capitalised, so the entry held. A
-                // question none of whose meaningful words the entry mentions is not about it either.
-                // A question that points back ("it", "this", "And …") is about the open entry whatever its words (FU2: "What
-                // else does it say about the timing?" — "timing" isn't in the entry, the question is).
-                // Step 6 — an entry the user put in the pill through the plus is read for the next question whatever
-                // its words (only naming another entry moves it).
-                let chosen = entryChosenForNext.map { $0.chatID == chat.id && focus.contains($0.id) } ?? false
-                aboutNothingInIt = !chosen && !Self.pointsBack(query) && !words.isEmpty && !words.contains { ComputedFacts.mentions(focusText, $0) }
-            }
-            entryChosenForNext = nil
-            LibRec.set("carryCheck", .row([("openEntries", .int(focus.count)), ("namedTerms", .int(names.count)),
-                                           ("namesSomethingElse", .bool(!missing.isEmpty)), ("aboutNothingInIt", .bool(aboutNothingInIt))]))
-            if missing.isEmpty && !aboutNothingInIt {
-                let (candidates, receipt) = await buildReadPacket(
-                    readTargets: focus, rankedPassages: [], cards: [],
-                    carried: carriedAll, budget: budget, queryVector: qvec, store: store)
-                carriedCandidates = candidates; carriedChatID = chat.id
-                chat.workingSet = candidates.filter { $0.isEntryRead }.map { $0.nodeID }
-                let empty = candidates.isEmpty
-                Self.logRouting(turnIndex: turnIndex, query: retrievalQuery, mode: "read(carry)",
-                                candidates: candidates, receipt: receipt, budget: budget,
-                                scope: selectedScope, store: store)
-                return (candidates, empty, empty ? nil : receipt)
-            }
-            // Lets go: the question names something the open entry doesn't mention.
-            turnScopeNote = Self.letGoNote(titles: focus.compactMap { id in store.nodes.first { $0.id == id }?.title }, named: !missing.isEmpty)
-            chat.workingSet = []
-            LibRec.set("letGo", .bool(true))
         }
 
         // ★ Librarian rebuild step 3 (design 1.5 + open points 1 and 6) — A TIME NAMED IN THE QUESTION CHOOSES THE ENTRIES.
@@ -1860,7 +1780,6 @@ final class LibrarianState {
            let w = ComputedFacts.relativeWindow(question: query, today: Date(), calendar: .current) {
             if let dated = await datedPacket(window: w, query: query, store: store, budget: budget, queryVector: qvec) {
                 carriedCandidates = dated.candidates; carriedChatID = chat.id
-                chat.workingSet = []   // a dated question surveys a span; no single entry stays open
                 Self.logRouting(turnIndex: turnIndex, query: query, mode: "read(dated)", candidates: dated.candidates,
                                 receipt: dated.receipt, budget: budget, scope: selectedScope, store: store)
                 LibRec.set("decision", .token("dated"))
@@ -1899,6 +1818,25 @@ final class LibrarianState {
                                  pinned: pinnedIDs, titleMatched: titleMatchedIDs, dominant: dominant,
                                  narrowedTo: surveyOnly?.count, named: named, question: query, store: store)
         }
+        // ★ Part C (T 11-20 / 12-27; audit 4.5) — no entry state: nothing holds a follow-up to an entry, nothing lets go
+        // with a note, nothing moves the pill. What the chat HOLDS (entries read whole earlier in this chat, on any route;
+        // the sidecar) is read again for a question only when the phone's search puts a held entry first for it; then
+        // they go together (a small model's room permitting). Replaces the pill's entry carry (F2, F3).
+        let held = heldEntries(chat, store: store)
+        if !named, dominant == nil, surveyOnly == nil, !held.isEmpty,
+           let top = decisionRanking.first, held.contains(top.nodeID), top.top >= CorpusStore.minRelevanceScore {
+            let targets = Array(decisionRanking.map(\.nodeID).filter { held.contains($0) }.prefix(2))
+            let (candidates, receipt) = await buildReadPacket(
+                readTargets: targets, rankedPassages: [], cards: [],
+                carried: carriedAll, budget: budget, queryVector: qvec, store: store)
+            carriedCandidates = candidates; carriedChatID = chat.id
+            let empty = candidates.isEmpty
+            LibRec.set("decision", .token("read(held)"))
+            Self.logRouting(turnIndex: turnIndex, query: retrievalQuery, mode: "read(held)",
+                            candidates: candidates, receipt: receipt, budget: budget,
+                            scope: selectedScope, store: store)
+            return (candidates, empty, empty ? nil : receipt)
+        }
         // Brief CI §2.6 — a RANGE question reads its range TABLE. "Which of my lab values are out of range?"
         // shares one title token with "Annual – Lab Tests" (title match needs 2) and the terse table embeds
         // too weakly to dominate → it surveyed a "Result [n]" fragment (CI-0 P1a, 9/9). Narrowed (Companion):
@@ -1919,7 +1857,6 @@ final class LibrarianState {
             LibRec.set("stopgapTop", .num(Double(top)))
             if Self.stopgapSendsNoMatch(bestPassage: top, query: query) {
                 carriedCandidates = []; carriedChatID = chat.id
-                chat.workingSet = []   // nothing matched → nothing stays open
                 Self.logRouting(turnIndex: turnIndex, query: retrievalQuery, mode: "empty(bar)", candidates: [],
                                 receipt: .init(readInFull: 0, skimmed: 0, partial: false), budget: budget,
                                 scope: selectedScope, store: store)
@@ -1974,7 +1911,6 @@ final class LibrarianState {
                 readTargets: readTargets, rankedPassages: skimPassages, cards: skimCards,
                 carried: carried, budget: budget, queryVector: qvec, store: store)
             carriedCandidates = candidates; carriedChatID = chat.id
-            chat.workingSet = candidates.filter { $0.isEntryRead }.map { $0.nodeID }
             let empty = candidates.isEmpty
             let mode = named ? (pinning ? "read(pin)" : "read(title)") : (dominant != nil ? "read(dominance)" : "read(range)")
             // Told before the answer (option (b)): an entry the user didn't name was read because the words matched it.
@@ -2017,7 +1953,6 @@ final class LibrarianState {
 
         carriedCandidates = candidates
         carriedChatID = chat.id
-        chat.workingSet = []   // BN4 — a survey moves on; nothing stays open
 
         // Brief AB3 — "empty" = nothing at all. Session 3 audit fix (T 2026-10-09): a survey with 1–2 cards and no
         // passages used to count as EMPTY too — the cards were discarded and the model told "No entries in this library
@@ -3303,7 +3238,6 @@ final class LibrarianState {
     /// dated paragraph; Apple Intelligence keeps the one line (its refusal rate is the constraint there).
     private var hostPrivateSystemPrompt: String { Self.hostGeneralPromptBase + standingVoiceSuffix }
     /// Fix-up 1 (B1) — a Claude follow-up that goes without the library (nothing new to read, or "Ask without them").
-    static let fromChatLine = "\n\nThis question follows on from the chat above. Entries from the user's library that the chat already read are not sent again: answer from what the earlier answers say, and say plainly when something you'd need isn't in the chat."
     /// The read/skim receipt for what a turn really sends (after leaving out what the chat already sent).
     static func receipt(for candidates: [NumberedCandidate], store: CorpusStore, partialModel: String?) -> ChatSession.Message.ReadReceipt {
         let full = Array(Set(candidates.filter(\.isEntryRead).map(\.nodeID)))
@@ -3343,13 +3277,7 @@ final class LibrarianState {
         df.dateFormat = "EEEE, MMMM d, yyyy"
         return Self.toolChatBase(today: df.string(from: Date())) + standingVoiceSuffix
     }
-    /// Step 5 — Claude with the search tool (either runner).
-    private func claudeSearchSystemPrompt(_ runner: ClaudeSearch.Runner) -> String {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US")
-        df.dateFormat = "EEEE, MMMM d, yyyy"
-        return Self.toolChatBase(today: df.string(from: Date()), anthropicSearch: runner == .anthropic) + standingVoiceSuffix
-    }
+    /// Kept for the way back (T 12-27 (a) suspends Anthropic's search; a later build may offer it again with an honest label).
     /// `anthropicSearch` (step 5): Anthropic runs the searches and attaches the sources itself, so there is no fetch_url
     /// and no [n] to write; the rest is the same. The other runners' text is unchanged byte for byte (the gates compare
     /// requests).
@@ -3414,73 +3342,55 @@ final class LibrarianState {
         return cues.contains { q.contains($0) }
     }
 
-    /// ★ Corpus-grounding toggle. Stored so the surface pill re-renders on flip (observation-
-    /// tracked), and persisted via `didSet` so it survives surface remounts and app restarts — a
-    /// standing preference, like personal voice. `groundedSend` reads it live at send time.
-    ///
-    /// Brief BT3 — DEFAULT is now ON (Library). It was opt-in-OFF (2026-08) because forced retrieval
-    /// fed a small model hard-negative noise on every Ask; the find-then-read arc (BN/BR/BS) removed
-    /// that — a named/dominant question reads ONE entry cleanly, and a thin match honestly says "No
-    /// matching entries" — so a first Library question should land, not run in General. Default ON
-    /// applies only when the user has never chosen (`object(forKey:) == nil`); an explicit toggle
-    /// still persists. (T approved default-ON as a product decision; it is NOT claimed as the turn-1
-    /// fix — the per-turn log now records `corpusAware` so the real turn-1 path is captured on device.)
-    var corpusAware: Bool = {
-        UserDefaults.standard.object(forKey: "librarianCorpusAware") == nil
-            ? true
-            : UserDefaults.standard.bool(forKey: "librarianCorpusAware")
-    }() {
-        didSet {
-            UserDefaults.standard.set(corpusAware, forKey: "librarianCorpusAware")
-            // Librarian rebuild step 1 — the chat the pill shows carries the choice (saved with it). General lets go of
-            // any open entry: the next Library turn finds its own.
-            if let c = boundChat {
-                c.mode = corpusAware ? ChatSession.libraryMode : ChatSession.generalMode
-                if !corpusAware, !c.workingSet.isEmpty { c.workingSet = [] }
-            }
-            // C2b (T 2026-10-09) — a mode flip retires every pending offer of the OTHER mode, structurally (every flip
-            // path lands here): a "Read … in full?" offer tapped in General re-asked the Library question as a General
-            // turn (replacing the Library answer) and left `forcedReadNodeID` armed for the next Library turn.
-            if oldValue != corpusAware {
+    /// ★ Part C (T 11-20, 12-26, 12-27) — "Use my library" is a switch per chat, a permission, not a mode. On: the
+    /// Librarian may read from the library when a question needs it; off: nothing new is read (the chat keeps what it
+    /// already read). It lives in the sidecar (`ChatReadingRecord.libraryOn`), never in `chats.json` (a released build
+    /// drops fields it doesn't know). A new chat starts with it ON; only the user's tap on that chat changes it (opening
+    /// an old chat no longer moves the next new chat's default). Reads and writes the chat the pill is bound to.
+    var corpusAware: Bool {
+        get { boundChat.map { libraryOn($0) } ?? (unboundLibrary ?? true) }
+        set {
+            // Set before any chat is bound (a self-test, the bench, a probe): it applies to the next chat bound that has no
+            // switch of its own yet.
+            guard let c = boundChat else { unboundLibrary = newValue; return }
+            let old = libraryOn(c)
+            ChatReading.shared.setLibrary(chat: c.id, on: newValue)
+            // C2b (T 2026-10-09) — a flip retires every pending offer, structurally (every flip path lands here).
+            if old != newValue {
                 pendingWebSearchOffer = nil
                 pendingReadInFullOffer = nil
                 forcedReadNodeID = nil
             }
         }
     }
-    /// Librarian rebuild step 1 — the chat whose pill is showing (the Librarian's / the Chats view's). Weak: the chat
-    /// owns its own state; this only lets a General / Library flip land on the chat it was made in.
+    /// Librarian rebuild step 1 — the chat whose switch is showing (the Librarian's / the Chats view's). Weak: the chat
+    /// owns its own state; this only lets a flip land on the chat it was made in.
     @ObservationIgnored weak var boundChat: ChatSession?
-    /// Bind the pill to `chat`: its saved General / Library choice (if any) becomes the setting; else it takes the setting.
+    /// Part C — "Search the web instead" under an answer: the re-asked question skips the library once.
+    @ObservationIgnored var skipLibraryOnce = false
+    /// Bind the switch to `chat`. Nothing else moves (Part C: no mode is copied either way).
     func bindChat(_ chat: ChatSession) {
         if boundChat !== chat { boundChat = chat }
-        if let m = chat.mode {
-            let lib = m == ChatSession.libraryMode
-            if corpusAware != lib { corpusAware = lib }
-        } else {
-            chat.mode = corpusAware ? ChatSession.libraryMode : ChatSession.generalMode
+        if let u = unboundLibrary {
+            unboundLibrary = nil
+            if ChatReading.shared.record(chat.id)?.libraryOn == nil { ChatReading.shared.setLibrary(chat: chat.id, on: u) }
         }
     }
-    /// Librarian rebuild step 6 — "An entry from your library" (the plus): the entry goes into the pill, so the next
-    /// question reads it in full (Library mode), whatever its words.
+    @ObservationIgnored private var unboundLibrary: Bool? = nil
+    /// Librarian rebuild step 6 — "An entry from your library" (the plus): the next question reads that entry in full,
+    /// whatever its words; it is then simply held by the chat like anything else it read (Part C: no entry state, nothing
+    /// is held to it). Turns the chat's library on (the user just asked it to read from the library).
     var entryChosenForNext: (chatID: UUID, id: String)?
     func chooseEntry(_ id: String, chat: ChatSession) {
         bindChat(chat)
         if !corpusAware { corpusAware = true }
-        chat.mode = ChatSession.libraryMode
-        chat.workingSet = [id]
-        carriedCandidates = []; carriedChatID = chat.id
         entryChosenForNext = (chat.id, id)
-        chat.flush()
     }
-
-    /// The pill tapped on an entry: back to Library; the chat no longer has an entry open.
-    func letGoOfEntries(_ chat: ChatSession) {
-        entryChosenForNext = nil
-        chat.workingSet = []
-        carriedCandidates = []; carriedChatID = chat.id
-        if chat.mode != ChatSession.libraryMode { chat.mode = ChatSession.libraryMode }
-        chat.flush()
+    /// The chosen entry, if it was chosen for `chat` (taken once).
+    func takeChosenEntry(_ chat: ChatSession) -> String? {
+        defer { entryChosenForNext = nil }
+        guard let c = entryChosenForNext, c.chatID == chat.id else { return nil }
+        return c.id
     }
 
     /// Librarian rebuild step 1 (option (b)) — what this turn changed about what's in play, told before the answer:
@@ -3494,11 +3404,6 @@ final class LibrarianState {
     /// Librarian rebuild step 4 — on a local model, a dated question whose entries didn't all go whole: every in-range
     /// entry (date order) and their whole length, for "Read them all (about N min)" on the card. Nil otherwise.
     var turnReadAll: (ids: [String], totalChars: Int)?
-    static func letGoNote(titles: [String], named: Bool = true) -> String {
-        let t = titles.first.map { $0.isEmpty ? "the entry" : "*\($0)*" } ?? "the entry"
-        return "No longer reading \(titles.count > 1 ? "\(t) and \(titles.count - 1) more" : t): "
-            + (named ? "your question names something it doesn't mention." : "nothing in your question is in it.")
-    }
 
     /// The question points back at what was just read: a pronoun for it, or a follow-up opener ("And …", "Also …").
     static func pointsBack(_ q: String) -> Bool {

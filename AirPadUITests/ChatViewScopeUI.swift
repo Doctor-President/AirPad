@@ -34,7 +34,7 @@ final class ChatViewScopeUI: XCTestCase {
         XCTAssertFalse(app.staticTexts["Private"].exists, "no Private pill")
         let toggle = app.buttons["chat.scopeToggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5), "the Chat view shows the Librarian's scope toggle")
-        XCTAssertEqual(toggle.label, "Library mode")
+        XCTAssertEqual(toggle.label, "Library access on")
         shot(app, "chat-view-library")
         // Library → the read receipt, like the Librarian.
         send(app, chatField, "What did I note about the tide pools?")
@@ -42,7 +42,7 @@ final class ChatViewScopeUI: XCTestCase {
                       "a Library turn in the Chat view reads the library (receipt)")
         // General → the general-knowledge line under a factual answer.
         toggle.tap()
-        XCTAssertTrue(app.buttons["chat.scopeToggle"].label == "General mode")
+        XCTAssertTrue(app.buttons["chat.scopeToggle"].label == "Library access off")
         send(app, chatField, "What is a tide pool?")
         // The line sits under the answer, below the fold once the keyboard is up: bring it into view.
         let gk = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'From the model' AND label CONTAINS 'general knowledge'")).firstMatch
@@ -57,7 +57,7 @@ final class ChatViewScopeUI: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         if app.buttons["Done"].waitForExistence(timeout: 5) { app.buttons["Done"].tap() }
         let lib = app.buttons["librarian.scopeToggle"]
-        XCTAssertTrue(lib.waitForExistence(timeout: 15) && lib.label == "General mode", "the Librarian shows the same scope")
+        XCTAssertTrue(lib.waitForExistence(timeout: 15) && lib.label == "Library access off", "the Librarian shows the same scope")
         shot(app, "librarian-general")
     }
 }

@@ -12,9 +12,9 @@ final class LiveWebUI: XCTestCase {
         let library = q0.hasPrefix("LIB:")
         let q = library ? String(q0.dropFirst(4)) : q0
         if first && !library {
-            let lib = app.buttons["Library mode"]
+            let lib = app.buttons["Library access on"]
             if lib.waitForExistence(timeout: 30) { lib.tap() }
-            XCTAssertTrue(app.buttons["General mode"].waitForExistence(timeout: 5), "could not switch to General")
+            XCTAssertTrue(app.buttons["Library access off"].waitForExistence(timeout: 5), "could not switch to General")
         }
         let pred = NSPredicate(format: "placeholderValue == 'Ask' OR label == 'Ask'")
         var field = app.textFields.matching(pred).firstMatch

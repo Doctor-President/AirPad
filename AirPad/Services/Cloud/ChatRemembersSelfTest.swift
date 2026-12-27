@@ -135,6 +135,63 @@ extension ChatRemembersSelfTest {
         }
     }
 
+    /// Part C — a chat is a chat: the library switch per chat (sidecar), no modes, no entry state; the small-model order.
+    /// Runs on the stub answer model (no network, no model): what was sent is read from the turn plan and the messages.
+    static func modes(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        let d = UserDefaults.standard
+        d.set("apple", forKey: "StubAnswerModels"); ModelRouter.chosenRoute = nil; ModelRouter.stubAnswerCount = 0
+        defer { d.removeObject(forKey: "StubAnswerModels") }
+        let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.split(separator: " ").count >= 2 && !store.isHidden($0) }
+        var picked: Node? = nil
+        for n in room { if await store.readInFullText(nodeID: n.id).count > 400 { picked = n; break } }
+        guard let entry = picked else { t.row("C · a Sample Library entry with text", false); return }
+        let lib = LibrarianState(); lib.selectedScope = .corpus
+        // C1 — a new chat starts with the library on; another chat's switch doesn't move it.
+        let off = ChatSession(); lib.bindChat(off); lib.corpusAware = false
+        let fresh = ChatSession(); lib.bindChat(fresh)
+        t.row("C · a new chat starts with the library on; turning another chat's off doesn't change it",
+              lib.libraryOn(fresh) && !lib.libraryOn(off) && ChatReading.shared.record(off.id)?.libraryOn == false)
+        // C2 — library off, a question naming an entry: the app's notice alone, no model call.
+        lib.bindChat(off)
+        let n0 = ModelRouter.stubAnswerCount
+        await lib.groundedSend(query: "What does \"\(entry.title)\" say?", store: store, chat: off)
+        t.row("C · library off: a question that reaches for an entry gets the app's notice and no model call",
+              ModelRouter.stubAnswerCount == n0 && off.messages.last?.text == ChatSession.libraryOffNoticeText,
+              "calls \(ModelRouter.stubAnswerCount - n0) · \(off.messages.last?.text.prefix(50) ?? "-")")
+        // C3 — library off, a general question: answered, nothing from the library in it.
+        await lib.groundedSend(query: "What is the capital of France?", store: store, chat: off)
+        let u3 = off.messages.last { $0.role == .user }
+        t.row("C · library off: a general question is answered with nothing from the library",
+              ModelRouter.stubAnswerCount == n0 + 1 && u3?.modelText == nil)
+        // C4 — the plus's entry: the next question reads it whole whatever its words, then the chat simply holds it.
+        let chat = ChatSession(); lib.bindChat(chat)
+        lib.chooseEntry(entry.id, chat: chat)
+        lib.debugLastTurn = nil
+        await lib.groundedSend(query: "Give me three takeaways.", store: store, chat: chat)
+        let held = lib.heldEntries(chat, store: store)
+        t.row("C · an entry handed in through the plus is read first, whole, and then held by the chat (sidecar)",
+              lib.debugLastTurn?.readNodeIDs.contains(entry.id) == true && held.contains(entry.id) && lib.entryChosenForNext == nil,
+              "mode \(lib.debugLastTurn?.mode ?? "-")")
+        // C5 — no entry state: nothing written to the chat's working set or mode; the switch is only on / off.
+        t.row("C · no entry state: the chat's working set and mode are never written", chat.workingSet.isEmpty && lib.libraryOn(chat))
+        // C6 — a general question in a chat holding an entry isn't held to it.
+        lib.debugLastTurn = nil
+        await lib.groundedSend(query: "What is the chemical symbol for gold?", store: store, chat: chat)
+        t.row("C · a general question in a chat that holds an entry is not held to it",
+              !(lib.debugLastTurn?.readNodeIDs.contains(entry.id) ?? false), "mode \(lib.debugLastTurn?.mode ?? "none")")
+        // C7 — a follow-up about the held entry (its own words) reads it again.
+        let text = await store.readInFullText(nodeID: entry.id)
+        let words = text.components(separatedBy: .whitespacesAndNewlines).filter { $0.count > 5 }.prefix(6).joined(separator: " ")
+        lib.debugLastTurn = nil
+        await lib.groundedSend(query: "What does it say about \(words)?", store: store, chat: chat)
+        t.row("C · a follow-up the phone's search puts on the held entry reads it again",
+              lib.debugLastTurn?.readNodeIDs.contains(entry.id) == true, "mode \(lib.debugLastTurn?.mode ?? "none")")
+        // C8 — "Search the web instead" doesn't move the chat's switch.
+        lib.pendingWebSearchOffer = "latest news about tides"
+        await lib.acceptWebSearchOffer(store: store, chat: chat)
+        t.row("C · \"Search the web instead\" leaves the chat's library switch where it was", lib.libraryOn(chat))
+    }
+
     static func remember(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
         guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("remember: pointed at the stand-in", false); return }
         let d = UserDefaults.standard

@@ -23,9 +23,9 @@ final class WebSearchAnswerUI: XCTestCase {
         return app
     }
     private func askGeneral(_ app: XCUIApplication, _ q: String) {
-        let lib = app.buttons["Library mode"]
+        let lib = app.buttons["Library access on"]
         if lib.waitForExistence(timeout: 30) { lib.tap() }
-        XCTAssertTrue(app.buttons["General mode"].waitForExistence(timeout: 5), "could not switch to General")
+        XCTAssertTrue(app.buttons["Library access off"].waitForExistence(timeout: 5), "could not switch to General")
         let pred = NSPredicate(format: "placeholderValue == 'Ask' OR label == 'Ask'")
         var field = app.textFields.matching(pred).firstMatch
         if !field.waitForExistence(timeout: 5) { field = app.textViews.matching(pred).firstMatch }

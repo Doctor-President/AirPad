@@ -124,7 +124,6 @@ final class ChatStore {
             updated.messages = chat.messages
             updated.updatedAt = chat.updatedAt
             updated.workingSet = chat.workingSet   // BN4 — the working set changes per turn; keep it fresh
-            updated.mode = chat.mode               // rebuild step 1 — so is the pill's choice
             chats[i] = updated
         } else {
             chats.append(chat)

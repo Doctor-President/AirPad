@@ -28,7 +28,7 @@ final class ChatProvenanceUI: XCTestCase {
                                "-EmbedCPUOnly", "-appearance.override", appearance, "-LibrarianDetent", "full"]
         app.launch()
         _ = askField(app)
-        if app.buttons["Library mode"].exists { app.buttons["Library mode"].tap() }   // → General
+        if app.buttons["Library access on"].exists { app.buttons["Library access on"].tap() }   // → General
         ask(app, "What is a tide pool?")
         let captions = app.descendants(matching: .any).matching(identifier: "chat.provenance")
         XCTAssertTrue(captions.firstMatch.waitForExistence(timeout: 30), "the answer says who wrote it")

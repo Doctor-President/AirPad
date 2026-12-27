@@ -1351,11 +1351,11 @@ final class CorpusStore {
             }
             // live-29 (B5) — Apple Intelligence + web, app-routed (with -StubOnDeviceModel YES -WebSearchMock YES).
             if ProcessInfo.processInfo.arguments.contains("-AppleWebSelfTest") {
-                Task { @MainActor in NSLog("[AppleWebSelfTest] %@", await AppleWebSelfTest.run(store: self)) }
+                Task { @MainActor in SelfTestOut.log("AppleWebSelfTest", await AppleWebSelfTest.run(store: self)) }
             }
             // live-31 (3) — the Host path searches current-state questions up front (pure rules + both providers' failure).
             if ProcessInfo.processInfo.arguments.contains("-HostWebSelfTest") {
-                Task { @MainActor in NSLog("[HostWebSelfTest] %@", await HostWebSelfTest.run()) }
+                Task { @MainActor in SelfTestOut.log("HostWebSelfTest", await HostWebSelfTest.run()) }
             }
             if ProcessInfo.processInfo.arguments.contains("-MathTextSelfTest") {   // live-35 (2)
                 NSLog("[MathTextSelfTest] %@", MathTextSelfTest.run())
@@ -1365,7 +1365,7 @@ final class CorpusStore {
                 Task { @MainActor in NSLog("[WebRetrievalRun] %@", await WebRetrievalRun.run(path: path, tier: tier)) }
             }
             if ProcessInfo.processInfo.arguments.contains("-WebEvidenceSelfTest") {   // live-32 (2)
-                Task { @MainActor in NSLog("[WebEvidenceSelfTest] %@", await WebEvidenceSelfTest.run()) }
+                Task { @MainActor in SelfTestOut.log("WebEvidenceSelfTest", await WebEvidenceSelfTest.run()) }
             }
             if ProcessInfo.processInfo.arguments.contains("-LibrarianSelfAnswerSelfTest") {   // sweep 2b · 1d/1e/1f
                 Task { @MainActor in NSLog("[LibrarianSelfAnswerSelfTest] %@", await LibrarianSelfAnswerSelfTest.run(store: self)) }
@@ -1376,15 +1376,15 @@ final class CorpusStore {
             }
             // Librarian rebuild — the pure rows of each step.
             if ProcessInfo.processInfo.arguments.contains("-RebuildSelfTest") {
-                Task { @MainActor in NSLog("[RebuildSelfTest] %@", await RebuildSelfTest.run()) }
+                Task { @MainActor in SelfTestOut.log("RebuildSelfTest", await RebuildSelfTest.run()) }
             }
             // Cloud keys first cut — the boundary, the client against the stand-in, and the canary proof (P1).
             if ProcessInfo.processInfo.arguments.contains("-CloudKeysSelfTest") {
-                Task { @MainActor in NSLog("[CloudKeysSelfTest] %@", await CloudKeysSelfTest.run(store: self)) }
+                Task { @MainActor in SelfTestOut.log("CloudKeysSelfTest", await CloudKeysSelfTest.run(store: self)) }
             }
             // Vision — measured capability, the picture path, the Host / server / cloud routes, canary pictures.
             if ProcessInfo.processInfo.arguments.contains("-VisionSelfTest") {
-                Task { @MainActor in NSLog("[VisionSelfTest] %@", await VisionSelfTest.run(store: self)) }
+                Task { @MainActor in SelfTestOut.log("VisionSelfTest", await VisionSelfTest.run(store: self)) }
             }
             // CH Session 2 (C4 / C4a) — the shared active-model derivation + friendly names.
             if ProcessInfo.processInfo.arguments.contains("-ModelPickSelfTest") {

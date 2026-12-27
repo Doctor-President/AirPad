@@ -32,6 +32,8 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         var marks: [String: Int]? = nil     // the answer's shown number → the number in the material it was written from
         /// Part D — entries Claude read with read_entry while answering (carried in the next question's message).
         var toolReads: [Read]? = nil
+        /// Part C — asked with "Ask without them" (a re-ask keeps the choice). Was `Message.askedWithoutLibrary` in chats.json.
+        var withoutLibrary: Bool? = nil
     }
     struct Read: Codable, Equatable, Sendable {
         var id: String                      // entry id
@@ -142,6 +144,23 @@ final class ChatReading {
             q.files = files.isEmpty ? nil : files.map { .init(sha: $0.0.sha256, name: $0.0.name, kind: $0.0.kind.rawValue, pages: $0.0.pageCount, whole: $0.1) }
         }
     }
+    /// Part C — a small model's library question: the entries its packet carried (no pictures or files are kept for it).
+    func noteReads(chat: UUID, question: UUID, reads: [ChatReadingRecord.Read]) {
+        guard !reads.isEmpty else { return }
+        editQuestion(chat, question) { $0.reads = reads }
+    }
+    /// Part C — the entries the chat's questions read whole (and Claude's read_entry reads), newest first, minus dropped.
+    func heldWhole(_ chatID: UUID) -> [String] {
+        guard let r = record(chatID) else { return [] }
+        let dropped = Set(r.dropped ?? [])
+        var seen = Set<String>(), out: [String] = []
+        for q in r.questions.reversed() {
+            for read in (q.toolReads ?? []) + q.reads where read.whole && !dropped.contains("entry:" + read.id) {
+                if seen.insert(read.id).inserted { out.append(read.id) }
+            }
+        }
+        return out
+    }
     func noteAnswer(chat: UUID, question: UUID, answer: UUID, marks: [Int: Int]) {
         editQuestion(chat, question) { q in
             q.answer = answer.uuidString
@@ -152,6 +171,7 @@ final class ChatReading {
         guard !reads.isEmpty else { return }
         editQuestion(chat, question) { $0.toolReads = reads }
     }
+    func markWithoutLibrary(chat: UUID, question: UUID) { editQuestion(chat, question) { $0.withoutLibrary = true } }
     func setLibrary(chat: UUID, on: Bool) { edit(chat) { $0.libraryOn = on } }
     func setTools(chat: UUID, signature: String) { edit(chat) { $0.tools = signature } }
     func drop(chat: UUID, key: String) { edit(chat) { r in var d = r.dropped ?? []; if !d.contains(key) { d.append(key) }; r.dropped = d } }

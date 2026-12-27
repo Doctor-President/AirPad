@@ -121,6 +121,7 @@ extension CorpusStore {
             if !only.isEmpty, !turns.contains(where: { only.contains($0["id"] as? String ?? "") }) { continue }
             let lastWanted = only.isEmpty ? turns.count - 1 : (turns.lastIndex { only.contains($0["id"] as? String ?? "") } ?? -1)
             let chat = ChatSession()
+            librarian.bindChat(chat)   // Part C — the library switch is the chat's own
             librarian.corpusAware = true
             for (ti, turn) in turns.enumerated() where ti <= lastWanted {
                 let id = turn["id"] as? String ?? "?"

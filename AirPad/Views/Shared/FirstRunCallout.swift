@@ -52,12 +52,12 @@ enum FirstRunCalloutKey: String, CaseIterable, Identifiable {
                        "Regions form as you add to them. Pinch and pan like any map. Tap an entry for a quick look, then tap the quick look to open it."]
             )
         case .librarianIntro:
-            // Brief AI1 — the intro now names Search + Ask and both Ask modes.
+            // Part C (T 11-20: no modes; one Librarian, two permissions). Draft wording, T's.
             return FirstRunCalloutContent(
                 headline: "Librarian",
-                body: ["**Search** finds an entry instantly. **Ask** answers questions, two ways:",
-                       "**General** — most questions, and the web once you've added a search key.",
-                       "**Library** — questions about your own entries, with citations."]
+                body: ["**Search** finds an entry instantly. **Ask** answers any question.",
+                       "It reads from your library when a question needs it, with citations, and looks things up on the web once you've added a search key.",
+                       "The **Library** switch beside the field turns library access off for a chat."]
             )
         case .librarianSample:
             return FirstRunCalloutContent(
@@ -71,7 +71,7 @@ enum FirstRunCalloutKey: String, CaseIterable, Identifiable {
             // A terse coach-mark — no headline, one line (Brief AH3).
             return FirstRunCalloutContent(
                 headline: nil,
-                body: ["Switch anytime. Library cites your entries; General doesn't read them."],
+                body: ["Library access for this chat. Off: nothing new is read from your library."],   // Part C draft
                 targets: [FirstRunCalloutTargetID.librarianModeChip]
             )
         case .librarianModel:
@@ -380,9 +380,9 @@ struct CalloutGalleryView: View {
     /// screenshot previews the real chip. General = globe; Library = books + stroke.
     private func galleryModeChip(on: Bool) -> some View {
         HStack(spacing: 5) {
-            Image(systemName: on ? "books.vertical.fill" : "globe")
+            Image(systemName: on ? "books.vertical.fill" : "books.vertical")
                 .font(.system(size: 11, weight: .semibold))
-            Text(on ? "Library" : "General")
+            Text(on ? CorpusModeToggle.onLabel : CorpusModeToggle.offLabel)
                 .font(.system(size: 12, weight: .semibold))
         }
         .foregroundStyle(AppearancePalette.ink.opacity(on ? 0.9 : 0.55))

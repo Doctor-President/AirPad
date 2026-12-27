@@ -1786,16 +1786,14 @@ struct LibrarianSurface: View {
         .accessibilityIdentifier("composer.hand")
     }
 
-    /// Step 6 — the Ask hint names what the next question reads (the pill's state): "Ask about <entry>" / "Ask your
-    /// library" / "Ask anything".
+    /// Step 6 / Part C — the Ask hint: "Ask about <entry>" while an entry handed in through the plus waits for the next
+    /// question; otherwise "Ask anything" (a chat is a chat: the library is read when a question needs it). Drafts, T's.
     private func askHint(_ librarian: LibrarianState) -> String {
-        let chat = router.chat
-        let general = !(chat.mode.map { $0 == ChatSession.libraryMode } ?? librarian.corpusAware)
-        if general { return "Ask anything" }
-        if let n = chat.workingSet.lazy.compactMap({ id in store.nodes.first { $0.id == id && !store.isHidden($0) } }).first {
+        if let c = librarian.entryChosenForNext, c.chatID == router.chat.id,
+           let n = store.nodes.first(where: { $0.id == c.id && !store.isHidden($0) }) {
             return "Ask about \(n.title.isEmpty ? "this entry" : n.title)"
         }
-        return "Ask your library"
+        return "Ask anything"
     }
 
     /// Brief AJ3 — the model chip is the QUICK SWITCHER (fullControls: false, the default): no Memory policy /

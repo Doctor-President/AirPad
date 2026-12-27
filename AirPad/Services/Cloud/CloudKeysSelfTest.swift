@@ -43,6 +43,7 @@ enum CloudKeysSelfTest {
         if wants("search") { await search(store: store, t: t) }   // Librarian rebuild step 5
         if wants("files") { await files(store: store, t: t) }     // Librarian rebuild step 6
         if wants("remember") { await ChatRemembersSelfTest.remember(store: store, t: t) }   // chat remembers, Parts B–D
+        if wants("modes") { await ChatRemembersSelfTest.modes(store: store, t: t) }         // chat remembers, Part C
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
         return (["[CloudKeysSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")
@@ -476,6 +477,16 @@ enum CloudKeysSelfTest {
               back?.sendLabel?.hasPrefix(PlanCard.bringBackPrefix) == true && back?.withoutLabelText == PlanCard.continueWithout
                 && sentBack.map { !ChatRemembersSelfTest.allText($0).split(whereSeparator: \.isWhitespace).joined(separator: " ").contains(probe) } == true,
               back?.sendLabel ?? "no card")
+    }
+}
+/// Self-tests' results also go to a file in the app's container (`Documents/selftest/<name>.txt`): the unified log cuts a
+/// long message short, so a run's FAIL rows were unreadable from `log stream`.
+enum SelfTestOut {
+    static func log(_ name: String, _ text: String) {
+        NSLog("[%@] %@", name, text)
+        guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("selftest") else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? text.write(to: dir.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
     }
 }
 #endif

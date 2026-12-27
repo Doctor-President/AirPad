@@ -126,8 +126,7 @@ enum RebuildSelfTest {
 
     static func step1(_ t: Rec) {
         // Told before the answer.
-        let letGo = LibrarianState.letGoNote(titles: ["Tide log"])
-        t.row("let-go note names the entry and why", letGo.contains("*Tide log*") && letGo.contains("names something it doesn't mention"), letGo)
+        let letGo = LibrarianState.matchedReadNote(title: "Tide log")   // Part C: the let-go note is gone; a scope note still saves
         t.row("lets go: no shared words, not pointing back", !LibrarianState.pointsBack("What's the chemical symbol for gold?")
               && LibrarianState.contentWords("What's the chemical symbol for gold?") == ["chemical", "symbol", "gold"])
         t.row("stays: a question that points back", LibrarianState.pointsBack("What else does it say about the timing?")
@@ -149,9 +148,9 @@ enum RebuildSelfTest {
         t.row("history: an answer without pictures is unchanged", ChatSession.historyText(ChatSession.Message(role: .assistant, text: "x")) == "x")
         // Saved with the chat.
         var chat = Chat(id: UUID(), title: "t", createdAt: Date(), updatedAt: Date(), messages: [])
-        chat.mode = ChatSession.generalMode
+        chat.mode = "general"   // Part C: this build no longer reads it; an older build's value still round-trips
         let back = (try? JSONEncoder().encode(chat)).flatMap { try? JSONDecoder().decode(Chat.self, from: $0) }
-        t.row("the pill's choice is saved with the chat", back?.mode == "general")
+        t.row("an older build's mode field still round-trips", back?.mode == "general")
         var m = ChatSession.Message(role: .assistant, text: "a")
         m.scopeNote = letGo; m.walkAwayNote = WalkAway.pickedUpNote; m.stopped = .handedOff
         let mb = (try? JSONEncoder().encode(m)).flatMap { try? JSONDecoder().decode(ChatSession.Message.self, from: $0) }

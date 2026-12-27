@@ -1217,6 +1217,7 @@ final class ChatSession {
         var dropped = 0
         /// Questions carried as typed because no record says what they read (asked on an older version of AirPad).
         var olderVersion = 0
+        var olderVersionIDs: [UUID] = []
         /// The highest material number in the conversation (new material is numbered after it).
         var maxNumber = 0
         /// Pictures or files a carried message held whose bytes aren't on this device (that message went without them).
@@ -1247,6 +1248,18 @@ final class ChatSession {
         let droppedKeys = Set(record?.dropped ?? [])
         func removed(_ id: String) -> Bool { droppedKeys.contains("entry:" + id) || (existingIDs.map { !$0.contains(id) } ?? false) }
         var previousQ: ChatReadingRecord.Question? = nil
+        // ★ Review fix 2 (s65, CC's decision) — only a question Claude answered carries its packet: that packet is the one
+        // Claude was sent, built inside the Private boundary. A question answered on any other route (his server, the Mac,
+        // Apple's model, a released build) goes to Claude as typed with its answer (as before Part B), never its packet: a
+        // small model's packet is built for a local model and may name what Claude must not see. Answers stay material.
+        var byClaude = Set<UUID>()
+        var askedQ: UUID? = nil
+        for m in chat {
+            if m.role == .user { askedQ = m.id; continue }
+            guard m.role == .assistant, let q = askedQ else { continue }
+            if m.provenance?.isCloud == true || record?.question(q)?.answer == m.id.uuidString { byClaude.insert(q) }
+            askedQ = nil
+        }
         for m in chat {
             if tainted { out.dropped += 1; continue }
             if m.role == .user {
@@ -1260,14 +1273,20 @@ final class ChatSession {
                     out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
                     continue
                 }
+                if let ids, ids.contains(where: privateIDs.contains) {
+                    tainted = true; out.dropped += 1; continue
+                }
                 guard let ids else {
                     // No record of what it read: the question goes as typed (its packet can't be checked against Private).
                     out.olderVersion += 1
+                    out.olderVersionIDs.append(m.id)
                     out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
                     continue
                 }
-                if ids.contains(where: privateIDs.contains) {
-                    tainted = true; out.dropped += 1; continue
+                guard byClaude.contains(m.id) else {
+                    // Review fix 2 — another route's packet stays out: the question as typed (its answer follows as material).
+                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
+                    continue
                 }
                 if let q {
                     // A file whose text was this message's material, taken back: the question goes as typed.

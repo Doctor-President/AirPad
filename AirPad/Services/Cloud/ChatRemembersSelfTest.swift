@@ -531,6 +531,40 @@ extension ChatRemembersSelfTest {
               "notSent \(kept.notSent) · requests \(WikipediaGrounding.debugRequests - requestsBefore)")
         t.row("fix 1 · control: clean words pass Wikipedia's check (the same check as a search)",
               await outbound(WikipediaGrounding.lookupName, ["query": "fog bell history"], own: []))
+
+        // Shared pieces for the carry rows (pure: `ChatSession.claudeHistory` on synthetic messages and records).
+        typealias M = ChatSession.Message
+        typealias R = ChatReadingRecord
+        let noLedger = CloudLedgerSnapshot(packets: [:], answerReads: [:])
+        func claudeAnswer(_ text: String, citations: [M.Citation]? = nil) -> M {
+            var a = M(role: .assistant, text: text, citations: citations)
+            a.provenance = ChatProvenance(route: .server, model: ChatProvenance.cloudTag("claude-sonnet-5-5"), name: "Claude Sonnet 5.5")
+            return a
+        }
+        func localAnswer(_ text: String) -> M {
+            var a = M(role: .assistant, text: text)
+            a.provenance = ChatProvenance(route: .host, model: "qwen3.5:9b", name: "Qwen 3.5 9B", library: true)
+            return a
+        }
+        func claudePacket(_ n: Int, _ title: String, _ body: String, q: String) -> String {
+            "ENTRIES READ IN FULL (the complete text of your most relevant entries — answer from these):\n[\(n)] \(title) · authored by you · 2026-01-0\(n) — read in full\n\(body)\n\n(Today is Monday, January 5, 2026. This message carries 1 entry read in full.)\n\nQuestion: \(q)"
+        }
+
+        // Fix 2 — a question answered on a non-Claude route goes to Claude as typed with its answer, never its packet.
+        let sq = M(role: .user, text: "What did the pier log say?",
+                   modelText: "Some of your notes were retrieved for you:\n[1] Pier log · authored by you\nsmall-model packet body about the pier\n\nQuestion: What did the pier log say?")
+        let sa = localAnswer("It says the pier was painted in May.")
+        let cq = M(role: .user, text: "And the boat?", modelText: claudePacket(2, "Boat notes", "the boat is blue and twelve feet long", q: "And the boat?"))
+        let ca = claudeAnswer("The boat is blue.")
+        var rec2 = R(id: UUID().uuidString)
+        rec2.questions = [R.Question(id: sq.id.uuidString, reads: [.init(id: "e-pier", whole: true, n: 1, at: 0)]),
+                          R.Question(id: cq.id.uuidString, reads: [.init(id: "e-boat", whole: true, n: 2, at: 0)], answer: ca.id.uuidString)]
+        let h2 = ChatSession.claudeHistory([sq, sa, cq, ca], record: rec2, privateIDs: [], existingIDs: nil, ledger: noLedger)
+        t.row("fix 2 · a question a local model answered goes to Claude as typed + its answer; Claude's own question keeps its packet",
+              h2.turns.count == 4 && h2.turns[0].content == sq.text && h2.turns[0].typed == [sq.text]
+                && h2.turns[1].content.contains("pier was painted") && h2.turns[2].content == cq.modelText
+                && !h2.turns.contains { $0.content.contains("small-model packet body") },
+              h2.turns.map { String($0.content.prefix(24)) }.joined(separator: " | "))
     }
 }
 #endif

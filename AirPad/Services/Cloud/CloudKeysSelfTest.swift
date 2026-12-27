@@ -12,7 +12,7 @@ import Foundation
 ///            private entry first; every request body is scanned for the private entries' IDs, canary titles and
 ///            40-character runs of their text. Positive control: the same scan over LOCAL packets with private
 ///            entries showing must find them.
-/// Parts: `-CloudOnly pure,net,canary` (default all).
+/// Parts: `-CloudOnly pure,net,canary` (default all). `review`: the s65 review fixes (rows named "fix N · …").
 @MainActor
 enum CloudKeysSelfTest {
     final class Rec {
@@ -46,6 +46,7 @@ enum CloudKeysSelfTest {
         if wants("modes") { await ChatRemembersSelfTest.modes(store: store, t: t) }         // chat remembers, Part C
         if wants("copies") { await ChatRemembersSelfTest.copies(store: store, t: t) }       // chat remembers, Part E
         if wants("carry") { await ChatRemembersSelfTest.carry(store: store, t: t) }         // chat remembers, Part F
+        if wants("review") { await ChatRemembersSelfTest.review(store: store, t: t); store.registerCloudBoundary() }   // review fixes (s65)
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
         return (["[CloudKeysSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")

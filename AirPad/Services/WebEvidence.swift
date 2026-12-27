@@ -184,16 +184,22 @@ extension WebEvidence {
                                        "path": webKey ? "app-search" : "wikipedia-only", "wikipedia": !wikiOff])
         let fetchStart = WebTrace.shared.ms
         #endif
-        async let wikiSources = Self.wikiSources(query: sq.wikiQuery, off: wikiOff)
+        // Part A (F21) — the app's own words for a small model's search pass the Private check like Claude's: they
+        // were written from the chat's earlier questions and answers, and an answer may have read a Private entry.
+        let own = chat.typedInChat
+        // Review fix 1 — Wikipedia's lookup is checked before it starts (keyed and keyless alike); only then does it run
+        // alongside the search.
+        let wikiCheck: Result<CheckedOutbound, CloudBoundary.OutboundRefusal>? = wikiOff || !WikipediaGrounding.isOn
+            || sq.wikiQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? nil : await CloudBoundary.checkOutbound(name: WikipediaGrounding.lookupName, arguments: ["query": sq.wikiQuery], ownWords: own)
+        let wikiNotSent: Bool = { if case .failure = wikiCheck { return true } else { return false } }()
+        async let wikiSources = Self.checkedWiki(wikiCheck)
         var result = ToolResult(textForModel: "", links: [])
         let topStories = WebGrounding.isTopStories(question)
         var firstLinks: [ToolLink] = []
         if webKey {
             let executor = WebSearchBackend.make()
             let window = SearchFreshness.forTurn(question: question, query: searchQuery)
-            // Part A (F21) — the app's own words for a small model's search pass the Private check like Claude's: they
-            // were written from the chat's earlier questions and answers, and an answer may have read a Private entry.
-            let own = chat.typedInChat
             result = await executor.execute(name: AgentTools.webSearch,
                                             arguments: ["query": searchQuery, "count": AppleWebQuery.requestCount, "freshness": window.rawValue],
                                             ownWords: own)
@@ -203,6 +209,8 @@ extension WebEvidence {
         }
         let web = result.links.filter { AppleWebGrounding.live29 || !AppleWebQuery.isSocial($0.url) }
         let wiki = await wikiSources
+        // Review fix 1 — a kept-back lookup is said like a kept-back search (the caller's row reads "not sent").
+        if wikiNotSent, result.links.isEmpty { result.notSentPrivate = true }
         // the meaning to match: the query without the app's freshness year (that is for the provider)
         let budget = appleWebBudget
         let rr = await rerank(query: sq.wikiQuery, sources: wiki + web.map(source), budget: budget, topStories: topStories)
@@ -215,9 +223,15 @@ extension WebEvidence {
         return (sq, result, rr)
     }
 
-    /// N12 — the Wikipedia articles for the app's query; none for a time-sensitive question (`off`).
-    static func wikiSources(query: String, off: Bool) async -> [Source] {
-        off ? [] : await WikipediaGrounding.sources(query: query)
+    /// The articles for a lookup the check let through (none otherwise).
+    static func checkedWiki(_ check: Result<CheckedOutbound, CloudBoundary.OutboundRefusal>?) async -> [Source] {
+        if case .success(let call) = check { return await WikipediaGrounding.sources(call) }
+        return []
+    }
+    /// N12 — the Wikipedia articles for the app's query; none for a time-sensitive question (`off`). Review fix 1 — checked
+    /// first (`WikipediaGrounding.lookup`): a kept-back lookup sends nothing and says so (`notSent`).
+    @MainActor static func wikiLookup(query: String, off: Bool, ownWords: [String]) async -> WikipediaGrounding.Lookup {
+        off ? WikipediaGrounding.Lookup() : await WikipediaGrounding.lookup(query: query, ownWords: ownWords)
     }
 
     /// The Host / server path's evidence from one web search's results: social / video hosts out; for the app's own search

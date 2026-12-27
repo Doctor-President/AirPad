@@ -503,3 +503,34 @@ extension ChatRemembersSelfTest {
     }
 }
 #endif
+
+#if DEBUG
+/// Review fixes (s65, branch ws-cr-fix) — one row (or more) per fix, synthetic data only. Part `review` of
+/// `-CloudKeysSelfTest`; the rows that need a Claude turn run on the stand-in like Part B's.
+extension ChatRemembersSelfTest {
+    static func review(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        let saved = (entries: CloudBoundary.privateEntries, consent: CloudBoundary.hasConsent(.anthropic))
+        defer {
+            CloudBoundary.privateEntries = saved.entries
+            if !saved.consent { CloudBoundary.withdrawConsent(.anthropic) }
+        }
+        CloudBoundary.recordConsent(.anthropic)
+        let mark = CloudBoundary.PrivateMark(id: "5C0FFEE0-1234-4321-AAAA-0123456789AB", title: "Lantern quay ledger",
+                                             fileNames: ["lantern-quay.pdf"],
+                                             text: "The ferry keeper counts eleven lamps along the quay before the fog bell rings at dusk.")
+        CloudBoundary.privateEntries = { [mark] }
+        func outbound(_ name: String, _ args: [String: Any], own: [String]) async -> Bool {
+            if case .success = await CloudBoundary.checkOutbound(name: name, arguments: args, ownWords: own) { return true } else { return false }
+        }
+
+        // Fix 1 — Wikipedia goes through the same check as a search, before it starts.
+        let requestsBefore = WikipediaGrounding.debugRequests
+        let kept = await WikipediaGrounding.lookup(query: "lantern quay ledger history", ownWords: ["What's new this week?"], on: true)
+        t.row("fix 1 · a Wikipedia lookup worded from a Private title is checked first: not sent, no request made",
+              kept.notSent && kept.sources.isEmpty && WikipediaGrounding.debugRequests == requestsBefore,
+              "notSent \(kept.notSent) · requests \(WikipediaGrounding.debugRequests - requestsBefore)")
+        t.row("fix 1 · control: clean words pass Wikipedia's check (the same check as a search)",
+              await outbound(WikipediaGrounding.lookupName, ["query": "fog bell history"], own: []))
+    }
+}
+#endif

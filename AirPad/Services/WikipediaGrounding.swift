@@ -135,19 +135,44 @@ enum WikipediaGrounding {
     private static let cacheLock = NSLock()
     nonisolated(unsafe) private static var cache: [String: (at: Date, sources: [WebEvidence.Source])] = [:]
 
+    /// Review fix 1 (s65) — the name a Wikipedia lookup goes through the Private check under (`CloudBoundary.checkOutbound`).
+    static let lookupName = "wikipedia_search"
+    /// What a lookup came to: the articles, or nothing because the Private check kept the words back (nothing was sent).
+    struct Lookup: Sendable {
+        var sources: [WebEvidence.Source] = []
+        var notSent = false
+    }
+    /// ★ Review fix 1 — every Wikipedia request carrying the app's or a model's words passes the same check as a search
+    /// BEFORE it starts, on the keyed and the keyless path alike: the words go through `CloudBoundary.checkOutbound`, and
+    /// only the `CheckedOutbound` it returns can run (`sources(_:)`). A kept-back lookup runs nothing; the caller shows the
+    /// same "not sent" row as a kept-back search. `on`: Wikipedia's switch (a self-test passes true).
+    @MainActor static func lookup(query: String, ownWords: [String], on: Bool = isOn) async -> Lookup {
+        guard on else { return Lookup() }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return Lookup() }
+        switch await CloudBoundary.checkOutbound(name: lookupName, arguments: ["query": q], ownWords: ownWords) {
+        case .failure: return Lookup(notSent: true)
+        case .success(let call): return Lookup(sources: await sources(call))
+        }
+    }
+
     /// live-33 — the articles for the app's query (the same query the search provider gets, without the freshness year):
     /// ONE request (`generator=search`, the top three articles' leads, their infoboxes' wikitext and last-edit dates). Each
     /// becomes a source for the rerank: its infobox facts, then its lead. No word rules pick the article — the rerank keeps
     /// whatever passages answer (the literal "last 10 US presidents" finds "The Last of Us" first; its passages don't).
-    static func sources(query: String) async -> [WebEvidence.Source] {
-        guard isOn else { return [] }
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Runs only a checked lookup (review fix 1): there is no way to reach Wikipedia with unchecked words.
+    static func sources(_ call: CheckedOutbound) async -> [WebEvidence.Source] {
+        let q = ((call.arguments["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return [] }
         if let hit = cached(q) { return hit }
         let s = await fetch(query: q)
         store(q, s)
         return s
     }
+    #if DEBUG
+    /// Requests made to Wikipedia this launch (self-tests: a kept-back lookup makes none).
+    nonisolated(unsafe) static var debugRequests = 0
+    #endif
     private static func cached(_ k: String) -> [WebEvidence.Source]? {
         cacheLock.withLock { cache[k].flatMap { Date().timeIntervalSince($0.at) < 600 ? $0.sources : nil } }
     }
@@ -160,6 +185,9 @@ enum WikipediaGrounding {
         c?.queryItems = (params.merging(["format": "json", "formatversion": "2"]) { a, _ in a }).sorted { $0.key < $1.key }
             .map { URLQueryItem(name: $0.key, value: $0.value) }
         guard let url = c?.url else { return nil }
+        #if DEBUG
+        debugRequests += 1
+        #endif
         var req = URLRequest(url: url)
         req.timeoutInterval = 4
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")

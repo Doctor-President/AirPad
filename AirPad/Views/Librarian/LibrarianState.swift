@@ -1504,10 +1504,14 @@ final class LibrarianState {
         let (sq, result, rr) = await WebEvidence.appleEvidence(question: query, chat: chat, webKey: webKey)
         let searchQuery = sq.query
         let links = rr.links
-        if !webKey && links.isEmpty { return false }
-        let searched = webKey ? !result.unavailable && !result.rateLimited : true
+        // Review fix 1 — the Private check kept the words back (the search, or the keyless Wikipedia lookup): nothing went,
+        // and the row says so, as for any kept-back search.
+        let notSent = result.notSentPrivate && links.isEmpty
+        if !webKey && links.isEmpty && !notSent { return false }
+        let searched = notSent ? false : webKey ? !result.unavailable && !result.rateLimited : true
         let hasWiki = links.contains(where: WikipediaGrounding.isPassage)
-        let label = links.isEmpty ? "Searched the web — nothing relevant"   // nothing came back, or nothing cleared the rerank
+        let label = notSent ? ToolResult.notSentRowLabel
+            : links.isEmpty ? "Searched the web — nothing relevant"   // nothing came back, or nothing cleared the rerank
             : hasWiki ? (webKey ? "Searched the web and Wikipedia" : "Read Wikipedia") : "Searched the web"
         // the row shows the query and the sources the model saw
         let row = ChatSession.ToolActivity(icon: "magnifyingglass", label: label, detail: searchQuery, links: links)
@@ -1521,7 +1525,8 @@ final class LibrarianState {
                 return true
             }
             await chat.send(displayText: query, modelText: query, systemPrompt: privateSystemPrompt, citations: nil,
-                            generalKnowledge: true, webResults: searched ? 0 : nil, searchActivity: searched && !AppleWebGrounding.live29 ? row : nil)
+                            generalKnowledge: true, webResults: searched ? 0 : nil,
+                            searchActivity: (searched || notSent) && !AppleWebGrounding.live29 ? row : nil)
             return true
         }
         let pk = AppleWebGrounding.packet(links: links)

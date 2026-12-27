@@ -1444,9 +1444,13 @@ final class ChatSession {
         // live-33 — the app's search brings the Wikipedia articles for the same query (alongside, not after it); every
         // search's results are reranked by meaning before the model sees them (`WebEvidence`).
         // N12 — not for a time-sensitive question (today's news): its evidence is the web's alone.
-        let wikiTask: Task<[WebEvidence.Source], Never>? = prefetch != .none && WikipediaGrounding.isOn
+        // Review fix 1 — the lookup passes the Private check before it starts (`WikipediaGrounding.lookup`); a kept-back one
+        // sends nothing and gets the "not sent" row.
+        let wikiWords = wikiQuery ?? appQuery ?? displayText
+        let wikiOwn = typedInChat
+        let wikiTask: Task<WikipediaGrounding.Lookup, Never>? = prefetch != .none && WikipediaGrounding.isOn
             && !WebGrounding.isTimeSensitive(question: displayText, query: appQuery)
-            ? Task { await WikipediaGrounding.sources(query: wikiQuery ?? appQuery ?? displayText) } : nil
+            ? Task { await WikipediaGrounding.lookup(query: wikiWords, ownWords: wikiOwn) } : nil
         let now = Date()
         beginAnswerStream(candidates: [])
         streamingThinking = ""   // Brief AL3 — clear any prior turn's thought process
@@ -1575,7 +1579,14 @@ final class ChatSession {
                             let q = call.id == "app_search" ? (wikiQuery ?? appQuery ?? displayText) : (call.arguments["query"] as? String) ?? displayText
                             // live-37 (2) — the evidence sized to the answering model's window
                             let budget = WebEvidence.hostWebBudget(model: await ModelRouter.webEvidenceModel())
-                            let wiki = call.id == "app_search" ? await wikiTask?.value : nil
+                            let lookup = call.id == "app_search" ? await wikiTask?.value : nil
+                            let wiki = lookup?.sources
+                            if lookup?.notSent == true {
+                                // Review fix 1 — the search went but its Wikipedia lookup was kept back: listed as not sent.
+                                messages.append(Message(role: .activity, text: ToolResult.notSentRowLabel,
+                                                        activity: ToolActivity(icon: "magnifyingglass", label: ToolResult.notSentRowLabel,
+                                                                               detail: wikiWords, links: [])))
+                            }
                             let rr = await WebEvidence.hostEvidence(result, appSearch: call.id == "app_search", fetchTop: prefetch == .searchAndFetch,
                                                                     executor: executor, wiki: wiki, query: q, budget: budget, callStart: callStart,
                                                                     topStories: call.id == "app_search" && WebGrounding.isTopStories(displayText),

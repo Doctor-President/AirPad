@@ -376,8 +376,8 @@ enum WebRetrievalRun {
                     if plan.prefetch != "none" {
                         let sq = await WebEvidence.searchQuery(for: q, chat: chat)
                         WebTrace.shared.note("query", ["query": sq.query, "wikiQuery": sq.wikiQuery, "how": sq.how, "rewriteMs": sq.ms])
-                        async let wiki = WebEvidence.wikiSources(query: sq.wikiQuery,   // N12: as `sendWithTools`
-                            off: !WikipediaGrounding.isOn || WebGrounding.isTimeSensitive(question: q, query: sq.query))
+                        async let wiki = WebEvidence.wikiLookup(query: sq.wikiQuery,   // N12: as `sendWithTools`
+                            off: !WikipediaGrounding.isOn || WebGrounding.isTimeSensitive(question: q, query: sq.query), ownWords: [q])
                         let executor = WebSearchBackend.make()
                         let args: [String: Any] = ["query": sq.query, "count": AppleWebQuery.requestCount,
                                                    "freshness": SearchFreshness.forTurn(question: q, query: sq.query).rawValue]
@@ -387,7 +387,7 @@ enum WebRetrievalRun {
                                                       "args": args.mapValues { "\($0)" }, "links": WebTrace.links(result.links),
                                                       "failed": result.failed, "rateLimited": result.rateLimited, "text": ""])
                         let rr = await WebEvidence.hostEvidence(result, appSearch: true, fetchTop: plan.prefetch == "searchAndFetch",
-                                                                executor: executor, wiki: await wiki, query: sq.wikiQuery,
+                                                                executor: executor, wiki: await wiki.sources, query: sq.wikiQuery,
                                                                 budget: WebEvidence.hostWebBudget(model: models[tier]), callStart: start, ownWords: [q])
                         query = sq.query; links = rr.links; didSearch = true
                         text = links.isEmpty ? "" : WebGrounding.appSearchTurn(query: sq.query, question: q, links: links, now: Date())

@@ -3068,8 +3068,17 @@ enum Deadline {
         private var continuation: CheckedContinuation<T?, Never>?
         private var done = false
         private var pending: T?? = nil   // an outcome that arrived before the continuation was set
-        var worker: Task<Void, Never>?
-        var timer: Task<Void, Never>?
+        private var worker: Task<Void, Never>?
+        private var timer: Task<Void, Never>?
+        /// Review fix R2-5 — both tasks are made and stored under the lock `finish` reads, and only while nothing has
+        /// finished yet (a caller already cancelled, or cancelled in between, starts no work at all).
+        func start(_ makeWorker: () -> Task<Void, Never>, _ makeTimer: () -> Task<Void, Never>) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !done else { return }
+            worker = makeWorker()
+            timer = makeTimer()
+        }
         func set(_ c: CheckedContinuation<T?, Never>) {
             lock.lock()
             if let p = pending { lock.unlock(); c.resume(returning: p); return }
@@ -3091,13 +3100,16 @@ enum Deadline {
     }
 
     /// The work's value, or nil if `seconds` pass first (or the caller is cancelled).
+    /// ★ Review fix R2-5 — a caller already cancelled gets nil at once and no work starts; the loser is always cancelled
+    /// (the timer when the work wins, the work when the timer wins or the caller cancels).
     static func value<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T) async -> T? {
+        if Task.isCancelled { return nil }
         let race = Race<T>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (c: CheckedContinuation<T?, Never>) in
                 race.set(c)
-                race.worker = Task { let v = await work(); race.finish(v, timedOut: false) }
-                race.timer = Task { try? await Task.sleep(for: .seconds(max(0, seconds))); race.finish(nil, timedOut: true) }
+                race.start({ Task { let v = await work(); race.finish(v, timedOut: false) } },
+                           { Task { try? await Task.sleep(for: .seconds(max(0, seconds))); race.finish(nil, timedOut: true) } })
             }
         } onCancel: {
             race.finish(nil, timedOut: true)
@@ -3125,6 +3137,42 @@ enum Deadline {
         let ms = Int(Date().timeIntervalSince(t0) * 1000)
         let fast = await value(2) { "quick" }
         return (v == nil && ms < 1_000 && fast == "quick", "returned \(v ?? "nil") after \(ms) ms; a fast one \(fast ?? "nil")")
+    }
+    /// Review fix R2-5's row: a caller already cancelled → nil at once and the work never starts; a caller cancelled
+    /// mid-wait → nil promptly and the work sees its cancellation.
+    static func selfTestCancelRow() async -> (ok: Bool, detail: String) {
+        final class Flags: @unchecked Sendable {
+            let lock = NSLock(); var started = false; var sawCancel = false
+            func set(_ f: (Flags) -> Void) { lock.lock(); f(self); lock.unlock() }
+            func get<V>(_ f: (Flags) -> V) -> V { lock.lock(); defer { lock.unlock() }; return f(self) }
+        }
+        let pre = Flags()
+        let t0 = Date()
+        let preTask = Task { () -> String? in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await value(2) { () -> String in pre.set { $0.started = true }; return "ran" }
+        }
+        let preValue = await preTask.value
+        let preMs = Int(Date().timeIntervalSince(t0) * 1000)
+        try? await Task.sleep(for: .milliseconds(200))   // a worker started anyway would have run by now
+        let preStarted = pre.get { $0.started }
+        let mid = Flags()
+        let t1 = Date()
+        let midTask = Task { () -> String? in
+            await value(5) { () -> String in
+                while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+                mid.set { $0.sawCancel = true }
+                return "cancelled"
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        midTask.cancel()
+        let midValue = await midTask.value
+        let midMs = Int(Date().timeIntervalSince(t1) * 1000)
+        try? await Task.sleep(for: .milliseconds(150))
+        let saw = mid.get { $0.sawCancel }
+        return (preValue == nil && preMs < 300 && !preStarted && midValue == nil && midMs < 1_000 && saw,
+                "pre-cancelled: \(preValue ?? "nil") in \(preMs) ms, work started \(preStarted) · mid-wait: \(midValue ?? "nil") in \(midMs) ms, work saw cancel \(saw)")
     }
     #endif
 }

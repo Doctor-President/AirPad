@@ -793,6 +793,10 @@ extension ChatRemembersSelfTest {
         // Fix 18 — a time limit that holds: work that ignores cancellation (3 s) under a 0.5 s cap returns nil in < 1 s.
         let dl = await Deadline.selfTestRow()
         t.row("fix 18 · a 0.5 s cap on 3 s of work that ignores cancellation returns nil in under 1 s", dl.ok, dl.detail)
+        // R2-5 — the caller's cancellation: already cancelled → nil at once, no work started; cancelled mid-wait → the work is
+        // cancelled too.
+        let dc = await Deadline.selfTestCancelRow()
+        t.row("R2-5 · a caller already cancelled gets nil at once and no work starts; cancelled mid-wait, the work sees it", dc.ok, dc.detail)
 
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries

@@ -1852,9 +1852,34 @@ final class LibrarianState {
         // the sidecar) is read again for a question only when the phone's search puts a held entry first for it; then
         // they go together (a small model's room permitting). Replaces the pill's entry carry (F2, F3).
         let held = heldEntries(chat, store: store)
-        if !named, dominant == nil, surveyOnly == nil, !held.isEmpty,
-           let top = decisionRanking.first, held.contains(top.nodeID), top.top >= CorpusStore.minRelevanceScore {
-            let targets = Array(decisionRanking.map(\.nodeID).filter { held.contains($0) }.prefix(2))
+        var heldTargets: [String] = []
+        var heldTrigger = ""
+        if !named, dominant == nil, surveyOnly == nil, !held.isEmpty {
+            if let top = decisionRanking.first, held.contains(top.nodeID), top.top >= CorpusStore.minRelevanceScore {
+                heldTargets = Array(decisionRanking.map(\.nodeID).filter { held.contains($0) }.prefix(2))
+                heldTrigger = "rank"
+            } else {
+                // ★ Review fix 17 (bench U1) — a follow-up ABOUT what the chat holds reads it again even when the phone's
+                // search on its words alone doesn't rank it first ("And who is the cabinet supplier?" after the kitchen
+                // budget): the old carry's mention test, derived from the sidecar's held set (newest first, ≤ 2) — every
+                // name the question uses is in the held entries, and the question points back or uses one of their words.
+                // A question naming something they don't mention ("…capital of France?") or none of whose words they use
+                // (a general question) is not about them.
+                let newest = Array(ChatReading.shared.heldWhole(chat.id).filter { held.contains($0) }.prefix(2))
+                var text = ""
+                for id in newest { text += await store.fullEntryText(nodeID: id) + "\n" + (store.nodes.first { $0.id == id }?.title ?? "") + "\n" }
+                let names = Self.namedTerms(query), words = Self.contentWords(query)
+                let namesHeld = names.allSatisfy { ComputedFacts.mentions(text, $0) }
+                let about = Self.pointsBack(query) || words.contains { ComputedFacts.mentions(text, $0) }
+                if !newest.isEmpty, namesHeld, about { heldTargets = newest; heldTrigger = "mention" }
+            }
+        }
+        if !heldTargets.isEmpty {
+            let targets = heldTargets
+            LibRec.set("heldTrigger", .token(heldTrigger == "rank" ? "rank" : "mention"))
+            #if DEBUG
+            debugHeldTrigger = heldTrigger
+            #endif
             let (candidates, receipt) = await buildReadPacket(
                 readTargets: targets, rankedPassages: [], cards: [],
                 carried: carriedAll, budget: budget, queryVector: qvec, store: store)
@@ -3657,6 +3682,8 @@ final class LibrarianState {
     /// estimated tokens < window; a READ turn carries its entry as a chip; a re-ask replaces its
     /// answer) — only checkable because the decision and the wire are the SAME object.
     @ObservationIgnored var debugLastTurn: TurnPlan? = nil
+    /// Review fix 17 — what made the last question read what the chat holds ("rank" / "mention"; "" if nothing did).
+    @ObservationIgnored var debugHeldTrigger = ""
     #endif
 
     /// Read-only indicator of the model that will answer the next Ask (the FM

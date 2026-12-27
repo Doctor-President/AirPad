@@ -793,7 +793,41 @@ extension ChatRemembersSelfTest {
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries
         store.registerCloudBoundary()
+        await reviewHeldFollowUp(store: store, t: t)
         await reviewOnStandIn(store: store, t: t)
+    }
+
+    /// Fix 17 (bench U1) — a follow-up about what the chat holds reads it again; an unrelated general question doesn't.
+    /// Stub answer model (no network); synthetic Sample Library entries.
+    static func reviewHeldFollowUp(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        let d = UserDefaults.standard
+        d.set("qwen3.5:4b", forKey: "StubAnswerModels"); ModelRouter.chosenRoute = nil; ModelRouter.stubAnswerCount = 0
+        defer { d.removeObject(forKey: "StubAnswerModels") }
+        let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.split(separator: " ").count >= 2 && !store.isHidden($0) }
+        var picked: (Node, String)? = nil
+        for n in room {
+            let text = await store.fullEntryText(nodeID: n.id)
+            // a lower-case word of 7+ letters from the entry's text (what a follow-up would ask about)
+            if text.count > 400, let w = text.split(whereSeparator: { !$0.isLetter }).map(String.init)
+                .first(where: { $0.count >= 7 && $0 == $0.lowercased() }) { picked = (n, w); break }
+        }
+        guard let (entry, word) = picked else { t.row("fix 17 · a Sample Library entry with text", false); return }
+        let lib = LibrarianState(); lib.selectedScope = .corpus
+        let chat = ChatSession(); lib.bindChat(chat)
+        lib.chooseEntry(entry.id, chat: chat)
+        await lib.groundedSend(query: "Give me three takeaways.", store: store, chat: chat)
+        lib.debugLastTurn = nil; lib.debugHeldTrigger = ""
+        await lib.groundedSend(query: "And who handles the \(word)?", store: store, chat: chat)
+        let followRead = lib.debugLastTurn?.readNodeIDs.contains(entry.id) == true
+        let trigger = lib.debugHeldTrigger
+        lib.debugLastTurn = nil; lib.debugHeldTrigger = ""
+        await lib.groundedSend(query: "What is the capital of France?", store: store, chat: chat)
+        let generalRead = lib.debugLastTurn?.readNodeIDs.contains(entry.id) == true
+        t.row("fix 17 · a follow-up about what the chat holds reads it again (rank or mention); an unrelated general question doesn't",
+              followRead && !generalRead, "follow-up read \(followRead) (\(trigger.isEmpty ? "-" : trigger)) · general read \(generalRead) · word \(word)")
+        t.row("fix 17 · the mention test alone: names all in the held text and a shared word or a point back; a name it lacks fails",
+              LibrarianState.namedTerms("What is the capital of France?").contains { !ComputedFacts.mentions("the kitchen budget and the cabinet supplier", $0) }
+                && LibrarianState.contentWords("And who is the cabinet supplier?").contains { ComputedFacts.mentions("Kitchen project: the cabinet supplier is Nordwood.", $0) })
     }
 
     static func reviewOnStandIn(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {

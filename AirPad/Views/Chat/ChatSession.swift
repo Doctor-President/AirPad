@@ -1450,6 +1450,19 @@ final class ChatSession {
         return out
     }
 
+    /// ★ Review fix R2-6 — the held citations an answer may use: only held material THIS request carries (its chat-wide
+    /// number still in the carry, after any rebuild), none when the conversation goes bare ("Continue without them", ruling
+    /// 4's carry as typed), and never one whose number this question's new material uses. An echoed [n] for anything else
+    /// gets no chip, no mark and no library provenance; the title fallback reads the same narrowed list.
+    nonisolated static func heldInRequest(_ held: [Message.Citation], carry: ClaudeCarry, bare: Bool,
+                                          newMaterial: [Message.Citation]) -> [Message.Citation] {
+        guard !bare else { return [] }
+        return held.filter { h in
+            guard let id = h.nodeID, carry.numbers[id] == h.index else { return false }
+            return !newMaterial.contains { $0.index == h.index }
+        }
+    }
+
     /// An answer as a Claude chat carries it: its library marks rewritten from the numbers shown to the material's numbers
     /// (the sidecar keeps the map), its web marks taken out, and the web results behind it listed with it, unnumbered —
     /// so no number in the conversation points at the wrong thing. Deterministic: the same answer gives the same bytes.
@@ -2099,9 +2112,6 @@ final class ChatSession {
         ModelRouter.lastAnswerSource = nil
         let libraryTurn = !t.material.isEmpty || t.pictures.contains { $0.origin == .entry }
         let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route, path: "Claude chat")
-        // ★ Review fix 7 — valid citations: this question's new material and everything the chat holds (its chat-wide numbers).
-        let library = t.citations + t.heldCitations.filter { h in !t.citations.contains { $0.index == h.index } }
-        walkAway.candidates = library
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
                                        deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil })
@@ -2113,6 +2123,10 @@ final class ChatSession {
             carry.turns = carry.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }
             carry.readEntries = []
         }
+        // ★ Review fix 7 / R2-6 — valid citations: this question's new material and the held material actually in THIS request
+        // (narrowed again below after "Continue without them" or the re-check's rebuild).
+        var library = t.citations + Self.heldInRequest(t.heldCitations, carry: carry, bare: !t.carryMaterial, newMaterial: t.citations)
+        walkAway.candidates = library
         lastCarry = carry
         let history = carry.turns.map { ["role": $0.role, "content": $0.content] }
         let maxTokens = ModelProfile.profile(for: route).answerCap(AnswerCap.route(question: t.displayText, library: libraryTurn), think: false) ?? 4_096
@@ -2210,6 +2224,8 @@ final class ChatSession {
                     sealedToSend = try await CloudBoundary.seal(d2)
                     lastEstimate = CostEstimate.of(sealedToSend, typicalAnswer: CostEstimate.typicalAnswer(library: libraryTurn))
                         .withCache(carriedTokens: 0, warm: false)
+                    library = t.citations   // R2-6 — nothing the chat held is in this request
+                    walkAway.candidates = library
                     LibRec.set("planChoice", .token("continueWithout"))
                 }
                 rearmTurnLimit()
@@ -2242,6 +2258,8 @@ final class ChatSession {
                     d3.readEntries = entries
                     readEntries = entries
                     sealedToSend = try await CloudBoundary.seal(d3)
+                    library = t.citations + Self.heldInRequest(t.heldCitations, carry: fresh, bare: bareNow, newMaterial: t.citations)   // R2-6
+                    walkAway.candidates = library
                     LibRec.set("recheckedAfterCard", .bool(true))
                 } else {
                     sealedToSend = try await CloudBoundary.seal(sealedToSend.draft)   // the scan again, with the marks as they are now

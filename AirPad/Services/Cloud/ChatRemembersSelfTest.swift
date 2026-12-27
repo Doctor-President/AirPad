@@ -792,6 +792,17 @@ extension ChatRemembersSelfTest {
                 && over.readEntries.contains { $0.nodeID == "e-1" } && noSnap14.turns.first.map { !$0.content.contains("word1") } == true,
               "taken back: \(String(takenBack14.turns.first?.content.prefix(60) ?? "-")) · sent \(over.readEntries.map(\.nodeID))")
 
+        // R2-6 — held citations are narrowed to what this request carries (a rebuilt carry that left an entry out; "Continue
+        // without them": none).
+        var carry6 = ChatSession.ClaudeCarry(); carry6.numbers = ["e-1": 1]
+        let held6 = [M.Citation(index: 1, nodeID: "e-1", title: "One", snippet: ""), M.Citation(index: 2, nodeID: "e-2", title: "Two", snippet: ""),
+                     M.Citation(index: 3, nodeID: "e-1", title: "One", snippet: "")]
+        let new6 = [M.Citation(index: 4, nodeID: "e-4", title: "Four", snippet: "")]
+        let in6 = ChatSession.heldInRequest(held6, carry: carry6, bare: false, newMaterial: new6)
+        let bare6 = ChatSession.heldInRequest(held6, carry: carry6, bare: true, newMaterial: new6)
+        t.row("R2-6 · a held [n] counts only for material in this request: an entry the carry left out, or any under \"Continue without them\", gets no chip",
+              in6.map(\.index) == [1] && bare6.isEmpty, "in request \(in6.map(\.index)) · bare \(bare6.map(\.index))")
+
         // Fix 15 — owed smalls: the week-gone prune, the "older version" note, the missing-bytes turn line.
         let gone = UUID(), back = UUID(), kept15 = UUID()
         let others = Array(ChatReading.shared.records.values.filter { ![gone, back, kept15].map(\.uuidString).contains($0.id) })

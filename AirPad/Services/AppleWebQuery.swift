@@ -196,6 +196,23 @@ enum AppleWebQuery {
         }
         let missing = subject.filter { !carried($0) }
         if missing.isEmpty { return query }
+        // s65 — a SIBLING question ("capital of Germany" after "What is the capital of France?"): the query names something
+        // the chat never named AND shares a plain word with an earlier question, so it has moved to a new subject of the
+        // same kind; nothing is added. ("Bald Eagle story" after the MrBeast question shares no plain word: MrBeast goes in.)
+        let earlier = priorQuestions.joined(separator: " ")
+        let newNames = names(in: query).filter { !squash(earlier).contains(squash($0)) }
+        if !newNames.isEmpty {
+            let nameWords = Set((newNames + subject).flatMap { $0.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init) })
+            let stop: Set<String> = ["what", "which", "when", "where", "whose", "does", "have", "about", "there", "their", "this", "that",
+                                     "these", "those", "with", "from", "into", "your", "more", "some", "been", "were", "will", "would",
+                                     "could", "should", "tell", "show", "list", "give", "also", "then", "than", "just", "like", "much",
+                                     "many", "other", "only", "over", "very", "know", "please", "search", "find", "look", "story", "news"]
+            func plain(_ s: String) -> Set<String> {
+                Set(s.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+                    .filter { $0.count >= 4 && !stop.contains($0) && !nameWords.contains($0) })
+            }
+            if !plain(query).isDisjoint(with: plain(earlier)) { return query }
+        }
         return missing.joined(separator: " ") + " " + query
     }
 
@@ -350,8 +367,8 @@ enum AppleWebQuery {
         row("J fix 11: a third leaning follow-up still carries the chat's first subject (MrBeast)",
             chatSubject(priorQuestions: mrBeast) == ["Mr. beast", "Bald Eagle"] && third.hasPrefix("Mr. beast")
                 && carrySubject("Bald Eagle team response", priorQuestions: mrBeast) == "Mr. beast Bald Eagle team response", third)
-        row("J fix 11: sharing a plain word isn't carrying the chat; sharing a subject name is",
-            carrySubject("capital of Germany", priorQuestions: ["What is the capital of France?"]) == "France capital of Germany"
+        row("J fix 11: a sibling question (new name + a shared plain word) is left alone; a subject name counts as carried",
+            carrySubject("capital of Germany", priorQuestions: ["What is the capital of France?"]) == "capital of Germany"
                 && carrySubject("MrBeast bald eagle nest", priorQuestions: mrBeast) == "MrBeast bald eagle nest",
             carrySubject("capital of Germany", priorQuestions: ["What is the capital of France?"]))
         row("fallback-carries-the-previous-query", fallbackQuery(previousQuery: "Lakeview Observatory telescope 2026", question: "Who won?")

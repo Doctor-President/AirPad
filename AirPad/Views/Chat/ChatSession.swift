@@ -1926,6 +1926,10 @@ final class ChatSession {
         var carryMaterial = true                        // ruling 4: "Continue without them" carries questions as typed
         /// The card's extra choices for coming back after a pause (ruling 4) are offered by the turn itself.
     }
+    #if DEBUG
+    /// Self-test seam (review fix 6): runs while the cost card "waits" (after the choice, before the re-check).
+    static var debugWhileCardWaited: (@MainActor () async -> Void)? = nil
+    #endif
     /// When each chat's last Claude request went (the cache lasts 5 minutes from it, refreshed by each use).
     static var claudeCacheAt: [UUID: Date] = [:]
     /// Chat remembers — what the chat carried into its last Claude request (for "This chat is holding…" and the card).
@@ -2075,6 +2079,38 @@ final class ChatSession {
                     LibRec.set("planChoice", .token("continueWithout"))
                 }
                 rearmTurnLimit()
+                // ★ Review fix 6 — the card may have waited minutes: the request is checked again against the Private set as
+                // it is NOW. Something marked Private meanwhile → the carry is rebuilt as the boundary builds it (that
+                // exchange and everything after out) and sealed again; this question's own reading → nothing is sent.
+                #if DEBUG
+                if let hook = Self.debugWhileCardWaited { await hook() }
+                #endif
+                let nowPrivate = Set(await CloudBoundary.privateEntries().map(\.id))
+                if nowPrivate != privateIDs {
+                    if t.packetReads.contains(where: { nowPrivate.contains($0.nodeID) })
+                        || t.pictures.contains(where: { $0.nodeID.map(nowPrivate.contains) == true }) {
+                        throw CloudBoundaryError.privateContent("an entry this question read was marked Private while the card waited")
+                    }
+                    var fresh = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: nowPrivate,
+                                                   existingIDs: t.existingIDs, ledger: CloudLedger.shared)
+                    let bareNow = !t.carryMaterial || choice == .withoutLibrary
+                    if bareNow {
+                        fresh.turns = fresh.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }
+                        fresh.readEntries = []
+                    }
+                    carry = fresh
+                    lastCarry = fresh
+                    var d3 = sealedToSend.draft
+                    d3.messages = CloudDraft.alternating(fresh.turns + [.init(role: "user", content: full, typed: [t.displayText])])
+                    var entries = fresh.readEntries
+                    for r in t.packetReads where !entries.contains(where: { $0.nodeID == r.nodeID }) { entries.append(r) }
+                    d3.readEntries = entries
+                    readEntries = entries
+                    sealedToSend = try await CloudBoundary.seal(d3)
+                    LibRec.set("recheckedAfterCard", .bool(true))
+                } else {
+                    sealedToSend = try await CloudBoundary.seal(sealedToSend.draft)   // the scan again, with the marks as they are now
+                }
             }
             ModelRouter.lastAnswerSource = .init(route: .server, model: ChatProvenance.cloudTag(cloudModel))
             // Part D — the card part-way through an answer (Part 0 item 4): a read that would take the turn over the line

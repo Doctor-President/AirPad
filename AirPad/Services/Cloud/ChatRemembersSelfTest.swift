@@ -607,6 +607,52 @@ extension ChatRemembersSelfTest {
         t.row("fix 5 · typing \"a\" no longer blanks every \"a\" in its packet; a real question is still cut out",
               short5.scanned == packet5 && (long5.scanned ?? "").trimmingCharacters(in: .whitespaces) == "Question:",
               String((short5.scanned ?? "nil").prefix(40)))
+
+        // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
+        CloudBoundary.privateEntries = saved.entries
+        store.registerCloudBoundary()
+        await reviewOnStandIn(store: store, t: t)
+    }
+
+    static func reviewOnStandIn(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("review: pointed at the stand-in", false); return }
+        let d = UserDefaults.standard
+        let savedAuto = d.object(forKey: "PlanCardAuto"), savedMode = d.object(forKey: ClaudeHand.modeKey)
+        defer {
+            d.set(savedAuto, forKey: "PlanCardAuto"); d.set(savedMode, forKey: ClaudeHand.modeKey)
+            ChatSession.debugWhileCardWaited = nil
+        }
+        d.set("send", forKey: "PlanCardAuto")
+        CloudBoundary.recordConsent(.anthropic)
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        func has(_ b: [String: Any], _ s: String) -> Bool { allText(b).split(whereSeparator: \.isWhitespace).joined(separator: " ").contains(s) }
+        let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 }
+        var two: [(Node, String)] = []
+        for n in room where two.count < 2 {
+            let text = await store.readInFullText(nodeID: n.id)
+            if text.count > 400 { two.append((n, String(text.split(whereSeparator: \.isWhitespace).prefix(12).joined(separator: " ").prefix(60)))) }
+        }
+        guard two.count == 2 else { t.row("review: two Sample Library entries with text", false); return }
+        let (a, probeA) = two[0], (b, _) = two[1]
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+
+        // Fix 6 — an entry marked Private while the cost card waited is out of the request that follows the card.
+        if let ka = store.nodes.firstIndex(where: { $0.id == a.id }) {
+            let chat6 = ChatSession()
+            await lib.groundedSend(query: "Summarise \"\(a.title)\" in two lines.", store: store, chat: chat6)
+            ClaudeHand.mode = .always
+            ChatSession.debugWhileCardWaited = { store.nodes[ka].isPrivate = true; store.registerCloudBoundary() }
+            AnthropicClient.debugBodies = []
+            await lib.groundedSend(query: "Summarise \"\(b.title)\" in two lines.", store: store, chat: chat6)
+            ChatSession.debugWhileCardWaited = nil
+            store.nodes[ka].isPrivate = false; store.registerCloudBoundary()
+            d.set(savedMode, forKey: ClaudeHand.modeKey)
+            let b6 = bodies().first
+            t.row("fix 6 · marked Private while the card waited: re-checked after the card, sent without that exchange",
+                  chat6.lastPlan != nil && b6.map { !has($0, probeA) } == true,
+                  b6 == nil ? "nothing sent: \(chat6.lastError ?? "-")" : "card \(chat6.lastPlan != nil)")
+        }
     }
 }
 #endif

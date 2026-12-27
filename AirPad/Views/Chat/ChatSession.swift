@@ -1236,7 +1236,7 @@ final class ChatSession {
     /// An exchange whose question read an entry that is Private or deleted now is left out with everything after it (a
     /// later answer may quote it); Part E adds the notice. The scan in `CloudBoundary.seal` still reads all of it.
     nonisolated static func claudeHistory(_ msgs: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
-                                          existingIDs: Set<String>?, ledger: CloudLedgerReading,
+                                          deletedIDs: Set<String>, ledger: CloudLedgerReading,
                                           bytes: (String) -> Data? = { ChatCarryCache.get($0) }) -> ClaudeCarry {
         var out = ClaudeCarry()
         let chat = withoutDeclined(msgs.filter { $0.role != .activity })
@@ -1249,7 +1249,9 @@ final class ChatSession {
         // Part E — what the user took back, and entries since deleted: cut out of the packets that carried them (by their
         // number there), here as well as in the saved chat (the sweep), so the very next request is without them.
         let droppedKeys = Set(record?.dropped ?? [])
-        func removed(_ id: String) -> Bool { droppedKeys.contains("entry:" + id) || (existingIDs.map { !$0.contains(id) } ?? false) }
+        // ★ Review fix 13 — deleted means ChatCopies' deleted (the library's tombstones and this device's deletes), never
+        // "not in the library right now": an entry missing from a half-synced library is carried as it was.
+        func removed(_ id: String) -> Bool { droppedKeys.contains("entry:" + id) || deletedIDs.contains(id) }
         var previousQ: ChatReadingRecord.Question? = nil
         var lastNumbered: [String] = []   // the numbers the last carried question added (taken back if its answer taints it)
         // ★ Review fix 2 (s65, CC's decision) — only a question Claude answered carries its packet: that packet is the one
@@ -1303,10 +1305,12 @@ final class ChatSession {
                     if (q.files ?? []).contains(where: { !$0.whole && droppedKeys.contains("file:" + $0.sha) }) {
                         out.turns.append(.init(role: "user", content: m.text, typed: [m.text])); continue
                     }
+                    // A removed entry with no number (ids adopted from the device ledger) can't be cut: the exchange goes.
+                    if q.reads.contains(where: { removed($0.id) && $0.n == nil }) { tainted = true; out.dropped += 1; continue }
                     var numbers = Set(q.reads.filter { removed($0.id) }.compactMap(\.n))
                     numbers.formUnion((prevQ?.toolReads ?? []).filter { removed($0.id) }.compactMap(\.n))
                     if !numbers.isEmpty { packet = PacketCut.remove(numbers, from: packet) }
-                } else if existingIDs.map({ e in ids.contains { !e.contains($0) } }) ?? false {
+                } else if ids.contains(where: deletedIDs.contains) {
                     tainted = true; out.dropped += 1; continue   // an older version's question: nothing says where to cut
                 }
                 var t = CloudDraft.Turn(role: "user", content: packet, typed: [m.text])
@@ -1935,7 +1939,7 @@ final class ChatSession {
         var planContext: PlanContext? = nil
         var absenceGuard: AbsenceGuard? = nil
         var facts = ClaudeChat.TurnFacts()
-        var existingIDs: Set<String>? = nil             // every entry in the library (a deleted one's packet isn't carried)
+        var deletedIDs: Set<String> = []                // review fix 13: ChatCopies.deleted (tombstones + this device's deletes)
         var library: ClaudeLibraryTools? = nil          // Part D — runs search_library / read_entry
         var carryMaterial = true                        // ruling 4: "Continue without them" carries questions as typed
         /// The card's extra choices for coming back after a pause (ruling 4) are offered by the turn itself.
@@ -1949,9 +1953,9 @@ final class ChatSession {
     /// Chat remembers — what the chat carried into its last Claude request (for "This chat is holding…" and the card).
     private(set) var lastCarry: ClaudeCarry? = nil
 
-    func claudeCarry(existingIDs: Set<String>?) async -> ClaudeCarry {
+    func claudeCarry(deletedIDs: Set<String>) async -> ClaudeCarry {
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
-        return Self.claudeHistory(messages, record: ChatReading.shared.record(id), privateIDs: privateIDs, existingIDs: existingIDs,
+        return Self.claudeHistory(messages, record: ChatReading.shared.record(id), privateIDs: privateIDs, deletedIDs: deletedIDs,
                                   ledger: CloudLedger.shared)
     }
 
@@ -1989,7 +1993,7 @@ final class ChatSession {
         walkAway.candidates = library
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
-                                       existingIDs: t.existingIDs, ledger: CloudLedger.shared)
+                                       deletedIDs: t.deletedIDs, ledger: CloudLedger.shared)
         if !t.carryMaterial {
             // Ruling 4, "Continue without them": the questions as typed and the answers; nothing the chat read goes.
             carry.turns = carry.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }
@@ -2108,7 +2112,7 @@ final class ChatSession {
                         throw CloudBoundaryError.privateContent("an entry this question read was marked Private while the card waited")
                     }
                     var fresh = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: nowPrivate,
-                                                   existingIDs: t.existingIDs, ledger: CloudLedger.shared)
+                                                   deletedIDs: t.deletedIDs, ledger: CloudLedger.shared)
                     let bareNow = !t.carryMaterial || choice == .withoutLibrary
                     if bareNow {
                         fresh.turns = fresh.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }

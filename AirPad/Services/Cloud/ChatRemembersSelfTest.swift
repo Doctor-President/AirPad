@@ -351,7 +351,7 @@ extension ChatRemembersSelfTest {
         store.nodes[k].isPrivate = true; store.registerCloudBoundary()
         ChatCopies.sweep(chat2, store: store)
         ChatCopies.choose(chat2, entry: b.id, remove: true)
-        let carry2 = await chat2.claudeCarry(existingIDs: Set(store.nodes.map(\.id)))
+        let carry2 = await chat2.claudeCarry(deletedIDs: ChatCopies.deleted)
         t.row("E · \"Remove those answers\": the exchange that read it goes, the rest of the chat stays and is carried again",
               !chat2.messages.contains { $0.text.contains(b.title) } && chat2.messages.contains { $0.text == "What is the capital of France?" }
                 && carry2.dropped == 0 && !carry2.turns.isEmpty, "dropped \(carry2.dropped) · turns \(carry2.turns.count)")
@@ -362,7 +362,7 @@ extension ChatRemembersSelfTest {
         await lib.groundedSend(query: "Thanks. And the weather on Mars?", store: store, chat: chat3)
         ChatCopies.deleted.insert(a.id)
         let carry3 = ChatSession.claudeHistory(chat3.messages, record: ChatReading.shared.record(chat3.id), privateIDs: [],
-                                               existingIDs: Set(store.nodes.map(\.id)).subtracting([a.id]), ledger: CloudLedger.shared)
+                                               deletedIDs: [a.id], ledger: CloudLedger.shared)
         let saved = ChatCopies.cut(chat3.messages, record: ChatReading.shared.record(chat3.id)!, remove: [a.id], droppedFiles: [])
         let goneKinds = ChatCopies.gone(ChatReading.shared.record(chat3.id)!, nodes: Dictionary(store.nodes.filter { $0.id != a.id }.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x }))
         t.row("E · deleted: its copy leaves the request and the saved chat, the rest is carried, the notice says deleted",
@@ -459,7 +459,7 @@ extension ChatRemembersSelfTest {
         store.registerCloudBoundary()
         // Deleted: an entry missing from the library isn't carried (unit, on the same chat).
         let gone = ChatSession.claudeHistory(chat.messages, record: ChatReading.shared.record(chat.id), privateIDs: [],
-                                             existingIDs: Set(store.nodes.map(\.id)).subtracting([entry.id]), ledger: CloudLedger.shared)
+                                             deletedIDs: [entry.id], ledger: CloudLedger.shared)
         t.row("A · an entry deleted after the chat read it is in no later request", !gone.turns.contains { $0.content.contains(probe) })
 
         // Part D: Claude searches the library and reads an entry; the next question carries what it read.
@@ -578,7 +578,7 @@ extension ChatRemembersSelfTest {
         var rec2 = R(id: UUID().uuidString)
         rec2.questions = [R.Question(id: sq.id.uuidString, reads: [.init(id: "e-pier", whole: true, n: 1, at: 0)]),
                           R.Question(id: cq.id.uuidString, reads: [.init(id: "e-boat", whole: true, n: 2, at: 0)], answer: ca.id.uuidString)]
-        let h2 = ChatSession.claudeHistory([sq, sa, cq, ca], record: rec2, privateIDs: [], existingIDs: nil, ledger: noLedger)
+        let h2 = ChatSession.claudeHistory([sq, sa, cq, ca], record: rec2, privateIDs: [], deletedIDs: [], ledger: noLedger)
         t.row("fix 2 · a question a local model answered goes to Claude as typed + its answer; Claude's own question keeps its packet",
               h2.turns.count == 4 && h2.turns[0].content == sq.text && h2.turns[0].typed == [sq.text]
                 && h2.turns[1].content.contains("pier was painted") && h2.turns[2].content == cq.modelText
@@ -595,8 +595,8 @@ extension ChatRemembersSelfTest {
         rec4.questions = [R.Question(id: tq.id.uuidString, reads: [], answer: ta.id.uuidString,
                                      toolReads: [.init(id: "e-kelp", whole: true, n: 1, at: 0)]),
                           R.Question(id: tq2.id.uuidString, reads: [], answer: ta2.id.uuidString)]
-        let h4 = ChatSession.claudeHistory([tq, ta, tq2, ta2], record: rec4, privateIDs: ["e-kelp"], existingIDs: nil, ledger: noLedger)
-        let h4c = ChatSession.claudeHistory([tq, ta, tq2, ta2], record: rec4, privateIDs: [], existingIDs: nil, ledger: noLedger)
+        let h4 = ChatSession.claudeHistory([tq, ta, tq2, ta2], record: rec4, privateIDs: ["e-kelp"], deletedIDs: [], ledger: noLedger)
+        let h4c = ChatSession.claudeHistory([tq, ta, tq2, ta2], record: rec4, privateIDs: [], deletedIDs: [], ledger: noLedger)
         t.row("fix 4 · second device: an entry Claude read by tool, now Private, leaves that exchange and everything after out",
               h4.turns.isEmpty && h4.dropped >= 4 && h4c.turns.count == 4, "turns \(h4.turns.count) · dropped \(h4.dropped) · control \(h4c.turns.count)")
 
@@ -707,6 +707,18 @@ extension ChatRemembersSelfTest {
             t.row("fix 12 · a restored chat's Retry / ↻ / pick-up handler is installed before its first new question",
                   before && restored.resendHandler != nil && restored.carryCompact != nil)
         }
+
+        // Fix 13 — an entry missing from a half-synced library (no tombstone, not deleted here) is carried as it was; only a
+        // deleted one (ChatCopies' definition) is cut.
+        let mq = M(role: .user, text: "Summarise the oyster notes.", modelText: claudePacket(1, "Oyster notes", "oyster beds need cold water", q: "Summarise the oyster notes."))
+        let ma = claudeAnswer("Cold water [1].")
+        var rec13 = R(id: UUID().uuidString)
+        rec13.questions = [R.Question(id: mq.id.uuidString, reads: [.init(id: "e-oyster", whole: true, n: 1, at: 0)], answer: ma.id.uuidString)]
+        let missing = ChatSession.claudeHistory([mq, ma], record: rec13, privateIDs: [], deletedIDs: [], ledger: noLedger)
+        let deleted = ChatSession.claudeHistory([mq, ma], record: rec13, privateIDs: [], deletedIDs: ["e-oyster"], ledger: noLedger)
+        t.row("fix 13 · an entry merely missing from a half-synced library is not cut; a deleted one is",
+              missing.turns.first?.content.contains("oyster beds need cold water") == true
+                && deleted.turns.first.map { !$0.content.contains("oyster beds") && $0.content.contains(PacketCut.line(1)) } == true)
 
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries

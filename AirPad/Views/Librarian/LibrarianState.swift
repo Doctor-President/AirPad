@@ -1130,8 +1130,7 @@ final class LibrarianState {
     private func claudeChatTurn(query: String, store: CorpusStore, chat: ChatSession, attached: ModelPicture?, askWithoutLibrary: Bool) async {
         let web = chatListsWeb(chat)
         var t = ChatSession.ClaudeTurn(displayText: query, opening: ClaudeChat.opening(webTools: web, standingVoice: standingVoiceSuffix), web: web)
-        let existing = Set(store.nodes.map(\.id))
-        t.existingIDs = existing
+        t.deletedIDs = ChatCopies.deleted   // review fix 13
         let libOn = libraryOn(chat)
         t.facts.libraryOff = !libOn
         t.facts.webOff = web && !WebSearchBackend.isEnabled
@@ -1141,7 +1140,7 @@ final class LibrarianState {
         t.facts.noWebKey = !web && WebSearchBackend.isEnabled && wantsWeb
         let runner = ClaudeLibraryRunner(store: store, state: self, chat: chat, on: libOn)
         t.library = runner
-        let carry = await chat.claudeCarry(existingIDs: existing)
+        let carry = await chat.claudeCarry(deletedIDs: t.deletedIDs)
         // Review fix 7 — what the chat holds can be cited by its chat-wide number (the chip opens that entry).
         t.heldCitations = carry.numbers.sorted { $0.value < $1.value }.compactMap { id, n in
             guard let node = store.nodes.first(where: { $0.id == id }), CloudBoundary.admit(node) else { return nil }

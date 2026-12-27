@@ -757,14 +757,15 @@ extension ChatRemembersSelfTest {
             chat14 += [um, am]
             rec14.questions.append(R.Question(id: um.id.uuidString, reads: [.init(id: "e-\(i)", whole: true, n: i, at: 0)], answer: am.id.uuidString))
         }
-        let compact14: (UUID) -> String? = { id in
-            guard let m = chat14.first(where: { $0.id == id }), let q = rec14.question(id) else { return nil }
-            return SmallModelCarry.compactPacket(question: m.text, reads: q.reads.map { (n: $0.n, title: "Entry \($0.n ?? 0)", summary: "one line") })
+        let snapshot14: (UUID) -> [R.AsideLine]? = { id in
+            guard let q = rec14.question(id) else { return nil }
+            return q.reads.map { R.AsideLine(id: $0.id, n: $0.n, title: "Entry \($0.n ?? 0)", summary: "one line") }
         }
-        let over = ChatSession.claudeHistory(chat14, record: rec14, privateIDs: [], deletedIDs: [], ledger: noLedger, compact: compact14, ceilingTokens: 1_000)
+        let over = ChatSession.claudeHistory(chat14, record: rec14, privateIDs: [], deletedIDs: [], ledger: noLedger, snapshot: snapshot14, ceilingTokens: 1_000)
         var rec14b = rec14
         rec14b.setAside = over.setAside.map { ChatSession.claudeAsidePrefix + $0.uuidString }
-        let next14 = ChatSession.claudeHistory(chat14, record: rec14b, privateIDs: [], deletedIDs: [], ledger: noLedger, compact: compact14, ceilingTokens: 1_000)
+        rec14b.asideLines = Dictionary(uniqueKeysWithValues: over.newAsideLines.map { ($0.key.uuidString, $0.value) })
+        let next14 = ChatSession.claudeHistory(chat14, record: rec14b, privateIDs: [], deletedIDs: [], ledger: noLedger, snapshot: snapshot14, ceilingTokens: 1_000)
         t.row("fix 14 · a chat over the ceiling sets aside its oldest reading (one line per entry, its number kept)",
               over.newlySetAside.first == chat14[0].id && over.turns.count == 6 && over.turns[0].content.contains("[1] Entry 1 — one line")
                 && !over.turns[0].content.contains("word1") && over.turns[4].content.contains("word3 word3"),
@@ -772,7 +773,24 @@ extension ChatRemembersSelfTest {
         t.row("fix 14 · the next turn's carried front is byte-identical (what was set aside stays set aside)",
               next14.newlySetAside.isEmpty && next14.turns == over.turns && next14.numbers["e-1"] == 1)
         t.row("fix 14 · under the ceiling nothing is set aside",
-              ChatSession.claudeHistory(chat14, record: rec14, privateIDs: [], deletedIDs: [], ledger: noLedger, compact: compact14).setAside.isEmpty)
+              ChatSession.claudeHistory(chat14, record: rec14, privateIDs: [], deletedIDs: [], ledger: noLedger, snapshot: snapshot14).setAside.isEmpty)
+        // R2-4 — the set-aside line is the sidecar's snapshot: an edit of the entry since leaves the front byte-identical; an
+        // entry taken back leaves its line; set-aside entries count as sent; with no snapshot the full packet never comes back.
+        let renamed: (UUID) -> [R.AsideLine]? = { id in
+            snapshot14(id).map { $0.map { var l = $0; l.title += " (renamed)"; l.summary = "re-enriched"; return l } }
+        }
+        let edited14 = ChatSession.claudeHistory(chat14, record: rec14b, privateIDs: [], deletedIDs: [], ledger: noLedger, snapshot: renamed, ceilingTokens: 1_000)
+        var rec14d = rec14b; rec14d.dropped = ["entry:e-1"]
+        let takenBack14 = ChatSession.claudeHistory(chat14, record: rec14d, privateIDs: [], deletedIDs: [], ledger: noLedger, snapshot: snapshot14, ceilingTokens: 1_000)
+        var rec14e = rec14; rec14e.setAside = rec14b.setAside
+        let noSnap14 = ChatSession.claudeHistory(chat14, record: rec14e, privateIDs: [], deletedIDs: [], ledger: noLedger, snapshot: { _ in nil }, ceilingTokens: 1_000)
+        t.row("R2-4 · set aside, then the entry's title and summary change: the carried front is byte-identical (the sidecar's snapshot)",
+              !over.newAsideLines.isEmpty && edited14.turns == over.turns && edited14.newAsideLines.isEmpty,
+              "snapshots \(over.newAsideLines.count) · same \(edited14.turns == over.turns)")
+        t.row("R2-4 · a taken-back entry leaves its set-aside line; set-aside entries are in what was sent; no snapshot never brings the full packet back",
+              takenBack14.turns.first.map { !$0.content.contains("Entry 1") && $0.content.contains("Question 1?") } == true
+                && over.readEntries.contains { $0.nodeID == "e-1" } && noSnap14.turns.first.map { !$0.content.contains("word1") } == true,
+              "taken back: \(String(takenBack14.turns.first?.content.prefix(60) ?? "-")) · sent \(over.readEntries.map(\.nodeID))")
 
         // Fix 15 — owed smalls: the week-gone prune, the "older version" note, the missing-bytes turn line.
         let gone = UUID(), back = UUID(), kept15 = UUID()

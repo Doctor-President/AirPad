@@ -3348,6 +3348,18 @@ final class LibrarianState {
     static func thinSurveyLine(_ cardN: Int) -> String {
         "Only \(cardN == 1 ? "one loosely related entry" : "two loosely related entries") turned up for this question — they may not be about it at all. Use one only if it really answers the question; otherwise say you couldn't find a close match in their library and answer from general knowledge, without citing anything."
     }
+    /// Review fix R2-4 — a question's set-aside lines as the library has them now (number, title, summary ≤ 160): the
+    /// snapshot the sidecar keeps when the Claude ceiling sets the question aside. Entries not on this device are left out.
+    static func asideLines(chat: ChatSession, question: UUID, store: CorpusStore) -> [ChatReadingRecord.AsideLine]? {
+        guard let reads = ChatReading.shared.record(chat.id)?.question(question)?.reads, !reads.isEmpty else { return nil }
+        var seen = Set<String>()
+        let rows = reads.compactMap { r -> ChatReadingRecord.AsideLine? in
+            guard seen.insert(r.id).inserted, let node = store.nodes.first(where: { $0.id == r.id }) else { return nil }
+            return .init(id: r.id, n: r.n, title: node.title.isEmpty ? "Untitled" : node.title,
+                         summary: String(node.summary.trimmingCharacters(in: .whitespacesAndNewlines).prefix(160)))
+        }
+        return rows.isEmpty ? nil : rows
+    }
     /// Part F — the one-line-each form of a question's packet (numbers, titles, summaries) for the carry's set-aside rule.
     func compactPacket(chat: ChatSession, question: UUID, store: CorpusStore) -> String? {
         guard let q = chat.messages.first(where: { $0.id == question }),
@@ -3520,6 +3532,10 @@ final class LibrarianState {
         chat.carryCompact = { [weak self, weak chat] q in   // Part F — the set-aside form of a carried packet
             guard let self, let chat else { return nil }
             return self.compactPacket(chat: chat, question: q, store: store)
+        }
+        chat.asideSnapshot = { [weak chat] q in   // review fix R2-4 — the Claude ceiling's snapshot, taken once
+            guard let chat else { return nil }
+            return Self.asideLines(chat: chat, question: q, store: store)
         }
     }
 

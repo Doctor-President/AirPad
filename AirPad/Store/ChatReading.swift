@@ -19,6 +19,10 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
     var dropped: [String]? = nil            // Part E — keys the user took back ("entry:<id>", "file:<sha>", "pic:<sha>")
     var notices: [String: String]? = nil    // Part E — entry id → "shown" | "kept" | "removed" (ruling 10)
     var setAside: [String]? = nil           // Part B/F — entries kept as one line each (the ceiling / a small model's room)
+    /// Review fix R2-4 — the Claude ceiling's set-aside lines, snapshotted when the question was set aside (question id →
+    /// its entries' number, title and summary then): the carried line is rendered from this, so an edit or re-enrichment of
+    /// the entry never moves the cached front.
+    var asideLines: [String: [AsideLine]]? = nil
     var summary: String? = nil              // Part F — Apple's model: the earlier part of the chat as a short summary
     var questions: [Question] = []
     var updated: Double = 0
@@ -43,6 +47,12 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         var withoutLibrary: Bool? = nil
         /// Review fix 8 — when this question's record last changed (two devices' records of one question: the newer wins).
         var updated: Double? = nil
+    }
+    struct AsideLine: Codable, Equatable, Sendable {
+        var id: String                      // entry id
+        var n: Int? = nil                   // the number it carried
+        var title: String
+        var summary: String                 // trimmed, ≤ 160 characters (what the line shows)
     }
     struct Read: Codable, Equatable, Sendable {
         var id: String                      // entry id
@@ -95,6 +105,12 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         }
         out.dropped = union(a.dropped, b.dropped)
         out.setAside = union(a.setAside, b.setAside)
+        // R2-4 — set-aside snapshots united; the same question snapshotted on two devices keeps the one that sorts first.
+        var lines = a.asideLines ?? [:]
+        for (k, v) in b.asideLines ?? [:] {
+            if let mine = lines[k] { if stableBytes(v) < stableBytes(mine) { lines[k] = v } } else { lines[k] = v }
+        }
+        out.asideLines = lines.isEmpty ? nil : lines
         let la = a.libraryOnAt ?? 0, lb = b.libraryOnAt ?? 0
         if b.libraryOn != nil, a.libraryOn == nil || lb > la || (lb == la && b.libraryOn == false && a.libraryOn == true) {
             out.libraryOn = b.libraryOn; out.libraryOnAt = b.libraryOnAt
@@ -126,9 +142,9 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         if rx != ry { return rx > ry }
         return stableBytes(x) < stableBytes(y)
     }
-    private static func stableBytes(_ q: Question) -> String {
+    private static func stableBytes<V: Encodable>(_ v: V) -> String {
         let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]
-        return (try? e.encode(q)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        return (try? e.encode(v)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 }
 
@@ -315,6 +331,17 @@ final class ChatReading {
         }
     }
     func setAside(chat: UUID, ids: [String]) { edit(chat) { $0.setAside = ids.isEmpty ? nil : ids } }
+    /// Review fix R2-4 — keeps each set-aside question's lines as they were when it was set aside (never overwritten).
+    func noteAsideLines(chat: UUID, _ lines: [UUID: [ChatReadingRecord.AsideLine]]) {
+        let have = record(chat)?.asideLines ?? [:]
+        let new = lines.filter { have[$0.key.uuidString] == nil }
+        guard !new.isEmpty else { return }
+        edit(chat) { r in
+            var d = r.asideLines ?? [:]
+            for (k, v) in new { d[k.uuidString] = v }
+            r.asideLines = d
+        }
+    }
     func setSummary(chat: UUID, _ s: String?) { let now = Date().timeIntervalSince1970; edit(chat) { $0.summary = s; $0.summaryAt = now } }
     /// ★ Review fix 15 — the week-gone prune: a record whose chat is in `existing` is kept (and un-marked); one whose chat is
     /// missing is marked when first seen missing and removed once it has been missing 7 days (a chat deleted on a released

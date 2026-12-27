@@ -106,3 +106,88 @@ final class ComposerUI: XCTestCase {
         XCTAssertEqual(dones.count, 1, "one Done above the keyboard: \(dones)")
     }
 }
+
+/// Fix-up 2 (A10, T's check 12-23: "the sheet for the file picker shoots into frame and then just as quickly ducks out")
+/// — the plus's pickers stay up with the keyboard up and with it down. Five runs each; a run passes only if the picker
+/// comes up and never goes away again in 6 s (polled continuously: a once-a-second sample read a looping picker as
+/// "stays" in the audit). Unfixed code: file + keyboard up 0 of 5. Env PICKER_RUNS overrides the count.
+final class Fixup2PickersUI: XCTestCase {
+    override func setUp() { continueAfterFailure = true }
+    private var runs: Int { Int(ProcessInfo.processInfo.environment["PICKER_RUNS"] ?? "") ?? 5 }
+
+    private func launch(_ extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-SampleSeedDemo", "-EmbedCPUOnly", "-GauntletUI", "YES", "-LibrarianDetent", "full", "-OpenMap",
+                               "-airpadLibrarianRoute", "onDevice", "-com.airpad.callouts.librarian.model", "YES"] + extra
+        app.launch()
+        return app
+    }
+    private func note(_ s: String) { let a = XCTAttachment(string: s); a.lifetime = .keepAlways; add(a); print("[Fixup2PickersUI] \(s)") }
+    private func shot(_ app: XCUIApplication, _ name: String) {
+        let s = XCTAttachment(screenshot: app.screenshot()); s.name = name; s.lifetime = .keepAlways; add(s)
+    }
+    private func askField(_ app: XCUIApplication) -> XCUIElement {
+        let f = app.descendants(matching: .any).matching(identifier: "librarian.askField").firstMatch
+        XCTAssertTrue(f.waitForExistence(timeout: 90), "Ask field missing")
+        return f
+    }
+    /// The document browser, the photo picker or the camera is up.
+    private func pickerUp(_ app: XCUIApplication) -> Bool {
+        let p = NSPredicate(format: "label == 'Cancel' OR label == 'Close' OR label == 'Browse' OR label == 'Recents' OR label == 'Photos' OR label == 'Collections' OR label == 'Take Picture'")
+        return app.buttons.matching(p).firstMatch.exists || app.navigationBars.matching(p).firstMatch.exists
+    }
+    private func closePicker(_ app: XCUIApplication) {
+        for l in ["Cancel", "Close"] where app.buttons[l].exists { app.buttons[l].firstMatch.tap(); break }
+        Thread.sleep(forTimeInterval: 1.5)
+    }
+
+    private func pickerRuns(item: String, keyboardUp: Bool) {
+        let app = launch()
+        let field = askField(app)
+        Thread.sleep(forTimeInterval: 4)
+        var stayed = 0, offered = 0
+        for run in 1...runs {
+            if keyboardUp {
+                if !app.keyboards.element.exists { field.tap() }
+                if !app.keyboards.element.waitForExistence(timeout: 4) { Thread.sleep(forTimeInterval: 1); field.tap() }
+                _ = app.keyboards.element.waitForExistence(timeout: 3)
+            } else if app.keyboards.element.exists {
+                app.buttons.matching(NSPredicate(format: "label == 'Dismiss keyboard' OR label == 'Done'")).firstMatch.tap()
+                Thread.sleep(forTimeInterval: 1.5)
+            }
+            let kb = app.keyboards.element.exists
+            let plus = app.buttons["composer.plus"].firstMatch
+            XCTAssertTrue(plus.waitForExistence(timeout: 5))
+            plus.tap()
+            let it = app.buttons[item]
+            guard it.waitForExistence(timeout: 5) else {
+                note("\(item): not in the menu on this device (photos and camera need a model that can see, camera a camera)")
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap(); return
+            }
+            offered += 1
+            it.tap()
+            let t0 = Date()
+            var firstUp: Double?, dropped = 0, wasUp = false
+            while Date().timeIntervalSince(t0) < 6 {
+                let up = pickerUp(app)
+                if up, firstUp == nil { firstUp = Date().timeIntervalSince(t0) }
+                if wasUp, !up { dropped += 1 }
+                wasUp = up
+            }
+            let ok = wasUp && dropped == 0
+            if ok { stayed += 1 }
+            note("\(item) keyboard \(keyboardUp ? "up" : "down") (at the tap: \(kb ? "up" : "down")) run \(run): \(ok ? "stayed" : "went away") · first up \(firstUp.map { String(format: "%.1f s", $0) } ?? "never") · dropped \(dropped)×")
+            if run == 1 { shot(app, "\(item)-keyboard-\(keyboardUp ? "up" : "down")-6s") }
+            if wasUp { closePicker(app) } else { Thread.sleep(forTimeInterval: 1) }
+        }
+        note("RESULT \(item) keyboard \(keyboardUp ? "up" : "down"): stayed \(stayed)/\(offered)")
+        XCTAssertEqual(stayed, offered, "\(item) keyboard \(keyboardUp ? "up" : "down"): the picker stayed \(stayed) of \(offered)")
+    }
+
+    func testFileKeyboardUp() { pickerRuns(item: "composer.plus.file", keyboardUp: true) }
+    func testFileKeyboardDown() { pickerRuns(item: "composer.plus.file", keyboardUp: false) }
+    func testPhotosKeyboardUp() { pickerRuns(item: "composer.plus.photos", keyboardUp: true) }
+    func testPhotosKeyboardDown() { pickerRuns(item: "composer.plus.photos", keyboardUp: false) }
+    func testCameraKeyboardUp() { pickerRuns(item: "composer.plus.camera", keyboardUp: true) }
+    func testCameraKeyboardDown() { pickerRuns(item: "composer.plus.camera", keyboardUp: false) }
+}

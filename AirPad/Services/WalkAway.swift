@@ -468,10 +468,19 @@ enum WalkAway {
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.bounceWait, execute: w)
         }
         private var bounceBackAt: Date?
+        /// Review — the answer is still being written in the app (back for real within `bounceWait`, or never gone):
+        /// a copy that finishes now is not used; a later leave hands over a fresh one.
+        var writingHere: Bool { Turn.current === self && !foregroundStopped && !ended }
+        func dropFinishedCopy() {
+            pendingCancel?.cancel(); pendingCancel = nil
+            bgTask = nil; handedOff = false
+            Turn.live.removeAll { $0 === self }
+        }
         /// Cancel the started copy because the answer goes on here (back before leaving, finished on screen). Its
         /// completion is then not a failure (`Background.cancelledHere`).
         func cancelCopy() {
-            if let id = bgTask?.taskIdentifier { Background.shared.cancelledHere.insert(id) }
+            // Review: only a task still running gets a completion to ignore (a finished one would stay in the set).
+            if let t = bgTask, t.state == .running || t.state == .suspended { Background.shared.cancelledHere.insert(t.taskIdentifier) }
             bgTask?.cancel(); bgTask = nil
             handedOff = false
             Turn.live.removeAll { $0 === self }
@@ -822,11 +831,19 @@ enum WalkAway {
                 if Background.shared.cancelledHere.remove(task.taskIdentifier) != nil {
                     WalkAway.log("background task \(task.taskIdentifier): cancelled because the answer went on in the app: not a failure"); return
                 }
+                let takenBack = Background.shared.cancelledOnReturn.remove(task.taskIdentifier) != nil
                 if let turn = Turn.live.first(where: { $0.messageID == tag.messageID }), let current = turn.currentTaskID,
                    current != task.taskIdentifier {
                     WalkAway.log("background task \(task.taskIdentifier) isn't the copy this turn waits on (task \(current)): ignored"); return
                 }
-                if Background.shared.cancelledOnReturn.remove(task.taskIdentifier) != nil {
+                if let turn = Turn.live.first(where: { $0.messageID == tag.messageID }), turn.writingHere, !takenBack {
+                    if tag.route == RouteKind.claude.rawValue, error == nil, status == 200, let u = WalkAway.parse(data, route: tag.route)?.usage {
+                        CloudSpend.record(u, model: tag.model, countsAnswer: false)   // it was paid for
+                    }
+                    WalkAway.log("background task \(task.taskIdentifier) finished while the answer was still writing in the app: not used")
+                    turn.dropFinishedCopy(); return
+                }
+                if takenBack {
                     WalkAway.log("background task \(task.taskIdentifier): taken back on return (asked again here)")
                 }
                 // Step 5 — a search-loop step: its continuation reads the reply (more searches, or the answer).

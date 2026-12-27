@@ -112,7 +112,7 @@ struct CloudAnswerFooter: View {
         s += " · this chat \(approx(chatApprox))\(ClaudePrices.dollars(chat.dollars))\(uncounted(chat.unpriced)) · today \(approx(today.approx))\(ClaudePrices.dollars(today.dollars))\(uncounted(today.unpriced))"
         s += " (estimates, prices of \(ClaudePrices.asOfDisplay)"
         if info.estimateApprox == true, let b = ClaudePrices.quote(for: info.model)?.basis {
-            s += "; ≈ \(ClaudeCatalog.fallbackName(info.model)) priced as \(b)"
+            s += "; ≈: \(ClaudeCatalog.fallbackName(info.model)) priced as \(b)"
         }
         s += ")"
         return s

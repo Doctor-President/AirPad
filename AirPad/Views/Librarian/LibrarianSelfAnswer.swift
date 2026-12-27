@@ -19,18 +19,22 @@ enum LibrarianSelfQuestion {
 enum LibrarianActionRequest {
     static let answer = "I can't add to or change your library yet: for now I can read it and answer from it. To keep something from this chat, copy it into an entry yourself."
     private static let lead = #"^\s*(?:(?:hey|so|ok|okay|please|now|then|also),?\s+)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|i\s+want\s+you\s+to\s+|i'?d\s+like\s+you\s+to\s+)?(?:go\s+ahead\s+and\s+)?"#
-    private static let target = #"(?:library|entry|entries|note|notes|airpad|card)\b"#
+    // Review: library words only ("card" caught "make a card for my mom"); objects that are things kept, not text to
+    // work on ("add the totals in my note" is arithmetic); verbs that act on the library, not ones that produce text
+    // ("edit my note to sound formal", "summarize this into a short note" are writing the model can do in the chat).
+    private static let target = #"(?:library|entry|entries|note|notes|airpad)\b"#
+    private static let kept = #"(?:this|that|it|these|those|them|(?:the|this|that|a|an|my)\s+(?:link|links|url|address|photo|picture|pictures|file|quote|idea|answer|reply|summary|chat|conversation|list|page|article|note|paragraph|line))"#
     static let patterns: [String] = [
         // "Save this to my library", "Can you add this link to my Japan entry?", "put that in my notes"
-        lead + #"(?:save|add(?!\s+up)|put|store|file|attach|link|append|insert|bookmark|copy|paste|move)\s+(?:this|that|it|these|those|them|(?:the|a|an|my)\s+\w+(?:\s+\w+)?|\w+)\s+(?:to|in|into|onto|under|with)\s+(?:a\s+|an\s+|the\s+|my\s+|this\s+|that\s+|your\s+)?(?:new\s+)?(?:\w+\s+)?"# + target,
+        lead + #"(?:save|add|put|store|file|attach|append|insert|bookmark)\s+"# + kept + #"\s+(?:to|in|into|onto|under|with)\s+(?:a\s+|an\s+|the\s+|my\s+|this\s+|that\s+|your\s+)?(?:new\s+)?(?:\w+\s+)?"# + target,
         // "Make a note of this", "Create an entry for this trip"
-        lead + #"(?:create|make|start|add|open)\s+(?:me\s+)?(?:a|an)\s+(?:new\s+)?(?:entry|note|card)\b"#,
+        lead + #"(?:create|make|start|add|open)\s+(?:me\s+)?(?:a|an)\s+(?:new\s+)?(?:entry|note)\b"#,
         // "Save this chat", "Bookmark that link"
         lead + #"(?:save|store|bookmark)\s+(?:this|that|it|these|those|the\s+(?:chat|answer|conversation|link|summary|reply|response))\b"#,
         // "Update my note about the trip", "Delete the entry about the old car", "Rename this entry"
-        lead + #"(?:update|edit|change|rename|delete|remove|tag|retitle|archive|move)\s+(?:my|the|this|that|an?)\s+(?:\w+\s+)?"# + target,
-        // "Summarize this chat into a note", "Turn this into an entry"
-        lead + #"(?:summari[sz]e|turn|convert)\s+.{1,60}?\s+into\s+(?:a|an)\s+(?:new\s+)?(?:\w+\s+)?(?:entry|note|card)\b"#,
+        lead + #"(?:update|rename|delete|remove|tag|retitle|archive)\s+(?:my|the|this|that|an?)\s+(?:\w+\s+)?"# + target,
+        // "Turn this into an entry"
+        lead + #"(?:turn|convert|save)\s+.{1,60}?\s+(?:into|as)\s+(?:a|an)\s+(?:new\s+)?(?:library\s+)?entry\b"#,
     ]
     static func matches(_ q: String) -> Bool {
         let t = q.replacingOccurrences(of: "\u{2019}", with: "'")
@@ -181,12 +185,15 @@ enum LibrarianSelfAnswerSelfTest {
         // Fix-up 2 (E) — a request to save, add or change something in the library gets the app's honest line.
         let act = ["Save this to my library", "Can you add this link to my Japan entry?", "Please make a new entry for this",
                    "Make a note of this", "Save this chat", "Could you update my note about the trip?",
-                   "Delete the entry about the old car", "Summarize this chat into a note", "Turn this into an entry",
+                   "Delete the entry about the old car", "Turn this into an entry",
                    "Add a note to the entry", "put that in my notes", "Can you create an entry with this?", "Rename this entry"]
         let notAct = ["How do I add an entry?", "What did I save in my library?", "Can you add up the numbers in my note?",
                       "Keep it short", "Keep that in mind", "Write a note to my landlord about the leak",
                       "Can you summarize my notes from June?", "What's in my library about Japan?", "Find the entry about the trip",
-                      "Can you make sense of my notes?", "Did I add anything to my library last week?", "What can you do here?"]
+                      "Can you make sense of my notes?", "Did I add anything to my library last week?", "What can you do here?",
+                      "Make a card for my mom's birthday", "Can you make a card game?", "Can you add the totals in my budget note?",
+                      "Turn this recipe into a flash card", "Summarize this article into a short note", "Edit my note to sound more formal",
+                      "Move on to the next note"]   // review
         let missAct = act.filter { !LibrarianActionRequest.matches($0) }, hitNotAct = notAct.filter(LibrarianActionRequest.matches)
         row("action-request-gets-the-apps-line", missAct.isEmpty, missAct.joined(separator: " | "))
         row("action-request-leaves-questions-alone", hitNotAct.isEmpty, hitNotAct.joined(separator: " | "))

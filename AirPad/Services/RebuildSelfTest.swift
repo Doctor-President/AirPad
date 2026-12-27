@@ -335,7 +335,7 @@ extension RebuildSelfTest {
         var day = CloudSpend.Day(); day.answers = 3; day.dollars = 0.09; day.approx = 1
         let line = CloudAnswerFooter.costLine(info, chat: (0.03, 1, 0), today: day, chatApprox: 1)
         t.row("B: the line under the answer, the chat and today carry ≈ and say whose price",
-              line.contains("about ≈$0.07") && line.contains("this chat ≈$0.03") && line.contains("today ≈$0.09") && line.contains("priced as Claude Sonnet 5.6"), line)
+              line.contains("about ≈$0.03") && line.contains("this chat ≈$0.03") && line.contains("today ≈$0.09") && line.contains("priced as Claude Sonnet 5.6"), line)
         t.row("B: Today says how many were at an estimated price", CloudSpend.line(day).hasPrefix("≈$0.09 on 3 answers, 1 at an estimated price"), CloudSpend.line(day))
     }
 

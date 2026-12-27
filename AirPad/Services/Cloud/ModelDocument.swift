@@ -107,7 +107,9 @@ struct ModelDocument: Sendable, Equatable {
                 var value: String?
                 switch a.widgetFieldType {
                 case .text, .choice:
+                    // Review: one field, one line (a multi-line answer counted as several fields in `fieldsThatFit`).
                     value = a.widgetStringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .split(whereSeparator: \.isNewline).joined(separator: " / ")
                 case .button:
                     switch a.widgetControlType {
                     case .checkBoxControl: value = a.buttonWidgetState == .onState ? "ticked" : nil
@@ -124,12 +126,20 @@ struct ModelDocument: Sendable, Equatable {
                 guard let v = value, !v.isEmpty else { continue }
                 let label = Self.fieldLabel(a, page: page, widgets: onPage)   // only for a filled field (one selection each)
                 var line = "\(label): \(v)"
+                // Review: a box or radio button whose tooltip is its group's question ("Filing status") says which option
+                // was chosen from the words beside it: "Filing status: Single", "Animals kept: Dogs (ticked)".
+                if a.widgetFieldType == .button, let tu = Self.tooltip(a), let beside = Self.printedLabel(a, page: page, widgets: onPage),
+                   !tu.lowercased().contains(beside.lowercased()), !beside.lowercased().contains(tu.lowercased()) {
+                    line = a.widgetControlType == .radioButtonControl ? "\(tu): \(beside)" : "\(tu): \(beside) (ticked)"
+                }
                 // A radio button with no words beside it: its export value when that is a word ("Monthly"), not a counter.
                 if a.widgetControlType == .radioButtonControl, label == shortName(a.fieldName ?? ""),
                    case let st = clean(a.buttonWidgetStateString), !st.isEmpty, Int(st) == nil, st != "Off" { line = "\(label): \(st)" }
                 // A field shown on two pages appears once (keyed by its internal name, which two different boxes never share,
                 // so two questions each answered "Yes" both stay).
-                if seen.insert((a.fieldName ?? line) + "\u{1F}" + line).inserted { out.lines.append(line) }
+                // Review: keyed by the field (and a box's own export value), so a field on two pages counts once.
+                let key = a.fieldName.map { $0 + "\u{1F}" + (a.widgetFieldType == .button ? a.buttonWidgetStateString : "") } ?? line
+                if seen.insert(key).inserted { out.lines.append(line) }
             }
         }
         // An XFA form keeps its fields outside the PDF's own form: nothing above can see them.
@@ -141,12 +151,14 @@ struct ModelDocument: Sendable, Equatable {
     /// beside it on the page (right of a box or a radio button, left of a text or choice field, up to the next field on
     /// that line), else the last part of its internal name without the counters. Never the full internal name.
     static func fieldLabel(_ a: PDFAnnotation, page: PDFPage?, widgets: [PDFAnnotation] = []) -> String {
-        if let tu = a.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/TU")) as? String {
-            let t = clean(tu)
-            if !t.isEmpty { return t }
-        }
+        if let t = tooltip(a) { return t }
         if let page, let beside = printedLabel(a, page: page, widgets: widgets) { return beside }
         return shortName(a.fieldName ?? "")
+    }
+    static func tooltip(_ a: PDFAnnotation) -> String? {
+        guard let tu = a.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/TU")) as? String else { return nil }
+        let t = clean(tu)
+        return t.isEmpty ? nil : t
     }
     /// The printed words beside a field, or nil.
     static func printedLabel(_ a: PDFAnnotation, page: PDFPage, widgets: [PDFAnnotation]) -> String? {

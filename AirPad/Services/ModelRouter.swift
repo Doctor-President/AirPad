@@ -2417,7 +2417,7 @@ enum WebReadability {
               let html = String(data: data, encoding: .utf8) else {
             return ToolResult(textForModel: "Couldn't fetch \(url.absoluteString).", links: [])
         }
-        let (text, cut) = readablePart(of: readableText(from: html), from: from, budget: budget)
+        let (text, cut) = readablePart(of: readableText(from: html, blockBreaks: true), from: from, budget: budget)
         return ToolResult(textForModel: text.isEmpty ? (from > 0 ? "There is no more text on this page." : "No readable text at this URL.") : text,
                           links: [], pageCut: cut)
     }
@@ -2442,12 +2442,14 @@ enum WebReadability {
     /// The result is the article, not the site chrome ("Skip Navigation … VISIT / APPLY").
     /// Returns "" (not a sentinel) when nothing readable remains — callers add their own.
     static func extractReadable(from html: String, budget: Int) -> String {
-        var text = readableText(from: html)
+        // Review: link entries (OGMetadataService) keep their text exactly as before (naming, summary, embeddings); only
+        // pages read for a model get F26's word breaks.
+        var text = readableText(from: html, blockBreaks: false)
         if text.count > budget { text = String(text.prefix(budget)) + "…" }
         return text
     }
     /// The whole readable text of a page (no cut).
-    static func readableText(from html: String) -> String {
+    static func readableText(from html: String, blockBreaks breaks: Bool = true) -> String {
         var cleaned = html
         for tag in ["script", "style", "nav", "header", "footer", "aside", "form"] {
             cleaned = removeBlocks(cleaned, tag: tag)
@@ -2459,7 +2461,7 @@ enum WebReadability {
             ?? firstRoleMainBlock(cleaned)
             ?? cleaned
         // Fix-up 2 (F26) — a block's end is a word break: "<h2>Results</h2><p>The" read "ResultsThe".
-        var text = stripTags(blockBreaks(region))
+        var text = stripTags(breaks ? blockBreaks(region) : region)
         text = decodeEntities(text)
         text = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         return text

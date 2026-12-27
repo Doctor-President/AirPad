@@ -2173,13 +2173,15 @@ final class ChatSession {
             let sealed = try await CloudBoundary.seal(draft)
             // The cost before sending, knowing the cache: the carried front at the read price while it's warm.
             let warm = Self.claudeCacheAt[id].map { Date().timeIntervalSince($0) < ClaudePrices.cacheLifetime } ?? false
-            var estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: libraryTurn))
-                .withCache(carriedTokens: CostEstimate.carriedTokens(sealed), warm: warm)
-            if webOn {
-                let likely = WebGrounding.isFactualQuestion(t.displayText) || WebGrounding.asksCurrentState(t.displayText)
-                    || WebGrounding.isTimeSensitive(t.displayText) || LibrarianState.looksLikeSearchIntent(t.displayText)
-                estimate = estimate.withSearch(.ownKey, likely: likely)
+            let likely = webOn && (WebGrounding.isFactualQuestion(t.displayText) || WebGrounding.asksCurrentState(t.displayText)
+                || WebGrounding.isTimeSensitive(t.displayText) || LibrarianState.looksLikeSearchIntent(t.displayText))
+            func estimateOf(_ s: SealedCloudRequest, noCache: Bool) -> CostEstimate {
+                var e = CostEstimate.of(s, typicalAnswer: CostEstimate.typicalAnswer(library: libraryTurn))
+                    .withCache(carriedTokens: noCache ? 0 : CostEstimate.carriedTokens(s), warm: noCache ? false : warm)
+                if webOn { e = e.withSearch(.ownKey, likely: likely) }
+                return e
             }
+            let estimate = estimateOf(sealed, noCache: false)
             lastEstimate = estimate
             LibRec.set("plan", .row([("estInputTokens", .int(estimate.inputTokens)), ("estPictureTokens", .int(estimate.pictureTokens)),
                                      ("carriedTokens", .int(estimate.carriedTokens)), ("cachedTokens", .int(estimate.cachedTokens)),
@@ -2232,16 +2234,20 @@ final class ChatSession {
                 // ★ Review fix 6 — the card may have waited minutes: the request is checked again against the Private set as
                 // it is NOW. Something marked Private meanwhile → the carry is rebuilt as the boundary builds it (that
                 // exchange and everything after out) and sealed again; this question's own reading → nothing is sent.
+                // ★ Review fix R2-7 — the rebuild uses the UNION of the Private set at card time and now, so the request can
+                // only shrink: an entry un-marked while the card waited doesn't bring its left-out exchanges back (more sent
+                // than the card showed). If it shrank, the estimate behind the cost line is the rebuilt request's.
                 #if DEBUG
                 if let hook = Self.debugWhileCardWaited { await hook() }
                 #endif
                 let nowPrivate = Set(await CloudBoundary.privateEntries().map(\.id))
-                if nowPrivate != privateIDs {
+                let unionPrivate = privateIDs.union(nowPrivate)
+                if unionPrivate != privateIDs {
                     if t.packetReads.contains(where: { nowPrivate.contains($0.nodeID) })
                         || t.pictures.contains(where: { $0.nodeID.map(nowPrivate.contains) == true }) {
                         throw CloudBoundaryError.privateContent("an entry this question read was marked Private while the card waited")
                     }
-                    var fresh = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: nowPrivate,
+                    var fresh = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: unionPrivate,
                                                    deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil })
                     let bareNow = !t.carryMaterial || choice == .withoutLibrary
                     if bareNow {
@@ -2258,6 +2264,7 @@ final class ChatSession {
                     d3.readEntries = entries
                     readEntries = entries
                     sealedToSend = try await CloudBoundary.seal(d3)
+                    lastEstimate = estimateOf(sealedToSend, noCache: choice == .withoutLibrary)   // R2-7 — priced as it goes
                     library = t.citations + Self.heldInRequest(t.heldCitations, carry: fresh, bare: bareNow, newMaterial: t.citations)   // R2-6
                     walkAway.candidates = library
                     LibRec.set("recheckedAfterCard", .bool(true))

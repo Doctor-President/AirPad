@@ -989,6 +989,28 @@ extension ChatRemembersSelfTest {
                   b6 == nil ? "nothing sent: \(chat6.lastError ?? "-")" : "card \(chat6.lastPlan != nil)")
         }
 
+        // R2-7 — un-marked Private while the card waited: the re-check uses the union of the Private set at card time and now,
+        // so the request can only shrink — the exchange left out when the card was shown stays out (before: it came back,
+        // more sent than the card showed), and what is sent is not larger than what the card priced.
+        if let ka = store.nodes.firstIndex(where: { $0.id == a.id }) {
+            let chatR7 = ChatSession()
+            await lib.groundedSend(query: "Summarise \"\(a.title)\" in two lines.", store: store, chat: chatR7)
+            store.nodes[ka].isPrivate = true; store.registerCloudBoundary()
+            ClaudeHand.mode = .always
+            ChatSession.debugWhileCardWaited = { store.nodes[ka].isPrivate = false; store.registerCloudBoundary() }
+            AnthropicClient.debugBodies = []
+            await lib.groundedSend(query: "Summarise \"\(b.title)\" in two lines.", store: store, chat: chatR7)
+            ChatSession.debugWhileCardWaited = nil
+            store.nodes[ka].isPrivate = false; store.registerCloudBoundary()
+            d.set(savedMode, forKey: ClaudeHand.modeKey)
+            let bR7 = bodies().first
+            let shown = chatR7.lastPlan?.card.estimate?.inputTokens
+            let sent = chatR7.lastEstimate?.inputTokens
+            t.row("R2-7 · un-marked Private while the card waited: the left-out exchange stays out; the request is not larger than the card showed",
+                  chatR7.lastPlan != nil && bR7.map { userTexts($0).count == 1 && !has($0, probeA) } == true && (sent ?? .max) <= (shown ?? 0),
+                  bR7 == nil ? "nothing sent: \(chatR7.lastError ?? "-")" : "user messages \(bR7.map { userTexts($0).count } ?? -1) · tokens sent \(sent ?? -1) ≤ shown \(shown ?? -1)")
+        }
+
         // Fix 7 — sitting 1's centre case: question 3 brings nothing new and cites [n] from question 1 → the chip opens that
         // entry, the sidecar records the mark, and the answer isn't marked general knowledge. (The stand-in cites the [n]s it
         // finds in the last message, so the question names the number the chat gave the entry.)

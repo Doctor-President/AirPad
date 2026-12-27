@@ -186,6 +186,21 @@ extension ChatRemembersSelfTest {
         await lib.groundedSend(query: "What does it say about \(words)?", store: store, chat: chat)
         t.row("C · a follow-up the phone's search puts on the held entry reads it again",
               lib.debugLastTurn?.readNodeIDs.contains(entry.id) == true, "mode \(lib.debugLastTurn?.mode ?? "none")")
+        // D — every search an answer ran (web and library) and every one kept back, in its exact words, under the answer.
+        typealias M = ChatSession.Message
+        let sWords = "tide tables for the harbour this weekend"
+        let msgs = [M(role: .user, text: "q1"), M(role: .assistant, text: "a1"), M(role: .user, text: "q2"),
+                    M(role: .activity, text: "", activity: .init(icon: "magnifyingglass", label: ToolResult.notSentRowLabel, detail: "kept back words", links: [])),
+                    M(role: .activity, text: "", activity: .init(icon: "magnifyingglass", label: "Searched the web", detail: sWords, links: [])),
+                    M(role: .activity, text: "", activity: .init(icon: "books.vertical", label: ClaudeLibraryRunner.searchedRow, detail: "kelp", links: [])),
+                    M(role: .assistant, text: "a2")]
+        let listed = CloudAnswerFooter.searches(for: msgs[6], in: msgs)
+        t.row("D · under the answer: each search in its exact words, in order, the kept-back one included; none from the question before",
+              listed.map { $0.detail ?? "" } == ["kept back words", sWords, "kelp"] && CloudAnswerFooter.searches(for: msgs[1], in: msgs).isEmpty
+                && listed.first?.label == ToolResult.notSentRowLabel)
+        t.row("D · the words are shown whole and quoted; a page's address as it is",
+              listed.count == 3 && ActivityRow.shownDetail(listed[1]) == "“\(sWords)”"
+                && ActivityRow.shownDetail(.init(icon: "doc.text", label: "Fetched a page", detail: "https://example.org/a", links: [])) == "https://example.org/a")
         // C8 — "Search the web instead" doesn't move the chat's switch.
         lib.pendingWebSearchOffer = "latest news about tides"
         await lib.acceptWebSearchOffer(store: store, chat: chat)

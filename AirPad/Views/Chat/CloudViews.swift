@@ -72,6 +72,7 @@ struct CloudAnswerFooter: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("cloud.cost")
                 readList(info)
+                searchList
                 if info.droppedHistoryTurns > 0 {
                     Text("Left out \(info.droppedHistoryTurns) earlier message\(info.droppedHistoryTurns == 1 ? "" : "s") of this chat: they read an entry that is private.")
                         .font(appFont.font(size: 12, relativeTo: .caption1))
@@ -119,6 +120,35 @@ struct CloudAnswerFooter: View {
         }
         s += ")"
         return s
+    }
+
+    /// Part D (T 12-27, ruling 2) — every search this answer ran (the web and the library), and every one kept back, in
+    /// its exact words, under the answer, without a tap. Read from the answer's own rows (`.activity` messages between its
+    /// question and it). Draft layout: one line each, "<what happened>: “<words>”".
+    static func searches(for answer: ChatSession.Message, in messages: [ChatSession.Message]) -> [ChatSession.ToolActivity] {
+        guard let i = messages.firstIndex(where: { $0.id == answer.id }) else { return [] }
+        var out: [ChatSession.ToolActivity] = []
+        var j = i - 1
+        while j >= 0, messages[j].role != .user {
+            if messages[j].role == .activity, let a = messages[j].activity, a.detail?.isEmpty == false { out.insert(a, at: 0) }
+            j -= 1
+        }
+        return out
+    }
+
+    @ViewBuilder private var searchList: some View {
+        let rows = Self.searches(for: message, in: session.messages)
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, a in
+                    Text("\(a.label): \(ActivityRow.shownDetail(a))")
+                        .font(appFont.font(size: 12, relativeTo: .caption1))
+                        .foregroundStyle(ChatTypography.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityIdentifier("cloud.searches")
+        }
     }
 
     private static var stillsExpand: Bool {

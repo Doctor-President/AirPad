@@ -655,25 +655,47 @@ struct ActivityRow: View {
         #endif
     }
 
+    /// A search's words in quotes (exactly as sent, or as kept back); a page's address as it is.
+    static func shownDetail(_ a: ChatSession.ToolActivity) -> String {
+        guard let d = a.detail else { return "" }
+        return d.hasPrefix("http://") || d.hasPrefix("https://") ? d : "“\(d)”"
+    }
+
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
             } label: {
-                HStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: activity.icon)
                         .font(.system(size: 12, weight: .semibold))
-                    Text(activity.label)
-                        .font(appFont.font(size: 13, weight: .medium, relativeTo: .footnote))
-                    if !activity.links.isEmpty {
-                        Text("· \(activity.links.count)")
-                            .font(appFont.font(size: 13, relativeTo: .footnote))
-                            .foregroundStyle(AppearancePalette.ink.opacity(0.4))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text(activity.label)
+                                .font(appFont.font(size: 13, weight: .medium, relativeTo: .footnote))
+                            if !activity.links.isEmpty {
+                                Text("· \(activity.links.count)")
+                                    .font(appFont.font(size: 13, relativeTo: .footnote))
+                                    .foregroundStyle(AppearancePalette.ink.opacity(0.4))
+                            }
+                        }
+                        // Part D (T 12-27, ruling 2) — the search's exact words, or the page's address, without a tap and
+                        // uncut, also for a search that was not sent. Structure and today's styling; the look is T's.
+                        if let detail = activity.detail, !detail.isEmpty {
+                            Text(Self.shownDetail(activity))
+                                .font(appFont.font(size: 12, relativeTo: .caption1))
+                                .foregroundStyle(AppearancePalette.ink.opacity(0.55))
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("activity.words")
+                        }
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(AppearancePalette.ink.opacity(0.4))
+                    if !activity.links.isEmpty {
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(AppearancePalette.ink.opacity(0.4))
+                    }
                 }
                 .foregroundStyle(AppearancePalette.ink.opacity(0.7))
                 .padding(.horizontal, 12)
@@ -684,13 +706,6 @@ struct ActivityRow: View {
 
             if expanded {
                 VStack(alignment: .leading, spacing: 10) {
-                    if let detail = activity.detail, !detail.isEmpty {
-                        Text(detail)
-                            .font(appFont.font(size: 12, relativeTo: .caption1))
-                            .foregroundStyle(AppearancePalette.ink.opacity(0.5))
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
                     ForEach(activity.links) { link in
                         Button {
                             if let url = URL(string: link.url) { openURL(url) }

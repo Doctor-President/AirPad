@@ -26,6 +26,9 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
     var libraryOnAt: Double? = nil
     var noticesAt: [String: Double]? = nil
     var summaryAt: Double? = nil
+    /// Review fix 15 — when this device first found the record's chat missing from chats.json (the record is pruned once the
+    /// chat has been gone a week; a chat that comes back clears it).
+    var goneSince: Double? = nil
 
     struct Question: Codable, Equatable, Sendable {
         var id: String                      // the user message's id
@@ -291,6 +294,21 @@ final class ChatReading {
     }
     func setAside(chat: UUID, ids: [String]) { edit(chat) { $0.setAside = ids.isEmpty ? nil : ids } }
     func setSummary(chat: UUID, _ s: String?) { let now = Date().timeIntervalSince1970; edit(chat) { $0.summary = s; $0.summaryAt = now } }
+    /// ★ Review fix 15 — the week-gone prune: a record whose chat is in `existing` is kept (and un-marked); one whose chat is
+    /// missing is marked when first seen missing and removed once it has been missing 7 days (a chat deleted on a released
+    /// build, or one whose delete reached this device by sync). Run at launch and after every sync change (`sweepAll`).
+    static let pruneAfter: Double = 7 * 24 * 3600
+    func pruneGone(existing: Set<String>, now: Double = Date().timeIntervalSince1970) {
+        for (k, r) in records {
+            if existing.contains(k) {
+                if r.goneSince != nil { var c = r; c.goneSince = nil; records[k] = c; scheduleSave() }
+            } else if let since = r.goneSince {
+                if now - since > Self.pruneAfter { removed.insert(k); records.removeValue(forKey: k); scheduleSave() }
+            } else {
+                var c = r; c.goneSince = now; records[k] = c; scheduleSave()
+            }
+        }
+    }
     func removeChat(_ chatID: UUID) { removed.insert(chatID.uuidString); records.removeValue(forKey: chatID.uuidString); scheduleSave() }
 
     /// Copies a question's ids from the device-only ledger (packets recorded before this build) into the sidecar.

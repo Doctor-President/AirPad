@@ -189,6 +189,13 @@ struct ChatMessageRow: View {
                             Label("Copy", systemImage: "doc.on.doc")
                         }
                     }
+                // Review fix 15 — Claude got this question as typed (nothing records what it read): said under it.
+                if session.olderVersionQuestions.contains(message.id) {
+                    Text(ChatSession.olderVersionNote)
+                        .font(appFont.font(size: 12, relativeTo: .caption1))
+                        .foregroundStyle(ChatTypography.secondaryText)
+                        .accessibilityIdentifier("chat.olderVersionNote")
+                }
                 }
             }
         case .assistant:

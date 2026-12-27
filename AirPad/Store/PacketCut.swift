@@ -161,6 +161,16 @@ enum ChatCopies {
     /// Every saved chat (launch, after a delete). The live chat is swept by its own session.
     static func sweepAll(_ chats: ChatStore, store: CorpusStore, except live: UUID?) async {
         deleted.formUnion(await store.tombstonedIDs())
+        // Review fix 15 — the device ledger's packet ids copied into the sidecar once (design §7), so a second device knows
+        // what those questions read; and the week-gone prune of records whose chat is no longer in chats.json.
+        await chats.loadIfNeeded()
+        await ChatReading.shared.loadIfNeeded()
+        for chat in chats.chats {
+            for m in chat.messages where m.role == .user && m.modelText != nil {
+                if let ids = CloudLedger.shared.packet(m.id), !ids.isEmpty { ChatReading.shared.adoptLedger(chat: chat.id, question: m.id, ids: ids) }
+            }
+        }
+        if !chats.chats.isEmpty { ChatReading.shared.pruneGone(existing: Set(chats.chats.map(\.id.uuidString))) }
         let nodes = Dictionary(store.nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var any = false
         for chat in chats.chats where chat.id != live {

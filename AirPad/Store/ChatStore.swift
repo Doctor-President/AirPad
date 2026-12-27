@@ -173,6 +173,7 @@ final class ChatStore {
     func delete(id: UUID) {
         chats.removeAll { $0.id == id }
         tombstones.insert(id)
+        ChatReading.shared.removeChat(id)   // review fix 15 — what the chat read goes with it
         Task { await save() }
     }
 

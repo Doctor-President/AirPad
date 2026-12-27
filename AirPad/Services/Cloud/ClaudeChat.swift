@@ -90,8 +90,11 @@ enum ClaudeChat {
         var webOff = false          // the chat lists the web tools but the Web search switch is off now
         var noWebKey = false        // a search key isn't saved
         var lookedAcrossLibrary: String? = nil   // F4: "nothing in the last 60 days, so I looked across the library"
+        var missingCarried = 0      // review fix 15: pictures / files from earlier in the chat whose bytes aren't on this device
     }
 
+    /// Review fix 15 — in the turn line when a carried picture or file's bytes aren't on this device (draft wording, T's).
+    static let missingCarriedLine = "A picture or file from earlier in this chat isn't on this device, so it wasn't sent."
     static func turnLine(_ f: TurnFacts) -> String {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US")
@@ -110,6 +113,7 @@ enum ClaudeChat {
         if f.rereadEntries > 0 { parts.append(f.rereadEntries == 1 ? "One entry changed since the chat read it; the copy here replaces the earlier one." : "\(f.rereadEntries) entries changed since the chat read them; the copies here replace the earlier ones.") }
         if f.picturesNotShown > 0 { parts.append("The entries read hold \(f.picturesNotShown) more picture\(f.picturesNotShown == 1 ? "" : "s") you were not shown; don't describe them.") }
         if let l = f.lookedAcrossLibrary { parts.append(l) }
+        if f.missingCarried > 0 { parts.append(missingCarriedLine) }
         if f.libraryOff { parts.append("Library access is off for this chat: don't offer to look in the library; if the question needs it, say access is off.") }
         if f.webOff { parts.append("Web search is off.") }
         if f.noWebKey { parts.append("Web search isn't set up (no search key is saved): if the question needs the web, say you can't search it here.") }

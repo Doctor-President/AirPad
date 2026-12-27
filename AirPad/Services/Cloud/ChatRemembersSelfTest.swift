@@ -748,6 +748,26 @@ extension ChatRemembersSelfTest {
         t.row("fix 14 · under the ceiling nothing is set aside",
               ChatSession.claudeHistory(chat14, record: rec14, privateIDs: [], deletedIDs: [], ledger: noLedger, compact: compact14).setAside.isEmpty)
 
+        // Fix 15 — owed smalls: the week-gone prune, the "older version" note, the missing-bytes turn line.
+        let gone = UUID(), back = UUID(), kept15 = UUID()
+        let others = Array(ChatReading.shared.records.values.filter { ![gone, back, kept15].map(\.uuidString).contains($0.id) })
+        var rGone = R(id: gone.uuidString); rGone.goneSince = 1_000
+        var rBack = R(id: back.uuidString); rBack.goneSince = 1_000
+        ChatReading.shared.debugReplace(others + [rGone, rBack, R(id: kept15.uuidString)])
+        let existing = Set(others.map(\.id)).union([back.uuidString, kept15.uuidString])
+        ChatReading.shared.pruneGone(existing: existing, now: 1_000 + ChatReading.pruneAfter + 60)
+        t.row("fix 15 · a record whose chat has been gone over a week is pruned; one whose chat came back is kept and un-marked",
+              ChatReading.shared.record(gone) == nil && ChatReading.shared.record(back)?.goneSince == nil && ChatReading.shared.record(kept15) != nil)
+        ChatReading.shared.removeChat(back); ChatReading.shared.removeChat(kept15)
+        let oq = M(role: .user, text: "What did my old note say?", modelText: "a packet from a build with no record\n\nQuestion: What did my old note say?")
+        let oa = claudeAnswer("It said hello.")
+        let older = ChatSession.claudeHistory([oq, oa], record: nil, privateIDs: [], deletedIDs: [], ledger: noLedger)
+        t.row("fix 15 · a question with no record is carried as typed and listed for the \"\(ChatSession.olderVersionNote)\" note",
+              older.olderVersionIDs == [oq.id] && older.turns.first?.content == oq.text)
+        var facts15 = ClaudeChat.TurnFacts(); facts15.missingCarried = 1
+        t.row("fix 15 · a carried picture or file whose bytes aren't on this device is said in the turn line",
+              ClaudeChat.turnLine(facts15).contains(ClaudeChat.missingCarriedLine) && !ClaudeChat.turnLine(ClaudeChat.TurnFacts()).contains(ClaudeChat.missingCarriedLine))
+
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries
         store.registerCloudBoundary()

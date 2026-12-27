@@ -2023,8 +2023,18 @@ final class ChatSession {
 
     func claudeCarry(deletedIDs: Set<String>) async -> ClaudeCarry {
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
-        return Self.claudeHistory(messages, record: ChatReading.shared.record(id), privateIDs: privateIDs, deletedIDs: deletedIDs,
-                                  ledger: CloudLedger.shared, compact: carryCompact ?? { _ in nil })
+        let c = Self.claudeHistory(messages, record: ChatReading.shared.record(id), privateIDs: privateIDs, deletedIDs: deletedIDs,
+                                   ledger: CloudLedger.shared, compact: carryCompact ?? { _ in nil })
+        noteOlderVersion(c)
+        return c
+    }
+    /// Review fix 15 — questions Claude got as typed because nothing records what they read (asked on an older version of
+    /// AirPad): the transcript says so under each (worked out with each Claude carry; not saved).
+    private(set) var olderVersionQuestions: Set<UUID> = []
+    static let olderVersionNote = "Asked on an older version of AirPad"
+    private func noteOlderVersion(_ c: ClaudeCarry) {
+        let ids = Set(c.olderVersionIDs)
+        if ids != olderVersionQuestions { olderVersionQuestions = ids }
     }
 
     func sendClaudeChat(_ t: ClaudeTurn) async {
@@ -2063,6 +2073,7 @@ final class ChatSession {
         var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
                                        deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, compact: carryCompact ?? { _ in nil })
         if !carry.newlySetAside.isEmpty { noteClaudeSetAside(carry, model: cloudModel, before: userID) }
+        noteOlderVersion(carry)
         if !t.carryMaterial {
             // Ruling 4, "Continue without them": the questions as typed and the answers; nothing the chat read goes.
             carry.turns = carry.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }

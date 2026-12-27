@@ -1147,6 +1147,7 @@ final class LibrarianState {
             return ChatSession.Message.Citation(index: n, nodeID: id, title: node.title, snippet: "")
         }
         runner.held = carry.numbers
+        t.facts.missingCarried = carry.missingBytes   // review fix 15
         if let attached { t.pictures = [attached] }
 
         // Step 6 — a question with a file attached is about the file: no first pass. Claude takes a PDF whole.

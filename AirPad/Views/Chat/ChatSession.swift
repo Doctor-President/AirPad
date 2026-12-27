@@ -1243,6 +1243,7 @@ final class ChatSession {
     /// later answer may quote it); Part E adds the notice. The scan in `CloudBoundary.seal` still reads all of it.
     nonisolated static func claudeHistory(_ msgs: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
                                           deletedIDs: Set<String>, ledger: CloudLedgerReading,
+                                          onDevice: Set<String>? = nil,
                                           bytes: (String) -> Data? = { ChatCarryCache.get($0) },
                                           compact: (UUID) -> String? = { _ in nil },
                                           ceilingTokens: Int = claudeCeilingTokens) -> ClaudeCarry {
@@ -1252,14 +1253,14 @@ final class ChatSession {
         // turn to turn; more is set aside only when the chat passes the ceiling again, down to ~110k, so it happens rarely.
         let sticky = Set((record?.setAside ?? []).compactMap { $0.hasPrefix(claudeAsidePrefix) ? UUID(uuidString: String($0.dropFirst(claudeAsidePrefix.count))) : nil })
         var aside = sticky
-        var out = claudeHistoryPass(msgs, record: record, privateIDs: privateIDs, deletedIDs: deletedIDs, ledger: ledger, bytes: bytes,
+        var out = claudeHistoryPass(msgs, record: record, privateIDs: privateIDs, deletedIDs: deletedIDs, ledger: ledger, onDevice: onDevice, bytes: bytes,
                                     aside: aside, compact: compact)
         func tokens(_ c: ClaudeCarry) -> Int { c.turns.reduce(0) { $0 + $1.content.count } / 4 }
         if tokens(out) > ceilingTokens {
             let floor = ceilingTokens * 11 / 15
             for id in out.packetQuestions where !aside.contains(id) && compact(id) != nil {
                 aside.insert(id)
-                out = claudeHistoryPass(msgs, record: record, privateIDs: privateIDs, deletedIDs: deletedIDs, ledger: ledger, bytes: bytes,
+                out = claudeHistoryPass(msgs, record: record, privateIDs: privateIDs, deletedIDs: deletedIDs, ledger: ledger, onDevice: onDevice, bytes: bytes,
                                         aside: aside, compact: compact)
                 if tokens(out) <= floor { break }
             }
@@ -1273,7 +1274,7 @@ final class ChatSession {
     nonisolated static let claudeAsidePrefix = "c:"
 
     nonisolated static func claudeHistoryPass(_ msgs: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
-                                              deletedIDs: Set<String>, ledger: CloudLedgerReading, bytes: (String) -> Data?,
+                                              deletedIDs: Set<String>, ledger: CloudLedgerReading, onDevice: Set<String>?, bytes: (String) -> Data?,
                                               aside: Set<UUID>, compact: (UUID) -> String?) -> ClaudeCarry {
         var out = ClaudeCarry()
         let chat = withoutDeclined(msgs.filter { $0.role != .activity })
@@ -1329,6 +1330,14 @@ final class ChatSession {
                     // No record of what it read: the question goes as typed (its packet can't be checked against Private).
                     out.olderVersion += 1
                     out.olderVersionIDs.append(m.id)
+                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
+                    continue
+                }
+                // ★ Review fix R2-1 — a packet holding an entry this device doesn't have (not in its library, not deleted: a
+                // half-synced library, e.g. the Mac has the chat but not the node yet) can't be checked against Private here
+                // (another device may have marked it): the question goes as typed (its answer follows, scanned) until the
+                // node arrives. Nothing is cut from the saved chat; no notice.
+                if let onDevice, (ids + (prevQ?.toolReads ?? []).map(\.id)).contains(where: { !onDevice.contains($0) && !removed($0) }) {
                     out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
                     continue
                 }
@@ -2014,6 +2023,7 @@ final class ChatSession {
         var absenceGuard: AbsenceGuard? = nil
         var facts = ClaudeChat.TurnFacts()
         var deletedIDs: Set<String> = []                // review fix 13: ChatCopies.deleted (tombstones + this device's deletes)
+        var onDevice: Set<String> = []                  // review fix R2-1: every entry id in this device's library
         var library: ClaudeLibraryTools? = nil          // Part D — runs search_library / read_entry
         var carryMaterial = true                        // ruling 4: "Continue without them" carries questions as typed
         /// The card's extra choices for coming back after a pause (ruling 4) are offered by the turn itself.
@@ -2027,10 +2037,10 @@ final class ChatSession {
     /// Chat remembers — what the chat carried into its last Claude request (for "This chat is holding…" and the card).
     private(set) var lastCarry: ClaudeCarry? = nil
 
-    func claudeCarry(deletedIDs: Set<String>) async -> ClaudeCarry {
+    func claudeCarry(deletedIDs: Set<String>, onDevice: Set<String>) async -> ClaudeCarry {
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         let c = Self.claudeHistory(messages, record: ChatReading.shared.record(id), privateIDs: privateIDs, deletedIDs: deletedIDs,
-                                   ledger: CloudLedger.shared, compact: carryCompact ?? { _ in nil })
+                                   ledger: CloudLedger.shared, onDevice: onDevice, compact: carryCompact ?? { _ in nil })
         noteOlderVersion(c)
         return c
     }
@@ -2077,7 +2087,7 @@ final class ChatSession {
         walkAway.candidates = library
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
-                                       deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, compact: carryCompact ?? { _ in nil })
+                                       deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, compact: carryCompact ?? { _ in nil })
         if !carry.newlySetAside.isEmpty { noteClaudeSetAside(carry, model: cloudModel, before: userID) }
         noteOlderVersion(carry)
         if !t.carryMaterial {
@@ -2198,7 +2208,7 @@ final class ChatSession {
                         throw CloudBoundaryError.privateContent("an entry this question read was marked Private while the card waited")
                     }
                     var fresh = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: nowPrivate,
-                                                   deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, compact: carryCompact ?? { _ in nil })
+                                                   deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, compact: carryCompact ?? { _ in nil })
                     let bareNow = !t.carryMaterial || choice == .withoutLibrary
                     if bareNow {
                         fresh.turns = fresh.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }

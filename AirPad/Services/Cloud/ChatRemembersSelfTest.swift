@@ -351,7 +351,7 @@ extension ChatRemembersSelfTest {
         store.nodes[k].isPrivate = true; store.registerCloudBoundary()
         ChatCopies.sweep(chat2, store: store)
         ChatCopies.choose(chat2, entry: b.id, remove: true)
-        let carry2 = await chat2.claudeCarry(deletedIDs: ChatCopies.deleted)
+        let carry2 = await chat2.claudeCarry(deletedIDs: ChatCopies.deleted, onDevice: Set(store.nodes.map(\.id)))
         t.row("E · \"Remove those answers\": the exchange that read it goes, the rest of the chat stays and is carried again",
               !chat2.messages.contains { $0.text.contains(b.title) } && chat2.messages.contains { $0.text == "What is the capital of France?" }
                 && carry2.dropped == 0 && !carry2.turns.isEmpty, "dropped \(carry2.dropped) · turns \(carry2.turns.count)")
@@ -734,6 +734,17 @@ extension ChatRemembersSelfTest {
         t.row("fix 13 · an entry merely missing from a half-synced library is not cut; a deleted one is",
               missing.turns.first?.content.contains("oyster beds need cold water") == true
                 && deleted.turns.first.map { !$0.content.contains("oyster beds") && $0.content.contains(PacketCut.line(1)) } == true)
+
+        // R2-1 — an entry this device doesn't have yet (no node, not deleted): the question goes as typed with its answer (still
+        // scanned) until the node arrives; nothing of the saved chat is cut. With the node here, the packet goes as before.
+        let notHere = ChatSession.claudeHistory([mq, ma], record: rec13, privateIDs: [], deletedIDs: [], ledger: noLedger, onDevice: ["e-other"])
+        let here = ChatSession.claudeHistory([mq, ma], record: rec13, privateIDs: [], deletedIDs: [], ledger: noLedger, onDevice: ["e-oyster"])
+        t.row("R2-1 · a question whose packet holds an entry not on this device goes as typed (+ its answer); with the node here, its packet",
+              notHere.turns.count == 2 && notHere.turns[0].content == mq.text && notHere.turns[0].typed == [mq.text]
+                && notHere.turns[1].content.contains("Cold water") && notHere.numbers.isEmpty && notHere.dropped == 0
+                && mq.modelText?.contains("oyster beds need cold water") == true
+                && here.turns.first?.content.contains("oyster beds need cold water") == true,
+              "not here: \(notHere.turns.map { String($0.content.prefix(20)) }) · here: \(here.turns.count)")
 
         // Fix 14 — over the ceiling the oldest reading is set aside as one line per entry; with that remembered (sticky), the
         // next turn's carried front is byte-identical. (A small ceiling stands in for ~150k tokens.)

@@ -584,6 +584,21 @@ extension ChatRemembersSelfTest {
                 && h2.turns[1].content.contains("pier was painted") && h2.turns[2].content == cq.modelText
                 && !h2.turns.contains { $0.content.contains("small-model packet body") },
               h2.turns.map { String($0.content.prefix(24)) }.joined(separator: " | "))
+
+        // Fix 4 — an entry Claude read with read_entry, marked Private since: that exchange and everything after are left out,
+        // from the synced record alone (a second device: no ledger).
+        let tq = M(role: .user, text: "Look in my library for the kelp notes")
+        let ta = claudeAnswer("The kelp notes say harvest in June [1].", citations: nil)
+        let tq2 = M(role: .user, text: "Thanks. Anything else?")
+        let ta2 = claudeAnswer("Nothing more.")
+        var rec4 = R(id: UUID().uuidString)
+        rec4.questions = [R.Question(id: tq.id.uuidString, reads: [], answer: ta.id.uuidString,
+                                     toolReads: [.init(id: "e-kelp", whole: true, n: 1, at: 0)]),
+                          R.Question(id: tq2.id.uuidString, reads: [], answer: ta2.id.uuidString)]
+        let h4 = ChatSession.claudeHistory([tq, ta, tq2, ta2], record: rec4, privateIDs: ["e-kelp"], existingIDs: nil, ledger: noLedger)
+        let h4c = ChatSession.claudeHistory([tq, ta, tq2, ta2], record: rec4, privateIDs: [], existingIDs: nil, ledger: noLedger)
+        t.row("fix 4 · second device: an entry Claude read by tool, now Private, leaves that exchange and everything after out",
+              h4.turns.isEmpty && h4.dropped >= 4 && h4c.turns.count == 4, "turns \(h4.turns.count) · dropped \(h4.dropped) · control \(h4c.turns.count)")
     }
 }
 #endif

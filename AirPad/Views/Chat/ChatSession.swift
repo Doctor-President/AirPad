@@ -1268,6 +1268,12 @@ final class ChatSession {
                 lastQuestion = q
                 let prevQ = previousQ
                 previousQ = q
+                // ★ Review fix 4 — an entry Claude read with read_entry while answering this question, since marked Private,
+                // leaves this exchange and everything after out: from the synced record, so a second device without this
+                // device's ledger does the same (its text was in the tool exchange; the answer may quote it).
+                if (q?.toolReads ?? []).contains(where: { privateIDs.contains($0.id) }) {
+                    tainted = true; out.dropped += 1; continue
+                }
                 let ids = q.map { $0.reads.map(\.id) } ?? ledger.packetIDs(m.id)
                 guard var packet = m.modelText else {
                     out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))

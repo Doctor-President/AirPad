@@ -1156,6 +1156,7 @@ final class LibrarianState {
             guard let node = store.nodes.first(where: { $0.id == id }), CloudBoundary.admit(node) else { return nil }
             return ChatSession.Message.Citation(index: n, nodeID: id, title: node.title, snippet: "")
         }
+        runner.held = carry.numbers
         if let attached { t.pictures = [attached] }
 
         // Step 6 — a question with a file attached is about the file: no first pass. Claude takes a PDF whole.
@@ -1232,6 +1233,7 @@ final class LibrarianState {
             let facts = computedFacts(query: query, candidates: candidates, store: store, allowance: 4_000)
             t.material = context + (facts.map { "\n\n" + $0 } ?? "")
             t.citations = Self.citationChips(from: candidates, store: store)
+            for c in t.citations { if let id = c.nodeID, runner.held[id] == nil { runner.held[id] = c.index } }   // fix 10
             t.alwaysCiteIndices = Self.alwaysCiteNumbers(candidates)
             t.readReceipt = receipt
             let now = Date().timeIntervalSince1970
@@ -4234,10 +4236,14 @@ extension LibrarianState {
     weak var state: LibrarianState?
     weak var chat: ChatSession?
     let on: Bool
-    /// This turn's search results: the number in the list → the entry.
+    /// Review fix 10 — every entry listed this turn, by the chat-wide number it was listed under (never reset by a later
+    /// search, so read_entry(n) always means the entry shown as n).
     private var listed: [Int: String] = [:]
-    /// Entries already given a chat-wide number this turn (read twice → the same number).
+    /// Entries given a chat-wide number this turn (listed or read twice → the same number).
     private var numbered: [String: Int] = [:]
+    /// What the chat already holds (and this question's own material): entry → its chat-wide number. Set by the turn.
+    var held: [String: Int] = [:]
+    private(set) var highestNumber = 0
     /// Part C — set when a tool reached for the library while it was off (the app's notice follows the answer).
     private(set) var reachedWhileOff = false
     /// Part D — the card part-way through an answer (Part 0 item 4): asked before a read would take the turn over the
@@ -4260,7 +4266,7 @@ extension LibrarianState {
     static let readRow = "Read an entry"
     static let offRow = "Didn't look in your library: access is off for this chat"
 
-    func searchLibrary(input: [String: Any], background: Bool) async -> ClaudeLibraryResult {
+    func searchLibrary(input: [String: Any], firstFree: Int, background: Bool) async -> ClaudeLibraryResult {
         let q = ((input["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard on else {
             reachedWhileOff = true
@@ -4293,30 +4299,38 @@ extension LibrarianState {
             }
         }
         let top = Array(ids.prefix(10))
-        listed = [:]
         #if DEBUG
         debugListedAll.formUnion(ids)
         #endif
         let df = DateFormatter(); df.locale = Locale(identifier: "en_US"); df.dateFormat = "d MMM yyyy"
         var lines: [String] = []
-        for (i, id) in top.enumerated() {
+        var next = max(firstFree, highestNumber + 1)
+        for id in top {
             guard let n = store.nodes.first(where: { $0.id == id }) else { continue }
-            listed[i + 1] = id
+            // Review fix 10 — the chat-wide number: the one the chat gave it, or the one this turn did, or a new one.
+            let k: Int
+            if let h = held[id] ?? numbered[id] { k = h } else { k = next; next += 1; highestNumber = max(highestNumber, k) }
+            numbered[id] = k
+            listed[k] = id
             let gist = (n.substrateSummary?.isEmpty == false ? n.substrateSummary! : n.summary).prefix(200)
-            lines.append("\(i + 1). \(n.title.isEmpty ? "Untitled" : n.title) · \(df.string(from: n.createdAt))" + (gist.isEmpty ? "" : " · \(gist)"))
+            lines.append("\(k). \(n.title.isEmpty ? "Untitled" : n.title) · \(df.string(from: n.createdAt))" + (gist.isEmpty ? "" : " · \(gist)")
+                         + (held[id] != nil ? " · already in this chat" : ""))
         }
         let text = lines.isEmpty ? "No entries match \"\(q)\"." : "Entries matching \"\(q)\" (read one whole with read_entry and its number):\n" + lines.joined(separator: "\n")
         return .init(text: text, activity: .init(icon: "books.vertical", label: lines.isEmpty ? Self.searchedRow + " — nothing matched" : Self.searchedRow,
                                                  detail: q, links: []))
     }
 
-    func readEntry(input: [String: Any], number: Int, background: Bool) async -> ClaudeLibraryResult {
+    func readEntry(input: [String: Any], background: Bool) async -> ClaudeLibraryResult {
         guard on else {
             reachedWhileOff = true
             return .init(text: Self.offText, isError: true, activity: .init(icon: "doc.text", label: Self.offRow, detail: nil, links: []))
         }
         let k = (input["number"] as? Int) ?? Int((input["number"] as? String) ?? "") ?? -1
-        guard let id = listed[k] else { return .init(text: "No entry has number \(k) in the last search. Search first, then read by its number.", isError: true) }
+        // Review fix 10 — n is the chat-wide number the search listed it under (or one the chat already holds).
+        guard let id = listed[k] ?? held.first(where: { $0.value == k })?.key else {
+            return .init(text: "No entry has number \(k) in this chat's search results. Search first, then read by its number.", isError: true)
+        }
         let read: (Node, String)? = await CloudBoundary.$building.withValue(true) {
             guard let n = store.nodes.first(where: { $0.id == id }), CloudBoundary.admit(n), !store.isHidden(n) else { return nil }
             return (n, await store.readInFullText(nodeID: id))
@@ -4342,7 +4356,7 @@ extension LibrarianState {
             }
             spentUSD += cost
         }
-        let n = numbered[id] ?? number
+        let n = held[id] ?? numbered[id] ?? k
         numbered[id] = n
         let c = LibrarianState.NumberedCandidate(number: n, payload: .entry(.init(nodeID: id, title: node.title, text: text, score: 1, partial: false)), origin: .new)
         let block = LibrarianState.claudeReadBlock(c, store: store)

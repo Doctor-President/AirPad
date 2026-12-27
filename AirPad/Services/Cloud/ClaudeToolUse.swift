@@ -385,7 +385,9 @@ struct ClaudeLoopState: @unchecked Sendable {
     var refusedAfterLimit = false
     var carries: Bool { sealed.draft.carries }
     /// The number the next thing found gets.
-    var nextNumber: Int { numberBase + found.count + 1 }
+    /// Review fix 10 — after the chat's material, everything found this turn, and every number the library search handed
+    /// out (an entry listed by search_library keeps the number it was listed under).
+    @MainActor var nextNumber: Int { max(numberBase, found.map(\.index).max() ?? 0, library?.highestNumber ?? 0) + 1 }
 
     /// The copy a walk-away continuation starts from: no cost or rows of its own yet (the steps on screen are counted and
     /// shown already).
@@ -483,8 +485,8 @@ struct ClaudeLoopState: @unchecked Sendable {
         if name == ClaudeChat.searchLibrary || name == ClaudeChat.readEntry {
             guard let library else { return ("The library can't be read for this question. Answer from what the conversation holds.", true) }
             let r = name == ClaudeChat.searchLibrary
-                ? await library.searchLibrary(input: input, background: background)
-                : await library.readEntry(input: input, number: nextNumber, background: background)
+                ? await library.searchLibrary(input: input, firstFree: nextNumber, background: background)
+                : await library.readEntry(input: input, background: background)
             if let a = r.activity { activities.append(a) }
             for c in r.citations where !found.contains(where: { $0.nodeID == c.nodeID }) { found.append(c) }
             for e in r.reads where !libraryReads.contains(where: { $0.nodeID == e.nodeID }) { libraryReads.append(e) }
@@ -598,9 +600,13 @@ struct ClaudeLoopState: @unchecked Sendable {
 /// Runs Claude's `search_library` and `read_entry` for one turn, inside the Private boundary (`CloudBoundary.building`):
 /// a Private entry is invisible to both, and what they return is scanned again by `CloudBoundary.extend`.
 @MainActor protocol ClaudeLibraryTools: AnyObject {
-    func searchLibrary(input: [String: Any], background: Bool) async -> ClaudeLibraryResult
-    /// `number`: the chat-wide number the entry gets if it is new to the chat.
-    func readEntry(input: [String: Any], number: Int, background: Bool) async -> ClaudeLibraryResult
+    /// Review fix 10 — each result is listed under its chat-wide number: the number the chat already gave it, or a new one
+    /// from `firstFree` on (kept for the rest of the turn).
+    func searchLibrary(input: [String: Any], firstFree: Int, background: Bool) async -> ClaudeLibraryResult
+    /// Reads the entry listed under that chat-wide number (an entry the chat holds keeps its number).
+    func readEntry(input: [String: Any], background: Bool) async -> ClaudeLibraryResult
+    /// The highest new number the search handed out this turn (0: none).
+    var highestNumber: Int { get }
 }
 struct ClaudeLibraryResult {
     var text: String

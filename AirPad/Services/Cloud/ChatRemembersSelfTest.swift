@@ -482,8 +482,8 @@ extension ChatRemembersSelfTest {
         if let pk = store.nodes.firstIndex(where: { $0.id == other.id }) {
             store.nodes[pk].isPrivate = true; store.registerCloudBoundary()
             let runner = ClaudeLibraryRunner(store: store, state: lib, chat: chat2, on: true)
-            let r = await runner.searchLibrary(input: ["query": other.title], background: false)
-            let rb = await runner.searchLibrary(input: ["query": other.title], background: true)
+            let r = await runner.searchLibrary(input: ["query": other.title], firstFree: 1, background: false)
+            let rb = await runner.searchLibrary(input: ["query": other.title], firstFree: 1, background: true)
             _ = (r, rb)
             t.row("A/D · a Private entry is invisible to search_library (on screen and away)", !runner.debugListedAll.contains(other.id),
                   "listed \(runner.debugListedAll.count)")
@@ -672,6 +672,31 @@ extension ChatRemembersSelfTest {
         t.row("fix 9 · cutting the last block keeps the turn line and the question; the other entry's footnote lines stay",
               !cut9b.contains("Oyster") && !cut9b.contains("oyster") && cut9b.contains("[2] kelp footnote two") && cut9b.contains("kelp passage after a rule")
                 && cut9b.hasSuffix("(Today is Monday, January 5, 2026. This message carries 2 entries read in full, 2 passages.)\n\nQuestion: Compare them."), cut9b)
+
+        // Fix 10 — search_library lists by chat-wide number; read_entry(n) reads the entry shown as n; an entry the chat
+        // holds keeps its number (synthetic Sample Library entries, the words-only search, no network).
+        CloudBoundary.privateEntries = saved.entries
+        store.registerCloudBoundary()
+        if let e = store.nodes.first(where: { !$0.isMeta && !$0.isPrivate && !store.isHidden($0) && $0.title.split(separator: " ").count >= 2 }) {
+            let runner = ClaudeLibraryRunner(store: store, state: LibrarianState(), chat: ChatSession(), on: true)
+            runner.spentUSD = -1_000   // never the mid-answer card here
+            runner.held = [e.id: 3]
+            let r1 = await runner.searchLibrary(input: ["query": e.title], firstFree: 7, background: true)
+            let newNumber = r1.text.split(separator: "\n").compactMap { l -> Int? in
+                guard let dot = l.firstIndex(of: "."), let k = Int(l[..<dot]) else { return nil }
+                return k >= 7 ? k : nil
+            }.first
+            _ = await runner.searchLibrary(input: ["query": "harbour garden"], firstFree: 7, background: true)   // a later search resets nothing
+            let readHeld = await runner.readEntry(input: ["number": 3], background: true)
+            var newOK = true
+            if let k = newNumber {
+                let rn = await runner.readEntry(input: ["number": k], background: true)
+                newOK = rn.citations.first?.index == k && rn.citations.first?.nodeID != e.id
+            }
+            t.row("fix 10 · search lists by chat-wide number (a held entry under its own), read_entry(n) reads the entry shown as n after a later search",
+                  r1.text.contains("3. \(e.title)") && readHeld.citations.first?.nodeID == e.id && readHeld.citations.first?.index == 3 && newOK,
+                  String(r1.text.prefix(160)))
+        }
 
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries

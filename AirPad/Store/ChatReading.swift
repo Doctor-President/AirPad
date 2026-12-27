@@ -166,7 +166,7 @@ final class ChatReading {
     }
     /// The highest number any material in this chat carried (new material is numbered after it).
     func maxNumber(_ chatID: UUID) -> Int {
-        record(chatID)?.questions.flatMap { $0.reads.compactMap(\.n) }.max() ?? 0
+        record(chatID)?.questions.flatMap { ($0.reads + ($0.toolReads ?? [])).compactMap(\.n) }.max() ?? 0   // fix 10: tool reads too
     }
 
     // MARK: - Writing

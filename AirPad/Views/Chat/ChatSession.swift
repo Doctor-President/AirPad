@@ -2152,7 +2152,8 @@ final class ChatSession {
             }
             var st = ClaudeLoopState(sealed: sealedToSend, runner: .ownKey, question: t.displayText)
             st.allowed = filterAllowed
-            st.numberBase = max(carry.maxNumber, (t.citations.map(\.index).max() ?? 0))
+            // Fix 10 — never a number the chat used before (also one in an exchange left out).
+            st.numberBase = max(carry.maxNumber, (t.citations.map(\.index).max() ?? 0), ChatReading.shared.maxNumber(id))
             st.library = t.library
             st.webListed = t.web
             st.webOn = webOn

@@ -610,11 +610,12 @@ def tool_turn_impl(self, body, model, msgs):
                             last_tool = b.get("name")
         got = next((b for b in lastc if b.get("type") == "tool_result"), {}) if has_results else {}
         content = got.get("content") if isinstance(got.get("content"), str) else json.dumps(got.get("content"))
-        if last_tool == "search_library" and not got.get("is_error") and "1." in (content or ""):
+        listed = re.search(r"(?m)^(\d+)\. ", content or "")   # review fix 10: results carry chat-wide numbers
+        if last_tool == "search_library" and not got.get("is_error") and listed:
             tid = f"toolu_standin_read_{int(time.time() * 1000)}"
             text_block("Let me read the first one.")
             start({"type": "tool_use", "id": tid, "name": "read_entry", "input": {}})
-            ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"number": 1})}})
+            ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"number": int(listed.group(1))})}})
             stop()
             stop_reason = "tool_use"
         elif has_results:

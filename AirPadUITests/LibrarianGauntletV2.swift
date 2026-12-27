@@ -400,7 +400,7 @@ final class LibrarianGauntletV2: XCTestCase {
 
 /// CH ruling 5 (T 2026-10-07) — off-pillar Librarian features stay in V1 only if they're GREEN in the inventory
 /// pass. This is that pass for the ones a Simulator can check without a model: read-aloud (Play → Pause → Play on a
-/// seeded answer) and the Chats list's rename + delete (long-press menu). Dictation (needs a microphone) and pin-to-
+/// seeded answer) and the chats list's rename + delete (long-press menu; Part H: All chats in the Librarian panel). Dictation (needs a microphone) and pin-to-
 /// entry are not covered here. No Host needed: `-GauntletSeedChat` seeds the answers read aloud.
 final class OffPillarSmoke: XCTestCase {
 
@@ -464,13 +464,14 @@ final class OffPillarSmoke: XCTestCase {
         app.terminate()
     }
 
-    /// Pin a chat to an entry and unpin it again (the Chats list's long-press "Pin to entry…" → the entry picker).
+    /// Pin a chat to an entry and unpin it again (All chats' long-press "Pin to entry…" → the entry picker).
     /// Same scratch-library precondition as the rename/delete test.
     func testChatPinToEntryAndUnpin() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-OpenMap", "-OpenChatsList", "-UITestLibrary", "-UITestLibraryFresh", "-UITestSeedChats"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Chats"].waitForExistence(timeout: 20), "Chats list never opened")
+        // Part H — `-OpenChatsList` opens the Librarian panel's All chats (the Chats sheet is gone).
+        XCTAssertTrue(app.descendants(matching: .any)["chatHistory"].firstMatch.waitForExistence(timeout: 20), "All chats never opened")
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'What connections'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "no chat row")
         func menu(_ title: String) -> XCUIElement {
@@ -488,7 +489,7 @@ final class OffPillarSmoke: XCTestCase {
         XCTAssertTrue(pin.waitForExistence(timeout: 5), "no 'Pin to entry…' in the long-press menu")
         pin.tap()
         XCTAssertTrue(app.navigationBars["Pin chat to an entry"].waitForExistence(timeout: 5), "entry picker never opened")
-        // The picker's list is the LAST collection view (the Chats list is still underneath the sheet).
+        // The picker's list is the LAST collection view (All chats is still underneath the sheet).
         let lists = app.collectionViews
         let entry = lists.element(boundBy: max(0, lists.count - 1)).buttons.firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 5), "no entry to pin to")
@@ -510,7 +511,8 @@ final class OffPillarSmoke: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-OpenMap", "-OpenChatsList", "-UITestLibrary", "-UITestLibraryFresh", "-UITestSeedChats"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Chats"].waitForExistence(timeout: 20), "Chats list never opened")
+        // Part H — `-OpenChatsList` opens the Librarian panel's All chats (the Chats sheet is gone).
+        XCTAssertTrue(app.descendants(matching: .any)["chatHistory"].firstMatch.waitForExistence(timeout: 20), "All chats never opened")
         let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS 'What connections'"))
         let row = rows.firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "no chat row")

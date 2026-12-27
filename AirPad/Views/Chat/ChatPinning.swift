@@ -56,10 +56,9 @@ struct ChatsEntryBody: View {
         .contentShape(Rectangle())
     }
 
-    /// Deep-link into the chats sheet, pushed straight to this chat.
+    /// Part H — opens the Librarian panel with this chat loaded (the Mac: the column).
     private func open(_ chat: Chat) {
-        router.pendingChatToOpen = chat.id
-        router.showChatsList = true
+        router.requestChatPanel(.chat(chat.id))
     }
 
     /// User-renamed titles (`titleSource == .user`) live in `chat.title` and must

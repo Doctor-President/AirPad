@@ -2,7 +2,8 @@ import XCTest
 
 /// live-30 (1) — the UIKit transcript keeps the end. Three rows, host-free (dead-port pairing; answers from
 /// `-GauntletReplayB64`, no model):
-///  1. 12 messages: the Chat view and the Librarian open on the last line, and ↓ lands on it again after scrolling up.
+///  1. 12 messages: a chat opened from the list (Part H: All chats in the panel — the Chat view is gone) and the
+///     Librarian's live chat open on the last line, and ↓ lands on it again after scrolling up.
 ///  2. 200 messages (table, captions, sources, dated line, divider): the same, plus the Librarian panel still drags
 ///     half ↔ full.
 ///  3. live-31 — a live answer: on send the question moves near the top once; nothing on screen moves while the answer
@@ -40,7 +41,7 @@ final class ChatTranscriptEndUI: XCTestCase {
         ["-DebugHostURL", "http://127.0.0.1:1", "-DebugHostSecret", "lab", "-DebugHostPubKey", Data(count: 32).base64EncodedString()]
     }
 
-    /// Open + ↓ in the Chat view (a seeded chat from the Chats list).
+    /// Open + ↓ in a seeded chat opened from the list (Part H: `-OpenChatsList` = the panel's All chats → the chat).
     private func chatView(_ spec: String, name: String) {
         let app = XCUIApplication()
         app.launchArguments = ["-OpenMap", "-OpenChatsList", "-UITestLibrary", "-UITestLibraryFresh", "-UITestSeedScrollChat", spec, "-EmbedCPUOnly"]

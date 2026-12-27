@@ -583,10 +583,10 @@ struct ContentView: View {
                 // Brief AS — `-OpenMap` lands on the canvas (Map) for headless verification.
                 if ProcessInfo.processInfo.arguments.contains("-OpenMap"),
                    router.entryMode != .canvas { router.entryMode = .canvas }
-                // CH ruling 5 — `-OpenChatsList` opens the Chats list sheet (the real surface both entry points
-                // present) so the off-pillar smoke test can drive rename / delete headlessly.
+                // CH ruling 5 — `-OpenChatsList` opens the chats list so the off-pillar smoke test can drive rename /
+                // delete headlessly. Part H: the Librarian panel's All chats (the Chats sheet is gone).
                 if ProcessInfo.processInfo.arguments.contains("-OpenChatsList") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { router.showChatsList = true }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { router.requestChatPanel(.history) }
                 }
                 // `-OpenDashboard` — land on the Dashboard ROOT (not Recents) so the
                 // sample-library strip (Brief T) is screenshot-reachable headlessly.
@@ -746,11 +746,6 @@ struct ContentView: View {
             if PasteProbe.enabled { PasteProbeView() }
             #endif
         }
-        // Chats list sheet — shared by the Dashboard header bubble and
-        // the Librarian "Chats" tile via `router.showChatsList`. Mounted
-        // at the root so both entry points present the bit-identical
-        // surface, and so the sheet floats over the Librarian's
-        // FloatingPanel regardless of entry mode.
         // 1.0r S0 — the read-only banner on every screen, and the message for a refused capture or save.
         // Below the top chrome row (back / title / sort sit in the first ~56 pt), and taps pass through to it.
         .overlay(alignment: .top) {
@@ -822,15 +817,6 @@ struct ContentView: View {
             get: { store.newerFormatNotice }, set: { store.newerFormatNotice = $0 })) {
             Button("OK", role: .cancel) {}
         }
-        // E fix-up G5 — no Chats sheet on the Mac: the request opens the Librarian panel on its history (or the chat).
-        .appSheet(isPresented: Binding(get: { !RunningOnMac.isMac && router.showChatsList },
-                                       set: { router.showChatsList = $0 })) {
-            ChatsListView()
-                .environment(store)
-                .environment(router)
-                .environment(selection)
-                .environment(quarantineStore)
-        }
         // Mac batch C1 — File › New Collection and Settings… (menu bar / key commands).
         .appSheet(isPresented: $routerBinding.showNewCollection) {
             CollectionCreationSheet { _ in }
@@ -847,17 +833,18 @@ struct ContentView: View {
         #if DEBUG
         .modifier(LegacyCommandProbeModifier())   // `-AppCommandDeliverySelfTest`'s control only; inert otherwise
         #endif
-        #if targetEnvironment(macCatalyst)
-        .onChange(of: router.showChatsList) { _, show in
-            guard show else { return }
-            router.showChatsList = false
+        // E fix-up G5 (Mac) + Part H (iPhone) — no Chats sheet: a request for the chats brings the Librarian up (the Mac's
+        // column; the iPhone's panel at the top position), and the Librarian shows All chats or the chat.
+        .onChange(of: router.chatPanelRequest) { _, request in
+            guard request != nil else { return }
+            #if targetEnvironment(macCatalyst)
             MacLayout.shared.closeSettings()
             MacLayout.shared.librarianOpen = true
             router.librarianAtPeek = false
-            router.requestMacPanel(router.pendingChatToOpen.map { .chat($0) } ?? .history)
-            router.pendingChatToOpen = nil
+            #else
+            raiseLibrarianForChats()
+            #endif
         }
-        #endif
         // Mac batch C5 — an entry's right-click menu, wherever it was shown.
         .onEntryActionRequest("ContentView") { perform($0, on: $1) }
         .appSheet(item: Binding(get: { router.exportEntryID.map(ExportTarget.init) }, set: { router.exportEntryID = $0?.id })) { t in
@@ -1152,6 +1139,19 @@ struct ContentView: View {
             panelState.duck(animated: animated)
         } else {
             panelState.raiseToPeek(animated: animated)
+        }
+    }
+
+    /// Part H — a request for the chats (the Dashboard's bubble, an entry's pinned chat, `-OpenChatsList`): the panel goes
+    /// to the top position. As the Librarian command: the Dashboard / Recents put the Librarian away — it lives over the
+    /// library — so from there the library comes first, then the panel.
+    private func raiseLibrarianForChats() {
+        guard !router.isCapturing, router.entryMode != .quikCapture else { return }
+        if librarianSuppressed {
+            router.entryMode = .canvas
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { panelState.expandToFull(animated: true) }
+        } else {
+            panelState.expandToFull(animated: true)
         }
     }
 

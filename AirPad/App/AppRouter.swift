@@ -190,38 +190,26 @@ final class AppRouter {
 
     /// Passage-free FM chat instrument. Lives in parallel to `librarian`
     /// so multi-turn history threads across navigation without losing
-    /// state — the Dashboard chat surface is its only consumer today.
+    /// state — the Librarian panel (iPhone) / column (Mac) is its consumer.
     @ObservationIgnored let chat = ChatSession()
 
     /// On-disk chat persistence. Lazily loads from iCloud Drive
-    /// (`<root>/chats.json`) on first ChatView appearance; receives
-    /// flushes from `ChatSession` at turn boundaries / reset / scene
-    /// background so conversations survive a relaunch.
+    /// (`<root>/chats.json`) on first use (the Librarian's restore, its
+    /// recent chats, All chats); receives flushes from `ChatSession` at turn
+    /// boundaries / reset / scene background so conversations survive a relaunch.
     @ObservationIgnored let chatStore = ChatStore()
 
-    /// Presentation flag for the shared `ChatsListView` sheet. ONE flag
-    /// drives both entry points (Dashboard header bubble + Librarian
-    /// "Chats" tile) so the surface they open is bit-identical — the
-    /// Librarian-has-no-NavigationStack problem is sidestepped because
-    /// the sheet owns its own stack.
-    var showChatsList: Bool = false
-
-    /// ws-chat-lane — deep-link target for the chats sheet. Set alongside
-    /// `showChatsList = true` and `ChatsListView` loads that chat and pushes
-    /// straight into it (a node's pinned-chat row taps here), then clears this.
-    /// nil = open the list itself.
-    var pendingChatToOpen: UUID? = nil
-
-    /// E fix-up G5 — on the Mac the chats live in the Librarian panel: `showChatsList` (every entry point keeps
-    /// setting it) becomes a request for the panel to show its history, or a chat (`pendingChatToOpen`). Monotonic, so
-    /// a repeat still fires.
-    enum MacPanelRoute: Equatable { case history, chat(UUID) }
-    struct MacPanelRequest: Equatable { let route: MacPanelRoute; let serial: Int }
-    var macPanelRequest: MacPanelRequest?
+    /// E fix-up G5 (Mac) + Part H (iPhone) — the chats live in the Librarian panel. Every way into them (the
+    /// Dashboard's bubble, an entry's pinned chat, the Mac sidebar's Chats, `-OpenChatsList`) is a request for the panel
+    /// to show All chats, or one chat loaded there. ContentView brings the panel up (iPhone) / opens the column (Mac);
+    /// the Librarian acts on the route. Monotonic, so a repeat still fires.
+    enum ChatPanelRoute: Equatable { case history, chat(UUID) }
+    struct ChatPanelRequest: Equatable { let route: ChatPanelRoute; let serial: Int }
+    var chatPanelRequest: ChatPanelRequest?
     /// The last request the panel acted on (a panel that mounts later acts on a newer one only).
-    var macPanelHandledSerial = 0
-    func requestMacPanel(_ route: MacPanelRoute) {
-        macPanelRequest = MacPanelRequest(route: route, serial: (macPanelRequest?.serial ?? 0) + 1)
+    var chatPanelHandledSerial = 0
+    func requestChatPanel(_ route: ChatPanelRoute) {
+        chatPanelRequest = ChatPanelRequest(route: route, serial: (chatPanelRequest?.serial ?? 0) + 1)
     }
 
     // MARK: - Mac batch C1 — menu bar / keyboard commands

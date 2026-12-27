@@ -1,11 +1,15 @@
-#if targetEnvironment(macCatalyst)
 import SwiftUI
+import FloatingPanel
 
 /// E fix-up G5 (T ruled 2026-11-14: "unify") — on the Mac the chats live in the Librarian panel: its clock, the
 /// sidebar's Chats and "All chats" show this list IN the panel (no Chats sheet). Every chat, newest first; a click
-/// continues it in the panel; right-click or the row's ··· renames, pins to an entry, deletes (as the phone's list).
+/// continues it in the panel; right-click or the row's ··· renames, pins to an entry, deletes.
+/// Part H — the iPhone's "All chats" is this list too, in the Librarian panel (the Chats sheet is gone): a tap opens
+/// the chat, a long press renames, pins to an entry, deletes (no ··· button: it's the Mac's hover control).
 struct MacChatHistory: View {
     let onOpen: (Chat) -> Void
+    /// The panel's scroll tracking on the iPhone (the list scrolls, the panel doesn't move under the same finger).
+    var proxy: FloatingPanelProxy? = nil
     @Environment(AppRouter.self) private var router
     @Environment(CorpusStore.self) private var store
     @Environment(\.appBodyFont) private var appFont
@@ -18,8 +22,15 @@ struct MacChatHistory: View {
 
     private var chats: [Chat] { router.chatStore.chats }
 
+    /// The Mac keeps its ids (its self-tests find them); the iPhone's say what they are.
+    #if targetEnvironment(macCatalyst)
+    static let idPrefix = "macChatHistory"
+    #else
+    static let idPrefix = "chatHistory"
+    #endif
+
     var body: some View {
-        ScrollView {
+        let list = ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if chats.isEmpty {
                     Text("No chats yet. Ask below to start one.")
@@ -39,9 +50,12 @@ struct MacChatHistory: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
         }
+        Group {
+            if let proxy { list.floatingPanelScrollTracking(proxy: proxy) } else { list }
+        }
         .task { await router.chatStore.loadIfNeeded() }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("macChatHistory")
+        .accessibilityIdentifier(Self.idPrefix)
         .alert("Rename chat", isPresented: Binding(get: { renamingChatID != nil }, set: { if !$0 { renamingChatID = nil } })) {
             TextField("Title", text: $renameText)
             Button("Cancel", role: .cancel) { renamingChatID = nil }
@@ -115,10 +129,14 @@ private struct MacChatHistoryRow: View {
                         .monospacedDigit()
                         .foregroundStyle(AppearancePalette.ink.opacity(0.45))
                 }
+                #if !targetEnvironment(macCatalyst)
+                .frame(minHeight: 30)   // Part H — with the row's 7 pt above and below, a 44 pt tap target on the phone
+                #endif
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("macChatHistoryRow")
+            .accessibilityIdentifier("\(MacChatHistory.idPrefix)Row")
+            #if targetEnvironment(macCatalyst)
             Menu {
                 actions
             } label: {
@@ -132,6 +150,7 @@ private struct MacChatHistoryRow: View {
             .help("Rename, pin or delete")
             .accessibilityLabel("Chat actions")
             .accessibilityIdentifier("macChatHistoryActions")
+            #endif
         }
         .padding(.vertical, 7)
         .padding(.horizontal, 6)
@@ -149,7 +168,6 @@ private struct MacChatHistoryRow: View {
         Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
     }
 }
-#endif
 
 /// E fix-up G6 — the Librarian's first-open sections T can hide (remembered; View › Librarian shows them again).
 enum MacLibrarianHome {

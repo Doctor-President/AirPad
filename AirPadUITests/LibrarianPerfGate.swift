@@ -70,11 +70,12 @@ final class LibrarianPerfGate: XCTestCase {
                          Double(b.frames - a.frames) / secs, b.hitches - a.hitches, (b.hitchMs - a.hitchMs) / secs, secs))
         } else { print("PERF [\(label)] scroll frames: NO FRAME METER") }
 
-        // Re-open: Back to the Librarian home, then Resume the chat.
+        // Re-open: Back to the Librarian home, then the chat again (Part H: the launcher's first recent chat — Back saves
+        // it — replaces the current-chat pill).
         let back = app.buttons["Back to Librarian home"]
         if back.waitForExistence(timeout: 5) {
             back.tap()
-            let resume = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Resume chat'")).firstMatch
+            let resume = app.buttons.matching(identifier: "librarian.recentChat").firstMatch
             if resume.waitForExistence(timeout: 8) {
                 resume.tap()
                 print("PERF [\(label)] re-open \(metric(app, prefix: "open#2") ?? "TIMEOUT")")

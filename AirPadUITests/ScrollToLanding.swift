@@ -73,7 +73,8 @@ final class ScrollToLanding: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-OpenMap", "-OpenChatsList", "-UITestLibrary", "-UITestLibraryFresh", "-UITestSeedLongChat"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Chats"].waitForExistence(timeout: 20), "Chats list never opened")
+        // Part H — `-OpenChatsList` opens the Librarian panel's All chats (the Chats sheet is gone).
+        XCTAssertTrue(app.descendants(matching: .any)["chatHistory"].firstMatch.waitForExistence(timeout: 20), "All chats never opened")
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Long synthetic chat'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10), "no long chat row")
         row.tap()

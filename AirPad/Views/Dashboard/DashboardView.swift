@@ -23,11 +23,6 @@ enum DashboardRoute: Hashable {
     case recents
     case priority
     case node(Node)
-    /// Passage-free FM chat surface (`ChatView`). Pushed via the header
-    /// chat icon. Detail-depth math (`detailDepth(count:)` + `landingOnStack`)
-    /// treats this as a landing so the Librarian panel doesn't duck while the
-    /// chat lane is open.
-    case chat
 }
 
 struct DashboardView: View {
@@ -62,7 +57,7 @@ struct DashboardView: View {
     // silently DROPS that push (wrong element type) — the Recents→detail→Related
     // "tap registers but never navigates" bug. Type-erased path accepts it.
     @State private var path: NavigationPath
-    /// Whether a non-detail LANDING screen (.recents / .priority / .chat) is on the
+    /// Whether a non-detail LANDING screen (.recents / .priority) is on the
     /// stack. NavigationPath can't be inspected, so `detailDepth` subtracts this
     /// instead of filtering `.node` cases. A landing is always the FIRST push and
     /// the stack bottom, so it's present until the stack returns to root.
@@ -76,7 +71,7 @@ struct DashboardView: View {
 
     private static func isLanding(_ route: DashboardRoute) -> Bool {
         switch route {
-        case .recents, .priority, .chat: return true
+        case .recents, .priority: return true
         case .node: return false
         }
     }
@@ -378,8 +373,6 @@ struct DashboardView: View {
                     PriorityView(onOpenNode: { node in push(.node(node)) })
                 case .node(let node):
                     NodeDetailView(nodeID: node.id)
-                case .chat:
-                    ChatView()
                 }
             }
             // In-detail link-following (backlinks, suggestion preview) from a
@@ -443,7 +436,7 @@ struct DashboardView: View {
             // summoned it — Recents/Dashboard included), so no forced path reset
             // lives here anymore. See NodeDetailView.finishCapture.
             // Authoritative depth signal. The path now mixes an optional landing
-            // (.recents/.priority/.chat) with node details AND Related-pushed
+            // (.recents/.priority) with node details AND Related-pushed
             // NodeDetailRoutes, and is type-erased (can't be filtered) — so
             // `detailDepth(count:)` subtracts the single possible landing from the
             // raw count. ContentView's `isInDetailView` handler reads this for
@@ -517,7 +510,7 @@ struct DashboardView: View {
     }
 
     /// Detail depth = node-detail screens on the stack = total pushes minus the
-    /// single optional landing (.recents/.priority/.chat). Keeps `isInDetailView`
+    /// single optional landing (.recents/.priority). Keeps `isInDetailView`
     /// (Librarian panel raise/duck) correct when a landing is on top.
     private func detailDepth(count: Int) -> Int {
         max(0, count - (landingOnStack ? 1 : 0))
@@ -553,7 +546,7 @@ struct DashboardView: View {
     /// no roadmap story — removed.
     private var headerPill: some View {
         HStack(spacing: 2) {
-            pillIcon("bubble.left.and.bubble.right.fill", size: 16) { router.showChatsList = true }
+            pillIcon("bubble.left.and.bubble.right.fill", size: 16) { router.requestChatPanel(.history) }   // Part H — All chats, in the Librarian
             pillIcon("line.3.horizontal", size: 16) { showMenu = true }   // 1.1-A (A1) — the menu, not Settings directly
                 .accessibilityLabel("Menu")
                 .accessibilityIdentifier("dashboard.menu")

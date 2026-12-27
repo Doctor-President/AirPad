@@ -526,7 +526,7 @@ struct ParityShotsView: View {
 
 /// Renders an ACTUAL production surface (not a reconstruction) over a seeded REAL
 /// store, reached via `-Screen <name>`. Unlike the parity fixtures, this is the
-/// real view with real data — the same SettingsView / ChatsListView / TagEditor
+/// real view with real data — the same SettingsView / All chats list / TagEditor
 /// the app shows — so LIGHT/DARK screenshots are recognisable real screens. The
 /// launch arg is set per shot; each real view is rendered directly (its own
 /// NavigationStack + `.presentationBackground` are honoured where present).
@@ -763,7 +763,8 @@ struct DebugScreenHost: View {
         case "textcapture":      TextCaptureSheet()
         case "voicecapture":     VoiceCaptureSheet()
         case "camera":           CameraCaptureView()
-        case "chatslist":        ChatsListView()
+        case "chatslist":        MacChatHistory(onOpen: { _ in })   // Part H — All chats (the Chats sheet is gone)
+                                     .background(AppearancePalette.bgBase.ignoresSafeArea())
         case "backlink":         BacklinkPickerSheet(sourceNodeID: "seed-0", sourceEntryID: nil)
         case "librarian":        ContentView()   // real app → canvas + Librarian panel
         case "quikcapture":      ContentView()   // real app → QuikCapture surface
@@ -773,7 +774,6 @@ struct DebugScreenHost: View {
 
         case "quikcapturefull":  ContentView()   // QuikCapture WITH content → Delete pill + pinned chrome
         case "capturemodefull":  NavigationStack { NodeDetailView(nodeID: "seed-cap") }   // detail capture WITH content
-        case "chatview":         NavigationStack { ChatView() }   // real chat transcript
         case "managemodels":     ManageModelsReproView()          // Brief AM3 — the REAL picker→Settings flow
         // live-20 (3) — the eight `Text + Text` surfaces, for before/after stills (TextRunsGallery.swift).
         case "textruns-reviewqueue": ReviewQueueSheet()

@@ -690,7 +690,7 @@ struct MacSidebar: View {
                     router.entryMode = .recents
                 }
                 row("Chats", icon: "bubble.left.and.bubble.right", count: router.chatStore.chats.count, selected: false, id: "sidebar.chats") {
-                    router.showChatsList = true
+                    router.requestChatPanel(.history)
                 }
 
                 header("Libraries")

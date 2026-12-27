@@ -397,9 +397,9 @@ enum MacClickSelfTest {
                        "macLibrarianHistory", "macPanelFloatSwitch", "macLibrarianNewChat", "macLibrarianTry",
                        "macLibrarianHide.Try", "macLibrarianHide.Recent chats", "macLibrarianRecentChat", "macLibrarianAllChats",
                        "resize.sidebar", "resize.librarian"] { await target(id) }
-            router.requestMacPanel(.history); await MacClick.settle(1.0)
+            router.requestChatPanel(.history); await MacClick.settle(1.0)
             for id in ["macLibrarianBack", "macChatHistoryRow", "macChatHistoryActions"] { await target(id) }
-            router.requestMacPanel(.history); await MacClick.settle(0.3)
+            router.requestChatPanel(.history); await MacClick.settle(0.3)
             if let back = MacFixupSelfTest.elements(in: win, { _, i in i == "macLibrarianBack" }).first { _ = back.accessibilityActivate() }
             await MacClick.settle(0.6)
         }
@@ -844,8 +844,7 @@ enum MacChatsPanelSelfTest {
         // An entry's pinned chat (the old sheet's deep link) → straight into that chat, in the panel.
         if let target = chats.last {
             layout.librarianOpen = false; await settle(0.6)
-            router.pendingChatToOpen = target.id
-            router.showChatsList = true
+            router.requestChatPanel(.chat(target.id))
             await settle(1.5)
             row("a pinned-chat link opens that chat in the panel", layout.librarianOpen && router.chat.id == target.id && noSheet() && has("macLibrarianBack"),
                 "open \(layout.librarianOpen) · chat \(router.chat.id == target.id) · sheet \(!noSheet())")

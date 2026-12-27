@@ -3,7 +3,8 @@ import XCTest
 /// live-32 (A1) — T: "the regenerate button at the end of an answer sometimes does nothing" (seen before live-31 too).
 /// Through the real Librarian on the stub stack (`scripts/runaway/run.sh`): tap ↻ (or the error banner's Retry) and
 /// check the fake model got a NEW request for the same question — after a plain answer, after a web answer (the turn
-/// carries a "Searched the web" row), after a failed web turn (the banner), after Stop; and in the Chat view.
+/// carries a "Searched the web" row), after a failed web turn (the banner), after Stop; and in a past chat (Part H: opened
+/// from All chats in the panel — the Chat view is gone).
 final class RegenerateUI: XCTestCase {
     private var fakeURL: String { ProcessInfo.processInfo.environment["RUNAWAY_FAKE_URL"] ?? "http://127.0.0.1:11600" }
 
@@ -83,7 +84,7 @@ final class RegenerateUI: XCTestCase {
                 note("\(label): after a 12 pt drag ↻ at \(r.frame.integral), hittable \(hittable)")
             }
             if hittable { r.tap() } else {
-                // The reported frame isn't where ↻ is drawn (the Chats sheet: ~18 pt above — ChatViewCitationUI; a settled
+                // The reported frame isn't where ↻ is drawn (the old Chats sheet: ~18 pt above — ChatViewCitationUI; a settled
                 // Librarian transcript: ~55 pt below, under the model pill). Tap where a finger would: from the reported
                 // spot upward, never onto the pill below it; the first tap that re-asks is where ↻ really is.
                 // live-33: the frame is read once — a re-ask starts with the query rewrite, so ↻ goes before the count moves.
@@ -154,13 +155,13 @@ final class RegenerateUI: XCTestCase {
         app.terminate()
     }
 
-    /// The Chat view (the Chats list → a chat): ↻ on its answer re-asks.
+    /// A past chat (Part H: All chats in the panel → the chat; was the Chat view): ↻ on its answer re-asks.
     func testRegenerateInChatView() throws {
         let app = try launch(["-OpenChatsList", "-UITestSeedChats", "-webSearchEnabled", "NO"])
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'What connections'")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 20), "the seeded chat in the Chats list")
+        XCTAssertTrue(row.waitForExistence(timeout: 20), "the seeded chat in All chats")
         row.tap(); Thread.sleep(forTimeInterval: 2)
-        XCTAssertTrue(regenerate(app, "What connections do you find between my ideas?", "chat-view", wait: 40), "↻ in the Chat view did nothing")
+        XCTAssertTrue(regenerate(app, "What connections do you find between my ideas?", "chat-view", wait: 40), "↻ in the past chat did nothing")
         app.terminate()
     }
 }

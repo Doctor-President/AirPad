@@ -2,7 +2,8 @@ import XCTest
 
 /// live-29 (C1) — T (device, TF 202610191107): in ANY chat of about 5 turns or more, the transcript won't scroll to the end;
 /// the ↓ arrow goes down a bit and the view springs back up. Seeded chats (`-UITestSeedScrollChat "<n>:<elements>"`, the
-/// Chat view from the Chats list): on open, after the ↓ arrow, and after a drag to the end, the last answer's last line
+/// chat opened from the list — Part H: All chats in the Librarian panel, the Chat view is gone): on open, after the ↓
+/// arrow, and after a drag to the end, the last answer's last line
 /// ("END OF SCROLL CHAT.") must be fully visible above the composer. Geometry per change goes to stdout
 /// (`-ScrollGeoLog YES -StdoutToFile`) for the report.
 final class ChatScrollEndUI: XCTestCase {
@@ -38,7 +39,7 @@ final class ChatScrollEndUI: XCTestCase {
         Thread.sleep(forTimeInterval: 3)
         let opened = endState(app)
         shot(app, "\(name)-opened")
-        // Scroll up (two short pulls — a pull from the very top would dismiss the Chats sheet), then the ↓ arrow.
+        // Scroll up (two short pulls — a pull from the very top would move the panel), then the ↓ arrow.
         for _ in 0..<2 {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))

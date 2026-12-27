@@ -1,9 +1,10 @@
 import XCTest
 
-/// live-27 (4b) — the Chat view has the Librarian's General / Library toggle (no "Private" pill), and both surfaces
-/// route the same way: General → the general-knowledge line under a factual answer (no web key, Apple Intelligence
-/// stubbed); Library → the read receipt. The toggle is one setting: flipped in the Chat view, the Librarian shows it.
-/// Synthetic questions, isolated library.
+/// live-27 (4b) — the Chat view had the Librarian's General / Library toggle (no "Private" pill), and both surfaces
+/// routed the same way: General → the general-knowledge line under a factual answer (no web key, Apple Intelligence
+/// stubbed); Library → the read receipt.
+/// Part H — the Chat view is gone; every chat is the Librarian panel's. This checks the panel's chat routes both ways
+/// from its one toggle (and the toggle keeps the setting). Synthetic questions, isolated library.
 final class ChatViewScopeUI: XCTestCase {
     private func field(_ app: XCUIApplication, _ placeholder: String) -> XCUIElement {
         let pred = NSPredicate(format: "placeholderValue == %@ OR label == %@", placeholder, placeholder)
@@ -17,6 +18,12 @@ final class ChatViewScopeUI: XCTestCase {
         f.typeText(q)
         let s = app.buttons["Send"].firstMatch; XCTAssertTrue(s.waitForExistence(timeout: 5)); s.tap()
     }
+    /// The toggle rides the composer's second row, which opens while the Ask field has focus (Librarian step 6).
+    private func scopeToggle(_ app: XCUIApplication, _ f: XCUIElement) -> XCUIElement {
+        let t = app.buttons["librarian.scopeToggle"]
+        if !t.waitForExistence(timeout: 2), f.exists { f.tap(); _ = t.waitForExistence(timeout: 5) }
+        return t
+    }
     private func shot(_ app: XCUIApplication, _ name: String) {
         let a = XCTAttachment(screenshot: app.screenshot()); a.name = name; a.lifetime = .keepAlways; add(a)
     }
@@ -24,25 +31,24 @@ final class ChatViewScopeUI: XCTestCase {
     func testChatViewHasTheLibrarianScopeToggleAndRoutesTheSame() {
         let app = XCUIApplication()
         app.launchArguments = ["-UITestLibrary", "-UITestLibraryFresh", "-ResetLibrarianRoute", "YES", "-ClearHostPairing", "YES",
-                               "-StubAnswerModels", "apple", "-OpenMap", "-OpenChatsList", "-GauntletUI", "YES", "-EmbedCPUOnly",
+                               "-StubAnswerModels", "apple", "-OpenMap", "-GauntletUI", "YES", "-EmbedCPUOnly",
                                "-librarianCorpusAware", "YES"]
         app.launch()
-        let new = app.buttons["chats.new"]
-        XCTAssertTrue(new.waitForExistence(timeout: 20)); new.tap()
-        let chatField = field(app, "Message")
-        XCTAssertTrue(chatField.waitForExistence(timeout: 20), "the Chat view's composer")
+        // `-GauntletUI`: the panel opens at the top position on a fresh chat, the composer ready.
+        let chatField = field(app, "Ask")
+        XCTAssertTrue(chatField.waitForExistence(timeout: 20), "the panel chat's composer")
         XCTAssertFalse(app.staticTexts["Private"].exists, "no Private pill")
-        let toggle = app.buttons["chat.scopeToggle"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "the Chat view shows the Librarian's scope toggle")
+        let toggle = scopeToggle(app, chatField)
+        XCTAssertTrue(toggle.exists, "the panel chat shows the scope toggle")
         XCTAssertEqual(toggle.label, "Library access on")
         shot(app, "chat-view-library")
         // Library → the read receipt, like the Librarian.
         send(app, chatField, "What did I note about the tide pools?")
         XCTAssertTrue(app.descendants(matching: .any)["chat.readReceipt"].firstMatch.waitForExistence(timeout: 40),
-                      "a Library turn in the Chat view reads the library (receipt)")
+                      "a Library turn reads the library (receipt)")
         // General → the general-knowledge line under a factual answer.
-        toggle.tap()
-        XCTAssertTrue(app.buttons["chat.scopeToggle"].label == "Library access off")
+        scopeToggle(app, chatField).tap()
+        XCTAssertTrue(app.buttons["librarian.scopeToggle"].label == "Library access off")
         send(app, chatField, "What is a tide pool?")
         // The line sits under the answer, below the fold once the keyboard is up: bring it into view.
         let gk = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'From the model' AND label CONTAINS 'general knowledge'")).firstMatch
@@ -50,14 +56,14 @@ final class ChatViewScopeUI: XCTestCase {
         for _ in 0..<6 where !seen {
             app.swipeUp(velocity: .slow); seen = gk.waitForExistence(timeout: 3)
         }
-        XCTAssertTrue(seen, "a General turn in the Chat view routes like the Librarian's General")
+        XCTAssertTrue(seen, "a General turn routes as General")
         app.swipeDown(velocity: .slow)
         shot(app, "chat-view-general")
-        // One setting: the Librarian shows General too.
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        if app.buttons["Done"].waitForExistence(timeout: 5) { app.buttons["Done"].tap() }
-        let lib = app.buttons["librarian.scopeToggle"]
-        XCTAssertTrue(lib.waitForExistence(timeout: 15) && lib.label == "Library access off", "the Librarian shows the same scope")
+        // One setting: back on the launcher, the toggle still says General.
+        let back = app.buttons["librarian.back"]
+        if back.waitForExistence(timeout: 5) { back.tap() }
+        let lib = scopeToggle(app, field(app, "Ask"))
+        XCTAssertTrue(lib.exists && lib.label == "Library access off", "the Librarian shows the same scope")
         shot(app, "librarian-general")
     }
 }

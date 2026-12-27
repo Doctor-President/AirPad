@@ -52,13 +52,22 @@ struct LibrarianSurface: View {
     @State private var pendingManageModels = false
     @State private var presentedCitation: PresentedCitation? = nil
     @State private var researchExportCopied = false
-    /// Ask chat/home toggle. False → Librarian home (capability-tile
-    /// launchpad + active-chat pill). True → the active `router.chat`
-    /// transcript. Only meaningful when `activeMode == .ask`; set true on
-    /// send / active-chat-pill tap, false on Back.
+    /// Ask chat/home toggle. False → Librarian home (the iPhone launcher: recent chats; the Mac's first-open state).
+    /// True → the active `router.chat` transcript. Set true on send / a recent chat / a chat from All chats, false on
+    /// Back.
     @State private var isViewingActiveChat = false
-    /// E fix-up G5 (Mac) — the panel shows its chat history (the clock, the sidebar's Chats, "All chats").
-    @State private var macShowingHistory = false
+    /// E fix-up G5 (Mac) / Part H (iPhone) — the panel shows All chats (the Mac's clock and sidebar Chats, "All chats",
+    /// the Dashboard's bubble).
+    @State private var showingChatHistory = false
+    /// Part H — a chat opened from the recent rows / All chats / a request keeps showing in this room (Brief AH2 would
+    /// otherwise start a fresh chat on the next raise, its room tag being where it was started). `room` = the room it
+    /// was opened in; nil until the panel's next raise adopts the room it's raised in.
+    private struct OpenedChat { let id: UUID; var room: String? }
+    @State private var openedChat: OpenedChat?
+    /// Part H — the iPhone launcher's measured parts: how many whole recent-chat rows fit is worked out from these.
+    @State private var launcherTopHeight: CGFloat = 0
+    @State private var recentHeaderHeight: CGFloat = 44
+    @State private var recentRowHeight: CGFloat = 44
     /// G6 — the first-open state's sections, each hideable (View › Librarian brings them back).
     @AppStorage(MacLibrarianHome.hideTryKey) private var macHideTry = false
     @AppStorage(MacLibrarianHome.hideRecentKey) private var macHideRecent = false
@@ -318,6 +327,9 @@ struct LibrarianSurface: View {
         .onReceive(NotificationCenter.default.publisher(for: .macFocusLibrarianAsk)) { _ in
             if isMacColumn { isInputFocused = true }
         }
+        // G5 / Part H — a request for the chats (All chats, or one chat): handled once, also when the panel mounts.
+        .onAppear { handleChatPanelRequest() }
+        .onChange(of: router.chatPanelRequest) { _, _ in handleChatPanelRequest() }
         // Mac batch D3 — the column stays mounted while the place changes: its scope follows the place.
         .onChange(of: hostScope) { _, scope in
             guard isMacColumn else { return }
@@ -365,18 +377,11 @@ struct LibrarianSurface: View {
             // stills + the contrast backdrops, with `-RenderHideText YES`). Ported from live-21's render hooks.
             if let t = UserDefaults.standard.string(forKey: "RenderTableAnswer").flatMap(LibrarianRenderHooks.tableChat) {
                 router.chat.load(t)
-                if UserDefaults.standard.bool(forKey: "RenderInChatView") {
-                    // live-27 (4c) — `-RenderInChatView YES`: the same answer in the Chat view (Chats → the chat).
-                    router.chat.flush()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                        router.pendingChatToOpen = router.chat.id
-                        router.showChatsList = true
-                    }
-                } else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                        isViewingActiveChat = true
-                        panelModel.expandToFull(animated: false)
-                    }
+                // live-27 (4c) `-RenderInChatView YES` showed it in the Chat view; Part H removed that screen, so the arg
+                // (kept for the scripts) lands where every chat opens now: the chat, in the panel.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    isViewingActiveChat = true
+                    panelModel.expandToFull(animated: false)
                 }
             } else if UserDefaults.standard.bool(forKey: "RenderLongAnswer") {
                 router.chat.load(LibrarianRenderHooks.longAnswerChat)
@@ -580,6 +585,9 @@ struct LibrarianSurface: View {
             // persists across half/full (Stage 3), so dragging to half keeps the
             // transcript mounted (just resized). Exiting the chat back to home is
             // an explicit action (Back pill / disposition ×).
+            // Part H — the half position shows the launcher: All chats (a scrolling list with its Back row) lives at the
+            // top position, so dropping to half from it lands on the launcher.
+            if newState == .half && showingChatHistory && !isMacColumn { showingChatHistory = false }
             if newState != .full {
                 isInputFocused = false
                 isSearchFocused = false
@@ -1105,8 +1113,8 @@ struct LibrarianSurface: View {
                 if !librarian.searchText.isEmpty {
                     searchResultsView(librarian: librarian)
                         .frame(maxHeight: .infinity)
-                } else if isMacColumn && macShowingHistory {
-                    macHistoryView
+                } else if showingChatHistory {
+                    chatHistoryView
                         .frame(maxHeight: .infinity)
                 } else {
                     librarianHome(librarian: librarian)
@@ -1127,7 +1135,8 @@ struct LibrarianSurface: View {
             // `endSessionFooter` / End-session dialog — dead since the
             // Ask→ChatSession rewire — were removed 2026-08-01; the live
             // chat ends via the active-chat pill × dialog above.)
-            if isViewingActiveChat && !isMacColumn {   // D fix-up F4 — the Mac's way out is the header
+            // Part H — All chats has the same Back row (its way back to the launcher).
+            if (isViewingActiveChat || showingChatHistory) && !isMacColumn {   // D fix-up F4 — the Mac's way out is the header
                 backPill()
             }
         }
@@ -1298,11 +1307,16 @@ struct LibrarianSurface: View {
     /// chevron to read as "back out" rather than "collapse." In non-Ask
     /// modes the `isViewingActiveChat = false` is a harmless no-op and the
     /// pill is just the quickfix panel-collapse affordance.
+    /// Part H — also All chats' way back to the launcher; in a chat the row carries the chat's pin and New chat (the
+    /// launcher's current-chat pill, where pin lived, is gone).
     @ViewBuilder
     private func backPill() -> some View {
         HStack {
             Button {
+                // The live chat is saved first, so the launcher's recent rows have it (it opens again from there).
+                if isViewingActiveChat { router.chat.flush() }
                 isViewingActiveChat = false
+                showingChatHistory = false
                 panelModel.dropToHalf(animated: true)
             } label: {
                 HStack(spacing: 6) {
@@ -1319,7 +1333,9 @@ struct LibrarianSurface: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Back to Librarian home")
+            .accessibilityIdentifier("librarian.back")
             Spacer()
+            if isViewingActiveChat { chatPinAndNewControls() }
             // #1-followup item 2 — lock + collapse controls relocated here from
             // the top header so the transcript owns the top band. Right side,
             // vertically level with Back.
@@ -1329,6 +1345,40 @@ struct LibrarianSurface: View {
         // Item 2 — tunable so T can pull the bottom chrome down into the dead
         // space below Back (default 10 = the prior literal).
         .padding(.bottom, cctBottomInset)
+    }
+
+    /// Part H (T's ruling 4) — in an open chat on the iPhone: pin it to an entry (`pin` / `pin.fill` = pinned: shape, not
+    /// hue), and start a new chat (the panel stays on the chat, empty, the composer ready — as the old Chat view's New
+    /// did). Same look as the lock beside them.
+    @ViewBuilder
+    private func chatPinAndNewControls() -> some View {
+        let chat = router.chat
+        let isPinned = store.nodePinned(forChatID: chat.id) != nil
+        Button {
+            chat.flush()   // persist so the chat resolves in the node's entry
+            showingLibrarianPinSheet = true
+        } label: {
+            Image(systemName: isPinned ? "pin.fill" : "pin")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(AppearancePalette.ink.opacity(0.55))
+                .frame(width: 32, height: 32)
+        }
+        .buttonStyle(.plain)
+        .disabled(chat.messages.isEmpty)
+        .accessibilityLabel(isPinned ? "Change pinned entry" : "Pin chat to an entry")
+        .accessibilityIdentifier("librarian.chatPin")
+        Button {
+            chat.startNew()
+        } label: {
+            Image(systemName: "square.and.pencil")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(AppearancePalette.ink.opacity(0.55))
+                .frame(width: 32, height: 32)
+        }
+        .buttonStyle(.plain)
+        .disabled(chat.messages.isEmpty || chat.isStreaming || chat.isResuming)
+        .accessibilityLabel("New chat")
+        .accessibilityIdentifier("librarian.newChat")
     }
 
     /// #1-followup — the lock + collapse (chevron) controls, shared by the
@@ -1384,11 +1434,19 @@ struct LibrarianSurface: View {
     private func sendAsk(librarian: LibrarianState) {
         let text = librarian.inputText
         librarian.inputText = ""
+        startNewChatIfFromLauncher()
         isViewingActiveChat = true
         panelModel.expandToFull(animated: true)
         let chat = router.chat
         chat.showPendingQuestion(text)   // sweep 1 · 1.2 — the question shows at once (a Library turn reads first)
         chat.startTurn { await librarian.groundedSend(query: text, store: store, chat: chat); chat.endPendingQuestion(text) }
+    }
+
+    /// Part H (T's ruling 1, both platforms) — asking from the launcher (not in a chat: the home, All chats, search
+    /// results) always starts a NEW chat; the one that was live stays in the recent chats / All chats.
+    private func startNewChatIfFromLauncher() {
+        guard !isViewingActiveChat, !router.chat.messages.isEmpty else { return }
+        router.chat.startNew()
     }
 
     private func sendIsEnabled(librarian: LibrarianState) -> Bool {
@@ -2152,48 +2210,145 @@ struct LibrarianSurface: View {
     /// fight over the same id.
     private static let chatTranscriptBottomAnchor = "_chat_transcript_bottom"
 
-    /// Ask-mode Librarian home — the capability-tile launchpad (compressed
-    /// to a single row) plus, when a conversation exists, the active-chat
-    /// pill that jumps back into it. This is the landing surface when
-    /// `isViewingActiveChat` is false; Back returns here from the
-    /// transcript.
+    /// Ask-mode Librarian home — the landing surface when `isViewingActiveChat` is false; Back returns here from the
+    /// transcript. The Mac column: its first-open state (and, while a chat is live, the current-chat pill). The iPhone:
+    /// the launcher (`phoneLauncher`).
     @ViewBuilder
     private func librarianHome(librarian: LibrarianState) -> some View {
-        ScrollView {
+        if isMacColumn {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Reconciler status — a quiet line BENEATH the search field (which
+                    // sits above this home), above the rest. Self-hiding on
+                    // `isReconcilingSubstrate`; inserting/removing pushes the home
+                    // down and back. No reserved space when absent.
+                    if store.isReconcilingSubstrate {
+                        reconcilerStatusLine()
+                            .transition(.asymmetric(
+                                insertion: .push(from: .top).combined(with: .opacity),
+                                removal: .opacity))
+                    }
+
+                    // Librarian rebuild step 6 (open point 5) — the feather, out of the composer: the Librarian's mark on
+                    // the empty screen. Today's styling; T art-directs the look (testing builds: long-press for its spacing).
+                    librarianMark
+                    macEmptyState   // D fix-up F4 — not the phone's launcher (the final design comes from the study)
+
+                    // Active-chat pill — the one-tap breadcrumb back into the
+                    // live conversation. Only when the chat has messages
+                    // ("one pill at a time" — the single live session).
+                    if !router.chat.messages.isEmpty {
+                        activeChatPill()
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .animation(.easeInOut(duration: 0.35), value: store.isReconcilingSubstrate)
+            }
+        } else {
+            phoneLauncher()
+        }
+    }
+
+    /// Part H (T's rulings 1–2, "frame 4") — the iPhone launcher: the recent chats as rows under a "Recent" label with
+    /// "All chats" at its right; the Ask composer below (mounted by the caller) always starts a new chat. No tiles, no
+    /// current-chat pill. Whole rows only, nothing scrolls: as many recent chats as fit the panel's height at this
+    /// position (measured, at least one when any chat exists). The top position shows the same parts in the same
+    /// order plus the feather and more rows; at half the feather shows only when there are no chats (with rows it
+    /// would take a row's room).
+    @ViewBuilder
+    private func phoneLauncher() -> some View {
+        let chats = router.chatStore.chats
+        let showsMark = panelModel.state == .full || chats.isEmpty
+        let hasTop = showsMark || store.isReconcilingSubstrate
+        GeometryReader { geo in
+            let topBlock = hasTop ? launcherTopHeight + 14 : 0   // 14 = the stack's spacing
+            let room = geo.size.height - 32 - topBlock - recentHeaderHeight   // 32 = the vertical padding
+            let fits = Int(((room + 0.5) / max(recentRowHeight, 1)).rounded(.down))
+            let count = chats.isEmpty ? 0 : min(chats.count, max(1, fits))
             VStack(alignment: .leading, spacing: 14) {
-                // Reconciler status — a quiet line BENEATH the search field (which
-                // sits above this home), above the tiles. Self-hiding on
-                // `isReconcilingSubstrate`; inserting/removing pushes the tiles +
-                // pill down and back. No reserved space when absent.
-                if store.isReconcilingSubstrate {
-                    reconcilerStatusLine()
-                        .transition(.asymmetric(
-                            insertion: .push(from: .top).combined(with: .opacity),
-                            removal: .opacity))
+                if hasTop {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // Reconciler status (as the Mac's home): self-hiding on `isReconcilingSubstrate`.
+                        if store.isReconcilingSubstrate {
+                            reconcilerStatusLine()
+                                .transition(.asymmetric(
+                                    insertion: .push(from: .top).combined(with: .opacity),
+                                    removal: .opacity))
+                        }
+                        if showsMark { librarianMark }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                        if abs(launcherTopHeight - h) > 0.5 { launcherTopHeight = h }
+                    }
                 }
-
-                // Librarian rebuild step 6 (open point 5) — the feather, out of the composer: the Librarian's mark on
-                // the empty screen. Today's styling; T art-directs the look (testing builds: long-press for its spacing).
-                librarianMark
-                if isMacColumn {
-                    macEmptyState   // D fix-up F4 — not the phone's launcher tiles (the final design comes from the study)
-                } else {
-                    capabilityTileGrid(librarian: librarian, singleRow: true)
-                }
-
-                // Active-chat pill — the one-tap breadcrumb back into the
-                // live conversation. Only when the chat has messages
-                // ("one pill at a time" — the single live session).
-                if !router.chat.messages.isEmpty {
-                    activeChatPill()
+                if !chats.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        recentHeader
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                                if abs(recentHeaderHeight - h) > 0.5 { recentHeaderHeight = h }
+                            }
+                        ForEach(chats.prefix(count)) { chat in
+                            recentChatRow(chat)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                                    if abs(recentRowHeight - h) > 0.5 { recentRowHeight = h }
+                                }
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .animation(.easeInOut(duration: 0.35), value: store.isReconcilingSubstrate)
         }
-        .scrollTracking(proxy)
+        .task { await router.chatStore.loadIfNeeded() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("librarian.launcher")
+    }
+
+    /// Part H — "Recent", with "All chats" at its right (the Mac home's section-label and "All chats" styling).
+    private var recentHeader: some View {
+        HStack(spacing: 6) {
+            Text("Recent".uppercased())
+                .font(appFont.font(size: 11, weight: .semibold))
+                .tracking(1.2)
+                .foregroundStyle(AppearancePalette.ink.opacity(0.45))
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+            Button { openChatHistory() } label: {
+                Text("All chats")
+                    .font(appFont.font(size: 13, weight: .medium))
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.6))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("librarian.allChats")
+        }
+    }
+
+    /// Part H — one recent chat (the Mac home's recent-chat row: title, how long ago, a hairline above; a 44 pt row).
+    private func recentChatRow(_ chat: Chat) -> some View {
+        Button { openChat(chat) } label: {
+            HStack(spacing: 8) {
+                Text(ChatsEntryBody.displayTitle(chat))
+                    .font(appFont.font(size: 15, relativeTo: .subheadline))
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.9))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(chat.updatedAt.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)))
+                    .font(appFont.font(size: 12, relativeTo: .caption1))
+                    .monospacedDigit()
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.45))
+            }
+            .frame(minHeight: 44)
+            .overlay(alignment: .top) { Rectangle().fill(AppearancePalette.ink.opacity(0.08)).frame(height: 1) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("librarian.recentChat")
     }
 
     /// ws-substrate — the reconciler's ambient signal, replacing the invisible
@@ -2221,7 +2376,7 @@ struct LibrarianSurface: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Active-chat pill on the Ask home. Body tap resumes the live
+    /// Active-chat pill on the Mac column's home (Part H removed it from the iPhone launcher). Body tap resumes the live
     /// `router.chat`; trailing × opens the keep/discard dialog. Title
     /// tracks `displayTitle` (FM title once it lands, truncation
     /// fallback before).
@@ -2349,121 +2504,6 @@ struct LibrarianSurface: View {
         }
     }
 
-    /// Landing tiles that occupy the pocket (no session, empty search)
-    /// in place of the retired "Try Asking" suggestions list. `singleRow`
-    /// lays them out as one row of compact cards (the Ask home, which
-    /// needs vertical room beneath for the active-chat pill). ★ The default
-    /// 2×2 grid branch has NO current caller — only `librarianHome` renders
-    /// this, with `singleRow: true`. ★ ws-librarian-cleanup: only the Chats
-    /// tile survives; the other three were inert stubs (see `capabilityTiles`).
-    @ViewBuilder
-    private func capabilityTileGrid(librarian: LibrarianState, singleRow: Bool = false) -> some View {
-        if singleRow {
-            HStack(spacing: 10) {
-                capabilityTiles(compact: true)
-            }
-        } else {
-            let columns = [
-                GridItem(.flexible(), spacing: 12),
-                GridItem(.flexible(), spacing: 12)
-            ]
-            LazyVGrid(columns: columns, spacing: 12) {
-                capabilityTiles(compact: false)
-            }
-        }
-    }
-
-    /// The landing tile(s), shared by the grid + single-row layouts.
-    /// `compact` shrinks the card for the single-row (Ask home) case.
-    @ViewBuilder
-    private func capabilityTiles(compact: Bool) -> some View {
-        // ws-librarian-cleanup (2026-08-19): Insights + Inbox REMOVED (inert stubs — empty `// TODO`
-        // action closures, tappable but no-ops). Chats is the live tile. Capsule is RESTORED (T's
-        // call) as an explicitly DISCLOSED placeholder via `comingSoonTile` — non-interactive (no
-        // Button), a dashed outline, and a literal "Coming soon" caption, so it reads as deliberately
-        // unavailable and SAYS why. The prior tile's sin was being dimmed and SILENT about it.
-        // Insights/Inbox destinations (corpus reflection, Inbox/SB134) remain in their workstreams,
-        // still unwired.
-        capabilityTile(
-            label: "Chats",
-            systemImage: "bubble.left.and.bubble.right",
-            compact: compact
-        ) {
-            // Drop to .half first so a full-detent Librarian doesn't
-            // present the sheet from behind itself — mirrors the
-            // `openNode` handoff pattern above.
-            panelModel.dropToHalf(animated: true)
-            router.showChatsList = true
-        }
-        comingSoonTile(label: "Capsule", systemImage: "shippingbox", compact: compact)
-    }
-
-    /// One tile in `capabilityTileGrid`. Icon-led card with a small
-    /// label beneath. Solar Flare rim-light treatment lands in a
-    /// later art-direction pass — this is the placeholder card style.
-    @ViewBuilder
-    private func capabilityTile(
-        label: String,
-        systemImage: String,
-        compact: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        let card = VStack(spacing: compact ? 6 : 10) {
-            Image(systemName: systemImage)
-                .font(.system(size: compact ? 18 : 22, weight: .regular))
-                .foregroundStyle(AppearancePalette.ink.opacity(0.85))
-            Text(label)
-                .font(appFont.font(size: compact ? 11 : 12, weight: .medium, relativeTo: .caption1))
-                .foregroundStyle(AppearancePalette.ink.opacity(0.7))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, compact ? 12 : 18)
-        .padding(.horizontal, compact ? 8 : 16)
-        .background(AppearancePalette.ink.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: compact ? 12 : 14))
-
-        Button(action: action) { card }
-            .buttonStyle(.plain)
-    }
-
-    /// A deliberately-UNAVAILABLE placeholder tile (T's call for Capsule). Distinct from
-    /// `capabilityTile` in three colorblind-safe ways — no colour signalling: (1) NOT wrapped in a
-    /// Button, so it's untappable; (2) a DASHED outline instead of a solid fill (shape, not hue);
-    /// (3) a literal "Coming soon" caption — it SAYS why it's inert, rather than being dimmed and
-    /// silent (the prior tile's failure). Same `.frame(maxWidth: .infinity)` as `capabilityTile`,
-    /// so in the single row the two tiles split the width evenly.
-    @ViewBuilder
-    private func comingSoonTile(label: String, systemImage: String, compact: Bool) -> some View {
-        VStack(spacing: compact ? 4 : 6) {
-            Image(systemName: systemImage)
-                .font(.system(size: compact ? 18 : 22, weight: .regular))
-                .foregroundStyle(AppearancePalette.ink.opacity(0.4))
-            Text(label)
-                .font(appFont.font(size: compact ? 11 : 12, weight: .medium, relativeTo: .caption1))
-                .foregroundStyle(AppearancePalette.ink.opacity(0.4))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Text("Coming soon")
-                .font(appFont.font(size: compact ? 9 : 10, weight: .semibold, relativeTo: .caption2))
-                .foregroundStyle(AppearancePalette.ink.opacity(0.3))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, compact ? 9 : 14)
-        .padding(.horizontal, compact ? 8 : 16)
-        .overlay(
-            RoundedRectangle(cornerRadius: compact ? 12 : 14)
-                .strokeBorder(
-                    AppearancePalette.ink.opacity(0.18),
-                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                )
-        )
-        // No Button wrapper — deliberately non-interactive.
-    }
-
     // MARK: - Research mode (c8)
 
 
@@ -2532,6 +2572,7 @@ struct LibrarianSurface: View {
     private func sendCalloutQuestion(_ question: String, librarian: LibrarianState) {
         guard !librarian.askUnavailable, !router.chat.isTurnBusy else { return }
         librarian.corpusAware = true
+        startNewChatIfFromLauncher()
         isViewingActiveChat = true
         panelModel.expandToFull(animated: true)
         let chat = router.chat
@@ -2565,7 +2606,7 @@ struct LibrarianSurface: View {
     /// (the Ask field's feather) · "Librarian" · Library/General · New chat · Chat history; the scope line below.
     private func macColumnHeader(librarian: LibrarianState) -> some View {
         HStack(spacing: 10) {
-            if isViewingActiveChat || macShowingHistory || macIsSearching(librarian) {
+            if isViewingActiveChat || showingChatHistory || macIsSearching(librarian) {
                 // G5 — ‹ back to the panel's home (the first-open state) from a chat or the history; sweep 1 · N9: also
                 // from Search (it ends the search: the field clears).
                 Button { macGoHome() } label: {
@@ -2605,7 +2646,7 @@ struct LibrarianSurface: View {
             } else {
             // The title gives way first: at the narrowest panel it's left out rather than cut to "…".
             ViewThatFits(in: .horizontal) {
-                Text(macShowingHistory && !isViewingActiveChat ? "Chats" : "Librarian")
+                Text(showingChatHistory && !isViewingActiveChat ? "Chats" : "Librarian")
                     .font(appFont.font(size: 17, weight: .bold))
                     .foregroundStyle(AppearancePalette.ink)
                     .fixedSize()
@@ -2618,7 +2659,9 @@ struct LibrarianSurface: View {
             corpusModeToggle(librarian: librarian)
             // D fix-up F4 — chat history and a new chat in the header (the phone's bottom Back bar is gone on the Mac).
             Button {
-                isViewingActiveChat = false   // the chat persists (as Back did); the composer starts the next one
+                // Part H (T's ruling 6) — a new chat, as on the phone: the launcher's rule is the same on both.
+                router.chat.startNew()
+                isViewingActiveChat = false
             } label: { Image(systemName: "square.and.pencil").font(.system(size: 14, weight: .medium)).frame(width: 26, height: 26) }
             .buttonStyle(.plain)
             .foregroundStyle(AppearancePalette.ink.opacity(isViewingActiveChat ? 0.7 : 0.3))
@@ -2630,16 +2673,16 @@ struct LibrarianSurface: View {
             // Sweep 1 · N9: from Search it ends the search and shows the chats. N10 [T]: the chats glyph (the sidebar's
             // "Chats" bubble), not a clock (the sidebar's clock is Recents).
             Button {
-                if macShowingHistory && !isViewingActiveChat && !macIsSearching(librarian) { macGoHome() } else { macShowHistory() }
+                if showingChatHistory && !isViewingActiveChat && !macIsSearching(librarian) { macGoHome() } else { showChatHistory() }
             } label: {
                 Image(systemName: "bubble.left.and.bubble.right").font(.system(size: 13, weight: .medium)).frame(width: 26, height: 26)
-                    .background(Circle().fill(AppearancePalette.ink.opacity(macShowingHistory && !isViewingActiveChat ? 0.12 : 0)))
+                    .background(Circle().fill(AppearancePalette.ink.opacity(showingChatHistory && !isViewingActiveChat ? 0.12 : 0)))
             }
             .buttonStyle(.plain)
             .foregroundStyle(AppearancePalette.ink.opacity(0.7))
             .help("Chats")
             .accessibilityLabel("Chats")
-            .accessibilityAddTraits(macShowingHistory && !isViewingActiveChat ? .isSelected : [])
+            .accessibilityAddTraits(showingChatHistory && !isViewingActiveChat ? .isSelected : [])
             .accessibilityIdentifier("macLibrarianHistory")
             #if targetEnvironment(macCatalyst)
             // E fix-up 5 (L5) — column / floating (was G5's "widen for reading").
@@ -2650,53 +2693,89 @@ struct LibrarianSurface: View {
         .padding(.top, 14)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("macLibrarianHeader")
-        // G5 — every way into a past chat on the Mac (sidebar Chats, "All chats", an entry's pinned chat, the old
-        // sheet's callers) arrives here as a route; handled once, also when the panel opens for it.
-        .onAppear { handleMacPanelRequest() }
-        .onChange(of: router.macPanelRequest) { _, _ in handleMacPanelRequest() }
-        .onChange(of: isViewingActiveChat) { _, inChat in if inChat { macShowingHistory = false } }
+        .onChange(of: isViewingActiveChat) { _, inChat in if inChat { showingChatHistory = false } }
     }
 
-    /// D fix-up F4 — a chat picked from the history continues here, in the column.
-    private func openMacChat(_ chat: Chat) {
-        router.chat.load(chat)
+    /// D fix-up F4 / Part H — a chat picked from the recent rows, All chats, a search result or a request continues
+    /// here: the Mac's column, the iPhone's panel (raised to the top position, unless `movePanel` is false — a request:
+    /// ContentView brings the panel up, the library first when the Dashboard / Recents had it put away).
+    private func openChat(_ chat: Chat, movePanel: Bool = true) {
+        // The live chat is already here (maybe mid-answer): don't swap it for its saved copy.
+        if chat.id != router.chat.id { router.chat.load(chat) }
         router.librarian.searchText = ""   // G5 — from a search result: the chat, not the results
-        macShowingHistory = false
-        isViewingActiveChat = true
+        showingChatHistory = false
+        if isMacColumn {
+            isViewingActiveChat = true
+            return
+        }
+        #if DEBUG
+        GauntletMetrics.shared.markOpen()   // perf gate: re-open timing (was the current-chat pill's)
+        #endif
+        let raised = panelModel.state == .half || panelModel.state == .full
+        openedChat = OpenedChat(id: chat.id, room: raised ? scopeRoomText(hostScope) : nil)
+        if movePanel {
+            // As the current-chat pill did: raise to full so the transcript shows, and flip the mount gate one runloop
+            // tick later (BUG 5 (A)) so the transcript mounts after the spring starts.
+            panelModel.expandToFull(animated: true)
+            Task { @MainActor in isViewingActiveChat = true }
+        } else {
+            isViewingActiveChat = true
+        }
+    }
+
+    /// Part H — the launcher's "All chats": the list at the top position (the half position is the launcher's).
+    private func openChatHistory() {
+        showChatHistory()
+        if !isMacColumn { panelModel.expandToFull(animated: true) }
     }
 
     /// G5 — the panel's home (the first-open state); the chat stays (the composer starts the next one).
     private func macGoHome() {
         isViewingActiveChat = false
-        macShowingHistory = false
+        showingChatHistory = false
         router.librarian.searchText = ""   // sweep 1 · N9 — ‹ from Search ends the search
     }
 
-    private func macShowHistory() {
+    private func showChatHistory() {
         isViewingActiveChat = false
-        macShowingHistory = true
+        showingChatHistory = true
         router.librarian.searchText = ""   // sweep 1 · N9 — the chats, not the results (the results outrank history)
     }
 
-    private func handleMacPanelRequest() {
-        guard isMacColumn, let req = router.macPanelRequest, req.serial > router.macPanelHandledSerial else { return }
-        router.macPanelHandledSerial = req.serial
+    /// G5 / Part H — every way into the chats (the Mac sidebar's Chats, the Dashboard's bubble, an entry's pinned chat,
+    /// `-OpenChatsList`) arrives here as a route; handled once, also when the panel mounts for it. The panel itself is
+    /// brought up by ContentView.
+    private func handleChatPanelRequest() {
+        guard let req = router.chatPanelRequest, req.serial > router.chatPanelHandledSerial else { return }
+        router.chatPanelHandledSerial = req.serial
         switch req.route {
         case .history:
-            macShowHistory()
+            showChatHistory()
         case .chat(let id):
             Task { @MainActor in
                 await router.chatStore.loadIfNeeded()
-                if let chat = router.chatStore.chats.first(where: { $0.id == id }) { openMacChat(chat) } else { macShowHistory() }
+                if let chat = router.chatStore.chats.first(where: { $0.id == id }) { openChat(chat, movePanel: false) } else { showChatHistory() }
             }
         }
     }
 
-    /// G5 — the chat history in the panel.
-    @ViewBuilder private var macHistoryView: some View {
-        #if targetEnvironment(macCatalyst)
-        MacChatHistory(onOpen: { openMacChat($0) })
-        #endif
+    /// G5 / Part H — All chats, in the panel. The iPhone: under the same small-caps label as the launcher's "Recent";
+    /// Back (the row below the composer) returns to the launcher.
+    @ViewBuilder private var chatHistoryView: some View {
+        if isMacColumn {
+            MacChatHistory(onOpen: { openChat($0) })
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("All chats".uppercased())
+                    .font(appFont.font(size: 11, weight: .semibold))
+                    .tracking(1.2)
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.45))
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                MacChatHistory(onOpen: { openChat($0) }, proxy: proxy)
+            }
+        }
     }
 
     /// G5 — chats whose title or words match the search (Mac: the results show in the panel, so a chat opens there).
@@ -2713,7 +2792,7 @@ struct LibrarianSurface: View {
                 .foregroundStyle(AppearancePalette.ink.opacity(0.45))
                 .padding(.top, 4)
             ForEach(Array(hits)) { chat in
-                Button { openMacChat(chat) } label: {
+                Button { openChat(chat) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "bubble.left.and.bubble.right").font(.system(size: 12)).foregroundStyle(AppearancePalette.ink.opacity(0.5))
                         Text(ChatsEntryBody.displayTitle(chat))
@@ -2791,7 +2870,7 @@ struct LibrarianSurface: View {
                 macSectionLabel("Recent chats") { macHideRecent = true }
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(chats.prefix(3)) { chat in
-                        Button { openMacChat(chat) } label: {
+                        Button { openChat(chat) } label: {
                             HStack(spacing: 8) {
                                 Text(ChatsEntryBody.displayTitle(chat))
                                     .font(appFont.font(size: 13))
@@ -2810,7 +2889,7 @@ struct LibrarianSurface: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("macLibrarianRecentChat")
                     }
-                    Button { macShowHistory() } label: {   // G5 — the history, in the panel
+                    Button { showChatHistory() } label: {   // G5 — the history, in the panel
                         HStack {
                             Text("All chats").font(appFont.font(size: 13, weight: .medium))
                             Spacer(minLength: 4)
@@ -2900,6 +2979,14 @@ struct LibrarianSurface: View {
     /// never inherit the previous room's candidates.
     private func reconcileChatRoom(librarian: LibrarianState) {
         let roomLabel = scopeRoomText(hostScope)
+        // Part H — a chat the user opened (recent row, All chats, an entry's pinned chat) stays in the room it was opened
+        // in, whatever room it was started in; the first raise after a request adopts the room it's raised in. Moving
+        // to another room and raising there starts a fresh chat, as AH2 does for every chat.
+        if let opened = openedChat, opened.id == router.chat.id {
+            if opened.room == nil { openedChat?.room = roomLabel; return }
+            if opened.room == roomLabel { return }
+            openedChat = nil
+        }
         if router.chat.room == nil {
             router.chat.room = roomLabel
         } else if router.chat.room != roomLabel {

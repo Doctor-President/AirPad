@@ -63,6 +63,9 @@ enum CloudBoundary {
         var fileNames: [(name: String, id: String)] = []
         var shingles: [Int: String] = [:]   // hash of 6 lower-cased words → the entry id
         var entryCount = 0
+        /// Review fix 3 — titles guarded in a search's words and a page's address only: two or more words, or one word of
+        /// six letters or more (normalised: case, punctuation and spacing don't matter).
+        var searchTitles: [(title: String, id: String)] = []
     }
     static let shingleWords = 6
 
@@ -76,6 +79,8 @@ enum CloudBoundary {
             // (fresh-eyes review). Titles of 3+ words or 16+ characters are guarded; every title's words still count
             // toward the six-word text runs, and layer 1 keeps private entries out in the first place.
             if t.count >= 16 || t.split(separator: " ").count >= 3 { f.titles.append((normalized(t), m.id)) }
+            let tw = words(t)
+            if tw.count >= 2 || (tw.count == 1 && tw[0].filter(\.isLetter).count >= 6) { f.searchTitles.append((tw.joined(separator: " "), m.id)) }
             for n in m.fileNames where n.count >= 6 { f.fileNames.append((n.lowercased(), m.id)) }
             let w = words(m.title + "\n" + m.text)
             if w.count >= shingleWords {
@@ -248,13 +253,28 @@ enum CloudBoundary {
         let words = outboundWords(name: name, arguments: arguments)
         if !words.isEmpty {
             let f = fingerprints(await privateEntries())
-            if let hit = findPrivate(in: words, exempt: nil, ownWords: ownWords, fingerprints: f) {
+            // Review fix 3 — the existing rules, then a Private entry's whole title (two words or more, or one long word)
+            // contained in the words: these words leave AirPad for a search provider, so a shorter title counts here.
+            if let hit = findPrivate(in: words, exempt: nil, ownWords: ownWords, fingerprints: f)
+                ?? findSearchTitle(in: words, ownWords: ownWords, fingerprints: f) {
                 outboundRefusals += 1
                 NSLog("[CloudBoundary] DIDN'T SEND a %@: it held %@", name, hit)
                 return .failure(OutboundRefusal(name: name, why: hit))
             }
         }
         return .success(CheckedOutbound(name: name, arguments: arguments))
+    }
+    /// Review fix 3 (s65, CC's decision) — for a search's words and a page's address only: a Private entry's whole title,
+    /// normalised (case, punctuation, spacing), of two words or more or one word of six letters or more, contained in the
+    /// words as whole words. The user's own typing in this chat stays theirs to send, as for every other mark.
+    static func findSearchTitle(in parts: [String], ownWords: [String], fingerprints f: Fingerprints) -> String? {
+        guard !f.searchTitles.isEmpty else { return nil }
+        let flat = " " + words(parts.joined(separator: " ")).joined(separator: " ") + " "
+        let own = OwnWords(ownWords)
+        for (t, id) in f.searchTitles where flat.contains(" " + t + " ") && !own.flat.contains(" " + t + " ") {
+            return "the title of a private entry (\(id.prefix(8))…)"
+        }
+        return nil
     }
     /// The words a call would send: a search's query, a page's address. (A count or a freshness window is the app's.)
     static func outboundWords(name: String, arguments: [String: Any]) -> [String] {

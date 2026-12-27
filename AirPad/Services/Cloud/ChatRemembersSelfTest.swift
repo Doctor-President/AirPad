@@ -532,6 +532,25 @@ extension ChatRemembersSelfTest {
         t.row("fix 1 · control: clean words pass Wikipedia's check (the same check as a search)",
               await outbound(WikipediaGrounding.lookupName, ["query": "fog bell history"], own: []))
 
+        // Fix 3 — search words and page addresses: a Private entry's whole title of ≥ 2 words, or one word of ≥ 6 letters.
+        let shortMarks = [CloudBoundary.PrivateMark(id: "5C0FFEE1-0000-0000-0000-000000000001", title: "Fog Bells", fileNames: [], text: ""),
+                          CloudBoundary.PrivateMark(id: "5C0FFEE1-0000-0000-0000-000000000002", title: "Marigold", fileNames: [], text: ""),
+                          CloudBoundary.PrivateMark(id: "5C0FFEE1-0000-0000-0000-000000000003", title: "Notes", fileNames: [], text: "")]
+        CloudBoundary.privateEntries = { shortMarks }
+        let fogKept = !(await outbound(AgentTools.webSearch, ["query": "history of fog-bells, maintenance"], own: ["What's new?"]))
+        let pageKept = !(await outbound(AgentTools.fetchURL, ["url": "https://example.org/blog/Fog_Bells"], own: []))
+        let oneKept = !(await outbound(AgentTools.webSearch, ["query": "marigold seed prices"], own: []))
+        let shortGoes = await outbound(AgentTools.webSearch, ["query": "meeting notes template"], own: [])
+        let partGoes = await outbound(AgentTools.webSearch, ["query": "fog lights for bicycles"], own: [])
+        let ownGoes = await outbound(AgentTools.webSearch, ["query": "fog bells history"], own: ["Tell me about fog bells"])
+        let f3 = CloudBoundary.fingerprints(shortMarks)
+        let sealUnchanged = CloudBoundary.findPrivate(in: ["Your Fog Bells note"], exempt: nil, fingerprints: f3) == nil
+        t.row("fix 3 · a search or page address holding a Private entry's whole two-word or long one-word title is not sent",
+              fogKept && pageKept && oneKept, "fog \(fogKept) · page \(pageKept) · one word \(oneKept)")
+        t.row("fix 3 · controls: a short one-word title, part of a title, or the user's own words still go; general material is unchanged",
+              shortGoes && partGoes && ownGoes && sealUnchanged, "short \(shortGoes) · part \(partGoes) · own \(ownGoes) · seal \(sealUnchanged)")
+        CloudBoundary.privateEntries = { [mark] }
+
         // Shared pieces for the carry rows (pure: `ChatSession.claudeHistory` on synthetic messages and records).
         typealias M = ChatSession.Message
         typealias R = ChatReadingRecord

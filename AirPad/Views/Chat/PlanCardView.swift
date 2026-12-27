@@ -104,7 +104,8 @@ struct PlanCardView: View {
 struct ClaudeHandView: View {
     @State private var mode = ClaudeHand.mode
     @State private var cents = Int((ClaudeHand.costLine * 100).rounded())
-    @State private var today = CloudSpend.today()
+    /// F25 — bumped at midnight (the system's significant-time-change), so the spend rows are read again.
+    @State private var midnightTick = 0
     /// Fix-up 1 (B3, T 12-22: "I agree with that placement") — who runs Claude's searches, the same setting as
     /// Settings › Web search › "Claude's searches".
     @AppStorage(ClaudeSearch.runnerKey) private var searchRunner: String = ""
@@ -161,10 +162,20 @@ struct ClaudeHandView: View {
                          : "Anthropic runs Claude's searches: about 1¢ a search, added to the cost.")
                 }
             }
-            Section {
-                Text(today.answers == 0 ? "Nothing yet today." : CloudSpend.todayLine(today))
-                    .accessibilityIdentifier("hand.today")
-            } header: { Text("Today") }
+            // Fix-up 2 (A6, T 12-24: no way back to yesterday's spend) — Today, Yesterday and the last 7 days, from the 60
+            // days of totals the app already keeps. F25: re-read each minute and at midnight, so a sheet left open across
+            // midnight starts a new Today.
+            TimelineView(.periodic(from: .now, by: 60)) { tl in
+                let _ = (tl.date, midnightTick)
+                Section {
+                    spendRow("Today", CloudSpend.today(), empty: "Nothing yet today.", id: "hand.today")
+                    spendRow("Yesterday", CloudSpend.day(offset: 1), empty: "Nothing.", id: "hand.yesterday")
+                    spendRow("Last 7 days", CloudSpend.lastDays(7), empty: "Nothing.", id: "hand.last7")
+                } header: { Text("Spend") } footer: {
+                    Text("This device's spend. Estimates, at the prices of \(ClaudePrices.asOfDisplay).")
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in midnightTick += 1 }
             Section {
                 if CloudLastRequest.available {
                     Button("Show the last request") { CloudLastRequest.present() }
@@ -185,6 +196,14 @@ struct ClaudeHandView: View {
         .background(AppearancePalette.bgBase.ignoresSafeArea())
         .navigationTitle("Claude: cost and the card")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { mode = ClaudeHand.mode; cents = Int((ClaudeHand.costLine * 100).rounded()); today = CloudSpend.today() }
+        .onAppear { mode = ClaudeHand.mode; cents = Int((ClaudeHand.costLine * 100).rounded()) }
+    }
+
+    private func spendRow(_ title: String, _ d: CloudSpend.Day, empty: String, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
+            Text(d.answers == 0 ? empty : CloudSpend.line(d)).foregroundStyle(AppearancePalette.ink)
+                .accessibilityIdentifier(id)
+        }
     }
 }

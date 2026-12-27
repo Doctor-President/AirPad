@@ -65,7 +65,8 @@ struct CloudAnswerFooter: View {
     var body: some View {
         if let info = CloudLedger.shared.answer(message.id) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(Self.costLine(info, chat: CloudLedger.shared.chatTotal(session.messages), today: CloudSpend.today()))
+                Text(Self.costLine(info, chat: CloudLedger.shared.chatTotal(session.messages), today: CloudSpend.today(),
+                                   chatApprox: CloudLedger.shared.chatApprox(session.messages)))
                     .font(appFont.font(size: 12, relativeTo: .caption1))
                     .foregroundStyle(ChatTypography.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -92,7 +93,8 @@ struct CloudAnswerFooter: View {
     }
 
     /// "1,234 in · 210 out tokens · about $0.0091 · this chat $0.03 · today $0.11 (estimates, prices of 17 Dec 2026)".
-    static func costLine(_ info: CloudAnswerInfo, chat: (dollars: Double, answers: Int, unpriced: Int), today: CloudSpend.Day) -> String {
+    static func costLine(_ info: CloudAnswerInfo, chat: (dollars: Double, answers: Int, unpriced: Int), today: CloudSpend.Day,
+                         chatApprox: Int = 0) -> String {
         let nf = NumberFormatter(); nf.numberStyle = .decimal
         func n(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
         let tokensIn = info.usage.inputTokens + info.usage.cacheReadTokens + info.usage.cacheWriteTokens
@@ -100,13 +102,19 @@ struct CloudAnswerFooter: View {
         // Fix-up 1 (A5) — Anthropic's searches are charged per search (1¢ each); the count shows and the fee is in "about".
         if let w = info.usage.webSearches, w > 0 { s += " · \(w) \(w == 1 ? "search" : "searches")" }
         if let e = info.estimateUSD {
-            s += " · about \(ClaudePrices.dollars(e))"
+            // Fix-up 2 (B) — priced as an older model: "≈", and which.
+            s += info.estimateApprox == true ? " · about ≈\(ClaudePrices.dollars(e))" : " · about \(ClaudePrices.dollars(e))"
         } else {
             s += " · cost unknown (no price on file for \(info.model))"   // A4 — never $0.00 for an answer that cost money
         }
         func uncounted(_ k: Int) -> String { k > 0 ? " + \(k) not counted" : "" }
-        s += " · this chat \(ClaudePrices.dollars(chat.dollars))\(uncounted(chat.unpriced)) · today \(ClaudePrices.dollars(today.dollars))\(uncounted(today.unpriced))"
-        s += " (estimates, prices of \(ClaudePrices.asOfDisplay))"
+        func approx(_ k: Int) -> String { k > 0 ? "≈" : "" }
+        s += " · this chat \(approx(chatApprox))\(ClaudePrices.dollars(chat.dollars))\(uncounted(chat.unpriced)) · today \(approx(today.approx))\(ClaudePrices.dollars(today.dollars))\(uncounted(today.unpriced))"
+        s += " (estimates, prices of \(ClaudePrices.asOfDisplay)"
+        if info.estimateApprox == true, let b = ClaudePrices.quote(for: info.model)?.basis {
+            s += "; ≈ \(ClaudeCatalog.fallbackName(info.model)) priced as \(b)"
+        }
+        s += ")"
         return s
     }
 
@@ -333,5 +341,101 @@ struct OpenClaudeSettingsButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("cloud.openClaudeSettings")
+    }
+}
+
+/// Fix-up 2 (B, T's addition to ruling 15: "with the option to enter the price yourself") — in Manage models › Claude, one
+/// row per listed model the pricing page doesn't have yet: what it is priced as now (≈ the nearest older model, or no
+/// price), and its real price entered by the user (in and out, dollars per million tokens), used without "≈" from then on
+/// and clearable. A setting on this device; nothing goes into a library file. Today's styling; T art-directs the look.
+struct ClaudeEnteredPriceRow: View {
+    let modelID: String
+    let name: String
+    @State private var open = false
+    @State private var input = ""
+    @State private var output = ""
+    @State private var version = 0   // bumps when a price is saved or cleared, so the row re-reads it
+    @Environment(\.appBodyFont) private var appFont
+
+    /// A listed model the pricing page doesn't have (priced ≈, entered by the user, or with no price at all).
+    static func needsRow(_ id: String) -> Bool { ClaudePrices.quote(for: id)?.source != .page }
+
+    private var status: String {
+        _ = version
+        guard let q = ClaudePrices.quote(for: modelID) else { return "No price on file: its cost shows as unknown" }
+        switch q.source {
+        case .entered: return String(format: "Your price: $%g in / $%g out per million tokens", q.price.input, q.price.output)
+        case .nearestOlder: return String(format: "≈ $%g in / $%g out, priced as %@ until you enter its price", q.price.input, q.price.output, q.basis ?? "an older model")
+        case .page: return String(format: "$%g in / $%g out per million tokens", q.price.input, q.price.output)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { open.toggle(); if open { prefill() } } label: {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).font(appFont.font(size: 14, weight: .semibold, relativeTo: .subheadline)).foregroundStyle(AppearancePalette.ink)
+                        Text(status).font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.6))
+                            .accessibilityIdentifier("manage.claude.price.status.\(modelID)")
+                    }
+                    Spacer()
+                    Text(open ? "Done" : "Enter its price").font(appFont.font(size: 12, weight: .medium, relativeTo: .caption1))
+                        .foregroundStyle(AppearancePalette.ink.opacity(0.8))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("manage.claude.price.\(modelID)")
+            if open {
+                HStack(spacing: 8) {
+                    priceField("In", text: $input, id: "in")
+                    priceField("Out", text: $output, id: "out")
+                }
+                Text("Dollars per million tokens, from Anthropic's pricing page.")
+                    .font(appFont.font(size: 11, relativeTo: .caption2)).foregroundStyle(AppearancePalette.ink.opacity(0.45))
+                HStack(spacing: 14) {
+                    Button("Save") { save() }
+                        .disabled(Self.number(input) == nil || Self.number(output) == nil)
+                        .accessibilityIdentifier("manage.claude.price.save")
+                    if ClaudePrices.entered(modelID) != nil {
+                        Button("Clear my price", role: .destructive) {
+                            ClaudePrices.setEntered(nil, for: modelID); input = ""; output = ""; version += 1
+                        }
+                        .accessibilityIdentifier("manage.claude.price.clear")
+                    }
+                }
+                .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func priceField(_ label: String, text: Binding<String>, id: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label).font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.6))
+            Text("$").font(appFont.font(size: 13, relativeTo: .footnote)).foregroundStyle(AppearancePalette.ink.opacity(0.6))
+            TextField("0", text: text).keyboardType(.decimalPad)
+                .font(appFont.font(size: 14, relativeTo: .subheadline))
+                .accessibilityIdentifier("manage.claude.price.field.\(id)")
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8).fill(AppearancePalette.ink.opacity(0.06)))
+    }
+
+    private func prefill() {
+        if let p = ClaudePrices.entered(modelID) { input = String(format: "%g", p.input); output = String(format: "%g", p.output) }
+    }
+    private func save() {
+        guard let i = Self.number(input), let o = Self.number(output) else { return }
+        ClaudePrices.setEntered(.init(input: i, output: o), for: modelID)
+        version += 1
+        open = false
+    }
+    /// "2", "2.50", "2,50", "$3" → a positive number; anything else nil.
+    static func number(_ s: String) -> Double? {
+        let t = s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "$", with: "").replacingOccurrences(of: ",", with: ".")
+        guard let v = Double(t), v > 0, v < 10_000 else { return nil }
+        return v
     }
 }

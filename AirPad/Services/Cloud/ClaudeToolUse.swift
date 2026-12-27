@@ -36,9 +36,11 @@ enum ClaudeToolSet: Sendable, Equatable {
                                   "properties": ["query": ["type": "string", "description": "The search query."]],
                                   "required": ["query"]]],
                 ["name": AgentTools.fetchURL,
-                 "description": "Read the text of a web page, usually one of the search results.",
+                 "description": "Read the text of a web page, usually one of the search results. A long page comes in parts; the note after a part says where the next one starts.",
                  "input_schema": ["type": "object",
-                                  "properties": ["url": ["type": "string", "description": "The page's full address."]],
+                                  "properties": ["url": ["type": "string", "description": "The page's full address."],
+                                                 // Fix-up 2 (A5) — the next part of a long page, paid for only when the answer needs it.
+                                                 "from": ["type": "integer", "description": "Where to start reading, in characters, for the next part of a long page (the note on a part gives it). Leave it out to read from the start."]],
                                   "required": ["url"]]],
             ]
         }
@@ -467,7 +469,7 @@ struct ClaudeLoopState: @unchecked Sendable {
                 return ("That address is on a private network; AirPad doesn't read it for a cloud model.", true)
             }
             let result = await executor.execute(name: name, arguments: input)
-            activities.append(.init(icon: "doc.text", label: "Fetched a page", detail: url, links: []))
+            activities.append(.init(icon: "doc.text", label: result.pageCut?.userLabel ?? "Fetched a page", detail: url, links: []))
             guard !result.failed, !result.textForModel.hasPrefix("Couldn't fetch"), !result.textForModel.hasPrefix("Invalid URL") else {
                 return (result.textForModel, true)
             }
@@ -481,7 +483,8 @@ struct ClaudeLoopState: @unchecked Sendable {
             }
             let n = links.firstIndex { WebGrounding.normalize($0.url) == WebGrounding.normalize(url) }
             return (WebGrounding.fetchedPage(index: n.map { $0 + 1 }, title: n.map { links[$0].title }, url: url,
-                                             text: String(result.textForModel.prefix(12_000))), false)
+                                             text: String(result.textForModel.prefix(12_000)))
+                        + (result.pageCut?.modelNote(canAskMore: true) ?? ""), false)   // fix-up 2 (A5): Claude can ask for more
         default:
             return ("There is no tool called \(name).", true)
         }

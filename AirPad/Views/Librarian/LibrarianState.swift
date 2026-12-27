@@ -43,6 +43,13 @@ final class LibrarianState {
         else { attachNote = "AirPad can't read that kind of file. It takes PDF, text, Markdown, RTF and web pages." }
     }
     func removeAttachedDocument() { attachedDocument = nil; attachNote = nil }
+    /// The characters of an attached file's text that go with a question (one derivation for the send and the chip).
+    func documentRoom(cloud: Bool, query: String) -> Int { cloud ? 150_000 : max(2_000, askContextCharBudget() - query.count - 600) }
+    /// Fix-up 2 (F24) — how many of the attached file's filled-in fields go with the question being typed, for the chip.
+    func attachedFieldsThatGo(cloud: Bool) -> Int? {
+        guard let d = attachedDocument, d.filledFields > 0 else { return nil }
+        return d.fieldsThatFit(maxChars: documentRoom(cloud: cloud, query: inputText))
+    }
     func takeAttachedDocument() -> ModelDocument? {
         defer { attachedDocument = nil; attachNote = nil }
         return attachedDocument
@@ -764,6 +771,12 @@ final class LibrarianState {
             chat.appendAppAnswer(userText: query, text: await selfAnswerText(), kind: "self")
             return
         }
+        // Fix-up 2 (E, F23) — asked to save, add or change something in the library: the app says plainly it can't yet.
+        if LibrarianActionRequest.matches(query) {
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "app-cant-act", retry: false, store: store)
+            chat.appendAppAnswer(userText: query, text: LibrarianActionRequest.answer, kind: "cant-act")
+            return
+        }
         // Vision — the picture attached in the composer goes with this question.
         let attached = await takeAttachedPicture(cloud: cloud)
         // Librarian rebuild step 6 (open point 4) — a question with a file attached is about the file, in either mode: no
@@ -771,7 +784,7 @@ final class LibrarianState {
         // other case sends the file's text, cut to the model's room with a line saying so.
         if let document = takeAttachedDocument() {
             let whole = cloud && document.claudeTakesWhole
-            let room = cloud ? 150_000 : max(2_000, askContextCharBudget() - query.count - 600)
+            let room = documentRoom(cloud: cloud, query: query)
             let model = whole ? (document.formText.isEmpty ? query : document.formText + "\n\nQuestion: " + query)
                 : document.turnText(maxChars: room) + "\n\nQuestion: " + query
             let system = (cloud ? hostPrivateSystemPrompt : privateSystemPrompt) + ModelDocument.systemLine
@@ -3801,7 +3814,9 @@ extension LibrarianState {
         // What the ladder may spend: a local model its read budget; Claude the room under the cost line as well.
         let profile = ModelProfile.active
         var wholeBudget = budget
-        if profile.kind == .claude, case .anthropic(let model) = ModelRouter.active, let price = ClaudePrices.price(for: model) {
+        // Fix-up 2 (F20) — a model with no price at all plans as the dearest model on the page, so the line still holds.
+        if profile.kind == .claude, case .anthropic(let model) = ModelRouter.active {
+            let price = ClaudePrices.price(for: model) ?? ClaudePrices.dearest
             let lineTokens = (ClaudeHand.costLine * 1_000_000 - Double(Self.typicalAnswerTokens) * price.output) / price.input - 2_000
             wholeBudget = min(budget, max(0, Int(lineTokens)) * Self.charsPerToken)
         }

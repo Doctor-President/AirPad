@@ -526,7 +526,7 @@ struct SettingsView: View {
                     }
                 }
                 if cat.macGroupSetUp {   // fix-up 1 (A8) — the same rule as the model menu
-                    manageGroup("Your Mac", symbol: ModelGroupSymbols.mac, model: cat.active.map { cat.name($0) }, note: cat.reachable ? nil : "Not reachable right now",
+                    manageGroup("Your Mac", symbol: ModelGroupSymbols.mac, model: cat.active.map { cat.name($0) }, note: cat.reachable ? nil : HostCatalog.notReachable,
                                 answering: answering == .mac, id: "mac") {
                         NavigationLink(value: Dest.macModels) { macRowLabel(icon: "desktopcomputer", text: "The Mac's models", chevron: true) }
                             .buttonStyle(.plain)
@@ -534,8 +534,8 @@ struct SettingsView: View {
                 }
                 if let endpoint = cat.endpoint {
                     let server = HostCatalog.server
-                    manageGroup("Your server", symbol: ModelGroupSymbols.server, model: server.chosen.map { server.name($0) } ?? cat.endpointName,
-                                note: cat.endpointReachable ? (URL(string: endpoint)?.host ?? endpoint) : "Not reachable right now",
+                    manageGroup("Your server", symbol: ModelGroupSymbols.server, model: cat.endpointLastModel,   // fix-up 2 (A3): never "Your server" twice
+                                note: cat.endpointReachable ? (URL(string: endpoint)?.host ?? endpoint) : HostCatalog.notReachable,
                                 answering: answering == .endpoint, id: "server") {
                         NavigationLink(value: Dest.serverModels) { macRowLabel(icon: "server.rack", text: "The server's models", chevron: true) }
                             .buttonStyle(.plain)
@@ -549,6 +549,10 @@ struct SettingsView: View {
                                 answering: answering == .claude, id: "claude") {
                         NavigationLink(value: Dest.claudeHand) { macRowLabel(icon: "hand.raised", text: "Cost and the card", chevron: true) }
                             .buttonStyle(.plain)
+                        // Fix-up 2 (B) — a model the pricing page doesn't list yet: ≈ its price, and the user's own price.
+                        ForEach(ClaudeCatalog.shared.models.filter { ClaudeEnteredPriceRow.needsRow($0.id) }) { m in
+                            ClaudeEnteredPriceRow(modelID: m.id, name: ClaudeCatalog.shared.name(for: m.id))
+                        }
                     }
                 }
                 Text("To add a place a model runs, go back to Models.")
@@ -1010,7 +1014,6 @@ struct SettingsView: View {
                 #endif
                 #if DEBUG || DEVSWITCHES
                 if perfRecorderShown && !RunningOnMac.isMac { WalkAwayLogPanel() }   // fix-up 1 (A2) — "Leaving the app (testing)": Copy log
-                if perfRecorderShown { ModelMenuSymbolsTestingPanel() }   // fix-up 1 (B5) — "Model menu (testing)": the two open symbols
                 if perfRecorderShown { GoodFlowTestingPanel() }     // Good Flow 1 — the look's testing switch (both platforms)
                 if perfRecorderShown { BlobLookTestingPanel() }     // blob pilot — the Today blobs: engine A/B, Lab values
                 if perfRecorderShown && !RunningOnMac.isMac { LaunchHandoffTestingPanel() }   // launch hand-off — "Launch (testing)" (iPhone / iPad)

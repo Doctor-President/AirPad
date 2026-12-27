@@ -99,6 +99,10 @@ struct LibrarianSurface: View {
     /// its spacing values (testing builds tune them; T art-directs).
     @State private var showHand = false
     @State private var showEntryPicker = false
+    /// Fix-up 2 · A10: the plus's pickers live here, on the composer, not on the plus (which moves between rows).
+    @State private var showPhotos = false
+    @State private var showCamera = false
+    @State private var showFiles = false
     @State private var showComposerSpacing = false
     @State private var rebuildSpacing = RebuildSpacing.current
     /// Live measured height of the Ask field (grows with wrapped lines). Drives
@@ -1673,7 +1677,8 @@ struct LibrarianSurface: View {
             }
             // Step 6 — the attached file, and what the chosen model will get of it.
             if let d = librarian.attachedDocument {
-                AttachedFileChip(document: d, cloud: HostCatalog.shared.answerer == .claude) { librarian.removeAttachedDocument() }
+                let cloud = HostCatalog.shared.answerer == .claude
+                AttachedFileChip(document: d, cloud: cloud, fieldsThatGo: librarian.attachedFieldsThatGo(cloud: cloud)) { librarian.removeAttachedDocument() }
             }
             if let note = librarian.attachNote {
                 Text(note).font(.system(size: 12)).foregroundStyle(AppearancePalette.ink.opacity(0.6))
@@ -1735,6 +1740,10 @@ struct LibrarianSurface: View {
             }
             .presentationDetents([.medium, .large])
         }
+        .modifier(ComposerPickers(canSee: VisionCapability.shared.activeCanSee, showPhotos: $showPhotos,
+                                  showCamera: $showCamera, showFiles: $showFiles,
+                                  onPicture: { d in Task { await librarian.attachPicture(d) } },
+                                  onFile: { url in Task { await librarian.attachDocument(url) } }))
         .sheet(isPresented: $showEntryPicker) {
             ComposerEntryPicker { id in librarian.chooseEntry(id, chat: router.chat) }
                 .environment(store)
@@ -1747,6 +1756,7 @@ struct LibrarianSurface: View {
     /// sheets up); always on the Mac.
     private func composerSecondRow(_ librarian: LibrarianState) -> Bool {
         isMacColumn || isInputFocused || !librarian.inputText.isEmpty || showModelPicker || showHand || showEntryPicker
+            || showPhotos || showCamera || showFiles
             || librarian.attachedPreview != nil || librarian.attachedDocument != nil
     }
 
@@ -1754,8 +1764,9 @@ struct LibrarianSurface: View {
     private func composerPlus(librarian: LibrarianState) -> some View {
         ComposerPlusMenu(
             canSee: VisionCapability.shared.activeCanSee,
-            onPicture: { d in Task { await librarian.attachPicture(d) } },
-            onFile: { url in Task { await librarian.attachDocument(url) } },
+            onPhotos: { showPhotos = true },
+            onCamera: { showCamera = true },
+            onFiles: { showFiles = true },
             onEntry: { showEntryPicker = true },
             onSpacing: RebuildSpacing.tunable ? { showComposerSpacing = true } : nil
         )

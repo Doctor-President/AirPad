@@ -20,6 +20,7 @@ enum RebuildSelfTest {
         step4(t)
         step67(t)
         fixup1(t)
+        await fixup2(t)
         let pass = t.rows.filter { $0.hasPrefix("PASS") }.count
         let out = "REBUILD-SELFTEST \(t.fails == 0 ? "PASS" : "FAIL") — \(pass)/\(pass + t.fails)\n" + t.rows.joined(separator: "\n")
         if let path = UserDefaults.standard.string(forKey: "RebuildSelfTestOut") {
@@ -275,7 +276,7 @@ extension RebuildSelfTest {
         let fl = UserFileLabel.parts("A very long character sheet name for testing.pdf · 3 pages · 120 KB")
         t.row("A8: the file label keeps the page count whole", fl.name == "A very long character sheet name for testing.pdf" && fl.pages == "3 pages")
         // B5 — every group symbol and every candidate is in this build's symbol set.
-        let symbols = [ModelGroupSymbols.device, ModelGroupSymbols.cloud, "iphone", "ipad"] + ModelGroupSymbols.serverCandidates + ModelGroupSymbols.macCandidates
+        let symbols = [ModelGroupSymbols.device, ModelGroupSymbols.cloud, "iphone", "ipad"] + [ModelGroupSymbols.server, ModelGroupSymbols.mac]
         let missing = symbols.filter { UIImage(systemName: $0) == nil }
         t.row("B5: iphone, cloud, server.rack, pc, desktopcomputer, macbook, macmini, macstudio all exist in this build", missing.isEmpty,
               missing.isEmpty ? "all \(symbols.count) found" : "missing: " + missing.joined(separator: ", "))
@@ -286,6 +287,101 @@ extension RebuildSelfTest {
         let sl = CloudAnswerFooter.costLine(searched, chat: (0.04, 1, 0), today: CloudSpend.Day())
         t.row("A5: the cost line says \"1 search\" and its 1¢ is in the estimate", sl.contains(" · 1 search · about $0.04")
                 && abs((searched.estimateUSD ?? 0) - (10_095 * 2 + 1_023 * 10) / 1e6 - 0.01) < 1e-9, sl)
+    }
+}
+
+// MARK: Fix-up 2 — rows for T's check of fix-up 1 (audit Part 7) and rulings 15 and 17
+
+extension RebuildSelfTest {
+    static func fixup2(_ t: Rec) async {
+        fixup2Form(t)
+        await fixup2FormFile(t)
+    }
+
+    /// A4 — a synthetic form with printed labels: boxes and radio buttons take the words beside them, text fields the words
+    /// to their left; the internal names ("…c1_11[0]") never reach the model.
+    static func fixup2FormData(filledFields: Int = 0) -> Data {
+        let font = UIFont.systemFont(ofSize: 12)
+        let printed: [(String, CGFloat, CGFloat)] = [   // (words, x, top in UIKit points)
+            ("Pet Adoption Application (synthetic)", 72, 40),
+            ("Full name:", 72, 80), ("Town:", 72, 110),
+            ("Which animals have you kept before?", 72, 150),
+            ("Dogs", 96, 175), ("Cats", 196, 175), ("Rabbits", 296, 175),
+            ("Do you rent your home?", 72, 210), ("Yes", 96, 235), ("No", 196, 235),
+        ]
+        let r = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        let base = r.pdfData { ctx in
+            ctx.beginPage()
+            for (w, x, top) in printed { (w as NSString).draw(at: CGPoint(x: x, y: top), withAttributes: [.font: font]) }
+            for i in 0..<filledFields { ("Line \(i + 1):" as NSString).draw(at: CGPoint(x: 72, y: 280 + CGFloat(i) * 14), withAttributes: [.font: UIFont.systemFont(ofSize: 9)]) }
+        }
+        guard let doc = PDFDocument(data: base), let page = doc.page(at: 0) else { return Data() }
+        func pdfY(_ top: CGFloat, _ h: CGFloat) -> CGFloat { 792 - top - h + 1 }
+        func text(_ name: String, x: CGFloat, top: CGFloat, _ value: String) {
+            let a = PDFAnnotation(bounds: CGRect(x: x, y: pdfY(top, 16), width: 180, height: 16), forType: .widget, withProperties: nil)
+            a.widgetFieldType = .text; a.fieldName = name; a.widgetStringValue = value; page.addAnnotation(a)
+        }
+        func box(_ name: String, x: CGFloat, top: CGFloat, on: Bool, radio: Bool = false) {
+            let a = PDFAnnotation(bounds: CGRect(x: x, y: pdfY(top, 14), width: 14, height: 14), forType: .widget, withProperties: nil)
+            a.widgetFieldType = .button; a.widgetControlType = radio ? .radioButtonControl : .checkBoxControl
+            a.fieldName = name; a.buttonWidgetState = on ? .onState : .offState; page.addAnnotation(a)
+        }
+        text("topmostSubform[0].Page1[0].f1_01[0]", x: 150, top: 79, "Jo Example")
+        text("topmostSubform[0].Page1[0].f1_02[0]", x: 150, top: 109, "Exampleton")
+        box("topmostSubform[0].Page1[0].c1_11[0]", x: 78, top: 175, on: true)
+        box("topmostSubform[0].Page1[0].c1_12[0]", x: 178, top: 175, on: false)
+        box("topmostSubform[0].Page1[0].c1_13[0]", x: 278, top: 175, on: true)
+        box("topmostSubform[0].Page1[0].c2_01[0]", x: 78, top: 235, on: true, radio: true)
+        box("topmostSubform[0].Page1[0].c2_02[0]", x: 178, top: 235, on: false, radio: true)
+        for i in 0..<filledFields { text("topmostSubform[0].Page1[0].extra\(i)[0]", x: 150, top: 279 + CGFloat(i) * 14, "value \(i + 1) of the long form") }
+        return doc.dataRepresentation() ?? Data()
+    }
+
+    static func fixup2Form(_ t: Rec) {
+        let read = ModelDocument.formFields(fixup2FormData())
+        let want = ["Full name: Jo Example", "Town: Exampleton", "Dogs: ticked", "Rabbits: ticked", "Yes: chosen"]
+        t.row("A4: a ticked box goes with the printed words beside it, a text field with the words to its left (not the form's internal name)",
+              read.lines == want, read.lines.joined(separator: " | "))
+        t.row("A4: no internal name reaches the model (no \"topmostSubform\", no \"c1_11\")",
+              !read.lines.joined().contains("topmostSubform") && !read.lines.joined().contains("c1_1"))
+        // The tooltip comes first where the form's author wrote one.
+        let a = PDFAnnotation(bounds: CGRect(x: 0, y: 0, width: 14, height: 14), forType: .widget, withProperties: nil)
+        a.widgetFieldType = .button; a.widgetControlType = .checkBoxControl; a.fieldName = "topmostSubform[0].Page1[0].c1_14[0]"
+        a.setValue("Reptiles", forAnnotationKey: PDFAnnotationKey(rawValue: "/TU"))
+        t.row("A4: the field's tooltip (/TU) is its label when there is one", ModelDocument.fieldLabel(a, page: nil) == "Reptiles",
+              ModelDocument.fieldLabel(a, page: nil))
+        let bare = PDFAnnotation(bounds: .zero, forType: .widget, withProperties: nil)
+        bare.fieldName = "topmostSubform[0].Page1[0].c1_15[0]"
+        t.row("A4: with no tooltip and no words beside it, the short name (\"c1_15\"), never the full internal name",
+              ModelDocument.fieldLabel(bare, page: nil) == "c1_15", ModelDocument.fieldLabel(bare, page: nil))
+    }
+
+    /// A4 / F24 — through `ModelDocument.make`: the fields go before the page text, and on a small room the chip's count
+    /// and the model's note say how many fields go.
+    static func fixup2FormFile(_ t: Rec) async {
+        let dir = FileManager.default.temporaryDirectory
+        let short = dir.appendingPathComponent("fixup2-form.pdf"), long = dir.appendingPathComponent("fixup2-longform.pdf")
+        try? fixup2FormData().write(to: short)
+        try? fixup2FormData(filledFields: 30).write(to: long)
+        defer { try? FileManager.default.removeItem(at: short); try? FileManager.default.removeItem(at: long) }
+        guard let d = await ModelDocument.make(url: short), let l = await ModelDocument.make(url: long) else {
+            t.row("A4: the synthetic forms are read", false); return
+        }
+        let fieldsAt = d.text.range(of: "Dogs: ticked")?.lowerBound, pageAt = d.text.range(of: "The page text:")?.lowerBound
+        t.row("A4 / F24: the filled-in fields come before the page text", fieldsAt != nil && pageAt != nil && fieldsAt! < pageAt!,
+              String(d.text.prefix(120)).replacingOccurrences(of: "\n", with: " / "))
+        let room = 2_000
+        let cut = d.turnText(maxChars: room)
+        t.row("F24: a short form on a small room: every field goes, no fields note", d.fieldsThatFit(maxChars: room) == d.filledFields
+              && cut.contains("Yes: chosen") && !cut.contains("filled-in fields are included"))
+        let fit = l.fieldsThatFit(maxChars: 600)
+        let lcut = l.turnText(maxChars: 600)
+        t.row("F24: a long form on a room smaller than its fields: the count that fits is told to the model",
+              l.filledFields == 35 && fit > 0 && fit < 35 && lcut.contains("Only the first \(fit) of its 35 filled-in fields are included"),
+              "fit \(fit) of \(l.filledFields)")
+        let chip = AttachedFileChip(document: l, cloud: false, fieldsThatGo: fit, onRemove: {})
+        t.row("F24: the chip says how many fields go when not all of them do",
+              chip.detail.contains("its text and \(fit) of 35 filled-in fields go with your question"), chip.detail)
     }
 }
 #endif

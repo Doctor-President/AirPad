@@ -1976,6 +1976,27 @@ struct ToolLink: Codable, Hashable, Sendable, Identifiable {
 
 /// What a `ToolExecutor` returns for one call: the text handed BACK to the model
 /// (tool-role message content) plus any structured links for the activity UI.
+/// Fix-up 2 (A5, T's check 12-23: a page cut at 6,000 characters was marked only by "…") — the part of a page's readable
+/// text that went to the model: characters `from`..<`to` of `total`.
+struct PageCut: Sendable, Equatable {
+    let from: Int, to: Int, total: Int
+    var isCut: Bool { from > 0 || to < total }
+    /// Under the answer: "Read part of a page (6,000 of 200,296 characters)".
+    var userLabel: String {
+        from == 0 ? "Read part of a page (\(to.formatted()) of \(total.formatted()) characters)"
+                  : "Read more of a page (characters \((from + 1).formatted())–\(to.formatted()) of \(total.formatted()))"
+    }
+    /// To the model, after the page text. Claude can ask for the next part (`from` on its fetch_url); other models are
+    /// told the rest wasn't read.
+    func modelNote(canAskMore: Bool) -> String {
+        let span = from == 0 ? "the first \(to.formatted()) characters" : "characters \((from + 1).formatted())–\(to.formatted())"
+        guard to < total else { return "\n\n(This is \(span) of the page's \(total.formatted()), its end.)" }
+        return canAskMore
+            ? "\n\n(This is \(span) of the page's \(total.formatted()). The rest wasn't read: call fetch_url again with \"from\": \(to) for the next part, only if the answer needs it.)"
+            : "\n\n(This is \(span) of the page's \(total.formatted()); the rest wasn't read. Say so if the answer may be in the rest.)"
+    }
+}
+
 struct ToolResult: Sendable {
     let textForModel: String
     let links: [ToolLink]
@@ -1992,6 +2013,8 @@ struct ToolResult: Sendable {
     /// live-31 (3) — the provider was asked and didn't answer (no connection, a 5xx / 4xx other than its throttle): NO
     /// search result came of it, so the answer is the model's own and carries the training-data line, not "didn't confirm".
     var failed: Bool = false
+    /// Fix-up 2 (A5) — a fetched page that was cut: which characters of its readable text were sent, of how many.
+    var pageCut: PageCut? = nil
 }
 
 /// One tool call the model requested (OpenAI shape). `argumentsJSON` is the raw
@@ -2381,15 +2404,31 @@ enum WebReadability {
     // MARK: fetch_url readability
 
     static func fetchReadable(_ url: URL, budget: Int = 6000) async -> String {
+        await fetchPage(url, budget: budget).textForModel
+    }
+
+    /// Fix-up 2 (A5) — a page's readable text from character `from`, `budget` characters of it, and which part that was.
+    /// From the start the text is what `fetchReadable` always gave (the part, then "…" when there is more).
+    static func fetchPage(_ url: URL, from: Int = 0, budget: Int = 6000) async -> ToolResult {
         var req = URLRequest(url: url)
         req.setValue(browserUA, forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 20
         guard let (data, _) = try? await URLSession.shared.data(for: req),
               let html = String(data: data, encoding: .utf8) else {
-            return "Couldn't fetch \(url.absoluteString)."
+            return ToolResult(textForModel: "Couldn't fetch \(url.absoluteString).", links: [])
         }
-        let text = extractReadable(from: html, budget: budget)
-        return text.isEmpty ? "No readable text at this URL." : text
+        let (text, cut) = readablePart(of: readableText(from: html), from: from, budget: budget)
+        return ToolResult(textForModel: text.isEmpty ? (from > 0 ? "There is no more text on this page." : "No readable text at this URL.") : text,
+                          links: [], pageCut: cut)
+    }
+    /// The part of `text` from `from`, `budget` long, with "…" when more follows; and the cut when not all of it.
+    static func readablePart(of text: String, from: Int, budget: Int) -> (String, PageCut?) {
+        let total = text.count
+        let start = min(max(0, from), total)
+        let end = min(total, start + budget)
+        guard start > 0 || end < total else { return (text, nil) }
+        let s = text.index(text.startIndex, offsetBy: start), e = text.index(s, offsetBy: end - start)
+        return (String(text[s..<e]) + (end < total ? "…" : ""), PageCut(from: start, to: end, total: total))
     }
 
     /// Brief BL3.3 — the pure HTML → readable-text core, split out of `fetchReadable`
@@ -2403,6 +2442,12 @@ enum WebReadability {
     /// The result is the article, not the site chrome ("Skip Navigation … VISIT / APPLY").
     /// Returns "" (not a sentinel) when nothing readable remains — callers add their own.
     static func extractReadable(from html: String, budget: Int) -> String {
+        var text = readableText(from: html)
+        if text.count > budget { text = String(text.prefix(budget)) + "…" }
+        return text
+    }
+    /// The whole readable text of a page (no cut).
+    static func readableText(from html: String) -> String {
         var cleaned = html
         for tag in ["script", "style", "nav", "header", "footer", "aside", "form"] {
             cleaned = removeBlocks(cleaned, tag: tag)
@@ -2413,11 +2458,18 @@ enum WebReadability {
             ?? firstBlock(cleaned, tag: "main")
             ?? firstRoleMainBlock(cleaned)
             ?? cleaned
-        var text = stripTags(region)
+        // Fix-up 2 (F26) — a block's end is a word break: "<h2>Results</h2><p>The" read "ResultsThe".
+        var text = stripTags(blockBreaks(region))
         text = decodeEntities(text)
         text = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        if text.count > budget { text = String(text.prefix(budget)) + "…" }
         return text
+    }
+    private static let blockTag = try? NSRegularExpression(
+        pattern: "</?(?:h[1-6]|p|div|li|ul|ol|br|tr|td|th|table|section|article|main|blockquote|pre|figcaption|figure|dt|dd|hr)\\b[^>]*>",
+        options: [.caseInsensitive])
+    static func blockBreaks(_ html: String) -> String {
+        guard let re = blockTag else { return html }
+        return re.stringByReplacingMatches(in: html, range: NSRange(location: 0, length: (html as NSString).length), withTemplate: " $0 ")
     }
 
     /// First `<tag …>…</tag>` block's inner HTML (greedy to the LAST close so a nested
@@ -2635,13 +2687,17 @@ final class BraveSearchToolExecutor: ToolExecutor, @unchecked Sendable {
             guard let url = URL(string: raw), url.scheme?.hasPrefix("http") == true else {
                 return ToolResult(textForModel: "Invalid URL: \(raw)", links: [])
             }
-            // Provider-agnostic readability fetch (shared helper on WebReadability).
-            let text = await WebReadability.fetchReadable(url)
-            return ToolResult(textForModel: text, links: [])
+            // Provider-agnostic readability fetch (shared helper on WebReadability). Fix-up 2 (A5): with which part it was.
+            return await WebReadability.fetchPage(url, from: Self.fetchFrom(arguments))
 
         default:
             return ToolResult(textForModel: "Unknown tool: \(name)", links: [])
         }
+    }
+
+    /// Fix-up 2 (A5) — where a fetch_url starts: Claude's "from" for the next part of a long page; 0 otherwise.
+    static func fetchFrom(_ arguments: [String: Any]) -> Int {
+        (arguments["from"] as? Int) ?? (arguments["from"] as? Double).map { Int($0) } ?? Int((arguments["from"] as? String) ?? "") ?? 0
     }
 
     /// No results, or (live-31) a provider that didn't answer — said plainly, and flagged so the app's line is honest.
@@ -2801,7 +2857,7 @@ final class TavilySearchToolExecutor: ToolExecutor, @unchecked Sendable {
             guard let url = URL(string: raw), url.scheme?.hasPrefix("http") == true else {
                 return ToolResult(textForModel: "Invalid URL: \(raw)", links: [])
             }
-            return ToolResult(textForModel: await WebReadability.fetchReadable(url), links: [])
+            return await WebReadability.fetchPage(url, from: BraveSearchToolExecutor.fetchFrom(arguments))
         default:
             return ToolResult(textForModel: "Unknown tool: \(name)", links: [])
         }

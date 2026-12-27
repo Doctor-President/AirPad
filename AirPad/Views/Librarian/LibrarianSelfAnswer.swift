@@ -6,10 +6,35 @@ import Foundation
 /// question must END at the capability, so a request ("Can you search the web for today's news?", "Can you look up the
 /// population of France online?", "What can you do about a leaky tap?") is not one.
 enum LibrarianSelfQuestion {
-    static let pattern = #"^\s*(?:(?:hey|so|ok|okay),?\s+)?(?:(?:can|could|do|will|would|are)\s+you\s+(?:be\s+)?(?:able\s+to\s+)?(?:have\s+)?(?:(?:search|browse|access|use|go|get|look|check|surf|reach)(?:\s+(?:things|stuff))?(?:\s+up)?\s+)?(?:(?:on|onto|to|the|into)\s+){0,2}(?:web|internet|online|google)(?:\s+(?:access|search))?|what\s+(?:else\s+)?can\s+you\s+do|what\s+can\s+you\s+help\s+(?:me\s+)?with|what\s+are\s+you\s+(?:able\s+to\s+do|capable\s+of|good\s+at|for)|what\s+do\s+you\s+do|who\s+are\s+you|what\s+are\s+you|how\s+do\s+you\s+work)(?:\s+for\s+me)?[\s?.!]*$"#
+    static let pattern = #"^\s*(?:(?:hey|so|ok|okay),?\s+)?(?:(?:can|could|do|will|would|are)\s+you\s+(?:be\s+)?(?:able\s+to\s+)?(?:have\s+)?(?:(?:search|browse|access|use|go|get|look|check|surf|reach)(?:\s+(?:things|stuff))?(?:\s+up)?\s+)?(?:(?:on|onto|to|the|into)\s+){0,2}(?:web|internet|online|google)(?:\s+(?:access|search))?|what\s+(?:else\s+)?can\s+you\s+do|what\s+can\s+you\s+help\s+(?:me\s+)?with|what\s+are\s+you\s+(?:able\s+to\s+do|capable\s+of|good\s+at|for)|what\s+do\s+you\s+do|who\s+are\s+you|what\s+are\s+you|how\s+do\s+you\s+work)(?:\s+(?:for\s+me|here|in\s+(?:airpad|this\s+app)))*[\s?.!]*$"#
     static func matches(_ q: String) -> Bool {
         q.replacingOccurrences(of: "\u{2019}", with: "'")
             .range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
+/// Fix-up 2 (E, audit F23; T's ruling 13 waits for its bench) — a request to save, add or change something in the library
+/// gets the app's own honest line: the Librarian can't do that yet. No model is asked (a small server model once said it
+/// had added a link). Requests only: "How do I add an entry?" and "What did I save?" are questions, left to the model.
+enum LibrarianActionRequest {
+    static let answer = "I can't add to or change your library yet: for now I can read it and answer from it. To keep something from this chat, copy it into an entry yourself."
+    private static let lead = #"^\s*(?:(?:hey|so|ok|okay|please|now|then|also),?\s+)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+|i\s+want\s+you\s+to\s+|i'?d\s+like\s+you\s+to\s+)?(?:go\s+ahead\s+and\s+)?"#
+    private static let target = #"(?:library|entry|entries|note|notes|airpad|card)\b"#
+    static let patterns: [String] = [
+        // "Save this to my library", "Can you add this link to my Japan entry?", "put that in my notes"
+        lead + #"(?:save|add(?!\s+up)|put|store|file|attach|link|append|insert|bookmark|copy|paste|move)\s+(?:this|that|it|these|those|them|(?:the|a|an|my)\s+\w+(?:\s+\w+)?|\w+)\s+(?:to|in|into|onto|under|with)\s+(?:a\s+|an\s+|the\s+|my\s+|this\s+|that\s+|your\s+)?(?:new\s+)?(?:\w+\s+)?"# + target,
+        // "Make a note of this", "Create an entry for this trip"
+        lead + #"(?:create|make|start|add|open)\s+(?:me\s+)?(?:a|an)\s+(?:new\s+)?(?:entry|note|card)\b"#,
+        // "Save this chat", "Bookmark that link"
+        lead + #"(?:save|store|bookmark)\s+(?:this|that|it|these|those|the\s+(?:chat|answer|conversation|link|summary|reply|response))\b"#,
+        // "Update my note about the trip", "Delete the entry about the old car", "Rename this entry"
+        lead + #"(?:update|edit|change|rename|delete|remove|tag|retitle|archive|move)\s+(?:my|the|this|that|an?)\s+(?:\w+\s+)?"# + target,
+        // "Summarize this chat into a note", "Turn this into an entry"
+        lead + #"(?:summari[sz]e|turn|convert)\s+.{1,60}?\s+into\s+(?:a|an)\s+(?:new\s+)?(?:\w+\s+)?(?:entry|note|card)\b"#,
+    ]
+    static func matches(_ q: String) -> Bool {
+        let t = q.replacingOccurrences(of: "\u{2019}", with: "'")
+        return patterns.contains { t.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
     }
 }
 
@@ -144,7 +169,8 @@ enum LibrarianSelfAnswerSelfTest {
         let yes = ["Can you search the web?", "What can you do?", "Are you able to look things up online?",
                    "Do you have web access?", "Can you access the internet?", "can you browse the web", "Could you go online?",
                    "Who are you?", "How do you work?", "What else can you do?", "What can you help me with?",
-                   "What are you capable of?", "Can you use Google?"]
+                   "What are you capable of?", "Can you use Google?",
+                   "What can you do here?", "What can you do in AirPad?", "What can you do in this app?"]   // fix-up 2 (F22)
         let no = ["Can you search the web for today's news?", "Can you look up the population of France online?",
                   "What can you do about a leaky tap?", "What are today's top news stories?", "What is the capital of France?",
                   "Who are you voting for in the poll I wrote about?", "Search the web for the Lakeview telescope news",
@@ -152,6 +178,18 @@ enum LibrarianSelfAnswerSelfTest {
         let missYes = yes.filter { !LibrarianSelfQuestion.matches($0) }, hitNo = no.filter(LibrarianSelfQuestion.matches)
         row("detector-matches-questions-about-the-librarian", missYes.isEmpty, missYes.joined(separator: " | "))
         row("detector-leaves-requests-alone", hitNo.isEmpty, hitNo.joined(separator: " | "))
+        // Fix-up 2 (E) — a request to save, add or change something in the library gets the app's honest line.
+        let act = ["Save this to my library", "Can you add this link to my Japan entry?", "Please make a new entry for this",
+                   "Make a note of this", "Save this chat", "Could you update my note about the trip?",
+                   "Delete the entry about the old car", "Summarize this chat into a note", "Turn this into an entry",
+                   "Add a note to the entry", "put that in my notes", "Can you create an entry with this?", "Rename this entry"]
+        let notAct = ["How do I add an entry?", "What did I save in my library?", "Can you add up the numbers in my note?",
+                      "Keep it short", "Keep that in mind", "Write a note to my landlord about the leak",
+                      "Can you summarize my notes from June?", "What's in my library about Japan?", "Find the entry about the trip",
+                      "Can you make sense of my notes?", "Did I add anything to my library last week?", "What can you do here?"]
+        let missAct = act.filter { !LibrarianActionRequest.matches($0) }, hitNotAct = notAct.filter(LibrarianActionRequest.matches)
+        row("action-request-gets-the-apps-line", missAct.isEmpty, missAct.joined(separator: " | "))
+        row("action-request-leaves-questions-alone", hitNotAct.isEmpty, hitNotAct.joined(separator: " | "))
 
         let intro = "I'm the Librarian. I can find things in your library, answer from them, and show you the entries I used. I can also help you think: bounce ideas around, get past a blank page, or talk something through."
         let apple = "I'm running on Apple Intelligence, which is best with your notes and ideas; for facts about the world, I'll say when an answer isn't from your notes."

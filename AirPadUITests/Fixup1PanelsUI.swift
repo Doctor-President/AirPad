@@ -29,17 +29,10 @@ final class Fixup1PanelsUI: XCTestCase {
         copy.tap()
         XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 3), "Copy log confirms")
         shot("1-leaving-the-app")
-        // B5 — the two open symbols.
-        let symHeader = app.staticTexts["Model menu (testing)"]
-        if !symHeader.exists { app.swipeUp() }
-        XCTAssertTrue(symHeader.waitForExistence(timeout: 10), "the \"Model menu (testing)\" panel")
-        let server = app.segmentedControls["modelMenuTesting.server"]
-        let mac = app.segmentedControls["modelMenuTesting.mac"]
-        XCTAssertTrue(server.exists && server.buttons.count == 2, "Your server: 2 candidates (\(server.buttons.count))")
-        XCTAssertTrue(mac.exists && mac.buttons.count == 4, "Your Mac: 4 candidates (\(mac.buttons.count))")
-        server.buttons.element(boundBy: 1).tap()
-        XCTAssertTrue(app.buttons["modelMenuTesting.copy"].exists, "Copy values")
-        shot("2-model-menu-testing")
-        print("[Fixup1PanelsUI] PASS log=\(count.label) server=\(server.buttons.count) mac=\(mac.buttons.count)")
+        // Fix-up 2 (C) — the symbols are ruled and baked in: the testing picker is gone.
+        XCTAssertFalse(app.staticTexts["Model menu (testing)"].exists, "the \"Model menu (testing)\" panel is removed")
+        app.swipeUp()
+        XCTAssertFalse(app.staticTexts["Model menu (testing)"].exists, "the \"Model menu (testing)\" panel is removed (scrolled)")
+        print("[Fixup1PanelsUI] PASS log=\(count.label) symbols-panel=gone")
     }
 }

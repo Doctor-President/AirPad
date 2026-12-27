@@ -1388,6 +1388,7 @@ final class ChatSession {
                             let n = citationLinks.firstIndex { WebGrounding.normalize($0.url) == WebGrounding.normalize(url) }
                             toolContent = WebGrounding.fetchedPage(index: n.map { $0 + 1 }, title: n.map { citationLinks[$0].title },
                                                                    url: url, text: result.textForModel)
+                                + (result.pageCut?.modelNote(canAskMore: false) ?? "")   // fix-up 2 (A5)
                             filterAllowed.append(url)
                             #if DEBUG
                             GauntletTap.shared.noteValue("fetched", url)
@@ -1957,10 +1958,11 @@ final class ChatSession {
                 case AgentTools.fetchURL:
                     let url = (call.arguments["url"] as? String) ?? ""
                     let result = await executor.execute(name: call.name, arguments: call.arguments)
-                    s.activities.append(.init(icon: "doc.text", label: "Fetched a page", detail: url, links: []))
+                    s.activities.append(.init(icon: "doc.text", label: result.pageCut?.userLabel ?? "Fetched a page", detail: url, links: []))
                     let n = s.links.firstIndex { WebGrounding.normalize($0.url) == WebGrounding.normalize(url) }
                     content = result.failed ? result.textForModel
                         : WebGrounding.fetchedPage(index: n.map { $0 + 1 }, title: n.map { s.links[$0].title }, url: url, text: result.textForModel)
+                            + (result.pageCut?.modelNote(canAskMore: false) ?? "")
                 default:
                     content = "There is no tool called \(call.name)."
                 }
@@ -2110,7 +2112,7 @@ final class ChatSession {
             detail = call.arguments["query"] as? String
         case AgentTools.fetchURL:
             icon = "doc.text"
-            label = "Fetched a page"
+            label = result.pageCut?.userLabel ?? "Fetched a page"   // fix-up 2 (A5): said when a page was cut
             detail = call.arguments["url"] as? String
         default:
             icon = "wrench.and.screwdriver"

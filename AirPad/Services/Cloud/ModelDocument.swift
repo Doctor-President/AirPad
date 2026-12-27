@@ -62,15 +62,32 @@ struct ModelDocument: Sendable, Equatable {
         var text = (x?.extractedText ?? (ext == "txt" || ext == "md" || ext == "markdown" ? String(decoding: data, as: UTF8.self) : ""))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let form = ext == "pdf" ? formFields(data) : FormRead()
+        // Fix-up 2 (A4 / F24) — the filled-in fields go BEFORE the page text, so a cut to a small model's room drops the
+        // end of the page text, not what the user typed into the form.
         if !form.lines.isEmpty {
-            text += (text.isEmpty ? "" : "\n\n") + "Filled in on the form (typed into its fields):\n" + form.lines.joined(separator: "\n")
+            text = formHeader + form.lines.joined(separator: "\n") + (text.isEmpty ? "" : "\n\nThe page text:\n" + text)
         }
         var d = ModelDocument(name: url.lastPathComponent, kind: ext == "pdf" ? .pdf : .text, data: data, text: text,
                               pageCount: x?.pageCount, sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
         d.filledFields = form.lines.count
         d.unreadableFields = form.unreadable
-        if !form.lines.isEmpty { d.formText = "Filled in on the form (typed into its fields):\n" + form.lines.joined(separator: "\n") }
+        if !form.lines.isEmpty { d.formText = formHeader + form.lines.joined(separator: "\n") }
         return d
+    }
+    static let formHeader = "Filled in on the form (typed into its fields):\n"
+
+    /// Fix-up 2 (F24) — how many filled-in fields reach a model whose room is `maxChars` (the fields come first, so all of
+    /// them unless the fields alone are longer than the room). The chip says this number when it is not all of them.
+    func fieldsThatFit(maxChars: Int) -> Int {
+        guard filledFields > 0, !formText.isEmpty else { return 0 }
+        var used = Self.formHeader.count
+        var n = 0
+        for line in formText.dropFirst(Self.formHeader.count).split(separator: "\n", omittingEmptySubsequences: false) {
+            used += line.count + (n == 0 ? 0 : 1)
+            if used > maxChars { break }
+            n += 1
+        }
+        return min(n, filledFields)
     }
 
     struct FormRead { var lines: [String] = []; var unreadable = 0 }
@@ -84,9 +101,9 @@ struct ModelDocument: Sendable, Equatable {
         var widgets = 0
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
-            for a in page.annotations where a.type == "Widget" {
+            let onPage = page.annotations.filter { $0.type == "Widget" }
+            for a in onPage {
                 widgets += 1
-                let label = Self.fieldLabel(a)
                 var value: String?
                 switch a.widgetFieldType {
                 case .text, .choice:
@@ -94,7 +111,9 @@ struct ModelDocument: Sendable, Equatable {
                 case .button:
                     switch a.widgetControlType {
                     case .checkBoxControl: value = a.buttonWidgetState == .onState ? "ticked" : nil
-                    case .radioButtonControl: value = a.buttonWidgetState == .onState ? (a.buttonWidgetStateString.isEmpty ? "chosen" : a.buttonWidgetStateString) : nil
+                    // Fix-up 2 (A4) — a radio button's own state string is its hidden export value ("1"); the label beside it
+                    // says what was chosen.
+                    case .radioButtonControl: value = a.buttonWidgetState == .onState ? "chosen" : nil
                     default: value = nil   // a push button carries no value
                     }
                 case .signature:
@@ -103,19 +122,62 @@ struct ModelDocument: Sendable, Equatable {
                     out.unreadable += 1
                 }
                 guard let v = value, !v.isEmpty else { continue }
-                let line = "\(label): \(v)"
-                if seen.insert(line).inserted { out.lines.append(line) }   // a field shown on two pages appears once
+                let label = Self.fieldLabel(a, page: page, widgets: onPage)   // only for a filled field (one selection each)
+                var line = "\(label): \(v)"
+                // A radio button with no words beside it: its export value when that is a word ("Monthly"), not a counter.
+                if a.widgetControlType == .radioButtonControl, label == shortName(a.fieldName ?? ""),
+                   case let st = clean(a.buttonWidgetStateString), !st.isEmpty, Int(st) == nil, st != "Off" { line = "\(label): \(st)" }
+                // A field shown on two pages appears once (keyed by its internal name, which two different boxes never share,
+                // so two questions each answered "Yes" both stay).
+                if seen.insert((a.fieldName ?? line) + "\u{1F}" + line).inserted { out.lines.append(line) }
             }
         }
         // An XFA form keeps its fields outside the PDF's own form: nothing above can see them.
         if widgets == 0, data.range(of: Data("/XFA".utf8)) != nil { out.unreadable += 1 }
         return out
     }
-    private static func fieldLabel(_ a: PDFAnnotation) -> String {
-        let name = (a.fieldName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty { return name }
-        let alt = (a.userName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)   // the field's tooltip (/TU)
-        return alt.isEmpty ? "Field" : alt
+    /// Fix-up 2 (A4, T's check 12-23: ticked boxes reached the model as "c1_11[0]", so it could only list numbers) — the
+    /// words a person reads for a field: its tooltip (`/TU`, where the form's author wrote one), else the printed words
+    /// beside it on the page (right of a box or a radio button, left of a text or choice field, up to the next field on
+    /// that line), else the last part of its internal name without the counters. Never the full internal name.
+    static func fieldLabel(_ a: PDFAnnotation, page: PDFPage?, widgets: [PDFAnnotation] = []) -> String {
+        if let tu = a.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/TU")) as? String {
+            let t = clean(tu)
+            if !t.isEmpty { return t }
+        }
+        if let page, let beside = printedLabel(a, page: page, widgets: widgets) { return beside }
+        return shortName(a.fieldName ?? "")
+    }
+    /// The printed words beside a field, or nil.
+    static func printedLabel(_ a: PDFAnnotation, page: PDFPage, widgets: [PDFAnnotation]) -> String? {
+        let b = a.bounds
+        let box = page.bounds(for: .mediaBox)
+        let isBox = a.widgetFieldType == .button
+        // Other fields on the same line, to stop at.
+        let line = widgets.filter { $0 !== a && abs($0.bounds.midY - b.midY) < max(b.height, 8) }
+        let rect: CGRect
+        if isBox {
+            let stop = line.map(\.bounds.minX).filter { $0 > b.maxX }.min() ?? box.maxX
+            rect = CGRect(x: b.maxX + 1, y: b.midY - max(b.height, 12) / 2, width: max(0, min(stop, b.maxX + 260) - b.maxX - 2), height: max(b.height, 12))
+        } else {
+            let stop = line.map(\.bounds.maxX).filter { $0 < b.minX }.max() ?? box.minX
+            let from = max(stop, b.minX - 260)
+            rect = CGRect(x: from + 1, y: b.midY - max(b.height, 12) / 2, width: max(0, b.minX - from - 2), height: max(b.height, 12))
+        }
+        guard rect.width > 4, let text = page.selection(for: rect)?.string else { return nil }
+        let first = text.split(whereSeparator: \.isNewline).map { clean(String($0)) }.first { !$0.isEmpty } ?? ""
+        var t = first.trimmingCharacters(in: CharacterSet(charactersIn: ":*").union(.whitespaces))
+        if t.count > 80 { t = String(t.prefix(80)) + "…" }
+        return t.isEmpty ? nil : t
+    }
+    /// "topmostSubform[0].Page1[0].c1_11[0]" → "c1_11".
+    static func shortName(_ name: String) -> String {
+        let last = name.split(separator: ".").last.map(String.init) ?? name
+        let t = clean(last.replacingOccurrences(of: #"\[\d+\]"#, with: "", options: .regularExpression))
+        return t.isEmpty ? "Field" : t
+    }
+    private static func clean(_ s: String) -> String {
+        s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Whether Claude can take this PDF whole (else its text goes, like any other file).
@@ -129,7 +191,9 @@ struct ModelDocument: Sendable, Equatable {
         }
         let cut = text.count > maxChars
         let body = cut ? String(text.prefix(maxChars)) : text
-        let note = cut ? "\n(The file is longer: this is its first \(maxChars.formatted()) of \(text.count.formatted()) characters; say so if the answer may be in the rest.)" : ""
+        let fit = fieldsThatFit(maxChars: maxChars)
+        let fieldsNote = cut && fit < filledFields ? " Only the first \(fit) of its \(filledFields) filled-in fields are included." : ""
+        let note = cut ? "\n(The file is longer: this is its first \(maxChars.formatted()) of \(text.count.formatted()) characters; say so if the answer may be in the rest.\(fieldsNote))" : ""
         return "The user attached a file, \"\(name)\"\(pages). Its text:\n<<<\n\(body)\n>>>\(note)"
     }
 

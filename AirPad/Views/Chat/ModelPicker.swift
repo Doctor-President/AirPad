@@ -655,7 +655,7 @@ struct ModelPickerSheet: View {
                 // switched on, and a model to answer with; an old pairing alone (T's phone, from the Host arc) showed
                 // "Your Mac · No model chosen". Fix-up 1 (A8): the ruled order (12-21): This iPhone, Your Mac, Your server, Claude.
                 if fullControls || catalog.macGroupSetUp {
-                modelGroup("mac", "Your Mac", symbol: ModelGroupSymbols.mac, model: catalog.active.map { catalog.name($0) }) {
+                modelGroup("mac", "Your Mac", symbol: ModelGroupSymbols.mac, model: catalog.macGroupLine) {
                 if catalog.isPaired, !catalog.reachable {
                     Text(catalog.models.isEmpty ? "Can't reach your Mac right now."
                                                 : "Can't reach your Mac right now. Its models are here for when it's back.")
@@ -711,7 +711,7 @@ struct ModelPickerSheet: View {
                 }
                 if !fullControls, let endpoint = catalog.endpoint {
                     let server = HostCatalog.server
-                    modelGroup("server", "Your server", symbol: ModelGroupSymbols.server, model: server.chosen.map { server.name($0) } ?? catalog.endpointName) {
+                    modelGroup("server", "Your server", symbol: ModelGroupSymbols.server, model: catalog.endpointGroupLine) {
                     section(nil) {
                         if catalog.endpointReachable, !server.installed.isEmpty {
                             // 1.1-D — every model on the server; the pick answers (a model that isn't loaded loads first).
@@ -940,8 +940,11 @@ struct ModelPickerSheet: View {
 
     private func claudeSubtitle(_ m: AnthropicClient.Model) -> String {
         var s = "Anthropic · your API key"
-        if let p = ClaudePrices.price(for: m.id) {
-            s += String(format: " · $%g in / $%g out per million tokens", p.input, p.output)
+        if let q = ClaudePrices.quote(for: m.id) {
+            // Fix-up 2 (B) — "≈" and whose price when the page doesn't list this model yet; "your price" when entered.
+            s += String(format: " · %@$%g in / $%g out per million tokens", q.approx ? "≈" : "", q.price.input, q.price.output)
+            if q.approx, let b = q.basis { s += " (as \(b))" }
+            if q.source == .entered { s += " (your price)" }
         }
         if m.imageInput == true { s += " · can see pictures" }   // vision: Anthropic's model list says so
         return s
@@ -1405,60 +1408,11 @@ struct ModelGroupHeader: View {
     }
 }
 
-/// The symbol on each group (T 12-22): `iphone` for this device (not the Apple Intelligence mark), `cloud` for Claude.
-/// Your server and Your Mac are not ruled: a testing picker (Settings › About › the version ×5 › "Model menu (testing)")
-/// sets them so T can choose at real size.
+/// The symbol on each group: `iphone` for this device (not the Apple Intelligence mark), `cloud` for Claude (T 12-22);
+/// `server.rack` for Your server, `desktopcomputer` for Your Mac (T 12-24, from the testing picker, now removed).
 enum ModelGroupSymbols {
-    static let serverKey = "modelMenu.serverSymbol"
-    static let macKey = "modelMenu.macSymbol"
-    static let serverCandidates = ["server.rack", "pc"]
-    static let macCandidates = ["desktopcomputer", "macbook", "macmini", "macstudio"]
     static var device: String { ModelRouter.deviceNoun == "iPad" ? "ipad" : "iphone" }
     static let cloud = "cloud"
-    static var server: String { pick(serverKey, serverCandidates) }
-    static var mac: String { pick(macKey, macCandidates) }
-    private static func pick(_ key: String, _ candidates: [String]) -> String {
-        let v = UserDefaults.standard.string(forKey: key) ?? ""
-        return candidates.contains(v) ? v : candidates[0]
-    }
+    static let server = "server.rack"
+    static let mac = "desktopcomputer"
 }
-
-#if DEBUG || DEVSWITCHES
-/// Fix-up 1 (B5) — Settings › About › tap the version 5 times › "Model menu (testing)": the symbols for Your server and
-/// Your Mac (not ruled), each candidate shown as the menu's own header at real size; Copy values for the ruling.
-struct ModelMenuSymbolsTestingPanel: View {
-    @AppStorage(ModelGroupSymbols.serverKey) private var server = ModelGroupSymbols.serverCandidates[0]
-    @AppStorage(ModelGroupSymbols.macKey) private var mac = ModelGroupSymbols.macCandidates[0]
-    @State private var copied = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Model menu (testing)").font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
-            Text("The symbol for Your server and for Your Mac in the model menu and on Manage models.")
-                .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
-            Picker("Your server", selection: $server) {
-                ForEach(ModelGroupSymbols.serverCandidates, id: \.self) { Label($0, systemImage: $0).tag($0) }
-            }
-            .pickerStyle(.segmented).accessibilityIdentifier("modelMenuTesting.server")
-            Picker("Your Mac", selection: $mac) {
-                ForEach(ModelGroupSymbols.macCandidates, id: \.self) { Image(systemName: $0).tag($0) }
-            }
-            .pickerStyle(.segmented).accessibilityIdentifier("modelMenuTesting.mac")
-            // The menu's own header rows at real size (Your Mac shows in the menu only when a Mac is set up).
-            VStack(spacing: 6) {
-                ModelGroupHeader(title: "Your server", symbol: server, model: "qwen3.5 9B")
-                ModelGroupHeader(title: "Your Mac", symbol: mac, model: "qwen3 8B")
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12).fill(AppearancePalette.ink.opacity(0.05)))
-            Button(copied ? "Copied" : "Copy values") {
-                UIPasteboard.general.string = "Your server: \(server)\nYour Mac: \(mac)"
-                copied = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
-            }
-            .buttonStyle(.borderless).font(.system(size: 12, weight: .medium)).foregroundStyle(AppearancePalette.ink)
-            .accessibilityIdentifier("modelMenuTesting.copy")
-        }
-        .padding(.top, 8)
-    }
-}
-#endif

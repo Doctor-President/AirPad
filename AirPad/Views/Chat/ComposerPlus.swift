@@ -7,36 +7,32 @@ import UniformTypeIdentifiers
 /// kind of attachment. It lists only what the chosen model can take: pictures (Photo library, Take a photo) only while
 /// the model can see; a file for every model (Claude reads a PDF whole; the others get its text); an entry from the
 /// library, which goes into the pill. Today's styling; T art-directs the look.
+///
+/// Fix-up 2 · A10: the plus only asks for a picker. The pickers hang on the composer (`ComposerPickers`), because the plus
+/// moves between the field row and the second row as the keyboard comes and goes, and a picker whose presenting view is
+/// taken away is dismissed ("shoots into frame and then just as quickly ducks out", T 12-23).
 struct ComposerPlusMenu: View {
     var canSee: Bool
-    var onPicture: (Data) -> Void
-    var onFile: (URL) -> Void
+    var onPhotos: () -> Void
+    var onCamera: () -> Void
+    var onFiles: () -> Void
     var onEntry: () -> Void
     /// Testing builds: the composer's spacing tuner (Copy values), for T's look pass.
     var onSpacing: (() -> Void)? = nil
-    @State private var showPhotos = false
-    @State private var showCamera = false
-    @State private var showFiles = false
-    @State private var item: PhotosPickerItem?
 
-    static var fileTypes: [UTType] {
-        var t: [UTType] = [.pdf, .plainText, .rtf, .html]
-        if let md = UTType(filenameExtension: "md") { t.append(md) }
-        return t
-    }
     private var cameraAvailable: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
 
     var body: some View {
         Menu {
             if canSee {
-                Button { showPhotos = true } label: { Label("Photo library", systemImage: "photo.on.rectangle") }
+                Button(action: onPhotos) { Label("Photo library", systemImage: "photo.on.rectangle") }
                     .accessibilityIdentifier("composer.plus.photos")
                 if cameraAvailable {
-                    Button { showCamera = true } label: { Label("Take a photo", systemImage: "camera") }
+                    Button(action: onCamera) { Label("Take a photo", systemImage: "camera") }
                         .accessibilityIdentifier("composer.plus.camera")
                 }
             }
-            Button { showFiles = true } label: { Label("A file", systemImage: "doc") }
+            Button(action: onFiles) { Label("A file", systemImage: "doc") }
                 .accessibilityIdentifier("composer.plus.file")
             Button(action: onEntry) { Label("An entry from your library", systemImage: "books.vertical") }
                 .accessibilityIdentifier("composer.plus.entry")
@@ -54,6 +50,27 @@ struct ComposerPlusMenu: View {
         .menuStyle(.borderlessButton)
         .accessibilityLabel("Add")
         .accessibilityIdentifier("composer.plus")
+    }
+}
+
+/// Fix-up 2 · A10: the plus's three system pickers, held on the composer, which does not move.
+struct ComposerPickers: ViewModifier {
+    var canSee: Bool
+    @Binding var showPhotos: Bool
+    @Binding var showCamera: Bool
+    @Binding var showFiles: Bool
+    var onPicture: (Data) -> Void
+    var onFile: (URL) -> Void
+    @State private var item: PhotosPickerItem?
+
+    static var fileTypes: [UTType] {
+        var t: [UTType] = [.pdf, .plainText, .rtf, .html]
+        if let md = UTType(filenameExtension: "md") { t.append(md) }
+        return t
+    }
+
+    func body(content: Content) -> some View {
+        content
         .photosPicker(isPresented: $showPhotos, selection: $item, matching: .images, preferredItemEncoding: .current)
         .onChange(of: item) { _, new in
             guard let new else { return }
@@ -108,6 +125,8 @@ struct ComposerCameraPicker: UIViewControllerRepresentable {
 struct AttachedFileChip: View {
     let document: ModelDocument
     let cloud: Bool
+    /// Fix-up 2 (F24) — how many filled-in fields fit the chosen model's room (nil = not computed: all of them).
+    var fieldsThatGo: Int? = nil
     var onRemove: () -> Void
     @Environment(\.appBodyFont) private var appFont
 
@@ -136,12 +155,15 @@ struct AttachedFileChip: View {
         .accessibilityIdentifier("composer.file.chip")
     }
 
-    private var detail: String {
+    var detail: String {
         let pages = document.pageCount.map { "\($0) \($0 == 1 ? "page" : "pages") · " } ?? ""
         let unread = document.unreadableFields > 0 ? " · some form fields couldn't be read" : ""
         if cloud && document.claudeTakesWhole { return pages + "Claude reads it whole" }
         if document.text.isEmpty { return pages + "no text could be read" + unread }
         if document.filledFields > 0 {
+            if let go = fieldsThatGo, go < document.filledFields {
+                return pages + "its text and \(go) of \(document.filledFields) filled-in fields go with your question" + unread
+            }
             return pages + "its text and \(document.filledFields) filled-in \(document.filledFields == 1 ? "field go" : "fields go") with your question" + unread
         }
         return pages + "its text goes with your question" + unread

@@ -114,7 +114,9 @@ struct CostEstimate: Equatable, Sendable {
     /// "about 2¢, up to 4¢" (nil when the model has no price on file).
     var line: String? {
         guard let a = aboutUSD, let u = upToUSD else { return nil }
-        let am = Self.money(a), um = Self.money(u)
+        // Fix-up 2 (B) — a model priced as an older one: "about ≈2¢, up to ≈4¢".
+        let x = ClaudePrices.mark(model)
+        let am = x + Self.money(a), um = x + Self.money(u)
         return am == um ? "about \(am)" : "about \(am), up to \(um)"
     }
 }
@@ -159,7 +161,10 @@ struct PlanCard: Identifiable, Equatable {
         if mode == .always { return "You asked to see the card before every request." }
         if e.aboutUSD == nil { return "No price on file for \(e.model), so the cost can't be checked against your line." }
         let searching = (e.searchesTypical ?? 0) > 0 ? " (counting one web search)" : ""
-        return "Above your cost line of \(CostEstimate.money(line)) a turn\(searching)."
+        // Fix-up 2 (B) — say whose price the ≈ figure is.
+        let approx = ClaudePrices.quote(for: e.model).flatMap { $0.approx ? $0.basis : nil }
+            .map { " ≈: no price on file for this model yet, so it's priced as \($0); you can enter its price in Manage models." } ?? ""
+        return "Above your cost line of \(CostEstimate.money(line)) a turn\(searching).\(approx)"
     }
 
     /// "23 entries · June · about 3¢, up to 5¢" / "4 entries · 2 pictures · about 1¢" / "This chat · less than 1¢".

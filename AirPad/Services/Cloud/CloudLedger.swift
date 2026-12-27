@@ -33,6 +33,9 @@ final class CloudLedger {
     func packet(_ userMessageID: UUID) -> [String]? { file.packets[userMessageID.uuidString] }
 
     func recordAnswer(_ id: UUID, _ info: CloudAnswerInfo) {
+        var info = info
+        // Fix-up 2 (B) — the one place an answer's estimate is saved: mark it ≈ when its model was priced as an older one.
+        info.estimateApprox = info.estimateUSD != nil && ClaudePrices.isApprox(info.model) ? true : nil
         file.answers[id.uuidString] = info
         save()
     }
@@ -51,6 +54,11 @@ final class CloudLedger {
             if let e = a.estimateUSD { d += e } else { u += 1 }
         }
         return (d, n, u)
+    }
+
+    /// Fix-up 2 (B) — how many of the chat's answers were priced ≈ (as an older model).
+    func chatApprox(_ messages: [ChatSession.Message]) -> Int {
+        messages.filter { $0.role == .assistant }.reduce(0) { $0 + (answer($1.id)?.estimateApprox == true ? 1 : 0) }
     }
 
     private func save() {

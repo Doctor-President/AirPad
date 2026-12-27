@@ -211,9 +211,27 @@ final class HostCatalog {
     /// The custom endpoint answered its last check (or hasn't been checked yet): greyed in the picker when not.
     private(set) var endpointReachable = true
     /// The name the pill and picker give the custom endpoint: the model a chat there will use.
-    var endpointName: String {
+    var endpointName: String { endpointLastModel ?? "Your server" }
+    /// Fix-up 2 · A3 — the model last chosen on the user's server, by name, also while it can't be reached (the pick is
+    /// saved per address); nil only when no model was ever chosen or seen there.
+    var endpointLastModel: String? {
         let s = HostCatalog.server
-        return s.chosen.map { s.name($0) } ?? endpointModel ?? "Your server"
+        if let m = s.chosen { return s.name(m) }
+        if let m = endpointModel { return m }
+        guard let e = endpoint else { return nil }
+        let id = CustomServer.pick(for: e) ?? CustomServer.cached(e).flatMap { CustomServer.chatModel($0.models, pick: nil)?.id }
+        return id.map(CatalogModel.friendlyName(forTag:))
+    }
+    /// Fix-up 2 · A3 / ruling 17 — the second line of "Your server" in the model menu and on Manage models: the model, and
+    /// "Not reachable right now" when the server can't be reached. Never the words "Your server" (T 12-24).
+    var endpointGroupLine: String? { Self.groupLine(model: endpointLastModel, reachable: endpointReachable) }
+    /// Fix-up 2 · A2 / ruling 17 — the second line of "Your Mac": the Mac's model while it answers, and "Not reachable
+    /// right now" while it is away (it stays listed; "Forget this Mac" ends the pairing).
+    var macGroupLine: String? { Self.groupLine(model: active.map { name($0) }, reachable: !isPaired || reachable) }
+    static let notReachable = "Not reachable right now"
+    static func groupLine(model: String?, reachable: Bool) -> String? {
+        if reachable { return model }
+        return model.map { "\($0) · \(notReachable)" } ?? notReachable
     }
 
     func refreshRoute() {

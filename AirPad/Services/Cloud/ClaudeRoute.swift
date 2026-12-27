@@ -79,12 +79,14 @@ enum ClaudeHand {
 
 /// The dated price table every cost estimate comes from (outcome 3). ONE place: change the date when prices change.
 enum ClaudePrices {
-    /// Fix-up 1 (A4, T's F2) — every model on Anthropic's pricing page, read 2026-12-22
-    /// (platform.claude.com/docs/en/about-claude/pricing): USD per million tokens, input / output. Matched by family and
-    /// version, so a dated ID ("claude-opus-4-1-20250805") or an alias finds its price. A model not on the page (the
-    /// Claude 3 models) has no price: its cost reads as unknown, never $0.00. Prompt caching isn't used by AirPad.
-    static let asOf = "2026-12-22"
-    static let asOfDisplay = "22 Dec 2026"
+    /// Fix-up 1 (A4, T's F2) — every model on Anthropic's pricing page (platform.claude.com/docs/en/about-claude/pricing):
+    /// USD per million tokens, input / output. Matched by family and version, so a dated ID ("claude-opus-4-1-20250805")
+    /// or an alias finds its price. Fix-up 2 (B): read again 2026-12-26, unchanged from 12-22. A model newer than the page
+    /// is priced as the nearest older model of its family and marked "≈" (T's ruling 15), unless the user entered its
+    /// price in Manage models; a model with no family on the page (the Claude 3 models) has no price: its cost reads as
+    /// unknown, never $0.00. Prompt caching isn't used by AirPad.
+    static let asOf = "2026-12-26"
+    static let asOfDisplay = "26 Dec 2026"
     struct Price: Sendable, Equatable { let input: Double; let output: Double }   // USD per million tokens
     struct Version: Hashable { let family: String; let major: Int; let minor: Int }
     static let table: [Version: Price] = {
@@ -114,11 +116,59 @@ enum ClaudePrices {
         if parts.count > 3, parts[3].count <= 2, let m = Int(parts[3]) { minor = m }   // an 8-digit date is not a version
         return Version(family: family, major: major, minor: minor)
     }
-    static func price(for model: String, promptTokens: Int = 0) -> Price? {
-        guard let v = version(of: model), let p = table[v] else { return nil }
-        if v.family == "haiku", v.major == 5, promptTokens > haikuLongPromptTokens { return haikuLong }
-        return p
+    /// Fix-up 2 (B, T's ruling 15) — the price an estimate uses, and how it was found: the user's own entry (Manage
+    /// models), the page, or ≈ the nearest older model of the same family (`basis` names it).
+    struct Quote: Sendable, Equatable {
+        enum Source: Sendable, Equatable { case entered, page, nearestOlder }
+        let price: Price
+        let source: Source
+        var basis: String? = nil
+        var approx: Bool { source == .nearestOlder }
     }
+    static func quote(for model: String, promptTokens: Int = 0) -> Quote? {
+        if let p = entered(model) { return Quote(price: p, source: .entered) }
+        guard let v = version(of: model) else { return nil }
+        func long(_ w: Version, _ p: Price) -> Price {
+            w.family == "haiku" && w.major == 5 && w.minor == 5 && promptTokens > haikuLongPromptTokens ? haikuLong : p
+        }
+        if let p = table[v] { return Quote(price: long(v, p), source: .page) }
+        // The nearest older model of the family on the page (a newer one usually costs the same or less, but not always:
+        // the user can enter the real price).
+        let older = table.keys.filter { $0.family == v.family && ($0.major, $0.minor) < (v.major, v.minor) }
+            .max { ($0.major, $0.minor) < ($1.major, $1.minor) }
+        guard let o = older, let p = table[o] else { return nil }
+        return Quote(price: long(o, p), source: .nearestOlder, basis: displayName(o))
+    }
+    static func price(for model: String, promptTokens: Int = 0) -> Price? { quote(for: model, promptTokens: promptTokens)?.price }
+    /// Whether this model's estimates are ≈ (priced as an older model).
+    static func isApprox(_ model: String) -> Bool { quote(for: model)?.approx ?? false }
+    /// "≈" before a figure for a model priced as an older one; "" otherwise.
+    static func mark(_ model: String) -> String { isApprox(model) ? "≈" : "" }
+    /// F20 — a model with no price at all is planned as the dearest model on the page (never as free).
+    static var dearest: Price { table.values.max { $0.output < $1.output } ?? Price(input: 15, output: 75) }
+    static func displayName(_ v: Version) -> String {
+        "Claude \(v.family.prefix(1).uppercased() + v.family.dropFirst()) \(v.major)" + (v.minor == 0 ? "" : ".\(v.minor)")
+    }
+
+    /// T's addition to ruling 15 — a price the user enters for one model (in and out per million tokens), in Manage
+    /// models on that model's row. Kept on this device (UserDefaults), never in a library file; used without "≈"; can be
+    /// cleared. Keyed by family and version, so a dated ID and its alias share it.
+    static let enteredKey = "claudeEnteredPrices"
+    static func enteredKeyFor(_ model: String) -> String {
+        version(of: model).map { "\($0.family)-\($0.major)-\($0.minor)" } ?? model.lowercased()
+    }
+    static func entered(_ model: String) -> Price? {
+        guard let d = UserDefaults.standard.dictionary(forKey: enteredKey) as? [String: [Double]],
+              let v = d[enteredKeyFor(model)], v.count == 2, v[0] > 0, v[1] > 0 else { return nil }
+        return Price(input: v[0], output: v[1])
+    }
+    static func setEntered(_ p: Price?, for model: String) {
+        var d = (UserDefaults.standard.dictionary(forKey: enteredKey) as? [String: [Double]]) ?? [:]
+        d[enteredKeyFor(model)] = p.map { [$0.input, $0.output] }
+        UserDefaults.standard.set(d, forKey: enteredKey)
+        NotificationCenter.default.post(name: enteredChanged, object: nil)
+    }
+    static let enteredChanged = Notification.Name("ClaudePrices.enteredChanged")
     /// Step 5 — Anthropic's web search tool: $10 per 1,000 searches on top of tokens (platform.claude.com web search
     /// tool page, read 2026-12-22); a failed search isn't billed.
     static let searchFeeUSD = 0.01
@@ -140,7 +190,28 @@ enum ClaudePrices {
 
 /// Running totals per day (the chat total is summed from the chat's own answers). Kept on this device only.
 enum CloudSpend {
-    struct Day: Codable, Equatable { var answers = 0; var inputTokens = 0; var outputTokens = 0; var dollars = 0.0; var unpriced = 0 }
+    struct Day: Codable, Equatable {
+        var answers = 0; var inputTokens = 0; var outputTokens = 0; var dollars = 0.0; var unpriced = 0
+        /// Fix-up 2 (B) — answers in `dollars` priced ≈ as an older model.
+        var approx = 0
+        init() {}
+        init(from decoder: Decoder) throws {   // days saved before fix-up 2 have no `approx`
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            answers = try c.decodeIfPresent(Int.self, forKey: .answers) ?? 0
+            inputTokens = try c.decodeIfPresent(Int.self, forKey: .inputTokens) ?? 0
+            outputTokens = try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
+            dollars = try c.decodeIfPresent(Double.self, forKey: .dollars) ?? 0
+            unpriced = try c.decodeIfPresent(Int.self, forKey: .unpriced) ?? 0
+            approx = try c.decodeIfPresent(Int.self, forKey: .approx) ?? 0
+        }
+        static func + (a: Day, b: Day) -> Day {
+            var d = Day()
+            d.answers = a.answers + b.answers; d.inputTokens = a.inputTokens + b.inputTokens
+            d.outputTokens = a.outputTokens + b.outputTokens; d.dollars = a.dollars + b.dollars
+            d.unpriced = a.unpriced + b.unpriced; d.approx = a.approx + b.approx
+            return d
+        }
+    }
     private static let key = "cloudSpendByDay"
     static func dayKey(_ d: Date = Date()) -> String {
         let f = DateFormatter(); f.calendar = Calendar(identifier: .gregorian); f.locale = Locale(identifier: "en_US_POSIX")
@@ -151,14 +222,25 @@ enum CloudSpend {
         return m
     }
     static func today() -> Day { all()[dayKey()] ?? Day() }
+    /// Fix-up 2 (A6) — yesterday's total, and the last 7 days' (today and the six before it), from the same 60 days.
+    static func day(offset: Int, now: Date = Date()) -> Day {
+        let cal = Calendar.current
+        guard let d = cal.date(byAdding: .day, value: -offset, to: now) else { return Day() }
+        return all()[dayKey(d)] ?? Day()
+    }
+    static func lastDays(_ n: Int, now: Date = Date()) -> Day { (0..<n).reduce(Day()) { $0 + day(offset: $1, now: now) } }
     /// Fix-up 1 (A4) — "$0.24 on 10 answers (estimates, prices of 22 Dec 2026)"; answers on a model with no price on file
     /// are named, never counted as $0.00: "$0.22 on 8 answers, and 2 more with no price on file".
-    static func todayLine(_ d: Day) -> String {
+    static func todayLine(_ d: Day) -> String { line(d) + " (estimates, prices of \(ClaudePrices.asOfDisplay))" }
+    /// "$0.22 on 8 answers, and 2 more with no price on file"; "≈$0.30 on 9 answers, 3 at an estimated price" when some
+    /// were priced as an older model (fix-up 2, B).
+    static func line(_ d: Day) -> String {
         let priced = d.answers - min(d.unpriced, d.answers)
-        var s = "\(ClaudePrices.dollars(d.dollars)) on \(priced) \(priced == 1 ? "answer" : "answers")"
+        var s = "\(d.approx > 0 ? "≈" : "")\(ClaudePrices.dollars(d.dollars)) on \(priced) \(priced == 1 ? "answer" : "answers")"
+        if d.approx > 0 { s += ", \(min(d.approx, priced)) at an estimated price" }
         if d.unpriced > 0 { s += ", and \(d.unpriced) more with no price on file" }
         if d.unpriced > 0 && priced == 0 { s = "Cost unknown: \(d.unpriced) \(d.unpriced == 1 ? "answer" : "answers") with no price on file" }
-        return s + " (estimates, prices of \(ClaudePrices.asOfDisplay))"
+        return s
     }
     static func record(_ u: AnthropicClient.Usage, model: String, countsAnswer: Bool = true) {
         var m = all()
@@ -166,7 +248,10 @@ enum CloudSpend {
         if countsAnswer { day.answers += 1 }   // walk-away: a repeated request adds tokens and cost, not an answer
         day.inputTokens += u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens
         day.outputTokens += u.outputTokens
-        if let e = ClaudePrices.estimate(u, model: model) { day.dollars += e } else if countsAnswer { day.unpriced += 1 }   // review #8
+        if let e = ClaudePrices.estimate(u, model: model) {
+            day.dollars += e
+            if countsAnswer, ClaudePrices.isApprox(model) { day.approx += 1 }   // fix-up 2 (B): counted, marked ≈
+        } else if countsAnswer { day.unpriced += 1 }   // review #8
         m[dayKey()] = day
         // Keep 60 days.
         if m.count > 60 { for k in m.keys.sorted().prefix(m.count - 60) { m.removeValue(forKey: k) } }
@@ -188,4 +273,6 @@ struct CloudAnswerInfo: Codable, Hashable, Sendable {
     /// Fix-up 1 (B1) — which of `readEntries` went whole (the rest as their one-line summaries). Nil on answers saved
     /// before: read as all whole, so nothing they sent is sent again.
     var readInFull: [String]? = nil
+    /// Fix-up 2 (B) — `estimateUSD` used the nearest older model's price (≈). Nil on answers saved before.
+    var estimateApprox: Bool? = nil
 }

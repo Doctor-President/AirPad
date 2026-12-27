@@ -1854,8 +1854,12 @@ final class LibrarianState {
         let held = heldEntries(chat, store: store)
         var heldTargets: [String] = []
         var heldTrigger = ""
+        var rankOn = true
+        #if DEBUG
+        rankOn = !debugHeldRankOff   // R2-3's row: the mention test through the real turn
+        #endif
         if !named, dominant == nil, surveyOnly == nil, !held.isEmpty {
-            if let top = decisionRanking.first, held.contains(top.nodeID), top.top >= CorpusStore.minRelevanceScore {
+            if rankOn, let top = decisionRanking.first, held.contains(top.nodeID), top.top >= CorpusStore.minRelevanceScore {
                 heldTargets = Array(decisionRanking.map(\.nodeID).filter { held.contains($0) }.prefix(2))
                 heldTrigger = "rank"
             } else {
@@ -1868,10 +1872,8 @@ final class LibrarianState {
                 let newest = Array(ChatReading.shared.heldWhole(chat.id).filter { held.contains($0) }.prefix(2))
                 var text = ""
                 for id in newest { text += await store.fullEntryText(nodeID: id) + "\n" + (store.nodes.first { $0.id == id }?.title ?? "") + "\n" }
-                let names = Self.namedTerms(query), words = Self.contentWords(query)
-                let namesHeld = names.allSatisfy { ComputedFacts.mentions(text, $0) }
-                let about = Self.pointsBack(query) || words.contains { ComputedFacts.mentions(text, $0) }
-                if !newest.isEmpty, namesHeld, about { heldTargets = newest; heldTrigger = "mention" }
+                // ★ Review fix R2-3 — the test is `heldMention` (a real pointer, or its uncommon words mentioned there).
+                if !newest.isEmpty, Self.heldMention(query, heldText: text) { heldTargets = newest; heldTrigger = "mention" }
             }
         }
         if !heldTargets.isEmpty {
@@ -3565,6 +3567,55 @@ final class LibrarianState {
         return ["and", "also", "so", "then", "but"].contains(w.first ?? "")
     }
 
+    /// ★ Review fix R2-3 — is the question ABOUT what the chat holds (`heldText`: the held entries' full text and titles)?
+    /// Every name it uses must be mentioned there; then it points back with a real pointer (`looksLikeWorkingSetFollowUp`:
+    /// "…from this?", "tell me more", a short question leaning on it / that / these — never a bare opener like "And …"),
+    /// or among its UNCOMMON content words (4+ letters, not in `commonWords`) at least one is mentioned there and at least
+    /// half of them are. Fix 17's test (any pointer or opener, or ANY content word) held almost every general question in
+    /// a chat that holds entries: "how long should I boil an egg?" ("long"), "is there a pharmacy open?" ("there"),
+    /// "And what's the weather?" (the opener).
+    static func heldMention(_ query: String, heldText text: String) -> Bool {
+        guard namedTerms(query).allSatisfy({ ComputedFacts.mentions(text, $0) }) else { return false }
+        if looksLikeWorkingSetFollowUp(query) { return true }
+        let words = uncommonWords(query)
+        let hit = words.filter { ComputedFacts.mentions(text, $0) }.count
+        return hit >= 1 && hit * 2 >= words.count
+    }
+    /// R2-3 — a question's content words that aren't among the most frequent English words (stemmed as `mentions` is).
+    static func uncommonWords(_ q: String) -> [String] {
+        contentWords(q).filter { !commonWords.contains($0) && !commonWords.contains(ComputedFacts.stem($0)) }
+    }
+    /// R2-3 — about 300 of the most frequent English words of four letters or more (and their stems): a question sharing
+    /// one of these with an entry says nothing about the entry.
+    static let commonWords: Set<String> = {
+        let list = """
+        about above across act actually add after again against age ago agree air all almost alone along already also although always
+        among amount another answer anyone anything appear area around away back bad base became because become been before began
+        begin behind being believe below best better between big both bring brought build business call came can cannot car care
+        carry case cause certain change child children city clear close cold come common company complete could country course
+        cover cross current cut dark data day days deal different does done door down draw during each early easy either else end
+        enough even ever every example eye face fact fall family far fast father feel feet few field figure fill final find fine
+        fire first five food foot form found four free friend from front full game gave general get girl give given goes going good
+        government great green ground group grow hand happen hard have head hear heard heart help here high himself hold home hope
+        hour hours house however human idea important inside instead interest into issue just keep kept kind knew know known land
+        large last late later lead learn least leave left less letter level life light like line list little live long look lot
+        love low made main make many matter maybe mean might mind minute minutes miss money month months more morning most mother
+        move much must name near need never next nice night none north nothing notice number often once only open order other
+        others outside over own page paper part party past people perhaps person picture piece place plan play point possible power
+        present pretty probably problem program public pull put question quick quite rather reach read ready real really reason
+        remember rest right road room round rule same saw school second seem seen sense service set several shall short should
+        show side simple since sing size small social some someone something sometimes soon sort sound south speak special stand
+        start state still stop story street strong study such sure system table take taken talk tell than that their them then
+        there these they thing things think those though thought three through time times today together told took toward town
+        tree true turn under until upon used using usual very voice wait walk wall want watch water ways weather week weeks well
+        went were west what when where whether which while white whole whose why wide will with within without woman women word
+        words work world would write year years young your
+        """
+        var out = Set<String>()
+        for w in list.split(whereSeparator: \.isWhitespace).map(String.init) where w.count >= 4 { out.insert(w); out.insert(ComputedFacts.stem(w)) }
+        return out
+    }()
+
     /// The question's meaningful words (4+ letters, not a question or filler word): what a follow-up on an open entry
     /// must share with it for the entry to stay open.
     static func contentWords(_ q: String) -> [String] {
@@ -3694,6 +3745,8 @@ final class LibrarianState {
     @ObservationIgnored var debugLastTurn: TurnPlan? = nil
     /// Review fix 17 — what made the last question read what the chat holds ("rank" / "mention"; "" if nothing did).
     @ObservationIgnored var debugHeldTrigger = ""
+    /// R2-3's row — skip the held "rank" rule so the mention test decides (the real turn, any library).
+    @ObservationIgnored var debugHeldRankOff = false
     #endif
 
     /// Read-only indicator of the model that will answer the next Ask (the FM

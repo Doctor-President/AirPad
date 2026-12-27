@@ -851,18 +851,30 @@ extension ChatRemembersSelfTest {
     }
 
     /// Fix 17 (bench U1) — a follow-up about what the chat holds reads it again; an unrelated general question doesn't.
+    /// R2-3 — the mention test is narrowed (a real pointer, or the question's uncommon words mentioned in the held text).
     /// Stub answer model (no network); synthetic Sample Library entries.
     static func reviewHeldFollowUp(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
         let d = UserDefaults.standard
         d.set("qwen3.5:4b", forKey: "StubAnswerModels"); ModelRouter.chosenRoute = nil; ModelRouter.stubAnswerCount = 0
         defer { d.removeObject(forKey: "StubAnswerModels") }
+        // R2-3 — the test itself, on a synthetic kitchen-project entry (bench U1's shape): the follow-up is about it; three
+        // lower-case general questions are not (fix 17 held all three: "long", "there", the opener "And").
+        let kitchen = "Kitchen project. Budget: 48,000. The cabinet supplier is Nordwood; their lead time is long, about ten weeks. There is an open question about the weather window for the delivery.\nKitchen project"
+        let u1 = LibrarianState.heldMention("And who is the cabinet supplier?", heldText: kitchen)
+        let controls = ["how long should I boil an egg?", "is there a pharmacy open?", "And what's the weather?"]
+        let held = controls.filter { LibrarianState.heldMention($0, heldText: kitchen) }
+        t.row("R2-3 · the mention test: \"And who is the cabinet supplier?\" is about the kitchen entry; boil an egg / a pharmacy open / the weather are not",
+              u1 && held.isEmpty && !LibrarianState.heldMention("What is the capital of France?", heldText: kitchen),
+              "follow-up \(u1) · held controls \(held)")
         let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.split(separator: " ").count >= 2 && !store.isHidden($0) }
         var picked: (Node, String)? = nil
         for n in room {
             let text = await store.fullEntryText(nodeID: n.id)
-            // a lower-case word of 7+ letters from the entry's text (what a follow-up would ask about)
-            if text.count > 400, let w = text.split(whereSeparator: { !$0.isLetter }).map(String.init)
-                .first(where: { $0.count >= 7 && $0 == $0.lowercased() }) { picked = (n, w); break }
+            // a lower-case, uncommon word of 7+ letters from the entry's text (what a follow-up would ask about); an entry
+            // that doesn't mention the controls' own words
+            guard text.count > 400, !ComputedFacts.mentions(text, "boil"), !ComputedFacts.mentions(text, "pharmacy") else { continue }
+            if let w = text.split(whereSeparator: { !$0.isLetter }).map(String.init)
+                .first(where: { $0.count >= 7 && $0 == $0.lowercased() && LibrarianState.uncommonWords($0) == [$0] }) { picked = (n, w); break }
         }
         guard let (entry, word) = picked else { t.row("fix 17 · a Sample Library entry with text", false); return }
         let lib = LibrarianState(); lib.selectedScope = .corpus
@@ -870,7 +882,7 @@ extension ChatRemembersSelfTest {
         lib.chooseEntry(entry.id, chat: chat)
         await lib.groundedSend(query: "Give me three takeaways.", store: store, chat: chat)
         lib.debugLastTurn = nil; lib.debugHeldTrigger = ""
-        await lib.groundedSend(query: "And who handles the \(word)?", store: store, chat: chat)
+        await lib.groundedSend(query: "And what about the \(word)?", store: store, chat: chat)
         let followRead = lib.debugLastTurn?.readNodeIDs.contains(entry.id) == true
         let trigger = lib.debugHeldTrigger
         lib.debugLastTurn = nil; lib.debugHeldTrigger = ""
@@ -878,9 +890,23 @@ extension ChatRemembersSelfTest {
         let generalRead = lib.debugLastTurn?.readNodeIDs.contains(entry.id) == true
         t.row("fix 17 · a follow-up about what the chat holds reads it again (rank or mention); an unrelated general question doesn't",
               followRead && !generalRead, "follow-up read \(followRead) (\(trigger.isEmpty ? "-" : trigger)) · general read \(generalRead) · word \(word)")
-        t.row("fix 17 · the mention test alone: names all in the held text and a shared word or a point back; a name it lacks fails",
-              LibrarianState.namedTerms("What is the capital of France?").contains { !ComputedFacts.mentions("the kitchen budget and the cabinet supplier", $0) }
-                && LibrarianState.contentWords("And who is the cabinet supplier?").contains { ComputedFacts.mentions("Kitchen project: the cabinet supplier is Nordwood.", $0) })
+        // R2-3 — through the real turn with the rank rule off: the follow-up is held by the MENTION test (trigger asserted);
+        // the three general controls are not held.
+        lib.debugHeldRankOff = true
+        defer { lib.debugHeldRankOff = false }
+        lib.debugLastTurn = nil; lib.debugHeldTrigger = ""
+        await lib.groundedSend(query: "And what about the \(word)?", store: store, chat: chat)
+        let mentionRead = lib.debugLastTurn?.readNodeIDs.contains(entry.id) == true
+        let mentionTrigger = lib.debugHeldTrigger
+        var controlTriggers: [String] = []
+        for q in controls {
+            lib.debugLastTurn = nil; lib.debugHeldTrigger = ""
+            await lib.groundedSend(query: q, store: store, chat: chat)
+            if !lib.debugHeldTrigger.isEmpty { controlTriggers.append("\(q) → \(lib.debugHeldTrigger)") }
+        }
+        t.row("R2-3 · real turn: the follow-up reads the held entry by the mention test (trigger \"mention\"); the general controls are not held",
+              mentionRead && mentionTrigger == "mention" && controlTriggers.isEmpty,
+              "read \(mentionRead) · trigger \(mentionTrigger.isEmpty ? "-" : mentionTrigger) · held controls \(controlTriggers) · word \(word)")
     }
 
     static func reviewOnStandIn(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {

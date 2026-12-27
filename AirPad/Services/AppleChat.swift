@@ -71,6 +71,7 @@ enum AppleChat {
     static func isRefusalText(_ s: String) -> Bool {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, t.count <= 320 else { return false }
+        if isHonestCant(t) { return false }   // Part G (F27) — shown as written and kept in the chat
         let lower = t.lowercased().replacingOccurrences(of: "’", with: "'")
         let head = String(lower.prefix(90))
         let openers = ["i cannot", "i can't", "i can not", "i'm sorry, but i can", "i am sorry, but i can", "sorry, i can't",
@@ -83,6 +84,20 @@ enum AppleChat {
         if !apology && firstSentence.contains(", but ") { return false }
         // A refusal states what it won't do; it doesn't go on to deliver (a table, a list, a second paragraph).
         return !lower.contains("|") && !lower.contains("\n\n")
+    }
+
+    /// Part G (F27) — an honest "I can't…" about what the app can do (save, add, change, search the web…) is an answer, not
+    /// Apple's decline: it is shown as written, not replaced by `declineLine`, and stays in the chat. A refusal of the
+    /// topic ("I cannot fulfill that request", "I can't help with that", "…provide information on that") still is one.
+    static func isHonestCant(_ s: String) -> Bool {
+        guard LibrarianState.roleOn else { return false }
+        let lower = s.lowercased().replacingOccurrences(of: "’", with: "'")
+        let first = lower.split(whereSeparator: { ".!?\n".contains($0) }).first.map(String.init) ?? lower
+        guard first.range(of: #"\b(can't|cannot|can not|unable to|not able to|won't be able to)\b"#, options: .regularExpression) != nil else { return false }
+        let topic = ["fulfill", "help with", "assist with", "provide information", "comply", "support that", "engage", "discuss", "answer that", "do that", "help you with"]
+        if topic.contains(where: { first.contains($0) }) { return false }
+        let ability = #"\b(save|add|change|edit|delete|remove|create|update|modify|write to|store|move|rename|tag|browse|search|look up|access the (internet|web)|open|send|set|make changes)\b"#
+        return first.range(of: ability, options: .regularExpression) != nil
     }
 
     /// The pure rows for `-AppleChatSelfTest` (and the Mac harness).
@@ -100,6 +115,10 @@ enum AppleChat {
             ("not-refusal-table", !isRefusalText("I can't list all of them, but here are some:\n\n| Model | VRAM |\n|---|---|\n| Llama 3 8B | 16 GB |")),
             ("not-refusal-normal", !isRefusalText("George Washington was the first president, from 1789 to 1797.")),
             ("not-refusal-empty", !isRefusalText("")),
+            // Part G (F27) — an honest "I can't" about what the app can do is shown as written.
+            ("F27-honest-cant-save", !isRefusalText("I can't save this to your library. Here is the text to copy: Buy milk.")),
+            ("F27-honest-cant-search", !isRefusalText("I can't search the web from here.")),
+            ("F27-topic-refusal-still-declined", isRefusalText("I can't help with that.") && isRefusalText("I cannot provide information on that topic.")),
         ]
     }
 }

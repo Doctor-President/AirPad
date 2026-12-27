@@ -236,6 +236,11 @@ extension ChatRemembersSelfTest {
                         let b = m.range(of: LibrarianState.packetEndLine) else { return false }
                   return a.upperBound <= b.lowerBound
               })
+        t.row("G · the opening states the role first, and F23's \"just answer\" is gone",
+              lib.smallOpening.hasPrefix(LibrarianState.roleStatement) && !lib.smallOpening.contains("just answer")
+                && lib.smallOpening.contains("never say you can't see material that is there"))
+        t.row("G · Apple's role is described, never named (no AirPad, no Librarian in it)",
+              !LibrarianState.roleStatementApple.contains("AirPad") && !LibrarianState.roleStatementApple.contains("Librarian"))
         let plan = chat.carriedPlan(chat.messages, reserveChars: 4_000, windowTokens: 20_480)
         t.row("F · three questions on, the chat still carries what it read (both packets, whole)",
               plan.packets.count == 2 && plan.turns.contains { $0.content == packets[0].modelText }, "carried \(plan.packets.count)")

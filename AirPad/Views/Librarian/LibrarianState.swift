@@ -3225,7 +3225,28 @@ final class LibrarianState {
     /// instruct's synthesis from the rules block).
     private func askSystemPrompt(hasReads: Bool, hasCards: Bool, hasPassages: Bool, hasPartial: Bool, hasFacts: Bool = false) -> String {
         let below = Self.belowParagraph(hasReads: hasReads, hasCards: hasCards, hasPassages: hasPassages)
-        return [Self.librarianVoice, below, Self.useParagraph(hasPartial: hasPartial, hasFacts: hasFacts), Self.librarianClosingVoice].joined(separator: "\n\n") + standingVoiceSuffix
+        let parts = (Self.roleLine.map { [$0] } ?? []) + [Self.librarianVoice, below, Self.useParagraph(hasPartial: hasPartial, hasFacts: hasFacts), Self.librarianClosingVoice]
+        return parts.joined(separator: "\n\n") + standingVoiceSuffix
+    }
+
+    // MARK: Part G — the Librarian says what it is and what it can do (ruling 13, F23)
+
+    /// Part G — behind one switch so small models can go back to today's wording (`librarian.roleStatement` = "off").
+    nonisolated static var roleOn: Bool { UserDefaults.standard.string(forKey: "librarian.roleStatement") != "off" }
+    /// What AirPad is, that the model is this library's Librarian, what it can and can't do here (read and answer; never add
+    /// to or change the library). The same content as Claude's (`ClaudeChat.role`), without the tools.
+    static let roleStatement = "AirPad is a private notes app. You are the Librarian of one person's AirPad library: their notes, sketches, saved articles and half-formed thoughts. Here you read what AirPad shows you from their library and answer their questions. You can't add to, change or delete anything in their library: if they ask you to, say so plainly and offer the text for them to copy. Never say you saved, added or changed something."
+    /// On Apple's model the role is described, never named (a name let it write itself into what it wrote: `AppleNaming`).
+    static let roleStatementApple = "This conversation happens inside a private notes app, with one person, about their own library of notes, sketches, saved articles and half-formed thoughts. Here you read what the app shows you from that library and answer their questions. You can't add to, change or delete anything in the library: if they ask you to, say so plainly and offer the text for them to copy. Never say you saved, added or changed something."
+    static var roleLine: String? {
+        guard roleOn else { return nil }
+        if case .foundationModel = ModelRouter.active { return roleStatementApple }
+        return roleStatement
+    }
+    /// F23 — "Never refuse… just answer" invited an invented "done"; it now asks for answers from what is there.
+    static var answerRule: String {
+        roleOn ? "Answer from what is in this conversation, and never say you can't see material that is there."
+               : "Never refuse, and never say you can't access the entries — just answer."
     }
     /// What the packet holds (today's per-variant paragraph). In the server/Mac opening it moves into the turn's own message.
     static func belowParagraph(hasReads: Bool, hasCards: Bool, hasPassages: Bool) -> String {
@@ -3252,7 +3273,7 @@ final class LibrarianState {
         // T ruling (2026-10-09, Session 2 (d): slips 38% → 21%) — the model is not the author; a first-person entry is
         // reported as "you…". Graded by P1 (FLAG).
         use += " You're not the author: when their entry says \"I…\", report it as \"you…\"."
-        use += " Entries marked saved article, document, image text or research notes are things they collected, not their own words or experience — for questions about their own views, answer from their entries and refer to collected sources as such. If an entry distinguishes an estimate from an actual figure, say which. Stay on what they asked: don't connect entries the question isn't about, and skip entries that don't help. If a fact isn't in the entries, say so briefly and answer from your general knowledge — that's a good answer. Never refuse, and never say you can't access the entries — just answer. Finish on your last sentence of prose — no References, Sources or Citations section; AirPad shows the citations itself."
+        use += " Entries marked saved article, document, image text or research notes are things they collected, not their own words or experience — for questions about their own views, answer from their entries and refer to collected sources as such. If an entry distinguishes an estimate from an actual figure, say which. Stay on what they asked: don't connect entries the question isn't about, and skip entries that don't help. If a fact isn't in the entries, say so briefly and answer from your general knowledge — that's a good answer. " + answerRule + " Finish on your last sentence of prose — no References, Sources or Citations section; AirPad shows the citations itself."
         return use
     }
 
@@ -3272,7 +3293,7 @@ final class LibrarianState {
     /// The same for every library turn of a chat (read, survey, a held entry re-read), so the server's prompt cache keeps the
     /// front: voice, how messages are laid out, how to use the entries, the closing voice, the user's standing voice.
     var smallOpening: String {
-        [Self.librarianVoice, Self.openingLayout, Self.useParagraph(hasPartial: true, hasFacts: true), Self.librarianClosingVoice]
+        ((Self.roleLine.map { [$0] } ?? []) + [Self.librarianVoice, Self.openingLayout, Self.useParagraph(hasPartial: true, hasFacts: true), Self.librarianClosingVoice])
             .joined(separator: "\n\n") + standingVoiceSuffix
     }
     /// The turn's own line: what THIS message carries (today's per-variant paragraph, said of the message).

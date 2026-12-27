@@ -146,24 +146,14 @@ extension WebEvidence {
         return raw.map(ChatSession.stripThinkTags).flatMap(AppleWebQuery.cleanRewrite)
     }
 
+    /// Review fix 18 — the cap holds: `Deadline` returns at the limit without waiting for a rewrite that ignores cancellation
+    /// (a task group waited for FoundationModels' `respond` to finish: "rewrite timed out" logged 33 s into a turn).
     private static func withTimeout(_ seconds: Double, _ work: @escaping @Sendable () async -> String?) async -> String? {
-        await withTaskGroup(of: String?.self) { group in
-            group.addTask { await work() }
-            group.addTask { try? await Task.sleep(for: .seconds(seconds)); return nil }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+        await Deadline.value(seconds, work) ?? nil
     }
     /// The same, telling a timeout (nil) from an answer, empty when the call failed.
     private static func withTimeoutReporting(_ seconds: Double, _ work: @escaping @Sendable () async -> String) async -> String? {
-        await withTaskGroup(of: String?.self) { group in
-            group.addTask { await work() }
-            group.addTask { try? await Task.sleep(for: .seconds(seconds)); return nil }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+        await Deadline.value(seconds, work)
     }
 
     // MARK: - The evidence a turn gets (shared by the live paths and `-WebRetrievalRun`)

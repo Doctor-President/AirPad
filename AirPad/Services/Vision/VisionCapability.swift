@@ -243,15 +243,10 @@ enum VisionProbe {
         guard let pic = PictureKit.make(data: PictureKit.probePNG, origin: .attached, nodeID: nil, label: "test picture", limits: .local),
               let cg = pic.cgImage() else { throw ProbeError.unreachable("no test picture") }
         let session = LanguageModelSession(model: model)
-        let answer: String = try await withThrowingTaskGroup(of: String.self) { g in
-            g.addTask {
-                let r = try await session.respond { PictureKit.probeQuestion; Attachment(cg) }
-                return r.content
-            }
-            g.addTask { try await Task.sleep(for: .seconds(timeout)); throw ProbeError.timedOut }
-            let first = try await g.next() ?? ""
-            g.cancelAll()
-            return first
+        // Review fix 18 — the probe's limit holds even if `respond` ignores cancellation.
+        let answer: String = try await Deadline.run(timeout, timeoutError: ProbeError.timedOut) {
+            let r = try await session.respond { PictureKit.probeQuestion; Attachment(cg) }
+            return r.content
         }
         let t = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         return Result(supports: PictureKit.probePassed(t), answer: String(t.prefix(80)), measuredBy: "Apple on-device")

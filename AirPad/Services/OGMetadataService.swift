@@ -446,20 +446,8 @@ private func withTimeout<T: Sendable>(
     seconds: TimeInterval,
     _ work: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask {
-            try await work()
-        }
-        group.addTask {
-            try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            throw OGFetchError.timeout
-        }
-        defer { group.cancelAll() }
-        guard let first = try await group.next() else {
-            throw OGFetchError.timeout
-        }
-        return first
-    }
+    // Review fix 18 — returns at the limit even when the work ignores cancellation (a task group waited for it).
+    try await Deadline.run(seconds, timeoutError: OGFetchError.timeout, work)
 }
 
 // MARK: - String helpers

@@ -794,18 +794,10 @@ enum ModelRouter {
     static func resetServerFirstBackoff() { serverFirstLock.withLock { $0 = .distantPast } }
     private static let serverFirstLock = OSAllocatedUnfairLock<Date>(initialState: .distantPast)
 
-    /// Runs `op`, or throws `RouterError.serverFirstTimedOut` after `seconds` (the slower side is cancelled).
+    /// Runs `op`, or throws `RouterError.serverFirstTimedOut` after `seconds` (the slower side is cancelled). Review fix 18:
+    /// through `Deadline` — the time limit holds even when `op` ignores cancellation.
     static func withDeadline<T: Sendable>(_ seconds: TimeInterval, _ op: @escaping @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await op() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw RouterError.serverFirstTimedOut
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else { throw RouterError.serverFirstTimedOut }
-            return first
-        }
+        try await Deadline.run(seconds, timeoutError: RouterError.serverFirstTimedOut, op)
     }
 
     /// Mac D0.2 (T R-PROV) — the server as the Proposals sheet names a proposal's author: "Qwen3 4B · your server", "Host".
@@ -3062,4 +3054,77 @@ extension Notification.Name {
 actor FirstTokenFlag {
     private(set) var seen = false
     func mark() { seen = true }
+}
+
+/// ★ Review fix 18 (s65) — a time limit that holds. A task group used as a timeout (`withTaskGroup` + a `Task.sleep` child +
+/// `cancelAll()`) cannot return until EVERY child has finished, so work that ignores cancellation (FoundationModels'
+/// `respond`, LinkPresentation, a WebKit load) made the "5 s" rewrite cap take 33 s in the bench. This races the work
+/// against a timer in two unstructured tasks and returns the first to finish WITHOUT awaiting the other; the loser is
+/// cancelled (and, if it ignores that, simply finishes later with nobody waiting). The caller's own cancellation ends the
+/// wait at once too.
+enum Deadline {
+    private final class Race<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T?, Never>?
+        private var done = false
+        private var pending: T?? = nil   // an outcome that arrived before the continuation was set
+        var worker: Task<Void, Never>?
+        var timer: Task<Void, Never>?
+        func set(_ c: CheckedContinuation<T?, Never>) {
+            lock.lock()
+            if let p = pending { lock.unlock(); c.resume(returning: p); return }
+            continuation = c
+            lock.unlock()
+        }
+        /// The first call wins; later calls do nothing. `timedOut`: the timer (or the caller's cancellation) won.
+        func finish(_ value: T?, timedOut: Bool) {
+            lock.lock()
+            guard !done else { lock.unlock(); return }
+            done = true
+            let c = continuation; continuation = nil
+            if c == nil { pending = .some(value) }
+            let w = worker, tm = timer
+            lock.unlock()
+            if timedOut { w?.cancel() } else { tm?.cancel() }
+            c?.resume(returning: value)
+        }
+    }
+
+    /// The work's value, or nil if `seconds` pass first (or the caller is cancelled).
+    static func value<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T) async -> T? {
+        let race = Race<T>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<T?, Never>) in
+                race.set(c)
+                race.worker = Task { let v = await work(); race.finish(v, timedOut: false) }
+                race.timer = Task { try? await Task.sleep(for: .seconds(max(0, seconds))); race.finish(nil, timedOut: true) }
+            }
+        } onCancel: {
+            race.finish(nil, timedOut: true)
+        }
+    }
+
+    /// The work's value or its error; `timeoutError` if `seconds` pass first.
+    static func run<T: Sendable>(_ seconds: Double, timeoutError: Error, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        let r: Result<T, Error>? = await value(seconds) {
+            do { return .success(try await work()) } catch { return .failure(error) }
+        }
+        guard let r else { throw timeoutError }
+        return try r.get()
+    }
+
+    #if DEBUG
+    /// Review fix 18's row: work that ignores cancellation and takes 3 s, under a 0.5 s cap, returns nil in under 1 s.
+    static func selfTestRow() async -> (ok: Bool, detail: String) {
+        let t0 = Date()
+        let v = await value(0.5) { () -> String in
+            let end = Date().addingTimeInterval(3)
+            while Date() < end { try? await Task.sleep(for: .milliseconds(50)) }   // swallows cancellation, keeps going
+            return "late"
+        }
+        let ms = Int(Date().timeIntervalSince(t0) * 1000)
+        let fast = await value(2) { "quick" }
+        return (v == nil && ms < 1_000 && fast == "quick", "returned \(v ?? "nil") after \(ms) ms; a fast one \(fast ?? "nil")")
+    }
+    #endif
 }

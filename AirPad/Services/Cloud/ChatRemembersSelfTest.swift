@@ -790,6 +790,10 @@ extension ChatRemembersSelfTest {
         t.row("fix 16 · no request carries tool_choice (the unreachable step-limit path is gone; the tools stay for the way back)",
               body16["tool_choice"] == nil && body16["tools"] != nil)
 
+        // Fix 18 — a time limit that holds: work that ignores cancellation (3 s) under a 0.5 s cap returns nil in < 1 s.
+        let dl = await Deadline.selfTestRow()
+        t.row("fix 18 · a 0.5 s cap on 3 s of work that ignores cancellation returns nil in under 1 s", dl.ok, dl.detail)
+
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries
         store.registerCloudBoundary()

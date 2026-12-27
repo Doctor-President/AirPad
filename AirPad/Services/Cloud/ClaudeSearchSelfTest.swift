@@ -149,69 +149,43 @@ extension CloudKeysSelfTest {
         }
         func lastAnswer(_ c: ChatSession) -> ChatSession.Message? { c.messages.last { $0.role == .assistant } }
 
-        // Anthropic's search (no key of the user's: the default).
+        // T 12-27 (option (a)) — only the user's key runs Claude's searches in this build.
         ud.removeObject(forKey: ClaudeSearch.runnerKey)
         ud.set(false, forKey: "WebSearchMock")
-        t.row("search · setting: with no search key the default is Anthropic's search", ClaudeSearch.current == .anthropic, "\(String(describing: ClaudeSearch.current))")
-        let r1 = await general("What is the latest news today?")
-        let a1 = lastAnswer(r1.chat)
-        let tools1 = (r1.bodies.first?["tools"] as? [[String: Any]])?.first?["type"] as? String
-        t.row("search · Anthropic: one request with the search tool; the answer, a chip on the cited result, the search row",
-              r1.bodies.count == 1 && tools1 == "web_search_20250305" && a1?.text.contains("Stand-in found") == true
-                && a1?.citations?.first?.url == "https://example.org/standin/1-1"
-                && r1.chat.messages.contains { $0.role == .activity && $0.activity?.label == "Searched the web" },
-              "\(r1.bodies.count) req · \(a1?.text.prefix(70) ?? "none") · \(a1?.citations?.compactMap(\.url) ?? [])")
-        t.row("search · Anthropic: the answer says it came from the web (no training-data line)",
-              a1?.provenance?.web == true && a1?.generalKnowledge == nil && a1?.webSources?.isEmpty == false)
-        if let id = a1?.id, let info = CloudLedger.shared.answer(id) {
-            t.row("search · Anthropic: the search is on the answer's cost (1 search)", info.usage.webSearches == 1, "\(info.usage)")
-        } else { t.row("search · Anthropic: the answer's cost was recorded", false) }
-
-        let r2 = await general("Pause: what is the latest price of tea?")
-        let last2 = (r2.bodies.last?["messages"] as? [[String: Any]])?.last
-        let tail2 = (last2?["content"] as? [[String: Any]])?.compactMap { $0["type"] as? String } ?? []
-        t.row("search · pause_turn: the paused reply goes back unchanged (thinking, server_tool_use, results) and the answer follows",
-              r2.bodies.count == 2 && last2?["role"] as? String == "assistant" && tail2.contains("thinking") && tail2.contains("web_search_tool_result")
-                && lastAnswer(r2.chat)?.text.contains("Stand-in found") == true,
-              "\(r2.bodies.count) req · last turn \(tail2)")
-
+        t.row("search · ruling (a): Anthropic's search isn't offered; with no key saved Claude can't search (no silent fee)",
+              !ClaudeSearch.anthropicOffered && ClaudeSearch.chosen == .ownKey && (WebSearchBackend.hasKey || ClaudeSearch.current == nil),
+              "\(String(describing: ClaudeSearch.current))")
         let r3 = await general("Write a haiku about rain.")
         t.row("search · no search when Claude doesn't ask: one request, no search row, the plain answer",
               r3.bodies.count == 1 && !r3.chat.messages.contains { $0.role == .activity } && lastAnswer(r3.chat)?.text.contains("Stand-in answer") == true,
               lastAnswer(r3.chat)?.text.prefix(60).description ?? "none")
 
-        // The follow-up sees the last answer's results.
-        let r4 = await general("And what about the second one?", chat: r1.chat)
-        let firstMsgs = (r4.bodies.first?["messages"] as? [[String: Any]]) ?? []
-        let carried = firstMsgs.contains { ($0["content"] as? String)?.contains("The web results behind this answer") == true }
-        t.row("search · follow-up: the next question's request carries the last search's results", carried)
-
-        // The user's key (WebSearchMock stands in for Brave), chosen in Settings.
+        // The user's key (WebSearchMock stands in for Brave).
         ud.set(true, forKey: "WebSearchMock")
-        ud.set(ClaudeSearch.Runner.ownKey.rawValue, forKey: ClaudeSearch.runnerKey)
         let r5 = await general("Who is the current director of the Lakeview Observatory?")
         let last5 = (r5.bodies.last?["messages"] as? [[String: Any]])?.last
         let result5 = (last5?["content"] as? [[String: Any]])?.first { $0["type"] as? String == "tool_result" }
         let a5 = lastAnswer(r5.chat)
+        let toolNames5 = ((r5.bodies.first?["tools"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
         t.row("search · your key: Claude asks, AirPad searches, the numbered results go back as a tool_result",
-              r5.bodies.count == 2 && (result5?["content"] as? String)?.contains("[1]") == true
-                && ((r5.bodies.first?["tools"] as? [[String: Any]])?.first?["name"] as? String) == "web_search",
+              r5.bodies.count == 2 && (result5?["content"] as? String)?.contains("[1]") == true && toolNames5.contains("web_search"),
               "\(r5.bodies.count) req · \((result5?["content"] as? String)?.prefix(80) ?? "no tool_result")")
         t.row("search · your key: the answer cites [1] with its chip and the search row",
               a5?.citations?.first?.url?.contains("gauntlet.example") == true && r5.chat.messages.contains { $0.role == .activity },
               "\(a5?.text.prefix(80) ?? "none") · \(a5?.citations?.compactMap(\.url) ?? [])")
         t.row("search · your key: Anthropic's fee isn't counted", (a5.flatMap { CloudLedger.shared.answer($0.id) }?.usage.webSearches ?? 0) == 0)
-        ud.set(ClaudeSearch.Runner.ownKey.rawValue, forKey: ClaudeSearch.runnerKey)
+        // The follow-up sees the last answer's results, kept with that answer.
+        let r4 = await general("And what about the second one?", chat: r5.chat)
+        t.row("search · follow-up: the next question's request carries the last search's results (with that answer)",
+              r4.bodies.first.map { ChatRemembersSelfTest.allText($0).contains("The web results behind this answer") } == true)
         ud.set(false, forKey: "WebSearchMock")
-        t.row("search · setting: \"Your search key\" with no key saved → Claude can't search (not a silent switch to the fee)", ClaudeSearch.current == nil)
 
-        // Fresh-eyes review fixes (s53).
+        // Fresh-eyes review #2, as chat remembers keeps it: the step limit holds without `tool_choice` (it would rewrite
+        // the chat's cache): further calls are answered with an error once, then the turn ends with what was written.
         ud.set(true, forKey: "WebSearchMock")
-        ud.set(ClaudeSearch.Runner.ownKey.rawValue, forKey: ClaudeSearch.runnerKey)
         let r6 = await general("Search forever for the Lakeview Observatory director.")
-        let lastBody = r6.bodies.last
-        t.row("review #2: at the step limit the next request may not use a tool (tool_choice none) and the answer comes",
-              r6.bodies.count == ClaudeSearch.maxClientSteps + 1 && (lastBody?["tool_choice"] as? [String: Any])?["type"] as? String == "none"
+        t.row("review #2: the step limit holds with no tool_choice in any request, and an answer comes",
+              r6.bodies.allSatisfy { $0["tool_choice"] == nil } && r6.bodies.count <= ClaudeSearch.maxClientSteps + 2
                 && lastAnswer(r6.chat)?.text.isEmpty == false,
               "\(r6.bodies.count) req · \(lastAnswer(r6.chat)?.text.prefix(60) ?? "no answer")")
         ud.removeObject(forKey: ClaudeSearch.runnerKey)

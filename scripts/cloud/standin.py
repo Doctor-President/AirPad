@@ -352,9 +352,12 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(f"event: {name}\ndata: {json.dumps(obj)}\n\n".encode())
             self.wfile.flush()
 
+        cin, cread, cwrite = cache_usage(body, model)
+        if cread + cwrite == 0:
+            cin = in_tokens
         ev("message_start", {"type": "message_start", "message": {"id": "msg_standin", "type": "message", "role": "assistant",
             "model": model, "content": [], "stop_reason": None,
-            "usage": {"input_tokens": in_tokens, "output_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}})
+            "usage": {"input_tokens": cin, "output_tokens": 1, "cache_read_input_tokens": cread, "cache_creation_input_tokens": cwrite}}})
         ev("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
         ev("ping", {"type": "ping"})
         for i, w in enumerate(words):
@@ -373,6 +376,116 @@ class H(BaseHTTPRequestHandler):
 
 SEARCH_CUES = ("latest", "current", "today", "news", "search", "price", "who is", "pause", "twice")
 
+# ── Prompt caching, by Anthropic's documented rules (read 2026-12-27): the prefix is tools → system → messages; a mark
+# (`cache_control` on a block, or the top-level automatic one, which lands on the last block) writes the prefix up to it;
+# each mark looks back at most 20 positions (itself first) for a prefix an EARLIER request wrote; a run of tool_use or of
+# tool_result blocks is one position; a prefix shorter than the model's minimum isn't cached; an entry lives 5 minutes,
+# refreshed by each read. Tokens: ~4 characters each, a picture ceil(w/28)·ceil(h/28). The stand-in can only model this:
+# only the user's key against the real API can confirm it.
+CACHE = {}          # prefix digest → (tokens, expires)
+CACHE_TTL = 300
+
+
+def _block_tokens(b):
+    if isinstance(b, str):
+        return max(1, len(b) // 4)
+    t = b.get("type")
+    if t == "image":
+        try:
+            data = base64.b64decode(b["source"]["data"])
+            wh = picture_size(data, b["source"].get("media_type", ""))
+            if wh:
+                return -(-wh[0] // 28) * -(-wh[1] // 28)
+        except Exception:
+            pass
+        return 1600
+    if t == "document":
+        return 3000
+    c = {k: v for k, v in b.items() if k != "cache_control"}
+    return max(1, len(json.dumps(c, sort_keys=True)) // 4)
+
+
+def cache_positions(body):
+    """[(digest of the prefix through this position, tokens through it, marked)] in prefix order."""
+    out = []
+    h = hashlib.sha256()
+    total = 0
+
+    def add(piece, toks, marked):
+        nonlocal total
+        h.update(json.dumps(piece, sort_keys=True).encode())
+        total += toks
+        out.append((h.copy().hexdigest(), total, marked))
+
+    tools = body.get("tools") or []
+    if tools:
+        plain = [{k: v for k, v in t.items() if k != "cache_control"} for t in tools]
+        add(["tools", plain], max(1, len(json.dumps(plain)) // 4), any("cache_control" in t for t in tools))
+    sysv = body.get("system")
+    if isinstance(sysv, str) and sysv:
+        add(["system", sysv], _block_tokens(sysv), False)
+    elif isinstance(sysv, list):
+        for b in sysv:
+            add(["system", {k: v for k, v in b.items() if k != "cache_control"}], _block_tokens(b), "cache_control" in b)
+    for m in body.get("messages") or []:
+        c = m.get("content")
+        if isinstance(c, str):
+            add([m.get("role"), c], _block_tokens(c), False)
+            continue
+        run = None
+        for b in c or []:
+            t = b.get("type")
+            plain = {k: v for k, v in b.items() if k != "cache_control"}
+            if t in ("tool_use", "tool_result") and run == t and out:
+                # the same position as the block before it (a run counts once)
+                last = out.pop()
+                h.update(json.dumps(plain, sort_keys=True).encode())
+                toks = _block_tokens(b)
+                total += toks
+                out.append((h.copy().hexdigest(), last[1] + toks, last[2] or "cache_control" in b))
+                continue
+            run = t if t in ("tool_use", "tool_result") else None
+            add([m.get("role"), plain], _block_tokens(b), "cache_control" in b)
+    if body.get("cache_control") and out:   # the automatic mark: the last block
+        d, t, _ = out[-1]
+        out[-1] = (d, t, True)
+    return out
+
+
+def cache_usage(body, model):
+    """(input_tokens, cache_read_input_tokens, cache_creation_input_tokens) for this request; updates the cache."""
+    pos = cache_positions(body)
+    if not pos:
+        return (1, 0, 0)
+    total = pos[-1][1]
+    minimum = 1024 if model in ("claude-sonnet-5",) else 512 if re.search(r"-(5|6)(-|$)", model) else 4096
+    now = time.time()
+    marks = [i for i, p in enumerate(pos) if p[2]]
+    if not marks:
+        return (total, 0, 0)
+    with LOCK:
+        for k in [k for k, (_, exp) in CACHE.items() if exp < now]:
+            del CACHE[k]
+        read_at = -1
+        for m in marks:
+            for j in range(m, max(-1, m - 20), -1):
+                if pos[j][0] in CACHE:
+                    read_at = max(read_at, j)
+                    break
+        read = pos[read_at][1] if read_at >= 0 else 0
+        if read_at >= 0:
+            CACHE[pos[read_at][0]] = (pos[read_at][1], now + CACHE_TTL)
+        last_mark = marks[-1]
+        written = 0
+        for m in marks:
+            if pos[m][1] >= minimum:
+                CACHE[pos[m][0]] = (pos[m][1], now + CACHE_TTL)
+        if pos[last_mark][1] >= minimum:
+            written = max(0, pos[last_mark][1] - read)
+        else:
+            read = 0
+        return (max(0, total - read - written), read, written)
+
 
 def text_of(content):
     if isinstance(content, str):
@@ -387,12 +500,16 @@ def tool_turn_impl(self, body, model, msgs):
     first_user = next((m for m in reversed(msgs) if m.get("role") == "user" and (isinstance(m.get("content"), str)
                        or not any(b.get("type") == "tool_result" for b in m["content"]))), None)
     question = text_of(first_user.get("content")) if first_user else ""
+    # A carrying chat's message is material + a turn line + "Question: …": the cues are read from the question only.
+    if "\nQuestion: " in question:
+        question = question.rsplit("\nQuestion: ", 1)[1]
     q = question.lower()
     last = msgs[-1]
     lastc = last.get("content")
     continuing = last.get("role") == "assistant"          # pause_turn continuation
     has_results = last.get("role") == "user" and isinstance(lastc, list) and any(b.get("type") == "tool_result" for b in lastc)
-    if not continuing and not has_results and not any(c in q for c in SEARCH_CUES + ("forever",)):
+    library = any(t.get("name") == "search_library" for t in tools) and "look in my library" in q
+    if not continuing and not has_results and not library and not any(c in q for c in SEARCH_CUES + ("forever",)):
         return False
     tc = (body.get("tool_choice") or {}).get("type")
     if tc not in (None, "auto", "none"):
@@ -436,9 +553,12 @@ def tool_turn_impl(self, body, model, msgs):
         stop()
 
     searches = 0
+    cin, cread, cwrite = cache_usage(body, model)
+    if cread + cwrite == 0:
+        cin = 400 + len(json.dumps(msgs)) // 4
     ev("message_start", {"type": "message_start", "message": {"id": "msg_standin_tools", "type": "message", "role": "assistant",
         "model": model, "content": [], "stop_reason": None,
-        "usage": {"input_tokens": 400 + len(json.dumps(msgs)) // 4, "output_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}})
+        "usage": {"input_tokens": cin, "output_tokens": 1, "cache_read_input_tokens": cread, "cache_creation_input_tokens": cwrite}}})
     if anthropic:
         results = []
         if not continuing:
@@ -478,6 +598,39 @@ def tool_turn_impl(self, body, model, msgs):
         text_block(f", from {len(results)} results (stand-in).")
         ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
                              "usage": {"output_tokens": 60, "server_tool_use": {"web_search_requests": searches}}})
+    elif library:
+        # which library tool answered last (by the tool_use it answers)
+        last_tool = None
+        if has_results:
+            tid = next((b.get("tool_use_id") for b in lastc if b.get("type") == "tool_result"), None)
+            for m in msgs:
+                if m.get("role") == "assistant" and isinstance(m.get("content"), list):
+                    for b in m["content"]:
+                        if b.get("type") == "tool_use" and b.get("id") == tid:
+                            last_tool = b.get("name")
+        got = next((b for b in lastc if b.get("type") == "tool_result"), {}) if has_results else {}
+        content = got.get("content") if isinstance(got.get("content"), str) else json.dumps(got.get("content"))
+        if last_tool == "search_library" and not got.get("is_error") and "1." in (content or ""):
+            tid = f"toolu_standin_read_{int(time.time() * 1000)}"
+            text_block("Let me read the first one.")
+            start({"type": "tool_use", "id": tid, "name": "read_entry", "input": {}})
+            ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"number": 1})}})
+            stop()
+            stop_reason = "tool_use"
+        elif has_results:
+            first = re.search(r"\[(\d+)\] ([^\n·]{0,60})", content or "")
+            mark = f" [{first.group(1)}]" if first else ""
+            text_block(f"Stand-in read your library: {first.group(2).strip() if first else (content or '')[:80]}{mark} (stand-in).")
+            stop_reason = "end_turn"
+        else:
+            tid = f"toolu_standin_lib_{int(time.time() * 1000)}"
+            text_block("I'll look in your library.")
+            start({"type": "tool_use", "id": tid, "name": "search_library", "input": {}})
+            words = re.sub(r"(?i)look in my library( for)?", "", question.split("Question:")[-1]).strip(" ?.") or question[:40]
+            ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"query": words[:60]})}})
+            stop()
+            stop_reason = "tool_use"
+        ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None}, "usage": {"output_tokens": 50}})
     else:
         if has_results and ("forever" not in q or tc == "none"):
             got = next((b for b in lastc if b.get("type") == "tool_result"), {}) if isinstance(lastc, list) else {}

@@ -1174,6 +1174,144 @@ final class ChatSession {
         return (turns, dropped)
     }
 
+    // MARK: - Chat remembers (Part B) — what a Claude chat carries
+
+    /// What a Claude chat carries into its next request, read from the saved chat and its sidecar record.
+    struct ClaudeCarry {
+        var turns: [CloudDraft.Turn] = []
+        /// Entries whose whole text is in the conversation (by id → the entry's modified date when it was read).
+        var heldWhole: [String: Double] = [:]
+        /// Entries the conversation holds in any form (whole, a passage, a line).
+        var heldAny: Set<String> = []
+        /// Pictures in the conversation (`pictureKey`), and attached files (sha).
+        var heldPictures: Set<String> = []
+        var heldFiles: [String: String] = [:]   // sha → name
+        /// Every entry the conversation's material came from ("What it read"; the picture check's list).
+        var readEntries: [CloudReadEntry] = []
+        /// Exchanges left out (an entry since marked Private or deleted: that exchange and everything after it).
+        var dropped = 0
+        /// Questions carried as typed because no record says what they read (asked on an older version of AirPad).
+        var olderVersion = 0
+        /// The highest material number in the conversation (new material is numbered after it).
+        var maxNumber = 0
+        /// Pictures or files a carried message held whose bytes aren't on this device (that message went without them).
+        var missingBytes = 0
+        /// Part D — entries Claude read with read_entry for the last answer, not yet in the conversation (the next
+        /// question's message carries them).
+        var pendingToolReads: [ChatReadingRecord.Read] = []
+    }
+
+    /// Chat remembers (Part B, audit 4.2) — the conversation a Claude request carries: every question as it was sent
+    /// (its packet, its turn line, its pictures and files, in place), every answer as shown with its marks pointing at the
+    /// material's numbers. The same chat gives the same bytes every time, so the front of the request stays cached.
+    /// An exchange whose question read an entry that is Private or deleted now is left out with everything after it (a
+    /// later answer may quote it); Part E adds the notice. The scan in `CloudBoundary.seal` still reads all of it.
+    nonisolated static func claudeHistory(_ msgs: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
+                                          existingIDs: Set<String>?, ledger: CloudLedgerReading,
+                                          bytes: (String) -> Data? = { ChatCarryCache.get($0) }) -> ClaudeCarry {
+        var out = ClaudeCarry()
+        let chat = withoutDeclined(msgs.filter { $0.role != .activity })
+        var tainted = false
+        var lastUser: Message? = nil
+        var lastQuestion: ChatReadingRecord.Question? = nil
+        var seenRead = Set<String>()
+        var titles: [String: String] = [:]
+        for m in chat where m.role == .assistant { for c in m.citations ?? [] { if let n = c.nodeID { titles[n] = c.title } } }
+        for m in chat {
+            if tainted { out.dropped += 1; continue }
+            if m.role == .user {
+                lastUser = m
+                let q = record?.question(m.id)
+                lastQuestion = q
+                let ids = q.map { $0.reads.map(\.id) } ?? ledger.packetIDs(m.id)
+                guard let packet = m.modelText else {
+                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
+                    continue
+                }
+                guard let ids else {
+                    // No record of what it read: the question goes as typed (its packet can't be checked against Private).
+                    out.olderVersion += 1
+                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
+                    continue
+                }
+                if ids.contains(where: privateIDs.contains) || (existingIDs.map { e in ids.contains { !e.contains($0) } } ?? false) {
+                    tainted = true; out.dropped += 1; continue
+                }
+                var t = CloudDraft.Turn(role: "user", content: packet, typed: [m.text])
+                for p in q?.pictures ?? [] {
+                    guard let d = bytes(p.sent) else { out.missingBytes += 1; continue }
+                    t.pictures.append(ModelPicture(origin: p.node == nil ? .attached : .entry, nodeID: p.node, label: p.label, mediaType: p.type,
+                                                   data: d, width: p.w, height: p.h, sourceHash: p.source, sentHash: p.sent, dHash: p.dHash))
+                    out.heldPictures.insert(pictureKey(nodeID: p.node, label: p.label))
+                }
+                for f in q?.files ?? [] {
+                    out.heldFiles[f.sha] = f.name
+                    guard f.whole else { continue }   // a file's text was in the message itself
+                    guard let d = bytes(f.sha) else { out.missingBytes += 1; continue }
+                    t.documents.append(ModelDocument(name: f.name, kind: ModelDocument.Kind(rawValue: f.kind) ?? .pdf, data: d, text: "",
+                                                     pageCount: f.pages, sha256: f.sha))
+                }
+                for r in q?.reads ?? [] {
+                    out.heldAny.insert(r.id)
+                    if r.whole { out.heldWhole[r.id] = max(out.heldWhole[r.id] ?? 0, r.mod ?? 0) }
+                    if let n = r.n { out.maxNumber = max(out.maxNumber, n) }
+                }
+                for id in ids where seenRead.insert(id).inserted { out.readEntries.append(CloudReadEntry(nodeID: id, title: titles[id] ?? "")) }
+                for r in q?.toolReads ?? [] { if let n = r.n { out.maxNumber = max(out.maxNumber, n) } }
+                out.turns.append(t)
+            } else {
+                // Vision (fresh-eyes review P3) — an answer about an attached picture that Claude didn't see itself can't be
+                // checked: it goes, with everything after it.
+                if lastUser?.pictures?.contains(where: { $0.origin == .attached }) == true, m.provenance?.isCloud != true,
+                   lastUser?.modelText == nil || lastQuestion?.pictures == nil { tainted = true }
+                if (m.citations ?? []).contains(where: { $0.nodeID.map(privateIDs.contains) == true }) { tainted = true }
+                if ledger.answerReadIDs(m.id).contains(where: privateIDs.contains) { tainted = true }
+                if tainted {
+                    if let last = out.turns.last, last.role == "user" { out.turns.removeLast(); out.dropped += 1 }
+                    out.dropped += 1; continue
+                }
+                let marks = lastQuestion?.answer == m.id.uuidString ? lastQuestion?.marks : nil
+                out.turns.append(.init(role: "assistant", content: carriedAnswer(m, marks: marks)))
+            }
+        }
+        // The last question's tool reads wait for the next message (any earlier question's were carried by the one after).
+        if !tainted, let lastQ = chat.last(where: { $0.role == .user }), let q = record?.question(lastQ.id), let tr = q.toolReads,
+           !tr.contains(where: { r in privateIDs.contains(r.id) || (existingIDs.map { e in !e.contains(r.id) } ?? false) }) {
+            out.pendingToolReads = tr.filter { out.heldWhole[$0.id] == nil }
+        }
+        return out
+    }
+
+    /// An answer as a Claude chat carries it: its library marks rewritten from the numbers shown to the material's numbers
+    /// (the sidecar keeps the map), its web marks taken out, and the web results behind it listed with it, unnumbered —
+    /// so no number in the conversation points at the wrong thing. Deterministic: the same answer gives the same bytes.
+    nonisolated static func carriedAnswer(_ m: Message, marks: [String: Int]?) -> String {
+        var text = m.text
+        let web = Set((m.citations ?? []).filter { $0.url != nil }.map(\.index))
+        if marks != nil || !web.isEmpty, let re = try? NSRegularExpression(pattern: #"\[(\d+)\]"#) {
+            let ns = text as NSString
+            var result = ""
+            var last = 0
+            for match in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                result += ns.substring(with: NSRange(location: last, length: match.range.location - last))
+                let k = Int(ns.substring(with: match.range(at: 1))) ?? 0
+                if let raw = marks?[String(k)] { result += "[\(raw)]" }
+                else if web.contains(k) { }   // a web mark: the result is listed below, unnumbered
+                else { result += ns.substring(with: match.range) }
+                last = match.range.location + match.range.length
+            }
+            result += ns.substring(from: last)
+            text = result.replacingOccurrences(of: #" +([.,;:!?])"#, with: "$1", options: .regularExpression)
+        }
+        if let src = m.webSources, !src.isEmpty {
+            let lines = src.prefix(carriedHistoryLimit).map { l in
+                "- \(l.title) — \(l.url)" + (l.snippet.map { " — " + String($0.prefix(160)) } ?? "")
+            }
+            text += "\n\n(The web results behind this answer:\n" + lines.joined(separator: "\n") + ")"
+        }
+        return text
+    }
+
     /// The previous Library turn (answered in full): its thread start and system prompt — what a follow-up builds on.
     func lastLibraryTurn() -> (threadStart: UUID, systemPrompt: String)? {
         guard let i = messages.lastIndex(where: { $0.role == .user }), messages[i].modelText != nil,
@@ -1200,8 +1338,8 @@ final class ChatSession {
     }
 
     /// The web results found so far this turn, as numberer candidates (global `[n]` = position + 1).
-    static func webCandidates(_ links: [ToolLink]) -> [Message.Citation] {
-        links.enumerated().map { i, l in Message.Citation(index: i + 1, url: l.url, title: l.title, snippet: l.snippet ?? "") }
+    static func webCandidates(_ links: [ToolLink], base: Int = 0) -> [Message.Citation] {
+        links.enumerated().map { i, l in Message.Citation(index: base + i + 1, url: l.url, title: l.title, snippet: l.snippet ?? "") }
     }
 
     /// CH Session 2 (T 2026-10-08) — the APP runs the search before the model answers, instead of nudging the
@@ -1888,9 +2026,381 @@ final class ChatSession {
         scheduleTitleGenerationIfNeeded()
     }
 
+    // MARK: - Chat remembers (Parts B–D) — one Claude turn for every question
+
+    /// What the Librarian hands a Claude turn: the question, the chat's opening and tool list, and — when the question
+    /// needed something from the library — the material AirPad read for it (numbered after what the chat holds).
+    struct ClaudeTurn {
+        var displayText: String
+        var opening: String
+        var web: Bool                                   // the chat lists the web tools
+        var material = ""                               // this question's library material (sections + facts)
+        var citations: [Message.Citation] = []          // the material's numbered entries
+        var alwaysCiteIndices: Set<Int> = []
+        var readReceipt: Message.ReadReceipt? = nil
+        var reads: [ChatReadingRecord.Read] = []        // for the sidecar
+        var packetReads: [CloudReadEntry] = []
+        var pictures: [ModelPicture] = []
+        var picturesAvailable: Int? = nil
+        var documents: [ModelDocument] = []             // PDFs sent whole
+        var files: [(ModelDocument, Bool)] = []         // every attached file, and whether it went whole
+        var attachedFile: String? = nil
+        var scopeNote: String? = nil
+        var planContext: PlanContext? = nil
+        var absenceGuard: AbsenceGuard? = nil
+        var facts = ClaudeChat.TurnFacts()
+        var existingIDs: Set<String>? = nil             // every entry in the library (a deleted one's packet isn't carried)
+        var library: ClaudeLibraryTools? = nil          // Part D — runs search_library / read_entry
+        var carryMaterial = true                        // ruling 4: "Continue without them" carries questions as typed
+        /// The card's extra choices for coming back after a pause (ruling 4) are offered by the turn itself.
+    }
+    /// When each chat's last Claude request went (the cache lasts 5 minutes from it, refreshed by each use).
+    static var claudeCacheAt: [UUID: Date] = [:]
+    /// Chat remembers — what the chat carried into its last Claude request (for "This chat is holding…" and the card).
+    private(set) var lastCarry: ClaudeCarry? = nil
+
+    func claudeCarry(existingIDs: Set<String>?) async -> ClaudeCarry {
+        let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
+        return Self.claudeHistory(messages, record: ChatReading.shared.record(id), privateIDs: privateIDs, existingIDs: existingIDs,
+                                  ledger: CloudLedger.shared)
+    }
+
+    func sendClaudeChat(_ t: ClaudeTurn) async {
+        guard !t.displayText.isEmpty, !isStreaming else { return }
+        let route = ModelRouter.active
+        guard case .anthropic(let cloudModel) = route else { return }
+        lastError = nil
+        let priorTurns = messages
+        let userID = UUID()
+        let full = ClaudeChat.message(material: t.material, turnLine: ClaudeChat.turnLine(t.facts), question: t.displayText)
+        // Every Claude question keeps the exact text it sent (`modelText`): a later request carries it byte for byte.
+        var userTurn = Message(id: userID, role: .user, text: t.displayText, modelText: full)
+        if let attached = t.pictures.first(where: { $0.origin == .attached }) {
+            userTurn.pictures = [PictureNote(attached)]
+            userTurn.attachedThumb = PictureKit.thumbnail(attached, maxEdge: 240)
+        }
+        userTurn.attachedFile = t.attachedFile
+        messages.append(userTurn)
+        ChatReading.shared.noteQuestion(chat: id, question: userID, reads: t.reads, pictures: t.pictures, files: t.files)
+        CloudLedger.shared.notePacket(userID, nodeIDs: t.packetReads.map(\.nodeID))
+        pendingUser = nil
+        isStreaming = true
+        streamingScopeNote = t.scopeNote
+        filterAllowed = WebGrounding.urls(in: t.displayText)
+        answerFilter = WebAnswerFilter(allowed: filterAllowed)
+        beginAnswerStream(candidates: t.citations)
+        streamingThinking = ""
+        streamingMessageID = UUID()
+        ModelRouter.lastAnswerSource = nil
+        let libraryTurn = !t.material.isEmpty || t.pictures.contains { $0.origin == .entry }
+        let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route, path: "Claude chat")
+        walkAway.candidates = t.citations
+        let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
+        var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
+                                       existingIDs: t.existingIDs, ledger: CloudLedger.shared)
+        if !t.carryMaterial {
+            // Ruling 4, "Continue without them": the questions as typed and the answers; nothing the chat read goes.
+            carry.turns = carry.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }
+            carry.readEntries = []
+        }
+        lastCarry = carry
+        let history = carry.turns.map { ["role": $0.role, "content": $0.content] }
+        let maxTokens = ModelProfile.profile(for: route).answerCap(AnswerCap.route(question: t.displayText, library: libraryTurn), think: false) ?? 4_096
+        toolRunaway = RunawayGuard()
+        armTurnLimit()
+        #if DEBUG
+        GauntletTap.shared.beginTurn(requestID: nil, think: false, systemPrompt: t.opening, history: history,
+                                     userContent: full, numCtx: ModelRouter.contextWindowTokens)
+        GauntletTap.shared.notePath("claude-chat")
+        WebTrace.shared.beginTurn(t.displayText)
+        WebTrace.shared.note("plan", ["path": "claude-chat", "material": !t.material.isEmpty])
+        #endif
+        let webOn = t.web && WebSearchBackend.isEnabled && WebSearchBackend.hasKey
+        let executor: ToolExecutor? = webOn ? WebSearchBackend.make() : nil
+        var usage = AnthropicClient.Usage()
+        var answeredBy = cloudModel
+        var shownActivities = 0
+        var state: ClaudeLoopState? = nil
+        var finalAnswer: String? = nil
+        var record = AnthropicClient.TurnRecord()
+        var readEntries = carry.readEntries
+        for r in t.packetReads where !readEntries.contains(where: { $0.nodeID == r.nodeID }) { readEntries.append(r) }
+
+        func showActivities(_ st: ClaudeLoopState) {
+            while shownActivities < st.activities.count {
+                let a = st.activities[shownActivities]
+                messages.append(Message(role: .activity, text: a.label, activity: a))
+                shownActivities += 1
+            }
+        }
+        /// Library candidates first (their chat-wide numbers), then the web results, numbered after them.
+        func candidates(_ st: ClaudeLoopState?) -> [Message.Citation] {
+            t.citations + (st?.found ?? [])
+        }
+
+        do {
+            var draft = CloudDraft(model: cloudModel, system: t.opening,
+                                   messages: CloudDraft.alternating(carry.turns + [.init(role: "user", content: full, typed: [t.displayText])]),
+                                   maxTokens: maxTokens, typedQuestion: t.displayText, readEntries: readEntries)
+            draft.pictures = t.pictures
+            draft.documents = t.documents
+            draft.tools = .chat(web: t.web)
+            draft.carries = true
+            let sealed = try await CloudBoundary.seal(draft)
+            // The cost before sending, knowing the cache: the carried front at the read price while it's warm.
+            let warm = Self.claudeCacheAt[id].map { Date().timeIntervalSince($0) < ClaudePrices.cacheLifetime } ?? false
+            var estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: libraryTurn))
+                .withCache(carriedTokens: CostEstimate.carriedTokens(sealed), warm: warm)
+            if webOn {
+                let likely = WebGrounding.isFactualQuestion(t.displayText) || WebGrounding.asksCurrentState(t.displayText)
+                    || WebGrounding.isTimeSensitive(t.displayText) || LibrarianState.looksLikeSearchIntent(t.displayText)
+                estimate = estimate.withSearch(.ownKey, likely: likely)
+            }
+            lastEstimate = estimate
+            LibRec.set("plan", .row([("estInputTokens", .int(estimate.inputTokens)), ("estPictureTokens", .int(estimate.pictureTokens)),
+                                     ("carriedTokens", .int(estimate.carriedTokens)), ("cachedTokens", .int(estimate.cachedTokens)),
+                                     ("aboutMicroUSD", .int(Int((estimate.aboutUSD ?? -1) * 1_000_000))),
+                                     ("upToMicroUSD", .int(Int((estimate.upToUSD ?? -1) * 1_000_000))),
+                                     ("shown", .bool(PlanCard.showsForClaude(estimate)))]))
+            // Ruling 1 / fix-up 1 (B1) — a question that brings in nothing new shows no card unless it would cost more than
+            // the user's line (also under "Always show me the card": nothing new is read).
+            let nothingNew = t.material.isEmpty && t.pictures.isEmpty && t.documents.isEmpty
+            let shows = nothingNew ? PlanCard.showsForClaude(estimate, mode: .aboveLine) : PlanCard.showsForClaude(estimate)
+            var sealedToSend = sealed
+            if shows {
+                var card = PlanCard(cloud: true, modelName: ClaudeCatalog.shared.name(for: cloudModel),
+                                    headline: PlanCard.headline(entries: t.packetReads.count, range: t.planContext?.rangeLabel,
+                                                                rangeTotal: t.planContext?.rangeTotal, pictures: t.pictures.count,
+                                                                cost: estimate.line ?? "cost unknown", filePages: estimate.documentPages),
+                                    why: PlanCard.why(estimate), scope: t.scopeNote, estimate: estimate,
+                                    entries: t.packetReads, pictures: t.pictures.count, readAllMinutes: nil)
+                // Ruling 4 — back to a chat after a pause, over the line: bring back what it read, or go on without it.
+                let comingBack = !warm && t.carryMaterial && !carry.readEntries.isEmpty
+                if comingBack {
+                    card.sendLabel = PlanCard.bringBackPrefix + " · " + (estimate.line ?? "cost unknown")
+                    card.offersWithout = true
+                    card.withoutLabelText = PlanCard.continueWithout
+                } else {
+                    card.offersWithout = false
+                }
+                turnWatchdog?.cancel()
+                walkAway.waitingAtCard = true
+                let choice = await awaitPlan(card)
+                walkAway.waitingAtCard = false
+                if choice == .cancel || Task.isCancelled {
+                    if stopRequest == nil { stopRequest = .notSent; walkAwayEndWhy = "cancelled on the plan card" }
+                    throw CancellationError()
+                }
+                if choice == .withoutLibrary {
+                    // "Continue without them": the conversation as typed and answered, this question's material kept.
+                    let bare = carry.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }
+                    var d2 = draft
+                    d2.messages = CloudDraft.alternating(bare + [.init(role: "user", content: full, typed: [t.displayText])])
+                    d2.readEntries = t.packetReads
+                    sealedToSend = try await CloudBoundary.seal(d2)
+                    lastEstimate = CostEstimate.of(sealedToSend, typicalAnswer: CostEstimate.typicalAnswer(library: libraryTurn))
+                        .withCache(carriedTokens: 0, warm: false)
+                    LibRec.set("planChoice", .token("continueWithout"))
+                }
+                rearmTurnLimit()
+            }
+            ModelRouter.lastAnswerSource = .init(route: .server, model: ChatProvenance.cloudTag(cloudModel))
+            // Part D — the card part-way through an answer (Part 0 item 4): a read that would take the turn over the line
+            // waits for the user's choice; nothing sends by itself, and nothing is handed over while it waits.
+            if let lib = t.library as? ClaudeLibraryRunner {
+                lib.spentUSD = lastEstimate?.aboutUSD ?? 0
+                if PlanCard.autoChoice == nil {
+                    lib.askCard = { [weak self] title, cost in
+                        guard let self else { return .cancel }
+                        let card = PlanCard(cloud: true, modelName: ClaudeCatalog.shared.name(for: cloudModel),
+                                            headline: "Read \u{201C}\(title)\u{201D} · about \(CostEstimate.money(cost))",
+                                            why: "Claude asked to read this part-way through the answer, and it would take the question over your cost line of \(CostEstimate.money(ClaudeHand.costLine)).",
+                                            scope: nil, estimate: nil, entries: [], pictures: 0, readAllMinutes: nil,
+                                            offersWithout: true, sendLabel: "Read it", withoutLabelText: "Answer with what it has", cancelLabel: "Stop")
+                        self.turnWatchdog?.cancel()
+                        walkAway.waitingAtCard = true
+                        let c = await self.awaitPlan(card)
+                        walkAway.waitingAtCard = false
+                        self.rearmTurnLimit()
+                        return c
+                    }
+                }
+            }
+            var st = ClaudeLoopState(sealed: sealedToSend, runner: .ownKey, question: t.displayText)
+            st.allowed = filterAllowed
+            st.numberBase = max(carry.maxNumber, (t.citations.map(\.index).max() ?? 0))
+            st.library = t.library
+            st.webListed = t.web
+            st.webOn = webOn
+            state = st
+            var step = 0
+            while finalAnswer == nil {
+                step += 1
+                beginAnswerStream(candidates: candidates(st))
+                if let recipe = WalkAway.claudeRecipe(st.sealed) {
+                    walkAway.offerStep(recipe, next: Self.claudeContinuation(st.handedOver(shown: st.activities.count), executor: executor,
+                                                                             messageID: streamingMessageID, library: t.citations))
+                }
+                record = AnthropicClient.TurnRecord()
+                var reply: ClaudeReply? = nil
+                Self.claudeCacheAt[id] = Date()
+                for try await ev in AnthropicClient.streamBlocks(st.sealed, record: record) {
+                    switch ev {
+                    case .text(let x):
+                        if prefillNotice != nil { prefillNotice = nil }
+                        appendAnswerDelta(x)
+                        walkAway.progress(chars: streamingText.count)
+                        if toolRunaway.feed(x) { walkAwayEndWhy = walkAwayEndWhy ?? "the loop guard"; stopRequest = stopRequest ?? .tooLong }
+                    case .toolStarted(let name, _):
+                        prefillNotice = Self.toolStatus(name, [:]) ?? "Looking it up…"
+                        beginAnswerStream(candidates: candidates(st))
+                    case .searchResults:
+                        break
+                    case .reply(let r):
+                        reply = r
+                    }
+                    if stopRequest != nil { break }
+                }
+                if stopRequest != nil { throw CancellationError() }
+                guard let reply, reply.complete else { throw CloudError.badResponse }
+                walkAway.stepDone()
+                if reply.stopReason == "max_tokens" {
+                    walkAwayEndWhy = walkAwayEndWhy ?? "the answer cap (\(maxTokens) tokens)"
+                    stopRequest = stopRequest ?? .tooLong
+                }
+                #if DEBUG
+                WebTrace.shared.note("step", ["step": step, "stop": reply.stopReason ?? "", "blocks": reply.blocks.map { ($0["type"] as? String) ?? "?" },
+                                              "toolUses": reply.toolUses.map(\.name)])
+                #endif
+                let (next, outcome) = try await st.advance(reply, executor: executor, background: false,
+                                                           onStatus: { [weak self] line in self?.prefillNotice = line })
+                st = next
+                state = st
+                showActivities(st)
+                filterAllowed = st.allowed
+                if answerFilter != nil { answerFilter = WebAnswerFilter(allowed: filterAllowed) }
+                switch outcome {
+                case .answer(let a): finalAnswer = a
+                case .request(let n): st = n; state = n
+                }
+                if stopRequest != nil { break }
+            }
+            walkAway.markStreamDone()
+            usage = st.usage
+            if !st.model.isEmpty { answeredBy = st.model }
+            if (t.library as? ClaudeLibraryRunner)?.stoppedAtCard == true { stopRequest = stopRequest ?? .user }
+            if stopRequest == nil, (finalAnswer ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw CloudError.badResponse }
+            // Part D — what Claude read with its tools is kept with the question, for the next message to carry.
+            let now = Date().timeIntervalSince1970
+            ChatReading.shared.noteToolReads(chat: id, question: userID, reads: st.libraryCitations.compactMap { c in
+                c.nodeID.map { ChatReadingRecord.Read(id: $0, whole: true, n: c.index, at: now, mod: nil) }
+            })
+            let cands = candidates(st)
+            var n = CitationNumberer(candidates: cands)
+            n.feed(WebAnswerFilter.apply(Self.stripThinkTags(finalAnswer ?? ""), allowed: st.allowed))
+            n.settleAll()
+            var r = n.result(alwaysInclude: t.alwaysCiteIndices)
+            var text = r.text
+            var guarded: [Message.Citation]? = nil
+            if let g = t.absenceGuard, stopRequest == nil, let found = g.apply(to: text) { text = found.text; guarded = found.citations }
+            if !text.isEmpty {
+                // A title named in the answer with no mark still gets its chip (as on the other routes).
+                if r.citations.isEmpty, guarded == nil, case let titled = (t.citations + st.libraryCitations).filter({ Self.titleMentioned($0.title, in: text) }), !titled.isEmpty {
+                    r = n.result(alwaysInclude: Set(titled.map(\.index)))
+                }
+                if let guarded { r.citations = guarded }
+                let webUsed = !st.links.isEmpty
+                let line = webUsed || !libraryTurn
+                    ? WebGrounding.answerNote(question: t.displayText, searchRan: st.searched || st.fetched || webUsed,
+                                              resultCount: st.links.count, citedCount: r.citations.filter { $0.url != nil }.count,
+                                              rateLimited: false, supported: nil) : nil
+                let general = line != nil && !libraryTurn && st.libraryCitations.isEmpty
+                var answer = Message(id: streamingMessageID, role: .assistant, text: text,
+                                     citations: r.citations.isEmpty ? nil : r.citations,
+                                     readReceipt: libraryTurn ? t.readReceipt : nil, generalKnowledge: general ? true : nil)
+                answer.provenance = Self.answerProvenance(web: webUsed, library: libraryTurn || !st.libraryCitations.isEmpty)
+                if general, line?.dated == true { answer.datedKnowledge = true }
+                if general, line?.unconfirmed == true { answer.searchUnconfirmed = true }
+                answer.webSources = Self.carriedSources(st.links, cited: r.citations)
+                if !t.pictures.isEmpty { answer.pictures = t.pictures.map(PictureNote.init); answer.picturesAvailable = t.picturesAvailable }
+                answer.stopped = stopRequest
+                messages.append(answer)
+                // The numbers the answer shows → the numbers in the material it was written from (carried answers keep
+                // pointing at the right entry).
+                var marks: [Int: Int] = [:]
+                for c in r.citations where c.nodeID != nil {
+                    if let raw = cands.first(where: { $0.nodeID == c.nodeID })?.index { marks[c.index] = raw }
+                }
+                ChatReading.shared.noteAnswer(chat: id, question: userID, answer: answer.id, marks: marks)
+                #if DEBUG
+                GauntletTap.shared.noteValue("provenance", answer.provenance?.caption ?? "none")
+                #endif
+            } else if let stop = stopRequest {
+                var kept = Message(id: streamingMessageID, role: .assistant, text: "", readReceipt: stop == .notSent ? nil : t.readReceipt)
+                kept.provenance = Self.answerProvenance(web: false, library: libraryTurn)
+                kept.stopped = stop
+                messages.append(kept)
+            }
+        } catch {
+            settleAnswer()
+            if let st = state { usage = st.usage; showActivities(st) }
+            usage = usage.adding(record.usage)
+            if stopRequest == nil || !(error is CancellationError) { walkAwayEndWhy = walkAwayEndWhy ?? "error: \(WalkAway.describe(error))" }
+            let r = numberer.result()
+            let partial = WebAnswerFilter.apply(r.text, allowed: filterAllowed).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let stop = stopRequest {
+                var kept = Message(id: streamingMessageID, role: .assistant, text: partial,
+                                   citations: partial.isEmpty || r.citations.isEmpty ? nil : r.citations,
+                                   readReceipt: stop == .notSent ? nil : t.readReceipt)
+                kept.provenance = Self.answerProvenance(web: !(state?.links.isEmpty ?? true), library: libraryTurn)
+                kept.stopped = stop
+                messages.append(kept)
+            } else if !partial.isEmpty {
+                var kept = Message(id: streamingMessageID, role: .assistant, text: partial, isPartial: true)
+                kept.provenance = Self.answerProvenance(web: false, library: libraryTurn)
+                messages.append(kept)
+            } else {
+                surface(error)
+            }
+        }
+        if (t.library as? ClaudeLibraryRunner)?.reachedWhileOff == true { appendLibraryOffNotice() }
+        if usage.inputTokens + usage.outputTokens > 0 {
+            CloudSpend.record(usage, model: answeredBy)
+            if let committed = messages.last(where: { $0.role == .assistant && $0.id == streamingMessageID }) {
+                CloudLedger.shared.recordAnswer(committed.id, CloudAnswerInfo(
+                    model: answeredBy, usage: usage, estimateUSD: ClaudePrices.estimate(usage, model: answeredBy),
+                    priceTableDate: ClaudePrices.asOf, readEntries: t.packetReads + (state?.libraryReads ?? []),
+                    historyTurns: history.count, droppedHistoryTurns: carry.dropped))
+            }
+        }
+        #if DEBUG
+        do {
+            let committed = messages.last.flatMap { $0.role == .assistant && $0.id == streamingMessageID ? $0 : nil }
+            GauntletTap.shared.noteValue("stopped", committed?.stopped?.rawValue ?? "none")
+            GauntletTap.shared.endTurn(finalText: committed?.text, citations: committed?.citations,
+                                       receipt: committed?.readReceipt.map(ChatTranscript.readReceiptText),
+                                       thinking: "", lastError: lastError, isPartial: committed?.isPartial == true)
+        }
+        #endif
+        do {
+            let committed = messages.last.flatMap { $0.role == .assistant && $0.id == streamingMessageID ? $0 : nil }
+            let done = committed != nil && committed?.stopped == nil && committed?.isPartial != true && !(committed?.text.isEmpty ?? true)
+            walkAway.end(finished: done, why: walkAwayEndWhy ?? (done ? "finished" : committed == nil ? "no answer kept" : "ended early with no stop"))
+            walkAwayEndWhy = nil
+        }
+        inflightCut = nil
+        streamingText = ""
+        isStreaming = false
+        endTurnLimit()
+        prefillNotice = nil
+        flush()
+        scheduleTitleGenerationIfNeeded()
+    }
+
     /// Walk-away — what follows a handed-over Claude search step: read the reply, run what it asks (no rerank while away),
     /// and either send the next step or deliver the answer.
-    static func claudeContinuation(_ state: ClaudeLoopState, executor: ToolExecutor?, messageID: UUID) -> WalkAway.StepContinuation {
+    static func claudeContinuation(_ state: ClaudeLoopState, executor: ToolExecutor?, messageID: UUID,
+                                   library: [Message.Citation] = []) -> WalkAway.StepContinuation {
         { data in
             guard let reply = ClaudeBlockAssembler.parse(data), reply.complete else { return .failed("the reply was cut short") }
             // Review #4 — each background step's cost is recorded as it comes back (a later step that fails can't lose it).
@@ -1901,11 +2411,11 @@ final class ChatSession {
                 case .answer(let a):
                     let text = WebAnswerFilter.apply(a, allowed: next.allowed).trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { return .failed("Claude wrote no answer") }   // review #2
-                    return .answer(text: text, candidates: webCandidates(next.links), activities: next.activities,
-                                   usage: nil, model: next.model)
+                    return .answer(text: text, candidates: library + next.found,
+                                   activities: next.activities, usage: nil, model: next.model)
                 case .request(let n):
                     guard let r = WalkAway.claudeRecipe(n.sealed) else { return .failed("no key") }
-                    return .next(r, claudeContinuation(n, executor: executor, messageID: messageID))
+                    return .next(r, claudeContinuation(n, executor: executor, messageID: messageID, library: library))
                 }
             } catch {
                 return .failed(WalkAway.describe(error))
@@ -2022,6 +2532,19 @@ final class ChatSession {
     /// `ChatTranscript`'s `openURL`). Persisted like any turn so it survives a resume.
     /// live-29 (1b) — a Library answer the APP writes (no model call): "nothing in your notes mentions X". Recorded like
     /// a Library turn (a 0/0 receipt → "No matching entries"), never sent back as a packet.
+    /// Part C — a question that reached for the library while it was off for this chat: the app's notice under the
+    /// answer (draft wording, T's), with the way to turn it on.
+    static let libraryOffNoticeText = "That looks like it's in your library, and library access is off for this chat. Turn it on and I'll look."
+    /// An app-written line under the last answer (never the model's words).
+    func appendAppNoticeLine(_ text: String) {
+        messages.append(Message.appNotice(text))
+        flush()
+    }
+    func appendLibraryOffNotice() {
+        messages.append(Message.appNotice(Self.libraryOffNoticeText))
+        flush()
+    }
+
     func appendLibraryNotice(userText: String, text: String) {
         let q = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isStreaming else { return }
@@ -2556,7 +3079,7 @@ final class ChatSession {
         }
         return (any, full, pics)
     }
-    static func pictureKey(nodeID: String?, label: String) -> String { "\(nodeID ?? "-")|\(label)" }
+    nonisolated static func pictureKey(nodeID: String?, label: String) -> String { "\(nodeID ?? "-")|\(label)" }
     /// Review #1 — set by a re-ask of a question sent with "Ask without them"; read once by the Librarian.
     @ObservationIgnored var pendingWithoutLibrary = false
     func takePendingWithoutLibrary() -> Bool { defer { pendingWithoutLibrary = false }; return pendingWithoutLibrary }
@@ -2955,6 +3478,7 @@ final class ChatSession {
         guard !didRestore, !isStreaming, messages.isEmpty, let store else { return }
         didRestore = true
         await store.loadIfNeeded()
+        await ChatReading.shared.loadIfNeeded()
         // Resume ONLY the explicitly-active (unended) chat. Save / Delete / New
         // route through reset(), which clears the pointer — so an ended chat
         // stays in the Chats list without returning as a live session. No

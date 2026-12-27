@@ -337,6 +337,9 @@ struct CloudDraft: Sendable {
     var tools: ClaudeToolSet = .none
     /// Step 6 — PDFs the user attached, sent whole as document blocks on the last user message. Checked by `seal`.
     var documents: [ModelDocument] = []
+    /// Chat remembers (Part B) — this request carries the chat: one opening, one tool list, every message as blocks with
+    /// its own pictures and files, and the cache marks (`AnthropicClient.carryingBody`).
+    var carries = false
 
     /// Real roles, alternating, starting with a user turn (the Messages API refuses anything else): runs of the same
     /// role are joined (their tags, pictures and files with them), and a leading assistant turn is dropped.

@@ -42,6 +42,7 @@ enum CloudKeysSelfTest {
         if wants("net") { await net(t) }
         if wants("search") { await search(store: store, t: t) }   // Librarian rebuild step 5
         if wants("files") { await files(store: store, t: t) }     // Librarian rebuild step 6
+        if wants("remember") { await ChatRemembersSelfTest.remember(store: store, t: t) }   // chat remembers, Parts B–D
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
         return (["[CloudKeysSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")
@@ -272,6 +273,7 @@ enum CloudKeysSelfTest {
         // The JSON body escapes some characters; scan the decoded strings, not the bytes.
         func bodyText(_ body: String) -> String {
             guard let o = (try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any] else { return body }
+            if o["cache_control"] != nil { return ChatRemembersSelfTest.allText(o) }   // a carrying request: every string
             var parts = [(o["system"] as? String) ?? ""]
             for m in (o["messages"] as? [[String: Any]]) ?? [] {
                 if let c = m["content"] as? String { parts.append(c) }
@@ -417,7 +419,8 @@ enum CloudKeysSelfTest {
         t.row("plan card: default hand, a turn under 5¢ → no card, sent", small.chat.lastPlan == nil && small.sent && (est?.aboutUSD ?? 1) < 0.05,
               est?.line ?? "no estimate")
         // The estimate against the stand-in's count (characters ÷ 4 + pictures exact): same request, so ÷ 3.5 reads ~14 % higher.
-        let usage = small.chat.messages.last.flatMap { CloudLedger.shared.answer($0.id)?.usage.inputTokens } ?? 0
+        let usage = small.chat.messages.last(where: { $0.role == .assistant }).flatMap { CloudLedger.shared.answer($0.id)?.usage }
+            .map { $0.inputTokens + $0.cacheReadTokens + $0.cacheWriteTokens } ?? 0
         let ratio = usage > 0 ? Double(est?.inputTokens ?? 0) / Double(usage) : 0
         t.row("plan card: the estimate is computed from the request that went (vs the stand-in's count: 1.0–1.3×)", ratio >= 1.0 && ratio <= 1.3,
               "estimate \(est?.inputTokens ?? -1) · stand-in \(usage) · \(String(format: "%.2f", ratio))×")
@@ -444,30 +447,35 @@ enum CloudKeysSelfTest {
               overLine ? broad.chat.lastPlan?.card.why?.contains("Above your cost line of 1¢") == true : broad.chat.lastPlan == nil,
               "\(broad.chat.lastEstimate?.line ?? "-") · \(broad.chat.lastPlan?.card.why ?? "no card")")
 
-        // Fix-up 1 (B1, T 12-22) — a follow-up doesn't send again what the chat already sent; "Ask without them".
+        // Fix-up 1 (B1) as chat remembers keeps it — a follow-up doesn't send again what the chat holds; with nothing new
+        // there is no card, even under "Always show me the card".
         ClaudeHand.mode = .always; d.set("send", forKey: "PlanCardAuto")
         let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
         let chat = ChatSession()
         await lib.groundedSend(query: "Summarise \"\(title)\" in two lines.", store: store, chat: chat)
-        let first = AnthropicClient.lastRequest
         let titleNode = store.nodes.first { $0.title == title }?.id ?? "-"
-        let firstHadIt = first?.readEntries.contains { $0.nodeID == titleNode } == true
+        let firstHadIt = ChatReading.shared.record(chat.id)?.questions.first?.reads.contains { $0.id == titleNode } == true
         let cardBefore = chat.lastPlan?.card.id
         await lib.groundedSend(query: "And what else does \"\(title)\" say? Two more lines.", store: store, chat: chat)
-        let follow = AnthropicClient.lastRequest
         let newCard = chat.lastPlan?.card.id != cardBefore ? chat.lastPlan?.card : nil
-        let resent = follow?.readEntries.contains { $0.nodeID == titleNode } == true || newCard?.entries.contains { $0.nodeID == titleNode } == true
-        t.row("B1: a follow-up doesn't plan or send again an entry the chat already sent; nothing new → no card (with Always on)",
-              firstHadIt && !resent && (newCard == nil) == (follow?.readEntries.isEmpty == true) && follow?.at != first?.at,
-              "first sent it: \(firstHadIt) · follow-up entries \(follow?.readEntries.count ?? -1) · card \(newCard?.headline ?? "none")")
+        let followReads = ChatReading.shared.record(chat.id)?.questions.last?.reads ?? []
+        t.row("B1: a follow-up doesn't send again an entry the chat holds; nothing new → no card (with Always on)",
+              firstHadIt && !followReads.contains { $0.id == titleNode } && (followReads.isEmpty ? newCard == nil : true),
+              "first read it: \(firstHadIt) · follow-up new reads \(followReads.count) · card \(newCard?.headline ?? "none")")
+        // Ruling 4 — back to a chat after a pause, over the line: "Bring back what this chat read · about N¢" / "Continue
+        // without them"; continuing without sends the conversation as typed and answered, none of what it read.
+        ClaudeHand.mode = .aboveLine; ClaudeHand.costLine = 0.0001
+        ChatSession.claudeCacheAt[chat.id] = Date().addingTimeInterval(-600)
         d.set(PlanCard.Choice.withoutLibrary.rawValue, forKey: "PlanCardAuto")
-        let without = await ask("What does \"\(title)\" say? One line.")
-        let wr = AnthropicClient.lastRequest
-        let ans = without.chat.messages.last
-        t.row("B1: \"Ask without them\" is offered; the question goes with no entries; the answer shows no receipt or reads",
-              without.chat.lastPlan?.card.offersWithout == true && without.sent && wr?.readEntries.isEmpty == true
-                && ans?.role == .assistant && ans?.readReceipt == nil && (ans.flatMap { CloudLedger.shared.answer($0.id)?.readEntries.isEmpty } ?? false),
-              "offered \(without.chat.lastPlan?.card.offersWithout == true) · entries sent \(wr?.readEntries.count ?? -1)")
+        let probe = String((await store.readInFullText(nodeID: titleNode)).split(whereSeparator: \.isWhitespace).prefix(10).joined(separator: " ").prefix(50))
+        AnthropicClient.debugBodies = []
+        await lib.groundedSend(query: "Where were we?", store: store, chat: chat)
+        let back = chat.lastPlan?.card
+        let sentBack = AnthropicClient.debugBodies.first.flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+        t.row("ruling 4: coming back over the line offers \"Bring back what this chat read\" or \"Continue without them\"; without sends none of it",
+              back?.sendLabel?.hasPrefix(PlanCard.bringBackPrefix) == true && back?.withoutLabelText == PlanCard.continueWithout
+                && sentBack.map { !ChatRemembersSelfTest.allText($0).split(whereSeparator: \.isWhitespace).joined(separator: " ").contains(probe) } == true,
+              back?.sendLabel ?? "no card")
     }
 }
 #endif

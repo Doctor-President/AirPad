@@ -53,7 +53,7 @@ struct PlanCardView: View {
 
     @ViewBuilder private var buttons: some View {
         Button { session.answerPlan(.send) } label: {
-            Text("Send").font(appFont.font(size: 15, weight: .semibold, relativeTo: .body))
+            Text(card.sendLabel ?? "Send").font(appFont.font(size: 15, weight: .semibold, relativeTo: .body))
                 .padding(.horizontal, 18).padding(.vertical, 8)
                 .foregroundStyle(Color.white).background(Capsule().fill(klein))
         }
@@ -66,7 +66,7 @@ struct PlanCardView: View {
         }
         if card.offersWithout {
             Button { session.answerPlan(.withoutLibrary) } label: {
-                Text(PlanCard.withoutLabel).font(appFont.font(size: 15, relativeTo: .body)).foregroundStyle(klein)
+                Text(card.withoutLabelText ?? PlanCard.withoutLabel).font(appFont.font(size: 15, relativeTo: .body)).foregroundStyle(klein)
             }
             .buttonStyle(.plain).accessibilityIdentifier("plan.without")
         }
@@ -77,7 +77,7 @@ struct PlanCardView: View {
             .buttonStyle(.plain).accessibilityIdentifier("plan.list")
         }
         Button { session.answerPlan(.cancel) } label: {
-            Text("Cancel").font(appFont.font(size: 15, relativeTo: .body)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
+            Text(card.cancelLabel ?? "Cancel").font(appFont.font(size: 15, relativeTo: .body)).foregroundStyle(AppearancePalette.ink.opacity(0.7))
         }
         .buttonStyle(.plain).accessibilityIdentifier("plan.cancel")
     }
@@ -148,17 +148,20 @@ struct ClaudeHandView: View {
             if WebSearchBackend.isEnabled {
                 let shown = searchRunner.isEmpty ? ClaudeSearch.chosen.rawValue : searchRunner
                 Section {
-                    Picker("Claude's searches", selection: Binding(get: { shown }, set: { searchRunner = $0 })) {
-                        ForEach(ClaudeSearch.Runner.allCases, id: \.rawValue) { Text($0.settingsLabel).tag($0.rawValue) }
+                    if ClaudeSearch.anthropicOffered {
+                        Picker("Claude's searches", selection: Binding(get: { shown }, set: { searchRunner = $0 })) {
+                            ForEach(ClaudeSearch.Runner.allCases, id: \.rawValue) { Text($0.settingsLabel).tag($0.rawValue) }
+                        }
+                        .pickerStyle(.segmented)
+                        .accessibilityIdentifier("hand.searchRunner")
                     }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("hand.searchRunner")
                 } header: {
                     Text("Claude's searches")
                 } footer: {
                     Text(shown == ClaudeSearch.Runner.ownKey.rawValue
                          ? (WebSearchBackend.hasKey ? "AirPad runs Claude's searches with your search key: no search fee from Anthropic."
-                                                    : "No search key saved, so Claude can't search. Add one in Settings › Web search, or choose Anthropic's search.")
+                                                    : (ClaudeSearch.anthropicOffered ? "No search key saved, so Claude can't search. Add one in Settings › Web search, or choose Anthropic's search."
+                                                                                       : "No search key saved, so Claude can't search the web. Add one in Settings › Web search."))
                          : "Anthropic runs Claude's searches: about 1¢ a search, added to the cost.")
                 }
             }

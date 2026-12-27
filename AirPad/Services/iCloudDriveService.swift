@@ -1767,7 +1767,7 @@ actor iCloudDriveService {
 
     /// Library-wide files with other versions kept beside them (an iCloud conflict, or under DEBUG the harness's
     /// `.conflicts/<file>/*.json`): each is united into the current file (no common base → nothing dropped).
-    static let aggregateFiles = ["tags.json", "collections.json", "field_definitions.json", "chats.json",
+    static let aggregateFiles = ["tags.json", "collections.json", "field_definitions.json", "chats.json", "chat_reading.json",
                                  "canvas_layout.json", "territory_layout.json",
                                  Tombstones.fileName, CollectionColors.fileName]
 
@@ -2225,6 +2225,19 @@ actor iCloudDriveService {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         let data = try Self.readLibraryFile(fileURL)   // B1: coordinated; the base of the next merge
         return try JSONDecoder.airPad.decode([Chat].self, from: data)
+    }
+
+    // MARK: - Chat reading (chat remembers, Part B) — the sidecar released builds never read or write
+
+    func saveChatReading(_ data: Data) throws {
+        let root = try requireRoot()
+        try LibraryFormatGuard.write(data, to: root.appendingPathComponent(ChatReading.fileName))
+    }
+    func loadChatReading() throws -> Data? {
+        let root = try requireRoot()
+        let url = root.appendingPathComponent(ChatReading.fileName)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try Self.readLibraryFile(url)
     }
 
     // MARK: - Canvas layout

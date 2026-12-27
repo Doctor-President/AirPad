@@ -501,7 +501,7 @@ enum AggregateMerge {
         }
         switch (mine, disk) {
         case let (m as [[String: Any]], d as [[String: Any]]):
-            return byID(base: base as? [[String: Any]], mine: m, disk: d, nested: file == "chats.json" ? "messages" : nil)
+            return byID(base: base as? [[String: Any]], mine: m, disk: d, nested: file == "chats.json" ? "messages" : file == "chat_reading.json" ? "questions" : nil)
         case let (m as [String: Any], d as [String: Any]):
             let b = base as? [String: Any]
             if let mp = m["positions"] as? [String: Any], let dp = d["positions"] as? [String: Any] {

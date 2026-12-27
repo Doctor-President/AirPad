@@ -45,9 +45,23 @@ struct CostEstimate: Equatable, Sendable {
 
     /// From the sealed request itself: what will really go (system, history, this turn, pictures, attached PDFs).
     static func of(_ sealed: SealedCloudRequest, typicalAnswer: Int) -> CostEstimate {
-        of(system: sealed.draft.system, messages: sealed.draft.messages.map(\.content), pictures: sealed.draft.pictures,
+        of(system: sealed.draft.system + (sealed.draft.carries ? toolsText(sealed.draft.tools) : ""),
+           messages: sealed.draft.messages.map(\.content), pictures: sealed.draft.allPictures,
            model: sealed.draft.model, typicalAnswer: typicalAnswer, maxTokens: sealed.draft.maxTokens)
-            .withDocuments(sealed.draft.documents)
+            .withDocuments(sealed.draft.allDocuments)
+    }
+    /// The tool list as the request sends it (counted as input).
+    static func toolsText(_ t: ClaudeToolSet) -> String {
+        guard let w = t.wire, let d = try? JSONSerialization.data(withJSONObject: w, options: [.sortedKeys]) else { return "" }
+        return String(decoding: d, as: UTF8.self)
+    }
+    /// Chat remembers — the carried front of a request (tools, opening, every message but the last), in tokens.
+    static func carriedTokens(_ sealed: SealedCloudRequest) -> Int {
+        let msgs = sealed.draft.messages.dropLast()
+        let chars = sealed.draft.system.count + toolsText(sealed.draft.tools).count + msgs.reduce(0) { $0 + $1.content.count }
+        let pics = msgs.flatMap(\.pictures).reduce(0) { $0 + $1.claudeTokens }
+        let pages = msgs.flatMap(\.documents).reduce(0) { $0 + max(1, $1.pageCount ?? 1) }
+        return Int((Double(chars) / charsPerToken).rounded(.up)) + perMessageTokens * msgs.count + pics + pages * ModelDocument.tokensPerPageTypical
     }
 
     /// Step 6 — attached PDFs: ~3,000 tokens a page ("about"), up to ~4,500 ("up to"), as Anthropic's PDF guide gives it.
@@ -104,6 +118,42 @@ struct CostEstimate: Equatable, Sendable {
         return e
     }
 
+    // MARK: - Chat remembers (Part B) — the estimate knows the cache
+
+    /// Tokens of the request that are the chat carried from before (tools, opening, earlier messages), and whether they
+    /// would be read from the cache: the chat's last request was under 5 minutes ago and the front is long enough to be
+    /// cached on this model. A chat too short to cache is never shown or priced as cached.
+    var carriedTokens = 0
+    var cachedTokens = 0       // of `carriedTokens`, read from the cache
+    var cacheWarm = false
+
+    /// Reprices the input knowing the cache: the carried front at the read price when warm (else written, at 1.25×), the
+    /// new part written at 1.25× (the automatic mark writes it for the next question). Under the model's minimum nothing
+    /// is cached: plain input throughout.
+    func withCache(carriedTokens carried: Int, warm: Bool) -> CostEstimate {
+        var e = self
+        e.carriedTokens = min(carried, inputTokens)
+        guard let p = ClaudePrices.price(for: model, promptTokens: inputTokens), let a = aboutUSD, let u = upToUSD else { return e }
+        guard inputTokens >= ClaudePrices.minCacheable(model) else { return e }
+        let read = ClaudePrices.cacheReadFactor(model), write = ClaudePrices.cacheWriteFactor
+        e.cacheWarm = warm && e.carriedTokens >= ClaudePrices.minCacheable(model)
+        e.cachedTokens = e.cacheWarm ? e.carriedTokens : 0
+        let fresh = Double(inputTokens - e.cachedTokens)
+        // The plain-input figure in `aboutUSD` / `upToUSD` is replaced by the cached one.
+        let plain = Double(inputTokens) * p.input / 1_000_000
+        let cached = (Double(e.cachedTokens) * read + fresh * write) * p.input / 1_000_000
+        e.aboutUSD = a - plain + cached
+        e.upToUSD = u - plain * (1 + Self.textError) + cached * (1 + Self.textError)
+        return e
+    }
+    /// "6,500 from this chat (cached) · 1,120 new" (nil when nothing is cached).
+    var cacheLine: String? {
+        guard cachedTokens > 0 else { return nil }
+        let nf = NumberFormatter(); nf.numberStyle = .decimal
+        func n(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
+        return "\(n(cachedTokens)) from this chat (cached) · \(n(max(0, inputTokens - cachedTokens))) new"
+    }
+
     /// "less than 1¢", "3¢", "$1.20".
     static func money(_ usd: Double) -> String {
         if usd < 0.005 { return "less than 1¢" }
@@ -146,6 +196,14 @@ struct PlanCard: Identifiable, Equatable {
     /// nothing new from the library.
     var offersWithout = false
     static let withoutLabel = "Ask without them"
+    /// Chat remembers (Parts B, D) — the card's own words for its buttons when they differ from Send / Ask without them /
+    /// Cancel: coming back to a chat after a pause ("Bring back what this chat read · about N¢" / "Continue without
+    /// them"), and the card part-way through an answer ("Read them" / "Answer with what it has" / "Stop"). Drafts, T's.
+    var sendLabel: String? = nil
+    var withoutLabelText: String? = nil
+    var cancelLabel: String? = nil
+    static let bringBackPrefix = "Bring back what this chat read"
+    static let continueWithout = "Continue without them"
 
     static func == (a: PlanCard, b: PlanCard) -> Bool { a.id == b.id }
 

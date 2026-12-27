@@ -1,0 +1,207 @@
+import Foundation
+import Observation
+
+/// Chat remembers (Part B; design note item 7) — what each chat read, kept in a synced sidecar `chat_reading.json` at
+/// the library root. The 11-15 format rule holds for `chats.json`: no new field goes there (released builds rewrite it
+/// from memory and drop what they don't know). Released builds never read or write this file, so a chat they continue
+/// simply has questions with no record here: this build then carries those questions as typed and says so.
+///
+/// Per chat: the library switch (Part C), the tool list it started with (Part D), what the user dropped and the notices
+/// shown (Part E). Per question (keyed by the user message's id): the entries its packet read (whole or as a summary, the
+/// number each carried, when it was read and the entry's modified date then), the pictures and files it sent, and the
+/// numbers its answer's marks stand for. Merged per chat, then per question (`AggregateMerge`, as `chats.json`).
+/// Pictures' and files' bytes are not here: they stay in this device's cache folder (`ChatCarryCache`); a device
+/// without them carries the message without them and says so.
+struct ChatReadingRecord: Codable, Equatable, Sendable {
+    var id: String                          // the chat's id
+    var libraryOn: Bool? = nil              // Part C — the chat's library switch (nil: the new-chat default applies)
+    var tools: String? = nil                // Part D — the tool list the chat's cache was written with
+    var dropped: [String]? = nil            // Part E — keys the user took back ("entry:<id>", "file:<sha>", "pic:<sha>")
+    var notices: [String: String]? = nil    // Part E — entry id → "shown" | "kept" | "removed" (ruling 10)
+    var setAside: [String]? = nil           // Part B/F — entries kept as one line each (the ceiling / a small model's room)
+    var summary: String? = nil              // Part F — Apple's model: the earlier part of the chat as a short summary
+    var questions: [Question] = []
+    var updated: Double = 0
+
+    struct Question: Codable, Equatable, Sendable {
+        var id: String                      // the user message's id
+        var reads: [Read] = []
+        var pictures: [Picture]? = nil
+        var files: [File]? = nil
+        var answer: String? = nil           // the answer's message id
+        var marks: [String: Int]? = nil     // the answer's shown number → the number in the material it was written from
+        /// Part D — entries Claude read with read_entry while answering (carried in the next question's message).
+        var toolReads: [Read]? = nil
+    }
+    struct Read: Codable, Equatable, Sendable {
+        var id: String                      // entry id
+        var whole: Bool                     // read in full (false: a passage or its one-line summary)
+        var n: Int? = nil                   // the number it carried in the packet ([n])
+        var at: Double                      // when it was read (seconds since 1970)
+        var mod: Double? = nil              // the entry's modified date when it was read
+    }
+    struct Picture: Codable, Equatable, Sendable {
+        var sent: String                    // SHA-256 of the bytes sent (the cache file's name)
+        var source: String                  // SHA-256 of the original file
+        var node: String? = nil             // the entry it came from (nil: attached)
+        var label: String
+        var type: String                    // image/jpeg | image/png
+        var w: Int
+        var h: Int
+        var dHash: UInt64? = nil
+    }
+    struct File: Codable, Equatable, Sendable {
+        var sha: String                     // SHA-256 of the file (the cache file's name)
+        var name: String
+        var kind: String                    // pdf | text
+        var pages: Int? = nil
+        var whole: Bool                     // sent whole as a document block (else its text was in the message)
+    }
+
+    func question(_ id: UUID) -> Question? { questions.first { $0.id == id.uuidString } }
+}
+
+@MainActor @Observable
+final class ChatReading {
+    static let shared = ChatReading()
+    static let fileName = "chat_reading.json"
+
+    private(set) var records: [String: ChatReadingRecord] = [:]
+    @ObservationIgnored private let service = iCloudDriveService()
+    @ObservationIgnored private var didSetup = false
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var syncObserver: NSObjectProtocol?
+    #if DEBUG
+    /// Self-tests run on records in memory only (no file).
+    @ObservationIgnored var debugInMemory = false
+    #endif
+
+    func loadIfNeeded() async {
+        guard !didSetup else { return }
+        didSetup = true
+        await service.setup()
+        guard await service.isAvailable else { return }
+        await reload()
+        syncObserver = NotificationCenter.default.addObserver(forName: .librarySyncChanged, object: nil, queue: .main) { [weak self] n in
+            guard (n.userInfo?["files"] as? Set<String>)?.contains(ChatReading.fileName) == true else { return }
+            MainActor.assumeIsolated { guard let self else { return }; Task { await self.reload() } }
+        }
+    }
+
+    private func reload() async {
+        #if DEBUG
+        if debugInMemory { return }
+        #endif
+        guard let data = try? await service.loadChatReading(),
+              let list = try? JSONDecoder().decode([ChatReadingRecord].self, from: data) else { return }
+        var out: [String: ChatReadingRecord] = [:]
+        for r in list { out[r.id] = r }
+        // A save of ours still waiting keeps its newer records (the next write merges with disk anyway).
+        for (k, v) in records where (out[k]?.updated ?? 0) < v.updated { out[k] = v }
+        records = out
+    }
+
+    // MARK: - Reading
+
+    func record(_ chatID: UUID) -> ChatReadingRecord? { records[chatID.uuidString] }
+    /// The record of the question a user message asked (any chat).
+    func question(_ userMessageID: UUID) -> ChatReadingRecord.Question? {
+        let key = userMessageID.uuidString
+        for r in records.values { if let q = r.questions.first(where: { $0.id == key }) { return q } }
+        return nil
+    }
+    /// The highest number any material in this chat carried (new material is numbered after it).
+    func maxNumber(_ chatID: UUID) -> Int {
+        record(chatID)?.questions.flatMap { $0.reads.compactMap(\.n) }.max() ?? 0
+    }
+
+    // MARK: - Writing
+
+    private func edit(_ chatID: UUID, _ change: (inout ChatReadingRecord) -> Void) {
+        var r = records[chatID.uuidString] ?? ChatReadingRecord(id: chatID.uuidString)
+        change(&r)
+        r.updated = Date().timeIntervalSince1970
+        records[chatID.uuidString] = r
+        scheduleSave()
+    }
+    private func editQuestion(_ chatID: UUID, _ questionID: UUID, _ change: (inout ChatReadingRecord.Question) -> Void) {
+        edit(chatID) { r in
+            if let i = r.questions.firstIndex(where: { $0.id == questionID.uuidString }) { change(&r.questions[i]) }
+            else { var q = ChatReadingRecord.Question(id: questionID.uuidString); change(&q); r.questions.append(q) }
+        }
+    }
+
+    func noteQuestion(chat: UUID, question: UUID, reads: [ChatReadingRecord.Read], pictures: [ModelPicture], files: [(ModelDocument, Bool)]) {
+        for p in pictures { ChatCarryCache.put(p.data, key: p.sentHash) }
+        for (f, _) in files { ChatCarryCache.put(f.data, key: f.sha256) }
+        editQuestion(chat, question) { q in
+            q.reads = reads
+            q.pictures = pictures.isEmpty ? nil : pictures.map {
+                .init(sent: $0.sentHash, source: $0.sourceHash, node: $0.nodeID, label: $0.label, type: $0.mediaType, w: $0.width, h: $0.height, dHash: $0.dHash)
+            }
+            q.files = files.isEmpty ? nil : files.map { .init(sha: $0.0.sha256, name: $0.0.name, kind: $0.0.kind.rawValue, pages: $0.0.pageCount, whole: $0.1) }
+        }
+    }
+    func noteAnswer(chat: UUID, question: UUID, answer: UUID, marks: [Int: Int]) {
+        editQuestion(chat, question) { q in
+            q.answer = answer.uuidString
+            q.marks = marks.isEmpty ? nil : Dictionary(uniqueKeysWithValues: marks.map { (String($0.key), $0.value) })
+        }
+    }
+    func noteToolReads(chat: UUID, question: UUID, reads: [ChatReadingRecord.Read]) {
+        guard !reads.isEmpty else { return }
+        editQuestion(chat, question) { $0.toolReads = reads }
+    }
+    func setLibrary(chat: UUID, on: Bool) { edit(chat) { $0.libraryOn = on } }
+    func setTools(chat: UUID, signature: String) { edit(chat) { $0.tools = signature } }
+    func drop(chat: UUID, key: String) { edit(chat) { r in var d = r.dropped ?? []; if !d.contains(key) { d.append(key) }; r.dropped = d } }
+    func undrop(chat: UUID, key: String) { edit(chat) { r in r.dropped = (r.dropped ?? []).filter { $0 != key }; if r.dropped?.isEmpty == true { r.dropped = nil } } }
+    func setNotice(chat: UUID, entry: String, state: String) { edit(chat) { r in var n = r.notices ?? [:]; n[entry] = state; r.notices = n } }
+    func setAside(chat: UUID, ids: [String]) { edit(chat) { $0.setAside = ids.isEmpty ? nil : ids } }
+    func setSummary(chat: UUID, _ s: String?) { edit(chat) { $0.summary = s } }
+    func removeChat(_ chatID: UUID) { records.removeValue(forKey: chatID.uuidString); scheduleSave() }
+
+    /// Copies a question's ids from the device-only ledger (packets recorded before this build) into the sidecar.
+    func adoptLedger(chat: UUID, question: UUID, ids: [String]) {
+        guard record(chat)?.question(question) == nil else { return }
+        editQuestion(chat, question) { q in q.reads = ids.map { .init(id: $0, whole: true, n: nil, at: 0, mod: nil) } }
+    }
+
+    private func scheduleSave() {
+        #if DEBUG
+        if debugInMemory { return }
+        #endif
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled else { return }
+            await self.saveNow()
+        }
+    }
+    func saveNow() async {
+        let list = records.values.sorted { $0.id < $1.id }
+        guard let data = try? JSONEncoder().encode(list) else { return }
+        try? await service.saveChatReading(data)
+    }
+
+    #if DEBUG
+    func debugReplace(_ r: [ChatReadingRecord]) { records = Dictionary(uniqueKeysWithValues: r.map { ($0.id, $0) }) }
+    #endif
+}
+
+/// This device's copies of the exact bytes a chat sent (pictures, attached files), so a carried message is identical
+/// byte for byte and stays cached. Caches folder: the system may clear it; then that message goes without them.
+enum ChatCarryCache {
+    static var dir: URL? {
+        guard let c = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let d = c.appendingPathComponent("chat-carry", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    static func put(_ data: Data, key: String) {
+        guard let d = dir, !key.isEmpty else { return }
+        let u = d.appendingPathComponent(key)
+        if !FileManager.default.fileExists(atPath: u.path) { try? data.write(to: u, options: .atomic) }
+    }
+    static func get(_ key: String) -> Data? { dir.flatMap { try? Data(contentsOf: $0.appendingPathComponent(key)) } }
+}

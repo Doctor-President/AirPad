@@ -19,6 +19,9 @@ enum ClaudeToolSet: Sendable, Equatable {
     case none
     case anthropicSearch(maxUses: Int)
     case clientSearch
+    /// Chat remembers (Parts B–D) — a Claude chat's one tool list: the library tools always, the web tools when the chat
+    /// began with a search key (`ClaudeChat.tools`).
+    case chat(web: Bool)
 
     var isSearch: Bool { self != .none }
 
@@ -26,6 +29,7 @@ enum ClaudeToolSet: Sendable, Equatable {
     var wire: [[String: Any]]? {
         switch self {
         case .none: return nil
+        case .chat(let web): return ClaudeChat.tools(web: web)
         case .anthropicSearch(let n):
             return [["type": "web_search_20250305", "name": "web_search", "max_uses": n]]
         case .clientSearch:
@@ -61,8 +65,16 @@ enum ClaudeSearch {
     static let maxContinuations = 3      // `pause_turn` (Anthropic's own loop paused): asked to go on at most this often
     static let maxClientSteps = 5        // as the server models' loop
 
+    /// T ruled 12-27 (option (a), "I guess so"): in this build a Claude chat searches the web only through AirPad with the
+    /// user's own search key, so the Private check can read every search's words before they go (Anthropic runs its own
+    /// search inside the request, before AirPad sees the words). "Anthropic's search" is not offered; with no key the app
+    /// says so plainly. This SUSPENDS his 12-19 / 12-22 ruling that the user chooses who runs Claude's searches, and keeps
+    /// the way back short: the runner, its tool wire, the loop's handling of server searches and their fee all stay. A
+    /// later build sets this true and shows the choice again with an honest label (see built.md).
+    static let anthropicOffered = false
     /// What Settings shows as chosen: the saved choice, or the default (your key when one is configured).
     static var chosen: Runner {
+        guard anthropicOffered else { return .ownKey }
         if let s = UserDefaults.standard.string(forKey: runnerKey), let r = Runner(rawValue: s) { return r }
         return WebSearchBackend.hasKey ? .ownKey : .anthropic
     }
@@ -357,6 +369,23 @@ struct ClaudeLoopState: @unchecked Sendable {
     var rateLimited = false
     /// Every web address the answer may show (the results, the pages read, what the user typed).
     var allowed: [String] = []
+    /// Chat remembers (Parts B, D) — a carrying chat's numbering: material in the chat is [1]…[numberBase]; whatever this
+    /// turn finds (web results, entries Claude reads with its tools) is numbered after it, in the order found, so no
+    /// number in the conversation is ever used twice.
+    var numberBase = 0
+    var found: [ChatSession.Message.Citation] = []
+    /// Part D — the library tools' runner (nil: they answer that the library can't be read now).
+    var library: ClaudeLibraryTools? = nil
+    var libraryReads: [CloudReadEntry] = []
+    var libraryCitations: [ChatSession.Message.Citation] { found.filter { $0.nodeID != nil } }
+    /// The chat lists the web tools / web search is on now (a listed tool that's switched off answers that it's off).
+    var webListed = false
+    var webOn = false
+    /// The step limit in a carrying chat: further calls were answered with an error once (no `tool_choice`).
+    var refusedAfterLimit = false
+    var carries: Bool { sealed.draft.carries }
+    /// The number the next thing found gets.
+    var nextNumber: Int { numberBase + found.count + 1 }
 
     /// The copy a walk-away continuation starts from: no cost or rows of its own yet (the steps on screen are counted and
     /// shown already).
@@ -410,6 +439,22 @@ struct ClaudeLoopState: @unchecked Sendable {
             return (s, .request(s))
         case "tool_use":
             let calls = reply.toolUses
+            if s.carries, s.sealed.noMoreTools, !calls.isEmpty {
+                // Chat remembers — the step limit without `tool_choice` (changing it rewrites the chat's cache): further
+                // calls are answered with an error once; asked again, the turn ends with what was written.
+                guard !s.refusedAfterLimit else {
+                    // Asked again after the error: the turn ends with whatever Claude wrote (its lead-in, if that's all).
+                    let a = numbered(reply, into: &s)
+                    let lead = reply.blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
+                        .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (s, .answer(a.isEmpty ? lead : a))
+                }
+                s.refusedAfterLimit = true
+                let results: [[String: Any]] = calls.map { ["type": "tool_result", "tool_use_id": $0.id, "is_error": true,
+                                                             "content": "No more look-ups for this question: answer now from what you have."] }
+                s.sealed = try await CloudBoundary.extend(s.sealed, tail: s.sealed.tail + [reply.echo, CloudTailTurn(role: "user", blocks: results)])
+                return (s, .request(s))
+            }
             guard !calls.isEmpty, !s.sealed.noMoreTools else { return (s, .answer(numbered(reply, into: &s))) }
             s.clientSteps += 1
             var results: [[String: Any]] = []
@@ -434,6 +479,22 @@ struct ClaudeLoopState: @unchecked Sendable {
     /// One of Claude's own tool calls, run by AirPad with the user's key: the provider's results, social and video hosts
     /// out, reranked by meaning against the query (not while away), numbered after the sources found so far.
     @MainActor mutating func runClientTool(name: String, input: [String: Any], executor: ToolExecutor?, background: Bool) async -> (text: String, isError: Bool) {
+        // Part D — the library tools.
+        if name == ClaudeChat.searchLibrary || name == ClaudeChat.readEntry {
+            guard let library else { return ("The library can't be read for this question. Answer from what the conversation holds.", true) }
+            let r = name == ClaudeChat.searchLibrary
+                ? await library.searchLibrary(input: input, background: background)
+                : await library.readEntry(input: input, number: nextNumber, background: background)
+            if let a = r.activity { activities.append(a) }
+            for c in r.citations where !found.contains(where: { $0.nodeID == c.nodeID }) { found.append(c) }
+            for e in r.reads where !libraryReads.contains(where: { $0.nodeID == e.nodeID }) { libraryReads.append(e) }
+            return (r.text, r.isError)
+        }
+        // A web tool the chat lists while Web search is switched off (the list stays the same: the call says it's off).
+        if carries, webListed, !webOn, name == AgentTools.webSearch || name == AgentTools.fetchURL {
+            activities.append(.init(icon: "magnifyingglass", label: ClaudeLoopState.webOffRowLabel, detail: (input["query"] as? String) ?? (input["url"] as? String), links: []))
+            return ("Web search is off in AirPad's settings. Tell them, and that they can turn it on in Settings › Web search.", true)
+        }
         guard let executor else { return ("Web search isn't available right now.", true) }
         switch name {
         case AgentTools.webSearch:
@@ -461,7 +522,13 @@ struct ClaudeLoopState: @unchecked Sendable {
             guard !links.isEmpty else {
                 return (result.unavailable || result.failed || result.rateLimited ? result.textForModel : "The search found nothing for \"\(q)\".", result.failed)
             }
-            let text = WebGrounding.packet(links, start: self.links.count, now: Date())
+            let start = carries ? nextNumber - 1 : self.links.count
+            let text = WebGrounding.packet(links, start: start, now: Date())
+            if carries {
+                for (i, l) in links.enumerated() {
+                    found.append(.init(index: start + i + 1, url: l.url, title: l.title, snippet: l.snippet ?? ""))
+                }
+            }
             self.links += links
             allowed += links.map(\.url)
             return (text, false)
@@ -490,14 +557,22 @@ struct ClaudeLoopState: @unchecked Sendable {
                 let title = result.links.first?.title ?? URL(string: url)?.host ?? url
                 links.append(ToolLink(title: title, url: url, snippet: nil))
             }
-            let n = links.firstIndex { WebGrounding.normalize($0.url) == WebGrounding.normalize(url) }
-            return (WebGrounding.fetchedPage(index: n.map { $0 + 1 }, title: n.map { links[$0].title }, url: url,
+            var n = links.firstIndex { WebGrounding.normalize($0.url) == WebGrounding.normalize(url) }.map { $0 + 1 }
+            if carries {
+                if let f = found.first(where: { $0.url.map(WebGrounding.normalize) == WebGrounding.normalize(url) }) { n = f.index }
+                else { let k = nextNumber; found.append(.init(index: k, url: url, title: result.links.first?.title ?? URL(string: url)?.host ?? url, snippet: "")); n = k }
+            }
+            let shownTitle = n.flatMap { k in found.first { $0.index == k }?.title ?? (k - 1 < links.count && k >= 1 ? links[k - 1].title : nil) }
+            return (WebGrounding.fetchedPage(index: n, title: shownTitle, url: url,
                                              text: String(result.textForModel.prefix(12_000)))
                         + (result.pageCut?.modelNote(canAskMore: true) ?? ""), false)   // fix-up 2 (A5): Claude can ask for more
         default:
             return ("There is no tool called \(name).", true)
         }
     }
+
+    /// The row under the answer for a search Claude asked for while Web search was off (draft, T's to reword).
+    static let webOffRowLabel = "Didn't search: web search is off"
 
     /// An http(s) address on the public web: not loopback, a private or link-local range, the carrier-grade NAT range a
     /// tailnet uses, a `.local` / `.ts.net` / `.internal` / `.lan` / `.home` name, a bare single-label host, or an IPv6
@@ -515,4 +590,22 @@ struct ClaudeLoopState: @unchecked Sendable {
         }
         return true
     }
+}
+
+
+// MARK: - Part D · Claude's library tools
+
+/// Runs Claude's `search_library` and `read_entry` for one turn, inside the Private boundary (`CloudBoundary.building`):
+/// a Private entry is invisible to both, and what they return is scanned again by `CloudBoundary.extend`.
+@MainActor protocol ClaudeLibraryTools: AnyObject {
+    func searchLibrary(input: [String: Any], background: Bool) async -> ClaudeLibraryResult
+    /// `number`: the chat-wide number the entry gets if it is new to the chat.
+    func readEntry(input: [String: Any], number: Int, background: Bool) async -> ClaudeLibraryResult
+}
+struct ClaudeLibraryResult {
+    var text: String
+    var isError = false
+    var citations: [ChatSession.Message.Citation] = []
+    var reads: [CloudReadEntry] = []
+    var activity: ChatSession.ToolActivity? = nil
 }

@@ -111,3 +111,156 @@ enum ChatRemembersSelfTest {
     }
 }
 #endif
+
+#if DEBUG
+/// Part B (and the end-to-end rows Part A owed): through the REAL Librarian turn on the Sample Library and the stand-in.
+extension ChatRemembersSelfTest {
+    static func bodies() -> [[String: Any]] {
+        AnthropicClient.debugBodies.compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+    }
+    /// Every readable string of a body (system blocks, message text, tool results), not pictures' bytes.
+    static func allText(_ b: [String: Any]) -> String {
+        var out: [String] = []
+        func walk(_ v: Any, key: String?) {
+            if let s = v as? String { if key != "data" && key != "signature" { out.append(s) } }
+            else if let d = v as? [String: Any] { for (k, x) in d { walk(x, key: k) } }
+            else if let a = v as? [Any] { for x in a { walk(x, key: key) } }
+        }
+        walk(b["system"] ?? "", key: nil); walk(b["messages"] ?? [], key: nil)
+        return out.joined(separator: "\n")
+    }
+    static func userTexts(_ b: [String: Any]) -> [String] {
+        ((b["messages"] as? [[String: Any]]) ?? []).filter { $0["role"] as? String == "user" }.map { m in
+            ((m["content"] as? [[String: Any]]) ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+        }
+    }
+
+    static func remember(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("remember: pointed at the stand-in", false); return }
+        let d = UserDefaults.standard
+        let savedAuto = d.object(forKey: "PlanCardAuto")
+        defer { d.set(savedAuto, forKey: "PlanCardAuto") }
+        d.set("send", forKey: "PlanCardAuto")
+        CloudBoundary.recordConsent(.anthropic)
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 }
+        var picked: Node? = nil
+        for n in room { if await store.readInFullText(nodeID: n.id).count > 400 { picked = n; break } }
+        guard let entry = picked else { t.row("remember: a Sample Library entry with text", false, "\(room.count) entries"); return }
+        let text = await store.readInFullText(nodeID: entry.id)
+        let probe = String(text.split(whereSeparator: \.isWhitespace).prefix(12).joined(separator: " ").prefix(60))
+        func has(_ b: [String: Any], _ s: String) -> Bool {
+            allText(b).split(whereSeparator: \.isWhitespace).joined(separator: " ").contains(s)
+        }
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+        let chat = ChatSession()
+        AnthropicClient.debugBodies = []
+        await lib.groundedSend(query: "Summarise \"\(entry.title)\" in two lines.", store: store, chat: chat)
+        guard let b1 = bodies().first else { t.row("remember: the first question was sent", false, chat.lastError ?? "no body"); return }
+        let rec = ChatReading.shared.record(chat.id)
+        let q1 = rec?.questions.first
+        t.row("B · the first question reads the entry whole and the sidecar records it (id, whole, number)",
+              has(b1, probe) && q1?.reads.contains { $0.id == entry.id && $0.whole && $0.n != nil } == true,
+              "reads \(q1?.reads.count ?? -1)")
+        let firstUser = userTexts(b1).first ?? ""
+        // Follow-ups that need nothing new.
+        var follow: [[String: Any]] = []
+        for q in ["And what else does it say? Two more lines.", "Which part of it matters most?", "Say that again in one sentence."] {
+            AnthropicClient.debugBodies = []
+            await lib.groundedSend(query: q, store: store, chat: chat)
+            if let b = bodies().first { follow.append(b) }
+        }
+        t.row("B · three questions on, the request still holds what the first read, byte for byte, in place",
+              follow.count == 3 && follow.allSatisfy { userTexts($0).first == firstUser } && has(follow[2], probe),
+              "\(follow.count) follow-ups sent")
+        let sys = { (b: [String: Any]) in (b["system"] as? [[String: Any]])?.first?["text"] as? String ?? "" }
+        let tools = { (b: [String: Any]) in String(decoding: (try? JSONSerialization.data(withJSONObject: b["tools"] ?? [], options: [.sortedKeys])) ?? Data(), as: UTF8.self) }
+        t.row("B · one opening and one tool list for the whole chat (byte for byte), no tool_choice",
+              follow.allSatisfy { sys($0) == sys(b1) && tools($0) == tools(b1) && $0["tool_choice"] == nil } && !sys(b1).isEmpty
+                && tools(b1).contains("search_library") && tools(b1).contains("read_entry"))
+        let marks = { (b: [String: Any]) -> Int in
+            var n = b["cache_control"] == nil ? 0 : 1
+            for blk in (b["system"] as? [[String: Any]]) ?? [] where blk["cache_control"] != nil { n += 1 }
+            for m in (b["messages"] as? [[String: Any]]) ?? [] { for blk in (m["content"] as? [[String: Any]]) ?? [] where blk["cache_control"] != nil { n += 1 } }
+            return n
+        }
+        t.row("B · cache marks: the opening, the last carried message, the new message, and the automatic one (≤ 4)",
+              follow.allSatisfy { (3...4).contains(marks($0)) }, follow.map { "\(marks($0))" }.joined(separator: ","))
+        let answers = chat.messages.filter { $0.role == .assistant }
+        let usages = answers.compactMap { CloudLedger.shared.answer($0.id)?.usage }
+        t.row("B · the follow-ups are read from the cache (the stand-in, by Anthropic's documented rules)",
+              usages.count >= 4 && usages.dropFirst().allSatisfy { $0.cacheReadTokens > 0 },
+              usages.map { "\($0.cacheReadTokens)r/\($0.cacheWriteTokens)w/\($0.inputTokens)i" }.joined(separator: " · "))
+        t.row("B · no card on a follow-up that needs nothing new (default hand)", chat.lastPlan == nil || chat.lastPlan?.card.headline.contains("entr") == false)
+        let line = answers.last.flatMap { CloudLedger.shared.answer($0.id) }.map {
+            CloudAnswerFooter.costLine($0, chat: (0, 0, 0), today: CloudSpend.today())
+        } ?? ""
+        t.row("B · the cost line says what came from the chat's cache", line.contains("from this chat (cached)"), String(line.prefix(80)))
+
+        // A second device: no device ledger, only the synced sidecar (saved and read back).
+        await ChatReading.shared.saveNow()
+        CloudLedger.shared.debugReset()
+        AnthropicClient.debugBodies = []
+        await lib.groundedSend(query: "One more line about it, please.", store: store, chat: chat)
+        t.row("B · a second device (no device ledger, the synced sidecar only) carries the same reading",
+              bodies().first.map { userTexts($0).first == firstUser } == true)
+
+        // Part A end to end: the entry marked Private after the chat read it is out of the very next request.
+        guard let k = store.nodes.firstIndex(where: { $0.id == entry.id }) else { return }
+        store.nodes[k].isPrivate = true
+        store.registerCloudBoundary()
+        AnthropicClient.debugBodies = []
+        await lib.groundedSend(query: "Anything else to add?", store: store, chat: chat)
+        let bp = bodies().first
+        t.row("A · an entry marked Private after the chat read it is in no later request (text, title)",
+              bp.map { !has($0, probe) && !allText($0).contains(entry.title) } ?? true,
+              bp == nil ? "nothing sent" : "sent without it")
+        store.nodes[k].isPrivate = false
+        store.registerCloudBoundary()
+        // Deleted: an entry missing from the library isn't carried (unit, on the same chat).
+        let gone = ChatSession.claudeHistory(chat.messages, record: ChatReading.shared.record(chat.id), privateIDs: [],
+                                             existingIDs: Set(store.nodes.map(\.id)).subtracting([entry.id]), ledger: CloudLedger.shared)
+        t.row("A · an entry deleted after the chat read it is in no later request", !gone.turns.contains { $0.content.contains(probe) })
+
+        // Part D: Claude searches the library and reads an entry; the next question carries what it read.
+        let other = room.first { $0.id != entry.id && $0.title.split(separator: " ").count >= 2 } ?? entry
+        let chat2 = ChatSession()
+        AnthropicClient.debugBodies = []
+        d.set(true, forKey: "ClaudeFirstPassOff")   // Claude's own tools only (the first pass would read it already)
+        defer { d.removeObject(forKey: "ClaudeFirstPassOff") }
+        await lib.groundedSend(query: "Look in my library for \(other.title)", store: store, chat: chat2)
+        let rows = chat2.messages.filter { $0.role == .activity }.map(\.text)
+        let a2 = chat2.messages.last { $0.role == .assistant }
+        t.row("D · Claude searched the library and read an entry: both listed under the answer, the entry cited",
+              rows.contains { $0.hasPrefix(ClaudeLibraryRunner.searchedRow) } && rows.contains(ClaudeLibraryRunner.readRow)
+                && a2?.citations?.contains { $0.nodeID != nil } == true, rows.joined(separator: " | "))
+        AnthropicClient.debugBodies = []
+        await lib.groundedSend(query: "Thanks. One line on why it matters?", store: store, chat: chat2)
+        t.row("D · what Claude read with read_entry is carried in the next question's message",
+              bodies().first.map { userTexts($0).last?.contains("ENTRIES YOU READ WITH read_entry") == true } == true)
+        // A Private entry is invisible to search_library.
+        if let pk = store.nodes.firstIndex(where: { $0.id == other.id }) {
+            store.nodes[pk].isPrivate = true; store.registerCloudBoundary()
+            let runner = ClaudeLibraryRunner(store: store, state: lib, chat: chat2, on: true)
+            let r = await runner.searchLibrary(input: ["query": other.title], background: false)
+            let rb = await runner.searchLibrary(input: ["query": other.title], background: true)
+            _ = (r, rb)
+            t.row("A/D · a Private entry is invisible to search_library (on screen and away)", !runner.debugListedAll.contains(other.id),
+                  "listed \(runner.debugListedAll.count)")
+            store.nodes[pk].isPrivate = false; store.registerCloudBoundary()
+        }
+
+        // Part C: the library off for a chat → nothing new read, Claude told, the app's notice.
+        let chat3 = ChatSession()
+        ChatReading.shared.setLibrary(chat: chat3.id, on: false)
+        AnthropicClient.debugBodies = []
+        await lib.groundedSend(query: "What did I write in \"\(entry.title)\"?", store: store, chat: chat3)
+        let b3 = bodies().first
+        t.row("C · library off: nothing new is read, the turn line says access is off, and the app's notice follows",
+              b3.map { !has($0, probe) && (userTexts($0).last ?? "").contains("Library access is off") } == true
+                && chat3.messages.last?.text == ChatSession.libraryOffNoticeText,
+              chat3.messages.last?.text.prefix(60).description ?? "-")
+    }
+}
+#endif

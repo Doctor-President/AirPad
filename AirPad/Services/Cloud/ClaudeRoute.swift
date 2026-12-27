@@ -182,12 +182,41 @@ enum ClaudePrices {
     /// tool page, read 2026-12-22); a failed search isn't billed.
     static let searchFeeUSD = 0.01
 
-    /// Estimated USD for one answer's usage, or nil when the model has no price on file.
+    /// Estimated USD for one answer's usage, or nil when the model has no price on file. Chat remembers (Part B) — tokens
+    /// read from the cache are priced at the model's read rate and tokens written to it at 1.25× (Anthropic's pages, read
+    /// 2026-12-27); before, both were priced as plain input.
     static func estimate(_ u: AnthropicClient.Usage, model: String) -> Double? {
         let tokensIn = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens
         guard let p = price(for: model, promptTokens: tokensIn) else { return nil }
-        let input = Double(tokensIn)
+        let input = Double(u.inputTokens) + Double(u.cacheReadTokens) * cacheReadFactor(model) + Double(u.cacheWriteTokens) * cacheWriteFactor
         return (input * p.input + Double(u.outputTokens) * p.output) / 1_000_000 + Double(u.webSearches ?? 0) * searchFeeUSD
+    }
+
+    // MARK: - Prompt caching (chat remembers, Part B; Anthropic's prompt-caching and pricing pages, read 2026-12-27)
+
+    /// A 5-minute cache write costs 1.25× the input price.
+    static let cacheWriteFactor = 1.25
+    /// How long a cached conversation lasts after its last use (refreshed free on every use).
+    static let cacheLifetime: TimeInterval = 300
+    /// A cache read: 0.025× on Fable and Mythos 5.2 and 5.1; 0.05× on Opus and Sonnet 5.6 and 5.5; 0.1× on every other model.
+    static func cacheReadFactor(_ model: String) -> Double {
+        guard let v = version(of: model) else { return 0.1 }
+        if ["fable", "mythos"].contains(v.family), v.major == 5, [1, 2].contains(v.minor) { return 0.025 }
+        if ["opus", "sonnet"].contains(v.family), v.major == 5, [5, 6].contains(v.minor) { return 0.05 }
+        if ["fable", "mythos", "opus", "sonnet", "haiku"].contains(v.family), v.major > 5 || (v.major == 5 && v.minor > 6) { return 0.05 }   // ≈ newer
+        return 0.1
+    }
+    /// The shortest prompt that can be cached (a shorter one is processed uncached, with no error): 512 on the 5.x models
+    /// except Sonnet 5 (1,024); 1,024 on Opus 4.8 / 4.1 and Sonnet 4.6; 2,048 on Opus 4.7; 4,096 on Opus 4.6 / 4.5 and Haiku 4.5.
+    static func minCacheable(_ model: String) -> Int {
+        guard let v = version(of: model) else { return 4_096 }
+        switch (v.family, v.major, v.minor) {
+        case ("sonnet", 5, 0): return 1_024
+        case (_, let M, _) where M >= 5: return 512
+        case ("opus", 4, 8), ("opus", 4, 1), ("sonnet", 4, 6): return 1_024
+        case ("opus", 4, 7): return 2_048
+        default: return 4_096
+        }
     }
 
     static func dollars(_ v: Double) -> String {

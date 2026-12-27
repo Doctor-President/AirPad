@@ -1138,6 +1138,7 @@ final class CorpusStore {
 
     func load() async {
         registerCloudBoundary()   // cloud keys first cut — the send guard's list of private entries
+        Task { await ChatReading.shared.loadIfNeeded() }   // chat remembers — what each chat read (the synced sidecar)
         // Import any nodes staged by the share extension first
         #if DEBUG
         // -FieldFixtureNode runs against a throwaway scratch root (see

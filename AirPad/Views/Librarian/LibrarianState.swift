@@ -683,6 +683,8 @@ final class LibrarianState {
     /// `carriedChatID`: when the live chat's id changes (New / switch / reset) the
     /// carry is dropped — a fresh conversation starts numbering at 1.
     @ObservationIgnored private var carriedCandidates: [NumberedCandidate] = []
+    /// F4 — set by the dated path when a "lately" window held nothing (the turn line and the scope note say so).
+    @ObservationIgnored var turnLookedAcross: String? = nil
     @ObservationIgnored private var carriedChatID: UUID? = nil
 
     /// S5 — one record per corpus-mode turn (turn index, embedder query, each
@@ -779,6 +781,12 @@ final class LibrarianState {
         }
         // Vision — the picture attached in the composer goes with this question.
         let attached = await takeAttachedPicture(cloud: cloud)
+        // Chat remembers (Parts B–D) — every Claude question is one kind of turn: the chat carried whole, the first pass
+        // for what the question plainly needs, Claude's own tools for the rest. No modes (Part C).
+        if cloud {
+            await claudeChatTurn(query: query, store: store, chat: chat, attached: attached, askWithoutLibrary: askWithoutLibrary)
+            return
+        }
         // Librarian rebuild step 6 (open point 4) — a question with a file attached is about the file, in either mode: no
         // retrieval, no web search. Claude takes a PDF whole (document blocks, sealed and estimated like the rest); every
         // other case sends the file's text, cut to the model's room with a line saying so.
@@ -1120,6 +1128,203 @@ final class LibrarianState {
             NSLog("[GauntletTap] synthesized Read-in-full offer → '%@'", lead.title)
         }
         #endif
+    }
+
+    // MARK: - Chat remembers (Parts B–D) — the Claude turn
+
+    /// Part C — the chat's library switch (per chat, in the sidecar). A new chat starts with it on; only the user's tap
+    /// changes it.
+    func libraryOn(_ chat: ChatSession) -> Bool { ChatReading.shared.record(chat.id)?.libraryOn ?? true }
+    /// The chat's tool list: the web tools are listed when the chat began with a search key saved (the list then stays
+    /// the same for the whole chat; a key added later shows from the next chat).
+    func chatListsWeb(_ chat: ChatSession) -> Bool {
+        if let sig = ChatReading.shared.record(chat.id)?.tools { return sig.contains("web") }
+        let web = WebSearchBackend.hasKey
+        if !chat.messages.isEmpty || true { ChatReading.shared.setTools(chat: chat.id, signature: ClaudeChat.signature(web: web)) }
+        return web
+    }
+    var claudeOpening: (Bool) -> String { { [standingVoiceSuffix] web in ClaudeChat.opening(webTools: web, standingVoice: standingVoiceSuffix) } }
+
+    private func claudeChatTurn(query: String, store: CorpusStore, chat: ChatSession, attached: ModelPicture?, askWithoutLibrary: Bool) async {
+        let web = chatListsWeb(chat)
+        var t = ChatSession.ClaudeTurn(displayText: query, opening: ClaudeChat.opening(webTools: web, standingVoice: standingVoiceSuffix), web: web)
+        let existing = Set(store.nodes.map(\.id))
+        t.existingIDs = existing
+        let libOn = libraryOn(chat)
+        t.facts.libraryOff = !libOn
+        t.facts.webOff = web && !WebSearchBackend.isEnabled
+        // T 12-27 (a) — no key, no web for Claude: the turn line says so when the question looks like it wants the web,
+        // and the app's line follows the answer (wherever a search was wanted).
+        let wantsWeb = Self.looksLikeSearchIntent(query) || WebGrounding.isTimeSensitive(query)
+        t.facts.noWebKey = !web && WebSearchBackend.isEnabled && wantsWeb
+        let runner = ClaudeLibraryRunner(store: store, state: self, chat: chat, on: libOn)
+        t.library = runner
+        let carry = await chat.claudeCarry(existingIDs: existing)
+        if let attached { t.pictures = [attached] }
+
+        // Step 6 — a question with a file attached is about the file: no first pass. Claude takes a PDF whole.
+        if let document = takeAttachedDocument() {
+            let whole = document.claudeTakesWhole
+            if whole { t.documents = [document]; t.material = document.formText }
+            else { t.material = document.turnText(maxChars: documentRoom(cloud: true, query: query)) }
+            t.files = [(document, whole)]
+            t.attachedFile = document.summary
+            t.facts.files = [document.name]
+            t.facts.pictures = t.pictures
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: whole ? "claude-file-whole" : "claude-file-text", retry: false, store: store)
+            await chat.sendClaudeChat(t)
+            return
+        }
+        guard libOn, !askWithoutLibrary else {
+            // Part C — library off: nothing new is read; the chat keeps what it holds. Claude is told in the turn line.
+            t.facts.pictures = t.pictures
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "claude-library-off", retry: false, store: store)
+            let reached = libOn ? false : await questionReachesLibrary(query: query, store: store, held: carry.heldAny)
+            await chat.sendClaudeChat(t)
+            if reached, !runner.reachedWhileOff { chat.appendLibraryOffNotice() }
+            return
+        }
+
+        // The first pass (Part D): AirPad sends what the question plainly needs; Claude can search for more.
+        var (candidates, _, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "ClaudeFirstPassOff") { candidates = [] }   // self-test: Claude's tools alone
+        #endif
+        lookupNothingFound = nil   // Claude answers (it can search the library itself); the app's no-match line is for small models
+        candidates = candidates.filter { c in CloudBoundary.admit(store.nodes.first { $0.id == c.nodeID }) }
+        let plainlyNeeded = candidates.contains(where: \.isEntryRead) || Self.looksLikeOwnershipQuestion(query)
+        if !plainlyNeeded { candidates = [] }
+        // Part D + ruling 1 — entries Claude read with read_entry for the last answer go into this question's message
+        // (the tool exchange itself isn't kept), so the chat holds them from here on.
+        var toolCarried: [NumberedCandidate] = []
+        if !carry.pendingToolReads.isEmpty {
+            await CloudBoundary.$building.withValue(true) {
+                for r in carry.pendingToolReads {
+                    guard let n = r.n, let node = store.nodes.first(where: { $0.id == r.id }), CloudBoundary.admit(node), !store.isHidden(node) else { continue }
+                    let text = await store.readInFullText(nodeID: r.id)
+                    guard !text.isEmpty else { continue }
+                    toolCarried.append(NumberedCandidate(number: n, payload: .entry(EntryRead(nodeID: r.id, title: node.title, text: text, score: 1, partial: false)), origin: .carried))
+                }
+            }
+            let ids = Set(toolCarried.map(\.nodeID))
+            candidates = candidates.filter { !ids.contains($0.nodeID) }
+        }
+        // Ruling 1 — what the chat holds whole is not sent again, unless the entry changed since (then it is read again and
+        // the newer copy is the one Claude trusts). Ruling 8 — a chat that holds something matching gets no fresh skim.
+        var reread = 0
+        candidates = candidates.filter { c in
+            guard let mod = carry.heldWhole[c.nodeID] else { return true }
+            let now = store.nodes.first { $0.id == c.nodeID }?.updatedAt.timeIntervalSince1970 ?? 0
+            if c.isEntryRead, mod > 0, now > mod + 1 { reread += 1; return true }
+            return false
+        }
+        let holdsMatching = !carry.heldAny.isEmpty && !Set(candidates.map(\.nodeID)).isDisjoint(with: carry.heldAny)
+            || (candidates.isEmpty && !carry.heldAny.isEmpty)
+        if holdsMatching { candidates = candidates.filter { $0.isEntryRead && !carry.heldAny.contains($0.nodeID) || reread > 0 && $0.isEntryRead } }
+        // Ruling 2 — under the cost line, whole entries on every kind of question; one line each only for what doesn't fit.
+        candidates = await wholeUnderLine(candidates, carriedTokens: carry.turns.reduce(0) { $0 + $1.content.count } / 4, store: store)
+        // Numbers after what the chat holds, so [n] means one entry for the whole chat.
+        candidates = Self.renumbered(candidates, after: max(carry.maxNumber, ChatReading.shared.maxNumber(chat.id)))
+        t.facts.rereadEntries = reread
+        let newCandidates = candidates
+        candidates = toolCarried + candidates
+        if !candidates.isEmpty {
+            receipt = Self.receipt(for: newCandidates.isEmpty ? candidates : newCandidates, store: store, partialModel: receipt?.partialModel)
+            var context = toolCarried.isEmpty ? "" : "ENTRIES YOU READ WITH read_entry FOR THE LAST ANSWER (kept with the chat):\n"
+                + toolCarried.map { Self.claudeReadBlock($0, store: store) }.joined(separator: "\n\n———\n\n")
+            if !newCandidates.isEmpty { context += (context.isEmpty ? "" : "\n\n") + buildAskContext(candidates: newCandidates, store: store) }
+            let facts = computedFacts(query: query, candidates: candidates, store: store, allowance: 4_000)
+            t.material = context + (facts.map { "\n\n" + $0 } ?? "")
+            t.citations = Self.citationChips(from: candidates, store: store)
+            t.alwaysCiteIndices = Self.alwaysCiteNumbers(candidates)
+            t.readReceipt = receipt
+            let now = Date().timeIntervalSince1970
+            var seen = Set<String>()
+            for c in candidates where seen.insert(c.nodeID + (c.isEntryRead ? "|w" : "")).inserted {
+                let mod = store.nodes.first { $0.id == c.nodeID }?.updatedAt.timeIntervalSince1970
+                t.reads.append(.init(id: c.nodeID, whole: c.isEntryRead && !c.isPartialRead, n: c.number, at: now, mod: mod))
+            }
+            var seenRead = Set<String>()
+            t.packetReads = candidates.compactMap { c in
+                guard seenRead.insert(c.nodeID).inserted else { return nil }
+                return CloudReadEntry(nodeID: c.nodeID, title: store.nodes.first { $0.id == c.nodeID }?.title ?? "")
+            }
+            t.facts.entriesWhole = Set(candidates.filter { $0.isEntryRead }.map(\.nodeID)).count
+            t.facts.entriesLines = candidates.filter(\.isCard).count
+            t.facts.passages = candidates.filter { !$0.isCard && !$0.isEntryRead }.count
+            // Vision — the pictures in entries read in full, not already in the chat (ruling 5: whole reads only).
+            var pics = await turnPictures(attached: attached, readFirst: candidates.filter(\.isEntryRead).map(\.nodeID),
+                                          others: [], store: store, cloud: true)
+            pics.shown = pics.shown.filter { $0.origin == .attached || !carry.heldPictures.contains(ChatSession.pictureKey(nodeID: $0.nodeID, label: $0.label)) }
+            t.pictures = pics.shown
+            t.picturesAvailable = pics.available
+            t.facts.picturesNotShown = max(0, (pics.available ?? 0) - pics.shown.filter { $0.origin == .entry }.count)
+            var ctx = planContext(query: query, candidates: candidates, store: store) ?? PlanContext()
+            ctx.fullReadIDs = Array(Set(candidates.filter(\.isEntryRead).map(\.nodeID)))
+            t.planContext = ctx
+            t.scopeNote = turnScopeNote
+            if let subject = lookupSubject, !lookupFoundIDs.isEmpty {
+                let found = lookupFoundIDs.compactMap { id in t.citations.first { $0.nodeID == id } }
+                if !found.isEmpty { t.absenceGuard = AbsenceGuard(subject: subject, found: found) }
+            }
+        }
+        // F4 — an empty "lately": nothing in the named window, so the dated path looked across the library (it says so).
+        if let across = turnLookedAcross { t.facts.lookedAcrossLibrary = across; turnLookedAcross = nil }
+        t.facts.pictures = t.pictures
+        Self.logGeneralTurn(query: query, scope: selectedScope, tool: t.material.isEmpty ? "claude-chat" : "claude-chat+library", retry: false, store: store)
+        chat.prefillNotice = t.material.isEmpty ? nil : (t.readReceipt?.readTitles?.first.map { "Reading \($0)…" } ?? "Reading your library…")
+        await chat.sendClaudeChat(t)
+        if t.facts.noWebKey { chat.appendAppNoticeLine(Self.claudeNoKeyLine) }
+    }
+    /// T 12-27 (a) — under an answer that wanted the web when no search key is saved (draft wording, T's).
+    static let claudeNoKeyLine = "Claude can't search the web until you add a search key in Settings › Web search."
+
+    /// Ruling 2 — on Claude, entries go whole while the turn stays under the cost line: skimmed passages and one-line
+    /// entries are read whole in rank order while the new reading's price fits under the line (with the carried chat at
+    /// its cached price and a typical answer); what doesn't fit stays as one line, and the card says so.
+    private func wholeUnderLine(_ candidates: [NumberedCandidate], carriedTokens: Int, store: CorpusStore) async -> [NumberedCandidate] {
+        guard case .anthropic(let model) = ModelRouter.active, let p = ClaudePrices.price(for: model) else { return candidates }
+        let perToken = p.input * ClaudePrices.cacheWriteFactor / 1_000_000
+        let answer = Double(CostEstimate.typicalAnswer(library: true)) * p.output / 1_000_000
+        let carried = Double(carriedTokens) * p.input * ClaudePrices.cacheReadFactor(model) / 1_000_000
+        var roomTokens = Int(max(0, ClaudeHand.costLine - answer - carried) / perToken)
+        var out: [NumberedCandidate] = []
+        var whole = Set(candidates.filter { $0.isEntryRead && !$0.isPartialRead }.map(\.nodeID))
+        for c in candidates where c.isEntryRead { roomTokens -= c.charCount / 4; out.append(c) }
+        for c in candidates where !c.isEntryRead {
+            guard !whole.contains(c.nodeID) else { continue }
+            let full = await store.readInFullText(nodeID: c.nodeID)
+            let cost = full.count / 4
+            if !full.isEmpty, cost <= roomTokens, let node = store.nodes.first(where: { $0.id == c.nodeID }) {
+                roomTokens -= cost
+                whole.insert(c.nodeID)
+                out.append(NumberedCandidate(number: c.number, payload: .entry(EntryRead(nodeID: c.nodeID, title: node.title, text: full,
+                                                                                         score: c.score, partial: false)), origin: c.origin))
+            } else if c.isCard || !out.contains(where: { $0.nodeID == c.nodeID }) {
+                out.append(c)
+            }
+        }
+        return out
+    }
+
+    /// Material numbered after what the chat holds, in the order it was numbered.
+    static func renumbered(_ cs: [NumberedCandidate], after base: Int) -> [NumberedCandidate] {
+        let order = cs.map(\.number).sorted()
+        var map: [Int: Int] = [:]
+        for n in order where map[n] == nil { map[n] = base + map.count + 1 }
+        return cs.map { NumberedCandidate(number: map[$0.number] ?? $0.number, payload: $0.payload, origin: $0.origin) }
+    }
+
+    /// Part C — did a question reach for the library while it is off? No model call: the phone's own search, by ruling
+    /// 8's test (it names an entry, one clearly leads, or a time it names), or wording about the user's own things with a
+    /// passage over the gentler bar. Nothing leaves the phone.
+    func questionReachesLibrary(query: String, store: CorpusStore, held: Set<String>) async -> Bool {
+        if !Self.pinnedNodeIDs(question: query, nodes: store.nodes(in: selectedScope)).filter({ !held.contains($0) }).isEmpty { return true }
+        if ComputedFacts.relativeWindow(question: query, today: Date(), calendar: .current) != nil, Self.looksLikeOwnershipQuestion(query) { return true }
+        guard Self.looksLikeOwnershipQuestion(query) else { return false }
+        let qvec = await CardEmbeddingService.shared.embed(query) ?? []
+        let top = await store.askMatches(query: query, scope: selectedScope, topK: 4, queryVector: qvec).map(\.score).max() ?? 0
+        return top >= CorpusStore.minRelevanceScore
     }
 
     // MARK: - Sweep 2a — the Librarian recorder's rows (IDs, scores, counts; never text). No-ops unless it is on.
@@ -3808,7 +4013,15 @@ extension LibrarianState {
            let s60 = cal.date(byAdding: .day, value: -59, to: cal.startOfDay(for: w0.end)) {
             start = s60; entries = inWindow(s60, w0.end); widened = true
         }
-        guard !entries.isEmpty else { return nil }
+        guard !entries.isEmpty else {
+            // F4 (row 6) — an empty "lately" says so, and the usual path looks across the library (draft wording, T's).
+            if w0.phrase == "lately" || w0.phrase == "recently" {
+                let line = "Nothing in the last 60 days, so I looked across your library."
+                turnLookedAcross = line
+                turnScopeNote = [turnScopeNote, line].compactMap { $0 }.joined(separator: " ")
+            }
+            return nil
+        }
         let ids = entries.map(\.id)
 
         // What the ladder may spend: a local model its read budget; Claude the room under the cost line as well.
@@ -3996,3 +4209,146 @@ extension LibrarianState {
     }
 }
 
+
+// MARK: - Chat remembers, Part D · Claude's library tools
+
+/// Runs Claude's `search_library` and `read_entry` for one turn. Both run inside `CloudBoundary.$building` and pass
+/// `CloudBoundary.admit`, so a Private entry is invisible to them: not its text, title, summary, date, picture or the fact
+/// that it exists, and no count of what was left out goes back. What they return joins the request only through
+/// `CloudBoundary.extend`, which scans it like any material. With the library off for the chat, neither reads anything:
+/// the call answers that access is off and the app's notice follows the answer.
+@MainActor final class ClaudeLibraryRunner: ClaudeLibraryTools {
+    let store: CorpusStore
+    weak var state: LibrarianState?
+    weak var chat: ChatSession?
+    let on: Bool
+    /// This turn's search results: the number in the list → the entry.
+    private var listed: [Int: String] = [:]
+    /// Entries already given a chat-wide number this turn (read twice → the same number).
+    private var numbered: [String: Int] = [:]
+    /// Part C — set when a tool reached for the library while it was off (the app's notice follows the answer).
+    private(set) var reachedWhileOff = false
+    /// Part D — the card part-way through an answer (Part 0 item 4): asked before a read would take the turn over the
+    /// line. Nil: no card (a harness, or the walk-away copy, which ends "waiting" instead).
+    var askCard: ((_ title: String, _ cost: Double) async -> PlanCard.Choice)? = nil
+    /// The turn's estimated cost so far (the request's estimate, then each read's added price).
+    var spentUSD: Double = 0
+    private(set) var stoppedAtCard = false
+    #if DEBUG
+    /// Every entry any search this turn could list (the self-test's check that a Private entry never is).
+    var debugListedAll = Set<String>()
+    #endif
+
+    init(store: CorpusStore, state: LibrarianState, chat: ChatSession, on: Bool) {
+        self.store = store; self.state = state; self.chat = chat; self.on = on
+    }
+
+    static let offText = "Library access is off for this chat. Tell them it's off and that they can turn it on with the library switch beside the question field; don't promise to look."
+    static let searchedRow = "Searched your library"
+    static let readRow = "Read an entry"
+    static let offRow = "Didn't look in your library: access is off for this chat"
+
+    func searchLibrary(input: [String: Any], background: Bool) async -> ClaudeLibraryResult {
+        let q = ((input["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard on else {
+            reachedWhileOff = true
+            return .init(text: Self.offText, isError: true, activity: .init(icon: "books.vertical", label: Self.offRow, detail: q, links: []))
+        }
+        guard !q.isEmpty else { return .init(text: "Give a few words to search for.", isError: true) }
+        let from = (input["from"] as? String).flatMap(Self.day), to = (input["to"] as? String).flatMap(Self.day)
+        let scope = state?.selectedScope ?? .corpus
+        let ids: [String] = await CloudBoundary.$building.withValue(true) {
+            var out: [String] = []
+            if background {
+                // Away from the app: words only (no model work while iOS gives the copy a few seconds).
+                let words = Set(CloudBoundary.words(q).filter { $0.count > 2 })
+                let scored = store.nodes(in: scope).filter { !store.isHidden($0) && CloudBoundary.admit($0) }.map { n -> (String, Int) in
+                    let w = Set(CloudBoundary.words(n.title + " " + n.summary))
+                    return (n.id, words.intersection(w).count)
+                }.filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }
+                out = scored.map(\.0)
+            } else {
+                let qvec = await CardEmbeddingService.shared.embed(q) ?? []
+                for m in await store.askMatches(query: q, scope: scope, topK: 30, queryVector: qvec)
+                    where m.score >= CorpusStore.minRelevanceScore * 0.9 && !out.contains(m.nodeID) { out.append(m.nodeID) }
+            }
+            return out.filter { id in
+                guard let n = store.nodes.first(where: { $0.id == id }), CloudBoundary.admit(n), !store.isHidden(n) else { return false }
+                let d = Calendar.current.startOfDay(for: n.createdAt)
+                if let from, d < from { return false }
+                if let to, d > to { return false }
+                return true
+            }
+        }
+        let top = Array(ids.prefix(10))
+        listed = [:]
+        #if DEBUG
+        debugListedAll.formUnion(ids)
+        #endif
+        let df = DateFormatter(); df.locale = Locale(identifier: "en_US"); df.dateFormat = "d MMM yyyy"
+        var lines: [String] = []
+        for (i, id) in top.enumerated() {
+            guard let n = store.nodes.first(where: { $0.id == id }) else { continue }
+            listed[i + 1] = id
+            let gist = (n.substrateSummary?.isEmpty == false ? n.substrateSummary! : n.summary).prefix(200)
+            lines.append("\(i + 1). \(n.title.isEmpty ? "Untitled" : n.title) · \(df.string(from: n.createdAt))" + (gist.isEmpty ? "" : " · \(gist)"))
+        }
+        let text = lines.isEmpty ? "No entries match \"\(q)\"." : "Entries matching \"\(q)\" (read one whole with read_entry and its number):\n" + lines.joined(separator: "\n")
+        return .init(text: text, activity: .init(icon: "books.vertical", label: lines.isEmpty ? Self.searchedRow + " — nothing matched" : Self.searchedRow,
+                                                 detail: q, links: []))
+    }
+
+    func readEntry(input: [String: Any], number: Int, background: Bool) async -> ClaudeLibraryResult {
+        guard on else {
+            reachedWhileOff = true
+            return .init(text: Self.offText, isError: true, activity: .init(icon: "doc.text", label: Self.offRow, detail: nil, links: []))
+        }
+        let k = (input["number"] as? Int) ?? Int((input["number"] as? String) ?? "") ?? -1
+        guard let id = listed[k] else { return .init(text: "No entry has number \(k) in the last search. Search first, then read by its number.", isError: true) }
+        let read: (Node, String)? = await CloudBoundary.$building.withValue(true) {
+            guard let n = store.nodes.first(where: { $0.id == id }), CloudBoundary.admit(n), !store.isHidden(n) else { return nil }
+            return (n, await store.readInFullText(nodeID: id))
+        }
+        guard let (node, text) = read, !text.isEmpty else { return .init(text: "That entry can't be read.", isError: true) }
+        // The card part-way through an answer: this read would take the turn over the line.
+        if case .anthropic(let model) = ModelRouter.active, let p = ClaudePrices.price(for: model) {
+            let cost = Double(text.count) / CostEstimate.charsPerToken * p.input * ClaudePrices.cacheWriteFactor / 1_000_000
+            // Under "Always show me the card" too, a card part-way through an answer appears only over the line.
+            if spentUSD + cost > ClaudeHand.costLine {
+                if background || askCard == nil {
+                    if background { return .init(text: "Not read for this question (it would go over the user's cost line). Answer with what you have.", isError: true) }
+                } else if let ask = askCard {
+                    switch await ask(node.title, cost) {
+                    case .send: break
+                    case .cancel:
+                        stoppedAtCard = true
+                        return .init(text: "The user stopped this answer.", isError: true)
+                    default:
+                        return .init(text: "Not read for this question. Answer with what you have.", isError: true)
+                    }
+                }
+            }
+            spentUSD += cost
+        }
+        let n = numbered[id] ?? number
+        numbered[id] = n
+        let c = LibrarianState.NumberedCandidate(number: n, payload: .entry(.init(nodeID: id, title: node.title, text: text, score: 1, partial: false)), origin: .new)
+        let block = LibrarianState.claudeReadBlock(c, store: store)
+        let chip = ChatSession.Message.Citation(index: n, nodeID: id, title: node.title, snippet: String(text.prefix(160)))
+        return .init(text: "ENTRIES READ IN FULL:\n" + block, citations: [chip], reads: [CloudReadEntry(nodeID: id, title: node.title)],
+                     activity: .init(icon: "doc.text", label: Self.readRow, detail: node.title, links: []))
+    }
+
+    static func day(_ s: String) -> Date? {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
+        return f.date(from: s).map { Calendar.current.startOfDay(for: $0) }
+    }
+}
+
+extension LibrarianState {
+    /// One entry read whole, as a Claude packet shows it (`[n] Title · ownership · date — read in full` + its text).
+    static func claudeReadBlock(_ c: NumberedCandidate, store: CorpusStore) -> String {
+        guard case .entry(let e) = c.payload else { return "" }
+        return entryReadHeader(for: c, store: store) + "\n" + stripFootnotes(e.text)
+    }
+}

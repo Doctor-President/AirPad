@@ -143,6 +143,7 @@ enum AnthropicClient {
     }
 
     static func body(_ r: SealedCloudRequest) -> [String: Any] {
+        if r.draft.carries { return carryingBody(r) }
         var b: [String: Any] = [
             "model": r.draft.model,
             "max_tokens": r.draft.maxTokens,
@@ -155,10 +156,7 @@ enum AnthropicClient {
         // guide: documents first).
         if !r.draft.documents.isEmpty, var msgs = b["messages"] as? [[String: Any]], let i = msgs.lastIndex(where: { $0["role"] as? String == "user" }) {
             var content: [[String: Any]] = (msgs[i]["content"] as? [[String: Any]]) ?? [["type": "text", "text": (msgs[i]["content"] as? String) ?? ""]]
-            let docs: [[String: Any]] = r.draft.documents.map { d in
-                ["type": "document", "title": d.name, "source": ["type": "base64", "media_type": "application/pdf", "data": d.base64]]
-            }
-            content.insert(contentsOf: docs, at: 0)
+            content.insert(contentsOf: r.draft.documents.map(documentBlock), at: 0)
             msgs[i]["content"] = content
             b["messages"] = msgs
         }
@@ -172,6 +170,52 @@ enum AnthropicClient {
             for t in r.tail { msgs.append(["role": t.role, "content": t.blocks]) }
             b["messages"] = msgs
         }
+        return b
+    }
+
+    static func documentBlock(_ d: ModelDocument) -> [String: Any] {
+        ["type": "document", "title": d.name, "source": ["type": "base64", "media_type": "application/pdf", "data": d.base64]]
+    }
+    static func imageBlock(_ p: ModelPicture) -> [String: Any] {
+        ["type": "image", "source": ["type": "base64", "media_type": p.mediaType, "data": p.base64]]
+    }
+    static let ephemeral: [String: Any] = ["type": "ephemeral"]
+
+    /// Chat remembers (Part B) — a request that carries the chat: every message as content blocks (files, then pictures,
+    /// then the text: Anthropic's order), each carried message with ITS OWN pictures and files, so the front of the request
+    /// is byte for byte the last one's. The cache marks (Anthropic's multi-turn pattern, read 12-27): the end of the system
+    /// prompt (tools and opening), the end of the last carried message (so a turn that adds many blocks still finds the
+    /// conversation within the 20-block lookback), a fourth half-way through a new message of more than 15 blocks, and the
+    /// automatic top-level mark, which lands on the last block and moves forward each request (the search loop's steps
+    /// read each other's front). No `tool_choice`: changing it rewrites the messages' cache (the step limit is kept by
+    /// answering further calls with an error instead).
+    static func carryingBody(_ r: SealedCloudRequest) -> [String: Any] {
+        let turns = r.draft.messages
+        let lastUser = turns.lastIndex { $0.role == "user" }
+        var msgs: [[String: Any]] = []
+        var marks = 1   // the system prompt's
+        for (i, t) in turns.enumerated() {
+            var docs = t.documents, pics = t.pictures
+            if i == lastUser { docs += r.draft.documents; pics += r.draft.pictures }
+            var blocks: [[String: Any]] = docs.map(documentBlock) + pics.map(imageBlock) + [["type": "text", "text": t.content]]
+            if let lastUser, i == lastUser - 1, marks < 3 {   // the last carried message
+                blocks[blocks.count - 1]["cache_control"] = ephemeral; marks += 1
+            }
+            if i == lastUser, blocks.count > 15, marks < 3 {
+                blocks[blocks.count / 2]["cache_control"] = ephemeral; marks += 1
+            }
+            msgs.append(["role": t.role, "content": blocks])
+        }
+        for t in r.tail { msgs.append(["role": t.role, "content": t.blocks]) }
+        var b: [String: Any] = [
+            "model": r.draft.model,
+            "max_tokens": r.draft.maxTokens,
+            "stream": true,
+            "messages": msgs,
+            "cache_control": ephemeral,   // automatic: the last block (a fourth mark at most)
+        ]
+        b["system"] = [["type": "text", "text": r.draft.system, "cache_control": ephemeral]]
+        if let tools = r.draft.tools.wire { b["tools"] = tools }
         return b
     }
 

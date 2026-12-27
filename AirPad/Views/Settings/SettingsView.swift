@@ -798,7 +798,7 @@ struct SettingsView: View {
 
     private var webSearchSubmenu: some View {
         submenuScroll(header: { submenuHeader(icon: "magnifyingglass", tint: "2E9E4F", title: "Web search",
-            blurb: "Lets the Librarian look things up in General mode.") }) {
+            blurb: "Lets the Librarian look things up on the web when a question needs it.") }) {
             VStack(alignment: .leading, spacing: 6) {
                 // live-28 (A2) — off keeps every key: General then answers as with no key (no search, the dated line).
                 Toggle("Web search", isOn: $webSearchEnabled)
@@ -825,7 +825,7 @@ struct SettingsView: View {
                     }
                     if FeatureFlags.cloudProviders { claudeSearchRunnerRow }
                 } else {
-                    Text("Off: the Librarian answers General questions from the model's own knowledge and never searches. Your keys are kept.")
+                    Text("Off: the Librarian answers from the model's own knowledge and never searches the web. Your keys are kept.")
                         .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
                 }
             }
@@ -840,16 +840,26 @@ struct SettingsView: View {
         Text("Claude's searches")
             .font(appFont.font(size: 15, weight: .semibold, relativeTo: .body))
             .padding(.top, 10)
-        Picker("Claude's searches", selection: Binding(get: { shown }, set: { claudeSearchRunner = $0 })) {
-            ForEach(ClaudeSearch.Runner.allCases, id: \.rawValue) { Text($0.settingsLabel).tag($0.rawValue) }
+        if ClaudeSearch.anthropicOffered {
+            Picker("Claude's searches", selection: Binding(get: { shown }, set: { claudeSearchRunner = $0 })) {
+                ForEach(ClaudeSearch.Runner.allCases, id: \.rawValue) { Text($0.settingsLabel).tag($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("settings.claudeSearchRunner")
         }
-        .pickerStyle(.segmented)
-        .accessibilityIdentifier("settings.claudeSearchRunner")
+        // T 12-27 (option (a)) — only the user's key runs Claude's searches in this build (draft wording, T's).
+        if !ClaudeSearch.anthropicOffered {
+            Text(hasKey ? "Claude decides when to search; AirPad runs the search with your key above and hands Claude the results."
+                        : "Claude can't search the web until you add a search key above.")
+                .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
+                .accessibilityIdentifier("settings.claudeSearchNote")
+        } else {
         Text(shown == ClaudeSearch.Runner.ownKey.rawValue
              ? (hasKey ? "Claude decides when to search; AirPad runs the search with your key above and hands Claude the results."
                        : "Claude can't search until you add a key above, or choose Anthropic's search.")
              : "Claude decides when to search; Anthropic runs the search. About 1¢ a search (up to \(ClaudeSearch.maxAnthropicSearches) a question), added to Claude's cost.")
             .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.4))
+        }
     }
 
     private var librarianSubmenu: some View {

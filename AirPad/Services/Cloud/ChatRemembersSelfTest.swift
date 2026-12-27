@@ -698,6 +698,16 @@ extension ChatRemembersSelfTest {
                   String(r1.text.prefix(160)))
         }
 
+        // Fix 12 — a restored chat (no turn yet this launch) re-sends through the Librarian, not the plain lane.
+        do {
+            let restored = ChatSession()
+            restored.debugAppendUser("What did I note about the harbour?")
+            let before = restored.resendHandler == nil
+            LibrarianState().installResendHandler(chat: restored, store: store)
+            t.row("fix 12 · a restored chat's Retry / ↻ / pick-up handler is installed before its first new question",
+                  before && restored.resendHandler != nil && restored.carryCompact != nil)
+        }
+
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries
         store.registerCloudBoundary()

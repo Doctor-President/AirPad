@@ -560,6 +560,9 @@ struct LibrarianSurface: View {
             // once any chat activity exists — safe to call alongside
             // ChatView's own restore.
             await router.chat.restoreIfNeededFromStore()
+            // Review fix 12 — a restored chat's Retry / ↻ / walk-away pick-up go through the Librarian (the Claude chat lane
+            // on Claude) before its first new question, not the plain lane.
+            router.librarian.installResendHandler(chat: router.chat, store: store)
             // BUG 36 Pillar 2 — the Librarian is the PRIMARY chat surface, so a cold launch
             // that restored a dropped Host partial (app KILL mid-stream) must re-attach here
             // too (ChatView does the same). The foreground-return case is handled in the

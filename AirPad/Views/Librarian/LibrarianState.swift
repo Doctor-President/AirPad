@@ -744,16 +744,7 @@ final class LibrarianState {
         // came back *"I can't review your lab test results directly…"* with no footer and no chips —
         // T's reported symptom, and nothing to do with retrieval. Re-installed every turn so it always
         // closes over the live store; `[weak chat]` so the session can't retain itself.
-        chat.resendHandler = { [weak self, weak chat] text in
-            guard let self, let chat else { return }
-            chat.showPendingQuestion(text)   // sweep 1 · 1.2 — a retried question shows while it reads, too
-            await self.groundedSend(query: text, store: store, chat: chat)
-            chat.endPendingQuestion(text)
-        }
-        chat.carryCompact = { [weak self, weak chat] q in   // Part F — the set-aside form of a carried packet
-            guard let self, let chat else { return nil }
-            return self.compactPacket(chat: chat, question: q, store: store)
-        }
+        installResendHandler(chat: chat, store: store)
         chat.thinkEnabled = thinkEnabled // Phase 2: the Librarian's per-session Thinking toggle → the Host
         pendingWebSearchOffer = nil      // Brief AI5 — any fresh send clears a stale web-search offer
         pendingReadInFullOffer = nil     // Brief BS3 — a fresh send clears a stale "Read … in full?" offer
@@ -3478,6 +3469,22 @@ final class LibrarianState {
     /// Part C — "Search the web instead" under an answer: the re-asked question skips the library once.
     @ObservationIgnored var skipLibraryOnce = false
     /// Bind the switch to `chat`. Nothing else moves (Part C: no mode is copied either way).
+    /// ★ BU1 + review fix 12 — Retry, ↻ and the walk-away pick-up re-send through THIS pipeline (on Claude: the Claude chat
+    /// lane), never the plain lane. Installed when the Librarian surface binds or restores a chat (a restored chat after a
+    /// relaunch has had no turn yet) and again on every turn, so it always closes over the live store.
+    func installResendHandler(chat: ChatSession, store: CorpusStore) {
+        chat.resendHandler = { [weak self, weak chat] text in
+            guard let self, let chat else { return }
+            chat.showPendingQuestion(text)   // sweep 1 · 1.2 — a retried question shows while it reads, too
+            await self.groundedSend(query: text, store: store, chat: chat)
+            chat.endPendingQuestion(text)
+        }
+        chat.carryCompact = { [weak self, weak chat] q in   // Part F — the set-aside form of a carried packet
+            guard let self, let chat else { return nil }
+            return self.compactPacket(chat: chat, question: q, store: store)
+        }
+    }
+
     func bindChat(_ chat: ChatSession) {
         if boundChat !== chat { boundChat = chat }
         if let u = unboundLibrary {

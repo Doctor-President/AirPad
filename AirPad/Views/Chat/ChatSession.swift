@@ -2804,6 +2804,11 @@ final class ChatSession {
     /// refusal that reads exactly like the Librarian losing access to the corpus. Nothing was broken
     /// about retrieval; the retry entry point simply never entered it.
     var resendHandler: ((String) async -> Void)?
+    /// Part I (1) — a handed-over answer whose copy is still being written on the user's server, seen on return: its size so
+    /// far (the line that moves) until it lands, stalls, or the user asks again.
+    struct WalkAwayArriving: Equatable { var messageID: UUID; var bytes: Int64 }
+    var walkAwayArriving: WalkAwayArriving?
+    func walkAwayArrivingIs(_ id: UUID, bytes: Int64) -> Bool { walkAwayArriving == .init(messageID: id, bytes: bytes) }
 
     #if DEBUG
     /// Perf gate — `-GauntletSeedChat <n>`: replace the transcript with n synthetic turns (realistic answer

@@ -29,7 +29,17 @@ final class CloudLedger {
         return dir.appendingPathComponent("cloud-ledger.json")
     }
 
-    func answer(_ id: UUID) -> CloudAnswerInfo? { file.answers[id.uuidString] }
+    /// Part I (5, T's check 12-27 step 4) — an answer recorded before its model had a price is priced when it is read, once
+    /// the table knows the model (its usage is kept whole), so it never reads "cost unknown" again. Nothing is written here
+    /// (it may be read from a view's body).
+    func answer(_ id: UUID) -> CloudAnswerInfo? {
+        guard var info = file.answers[id.uuidString] else { return nil }
+        if info.estimateUSD == nil, let e = ClaudePrices.estimate(info.usage, model: info.model) {
+            info.estimateUSD = e
+            info.estimateApprox = ClaudePrices.isApprox(info.model) ? true : nil
+        }
+        return info
+    }
     func packet(_ userMessageID: UUID) -> [String]? { file.packets[userMessageID.uuidString] }
 
     func recordAnswer(_ id: UUID, _ info: CloudAnswerInfo) {

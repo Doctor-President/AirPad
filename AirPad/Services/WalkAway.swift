@@ -31,6 +31,20 @@ enum WalkAway {
     static let notificationText = "Your answer is ready"
     static let sessionID = "com.doctorpresident.airpad.walkaway"
     static let pickedUpNote = "Asked again when you came back: the first answer stopped when you left AirPad."
+    /// Part I (6) — the line under an answer AirPad asked again itself (drafts for T): its copy had stopped arriving, or he
+    /// asked. Never "stopped when you left" when AirPad took it back.
+    static let pickedUpStalledNote = "Asked again when you came back: the copy written while you were away had stopped arriving."
+    static let pickedUpTappedNote = "Asked again, as you asked."
+    /// Part I (1) — while his server's copy is still writing on return: a line that moves (iOS gives the copy's size, not its
+    /// words) and a way to ask again now. Drafts for T.
+    static func arrivingLine(bytes: Int64) -> String {
+        "Still being written on your server · \(ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)) so far"
+    }
+    static let askAgainNowLabel = "Ask again now"
+    /// Part I (2) — draft for T.
+    static func calledBackNote(cost: String) -> String {
+        "A copy of this question went to Claude when you left AirPad and was called back when you returned (\(cost), counted in Today)."
+    }
     /// Rule 4: the plain line under an Apple Intelligence answer cut short by leaving (wording for T to approve).
     static let appleNeedsOpenNote = "Apple Intelligence writes on this iPhone, so it stops when you leave AirPad. What it wrote is kept."
 
@@ -301,6 +315,10 @@ enum WalkAway {
         weak var session: ChatSession?
         let startedAt = Date()
         let pickedUp: Bool
+        /// Part I (6) — what the line under the answer says when this turn is a pick-up.
+        var pickUpNote: String? = nil
+        /// Part I (2) — a Claude copy started on leaving and called back on return (said under the answer, counted in Today).
+        var calledBackNote: String? = nil
         var candidates: [ChatSession.Message.Citation] = []
         /// Claude's sealed request (set by `ChatSession.send` after `CloudBoundary.seal`).
         var claudeRecipe: Recipe? { didSet { if let r = claudeRecipe { offer(r) } } }
@@ -479,6 +497,18 @@ enum WalkAway {
         /// Cancel the started copy because the answer goes on here (back before leaving, finished on screen). Its
         /// completion is then not a failure (`Background.cancelledHere`).
         func cancelCopy() {
+            // ★ Part I (2, T's log 12-23 23:16) — a Claude copy started on leaving and called back on return was very likely
+            // billed (Anthropic reads the request as it arrives): its input is counted in Today (an estimate from the
+            // request's size, at the input price) and said under the answer. Kept: the copy still starts on leaving, since
+            // a transfer started once AirPad is in the background is left to the system's discretion (fix-up 1).
+            if route == .claude, let r = recipe, bgTask != nil, let model = Optional(r.model) {
+                let chars = r.shownBody?.count ?? (r.request.httpBody?.count ?? 0)
+                let est = AnthropicClient.Usage(inputTokens: chars * 10 / 35 + r.pictures.count * 1_600)
+                CloudSpend.record(est, model: model, countsAnswer: false)
+                let cost = ClaudePrices.estimate(est, model: model).map { "about \(ClaudePrices.dollars($0))" } ?? "cost unknown"
+                calledBackNote = WalkAway.calledBackNote(cost: cost)
+                WalkAway.log("the copy sent to Claude on leaving was called back: counted in Today (\(est.inputTokens) input tokens, estimated)")
+            }
             // Review: only a task still running gets a completion to ignore (a finished one would stay in the set).
             if let t = bgTask, t.state == .running || t.state == .suspended { Background.shared.cancelledHere.insert(t.taskIdentifier) }
             bgTask?.cancel(); bgTask = nil
@@ -557,7 +587,8 @@ enum WalkAway {
                 if finished, leftAt != nil { WalkAway.notifyIfAway("finished while away") }
                 if !finished, route != .apple, leftAt != nil, WalkAway.isAway { PickUp.note(self) }   // never re-ask in front of the user
             }
-            if finished, pickedUp { session?.walkAwayNote(messageID: messageID, WalkAway.pickedUpNote) }
+            if finished, pickedUp { session?.walkAwayNote(messageID: messageID, pickUpNote ?? WalkAway.pickedUpNote) }
+            else if let n = calledBackNote { session?.walkAwayNote(messageID: messageID, n) }
             if appleCut { session?.walkAwayNote(messageID: messageID, WalkAway.appleNeedsOpenNote) }
             appleWatch?.cancel(); appleWatch = nil
             if appleCut, grace != .invalid {
@@ -570,6 +601,9 @@ enum WalkAway {
         }
 
         func delivered(ok: Bool) {
+            if !ok, PickUp.takenBack[messageID] != nil {
+                PickUp.note(self); Turn.live.removeAll { $0 === self }; return   // Part I (6): a take-back, not a failure
+            }
             WalkAway.log("background answer \(ok ? "arrived" : "failed") \(WalkAway.since(startedAt)) after send")
             if ok { WalkAway.notifyIfAway("background request") } else { PickUp.note(self) }
             Turn.live.removeAll { $0 === self }
@@ -589,6 +623,8 @@ enum WalkAway {
         }
         Turn.current?.end(finished: false, why: "a new turn began")
         let t = Turn(route: kind, path: path, session: session, messageID: messageID, pickedUp: PickUp.consumePending(chatID: session.id))
+        t.pickUpNote = t.pickedUp ? PickUp.pendingNote : nil
+        PickUp.pendingNote = nil
         Turn.current = t
         t.start(endpoint: endpoint)
         return t
@@ -600,10 +636,15 @@ enum WalkAway {
         struct Item { let chatID: UUID; let messageID: UUID; weak var session: ChatSession? }
         static var items: [Item] = []
         static var pendingChat: UUID?
+        /// Part I (6) — the note the next pick-up's answer carries (nil: the first answer stopped when the user left).
+        static var pendingNote: String?
+        /// Part I (6) — copies AirPad took back on return (task id → the note): their end is no failure.
+        static var takenBack: [UUID: String] = [:]
         static func note(_ t: Turn) {
             guard !items.contains(where: { $0.messageID == t.messageID }) else { return }
             items.append(Item(chatID: t.chatID, messageID: t.messageID, session: t.session))
-            WalkAway.log("pick-up armed: asked again when you come back")
+            if takenBack[t.messageID] != nil { WalkAway.log("taken back on return: asking again here (not a failure)") }
+            else { WalkAway.log("pick-up armed: asked again when you come back") }
             if !WalkAway.isAway { appReturned() }
         }
         static func appReturned() {
@@ -616,6 +657,7 @@ enum WalkAway {
                     // Fix-up 2 (D, fault b) — an answer that arrived while away goes in first; the re-ask then finds the
                     // answer finished and skips itself (before, the re-ask removed the turn and the kept answer found none).
                     WalkAway.applyPending(to: s)
+                    pendingNote = takenBack.removeValue(forKey: it.messageID)
                     WalkAway.log("pick-up: " + (await s.walkAwayPickUp(messageID: it.messageID)))
                 }
             }
@@ -643,7 +685,9 @@ enum WalkAway {
     @MainActor enum Reconcile {
         private static var watching: Set<UUID> = []
         /// Claude's copy costs money to ask again and pauses while it searches: it gets longer to show progress.
-        static func stallSeconds(route: String?) -> Double { route == RouteKind.claude.rawValue ? 15 : 4 }
+        static func stallSeconds(route: String?) -> Double { route == RouteKind.claude.rawValue ? 15 : 10 }
+        /// Part I (1) — "Ask again now" tapped under a copy still being written.
+        static var restartRequested: Set<UUID> = []
 
         static func check(_ session: ChatSession) {
             guard WalkAway.enabled, !session.isStreaming, let last = session.messages.last, last.role == .assistant,
@@ -651,7 +695,7 @@ enum WalkAway {
             let id = last.id
             guard watching.insert(id).inserted else { return }
             Task { @MainActor in
-                defer { watching.remove(id) }
+                defer { watching.remove(id); if session.walkAwayArriving?.messageID == id { session.walkAwayArriving = nil } }
                 var lastBytes: Int64 = -1
                 var quietSince = Date()
                 var waitedForLateDelivery = false
@@ -680,14 +724,19 @@ enum WalkAway {
                     let got = task.countOfBytesReceived
                     if got != lastBytes { lastBytes = got; quietSince = Date() }
                     let quiet = Date().timeIntervalSince(quietSince)
-                    // Fix-up 2 (D, fault c: back while a copy wrote, nothing showed until it finished, ~25 s in T's log) —
-                    // the user's own server costs nothing to ask again, so its copy is taken back at once and the answer is
-                    // written on screen. Claude's copy (asking again costs money) is still left to land while it arrives.
-                    let serverNow = tag.route == RouteKind.server.rawValue
-                    if serverNow || quiet >= stallSeconds(route: tag.route) {
-                        WalkAway.log(serverNow
-                            ? "on return: your server's copy is still writing (task \(task.taskIdentifier), \(got) bytes): taken back and asked again here, so the answer shows as it's written"
+                    // ★ Part I (1, T ruled 12-27: "keep the copy and show it's alive, and restart only when it has stalled or
+                    // you ask") — his own server's copy is left to land while it arrives, with a line that moves; it is asked
+                    // again only when nothing has arrived for `stallSeconds` or he taps "Ask again now". (Fix-up 2 took it
+                    // back at once: his server wrote one answer four times.) Claude's copy is left to land, as before.
+                    let server = tag.route == RouteKind.server.rawValue
+                    if server, !session.walkAwayArrivingIs(id, bytes: got) { session.walkAwayArriving = .init(messageID: id, bytes: got) }
+                    let tapped = restartRequested.remove(id) != nil
+                    if tapped || quiet >= stallSeconds(route: tag.route) {
+                        WalkAway.log(tapped
+                            ? "on return: asked again now, as you asked (task \(task.taskIdentifier), \(got) bytes had arrived)"
                             : "on return: the background request isn't arriving (task \(task.taskIdentifier), \(got) bytes, none new for \(Int(quiet)) s): cancelled and asked again here")
+                        session.walkAwayArriving = nil
+                        PickUp.takenBack[id] = tapped ? WalkAway.pickedUpTappedNote : WalkAway.pickedUpStalledNote
                         let live = Turn.live.first { $0.messageID == id }
                         Background.shared.cancelledOnReturn.insert(task.taskIdentifier)
                         if live == nil || live?.session !== session {
@@ -695,6 +744,7 @@ enum WalkAway {
                             // the delegate can't reach this chat, so the take-back asks again here itself.
                             Turn.live.removeAll { $0.messageID == id }
                             task.cancel()
+                            PickUp.pendingNote = PickUp.takenBack.removeValue(forKey: id)
                             WalkAway.log("pick-up: " + (await session.walkAwayPickUp(messageID: id)))
                         } else {
                             task.cancel()   // the delegate's failure path arms the pick-up (`delivered(ok: false)`)

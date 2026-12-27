@@ -126,6 +126,9 @@ struct ModelDocument: Sendable, Equatable {
                 guard let v = value, !v.isEmpty else { continue }
                 let label = Self.fieldLabel(a, page: page, widgets: onPage)   // only for a filled field (one selection each)
                 var line = "\(label): \(v)"
+                // Part I (3, T's check 12-27 step 9) — a box says which heading it sits under, so a small model doesn't guess the
+                // section ("Dogs: ticked (under “Which animals have you kept before?”)").
+                let heading = a.widgetFieldType == .button ? Self.headingAbove(a, page: page, widgets: onPage) : nil
                 // Review: a box or radio button whose tooltip is its group's question ("Filing status") says which option
                 // was chosen from the words beside it: "Filing status: Single", "Animals kept: Dogs (ticked)".
                 if a.widgetFieldType == .button, let tu = Self.tooltip(a), let beside = Self.printedLabel(a, page: page, widgets: onPage),
@@ -135,6 +138,9 @@ struct ModelDocument: Sendable, Equatable {
                 // A radio button with no words beside it: its export value when that is a word ("Monthly"), not a counter.
                 if a.widgetControlType == .radioButtonControl, label == shortName(a.fieldName ?? ""),
                    case let st = clean(a.buttonWidgetStateString), !st.isEmpty, Int(st) == nil, st != "Off" { line = "\(label): \(st)" }
+                if let heading, heading.lowercased() != label.lowercased(), !line.lowercased().hasPrefix(heading.lowercased()) {
+                    line += " (under “\(heading)”)"
+                }
                 // A field shown on two pages appears once (keyed by its internal name, which two different boxes never share,
                 // so two questions each answered "Yes" both stay).
                 // Review: keyed by the field (and a box's own export value), so a field on two pages counts once.
@@ -153,12 +159,39 @@ struct ModelDocument: Sendable, Equatable {
     static func fieldLabel(_ a: PDFAnnotation, page: PDFPage?, widgets: [PDFAnnotation] = []) -> String {
         if let t = tooltip(a) { return t }
         if let page, let beside = printedLabel(a, page: page, widgets: widgets) { return beside }
-        return shortName(a.fieldName ?? "")
+        let short = shortName(a.fieldName ?? "")
+        // Part I (3) — a generic name ("Check Box 11") says nothing: a box with no words beside it is just "a box".
+        if isGenericName(short) { return a.widgetFieldType == .button ? "A box with no label" : "A field with no label" }
+        return short
     }
+    /// Part I (3) — a tooltip that is itself the form tool's generic name ("Check Box 11", "Text 4", "Group 2") is no name.
     static func tooltip(_ a: PDFAnnotation) -> String? {
         guard let tu = a.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/TU")) as? String else { return nil }
         let t = clean(tu)
-        return t.isEmpty ? nil : t
+        return t.isEmpty || isGenericName(t) ? nil : t
+    }
+    /// "Check Box 11", "CheckBox11", "Text Field 3", "Text4", "Group 2", "Radio Button 1", "Button 5", "Field 7", "Choice 2",
+    /// "Combo Box 1", "List Box 3", "Dropdown 2", "c1_11", "f1_02": a form tool's numbering, not words a person reads.
+    static func isGenericName(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: .whitespaces)
+        let tool = #"^(check ?box|text( ?field| ?box)?|group|radio( ?button| ?group)?|button|push ?button|field|choice|combo ?box|list ?box|drop ?down|option|untitled|signature|date)\s*[-_#.]?\s*\d+[a-z]?$"#
+        return t.range(of: tool, options: [.regularExpression, .caseInsensitive]) != nil
+            || t.range(of: #"^[a-z]{1,2}\d+_\d+[a-z]?$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+    /// Part I (3) — the nearest line of printed words above a box with no field on its line (the section's heading), or nil.
+    static func headingAbove(_ a: PDFAnnotation, page: PDFPage, widgets: [PDFAnnotation]) -> String? {
+        let b = a.bounds, box = page.bounds(for: .mediaBox)
+        var y = b.maxY + 1
+        while y < min(box.maxY, b.maxY + 170) {
+            let band = CGRect(x: max(box.minX, b.minX - 120), y: y, width: min(box.maxX, b.maxX + 320) - max(box.minX, b.minX - 120), height: 12)
+            y += 12
+            if widgets.contains(where: { $0 !== a && $0.bounds.insetBy(dx: 0, dy: 2).intersects(band) }) { continue }
+            guard let text = page.selection(for: band)?.string else { continue }
+            let first = text.split(whereSeparator: \.isNewline).map { clean(String($0)) }.first { !$0.isEmpty } ?? ""
+            let t = first.trimmingCharacters(in: CharacterSet(charactersIn: ":*").union(.whitespaces))
+            if t.count >= 3 { return t.count > 80 ? String(t.prefix(80)) + "…" : t }
+        }
+        return nil
     }
     /// The printed words beside a field, or nil.
     static func printedLabel(_ a: PDFAnnotation, page: PDFPage, widgets: [PDFAnnotation]) -> String? {
@@ -176,7 +209,20 @@ struct ModelDocument: Sendable, Equatable {
             let from = max(stop, b.minX - 260)
             rect = CGRect(x: from + 1, y: b.midY - max(b.height, 12) / 2, width: max(0, b.minX - from - 2), height: max(b.height, 12))
         }
-        guard rect.width > 4, let text = page.selection(for: rect)?.string else { return nil }
+        guard rect.width > 4, let text = page.selection(for: rect)?.string, !clean(text).isEmpty else {
+            // Part I (3) — a box whose words are on its left (some forms put the label first).
+            if isBox {
+                let stop = line.map(\.bounds.maxX).filter { $0 < b.minX }.max() ?? box.minX
+                let from = max(stop, b.minX - 200)
+                let left = CGRect(x: from + 1, y: b.midY - max(b.height, 12) / 2, width: max(0, b.minX - from - 2), height: max(b.height, 12))
+                if left.width > 4, let lt = page.selection(for: left)?.string {
+                    let f = lt.split(whereSeparator: \.isNewline).map { clean(String($0)) }.last { !$0.isEmpty } ?? ""
+                    let t = f.trimmingCharacters(in: CharacterSet(charactersIn: ":*").union(.whitespaces))
+                    if !t.isEmpty { return t.count > 80 ? String(t.prefix(80)) + "…" : t }
+                }
+            }
+            return nil
+        }
         let first = text.split(whereSeparator: \.isNewline).map { clean(String($0)) }.first { !$0.isEmpty } ?? ""
         var t = first.trimmingCharacters(in: CharacterSet(charactersIn: ":*").union(.whitespaces))
         if t.count > 80 { t = String(t.prefix(80)) + "…" }

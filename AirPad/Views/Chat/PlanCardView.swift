@@ -106,6 +106,7 @@ struct ClaudeHandView: View {
     @State private var cents = Int((ClaudeHand.costLine * 100).rounded())
     /// F25 — bumped at midnight (the system's significant-time-change), so the spend rows are read again.
     @State private var midnightTick = 0
+    @State private var minuteTick = 0
     /// Fix-up 1 (B3, T 12-22: "I agree with that placement") — who runs Claude's searches, the same setting as
     /// Settings › Web search › "Claude's searches".
     @AppStorage(ClaudeSearch.runnerKey) private var searchRunner: String = ""
@@ -168,17 +169,18 @@ struct ClaudeHandView: View {
             // Fix-up 2 (A6, T 12-24: no way back to yesterday's spend) — Today, Yesterday and the last 7 days, from the 60
             // days of totals the app already keeps. F25: re-read each minute and at midnight, so a sheet left open across
             // midnight starts a new Today.
-            TimelineView(.periodic(from: .now, by: 60)) { tl in
-                let _ = (tl.date, midnightTick)
-                Section {
-                    spendRow("Today", CloudSpend.today(), empty: "Nothing yet today.", id: "hand.today")
-                    spendRow("Yesterday", CloudSpend.day(offset: 1), empty: "Nothing.", id: "hand.yesterday")
-                    spendRow("Last 7 days", CloudSpend.lastDays(7), empty: "Nothing.", id: "hand.last7")
-                } header: { Text("Spend") } footer: {
-                    Text("This device's spend. Estimates, at the prices of \(ClaudePrices.asOfDisplay).")
-                }
+            // Part I (4, T's check 12-27 step 4) — a plain Section like every other block (a TimelineView around it laid its rows
+            // out at three different insets); the minute and midnight ticks re-read the totals.
+            Section {
+                let _ = (minuteTick, midnightTick)
+                spendRow("Today", CloudSpend.today(), empty: "Nothing yet today.", id: "hand.today")
+                spendRow("Yesterday", CloudSpend.day(offset: 1), empty: "Nothing.", id: "hand.yesterday")
+                spendRow("Last 7 days", CloudSpend.lastDays(7), empty: "Nothing.", id: "hand.last7")
+            } header: { Text("Spend") } footer: {
+                Text("This device's spend. Estimates, at the prices of \(ClaudePrices.asOfDisplay).")
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in midnightTick += 1 }
+            .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in minuteTick += 1 }
             Section {
                 if CloudLastRequest.available {
                     Button("Show the last request") { CloudLastRequest.present() }

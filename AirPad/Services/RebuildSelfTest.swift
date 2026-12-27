@@ -294,6 +294,7 @@ extension RebuildSelfTest {
 extension RebuildSelfTest {
     static func fixup2(_ t: Rec) async {
         fixup2Form(t)
+        partIForm(t)   // Part I (3)
         await fixup2FormFile(t)
         fixup2Prices(t)
         fixup2Spend(t)
@@ -424,7 +425,8 @@ extension RebuildSelfTest {
 
     static func fixup2Form(_ t: Rec) {
         let read = ModelDocument.formFields(fixup2FormData())
-        let want = ["Full name: Jo Example", "Town: Exampleton", "Dogs: ticked", "Rabbits: ticked", "Yes: chosen"]
+        let want = ["Full name: Jo Example", "Town: Exampleton", "Dogs: ticked (under “Which animals have you kept before?”)",
+                    "Rabbits: ticked (under “Which animals have you kept before?”)", "Yes: chosen (under “Do you rent your home?”)"]
         t.row("A4: a ticked box goes with the printed words beside it, a text field with the words to its left (not the form's internal name)",
               read.lines == want, read.lines.joined(separator: " | "))
         t.row("A4: no internal name reaches the model (no \"topmostSubform\", no \"c1_11\")",
@@ -439,6 +441,45 @@ extension RebuildSelfTest {
         bare.fieldName = "topmostSubform[0].Page1[0].c1_15[0]"
         t.row("A4: with no tooltip and no words beside it, the short name (\"c1_15\"), never the full internal name",
               ModelDocument.fieldLabel(bare, page: nil) == "c1_15", ModelDocument.fieldLabel(bare, page: nil))
+    }
+
+    /// Part I (3, T's check 12-27 step 9) — a form built the way common fillable sheets are: generic field names AND generic
+    /// tooltips ("Check Box 11"), the words to the right of each box, two section headings, a column of boxes. Synthetic.
+    static func partIFormData() -> Data {
+        let font = UIFont.systemFont(ofSize: 11)
+        let printed: [(String, CGFloat, CGFloat)] = [
+            ("Household Survey (synthetic)", 72, 40),
+            ("Section A. Utilities you pay for", 72, 90),
+            ("Electricity", 96, 115), ("Gas", 96, 135), ("Water", 96, 155), ("Internet", 96, 175),
+            ("Section B. How you travel to work", 72, 215),
+            ("Car", 96, 240), ("Bus", 196, 240), ("Bicycle", 296, 240),
+        ]
+        let r = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        let base = r.pdfData { ctx in
+            ctx.beginPage()
+            for (w, x, top) in printed { (w as NSString).draw(at: CGPoint(x: x, y: top), withAttributes: [.font: font]) }
+        }
+        guard let doc = PDFDocument(data: base), let page = doc.page(at: 0) else { return Data() }
+        func box(_ n: Int, x: CGFloat, top: CGFloat, on: Bool) {
+            let a = PDFAnnotation(bounds: CGRect(x: x, y: 792 - top - 13, width: 13, height: 13), forType: .widget, withProperties: nil)
+            a.widgetFieldType = .button; a.widgetControlType = .checkBoxControl
+            a.fieldName = "Check Box \(n)"; a.setValue("Check Box \(n)", forAnnotationKey: PDFAnnotationKey(rawValue: "/TU"))
+            a.buttonWidgetState = on ? .onState : .offState; page.addAnnotation(a)
+        }
+        box(11, x: 78, top: 115, on: true); box(12, x: 78, top: 135, on: false); box(13, x: 78, top: 155, on: true); box(14, x: 78, top: 175, on: false)
+        box(19, x: 78, top: 240, on: false); box(20, x: 178, top: 240, on: true); box(21, x: 278, top: 240, on: true)
+        return doc.dataRepresentation() ?? Data()
+    }
+    static func partIForm(_ t: Rec) {
+        let read = ModelDocument.formFields(partIFormData())
+        let want = ["Electricity: ticked (under “Section A. Utilities you pay for”)", "Water: ticked (under “Section A. Utilities you pay for”)",
+                    "Bus: ticked (under “Section B. How you travel to work”)", "Bicycle: ticked (under “Section B. How you travel to work”)"]
+        t.row("I3: generic names and tooltips (\"Check Box 11\") are no name: each ticked box goes by the words beside it, under its heading",
+              read.lines == want, read.lines.joined(separator: " | "))
+        t.row("I3: no \"Check Box\" reaches the model", !read.lines.joined().contains("Check Box"))
+        t.row("I3: the generic-name rule", ModelDocument.isGenericName("Check Box 11") && ModelDocument.isGenericName("CheckBox3")
+              && ModelDocument.isGenericName("Text Field 4") && ModelDocument.isGenericName("Group 2") && ModelDocument.isGenericName("c1_11")
+              && !ModelDocument.isGenericName("Reptiles") && !ModelDocument.isGenericName("Box office receipts") && !ModelDocument.isGenericName("Text"))
     }
 
     /// A4 / F24 — through `ModelDocument.make`: the fields go before the page text, and on a small room the chip's count

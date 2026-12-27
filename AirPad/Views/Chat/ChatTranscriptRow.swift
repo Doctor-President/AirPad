@@ -237,6 +237,20 @@ struct ChatMessageRow: View {
                         .padding(.top, 1)
                         .accessibilityIdentifier("chat.stopped")
                 }
+                // Part I (1) — his server's copy still being written: how much has arrived (it moves), and Ask again now.
+                if let a = session.walkAwayArriving, a.messageID == message.id {
+                    HStack(spacing: 12) {
+                        Text(WalkAway.arrivingLine(bytes: a.bytes))
+                            .font(appFont.font(size: 13, relativeTo: .footnote))
+                            .foregroundStyle(ChatTypography.secondaryText)
+                            .monospacedDigit()
+                            .accessibilityIdentifier("chat.walkAwayArriving")
+                        Button(WalkAway.askAgainNowLabel) { WalkAway.Reconcile.restartRequested.insert(message.id) }
+                            .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                            .accessibilityIdentifier("chat.walkAwayAskAgain")
+                    }
+                    .padding(.top, 1)
+                }
                 // Walk-away — what happened around leaving the app (asked again on return; Apple's model needs AirPad open).
                 if let note = message.walkAwayNote {
                     Text(note)

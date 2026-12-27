@@ -131,6 +131,12 @@ final class ChatStore {
         chats.sort { $0.updatedAt > $1.updatedAt }
     }
 
+    /// Part E — the sweep's cut: the same chat's messages with copies taken out (its place in the list and its date stay).
+    func replaceMessages(_ chat: Chat) {
+        guard let i = chats.firstIndex(where: { $0.id == chat.id }) else { return }
+        chats[i].messages = chat.messages
+    }
+
     func mostRecent() -> Chat? { chats.first }
 
     /// Late-arriving title write — the FM title generation in

@@ -44,6 +44,7 @@ enum CloudKeysSelfTest {
         if wants("files") { await files(store: store, t: t) }     // Librarian rebuild step 6
         if wants("remember") { await ChatRemembersSelfTest.remember(store: store, t: t) }   // chat remembers, Parts B–D
         if wants("modes") { await ChatRemembersSelfTest.modes(store: store, t: t) }         // chat remembers, Part C
+        if wants("copies") { await ChatRemembersSelfTest.copies(store: store, t: t) }       // chat remembers, Part E
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
         return (["[CloudKeysSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")

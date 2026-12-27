@@ -736,6 +736,7 @@ final class LibrarianState {
 
     private func groundedSendTurn(query rawQuery: String, store: CorpusStore, chat: ChatSession, cloud: Bool) async {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        ChatCopies.sweep(chat, store: store)   // Part E — copies the user took back, or now Private / deleted, are out first
         let askWithoutLibrary = chat.takePendingWithoutLibrary()   // fix-up 1 (review #1) — a re-ask of "Ask without them"
         guard !query.isEmpty else { return }
         // ★ Brief BU1 — CLAIM the re-send entry points (Retry, ↻) for THIS pipeline. Without it they

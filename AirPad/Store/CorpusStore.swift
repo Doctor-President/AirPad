@@ -3654,7 +3654,9 @@ final class CorpusStore {
 
     func updateNode(_ updated: Node, origin: SyncOrigin = .user) async {
         guard let idx = nodes.firstIndex(where: { $0.id == updated.id }) else { return }
+        let privacyChanged = nodes[idx].isPrivate != updated.isPrivate
         nodes[idx] = updated
+        if privacyChanged { NotificationCenter.default.post(name: ChatCopies.changed, object: nil) }   // Part E — ruling 10
         do {
             try await saveAndEnqueue(updated, origin: origin)
         } catch {
@@ -10948,6 +10950,8 @@ final class CorpusStore {
         }
         nodes.removeAll { ids.contains($0.id) }
         for id in ids { LocalDrafts.clearNode(id) }   // F2 — a deleted entry's unsaved drafts go with it
+        ChatCopies.deleted.formUnion(ids)             // Part E — its copies leave saved chats (the sweep)
+        NotificationCenter.default.post(name: ChatCopies.changed, object: nil)
         // Absence from the card cache means "excluded from language gravity", so a deleted node's
         // vector left behind would keep voting on territory centroids.
         SubstrateLayoutService.shared.evictCardVectors(forNodeIDs: ids)
@@ -12561,6 +12565,13 @@ extension CorpusStore {
         }
     }
 
+    /// Part E — entries deleted on any device (the library's tombstones): the only ones a chat's copies are cut for as
+    /// "deleted" (an entry merely missing from a half-loaded library never counts).
+    func tombstonedIDs() async -> Set<String> {
+        guard let root = await service.containerRootURL() else { return [] }
+        return Set(Tombstones.marks(root: root).keys)
+    }
+
     /// The watcher saw files change on disk (another device, or a stand-in under the harness).
     func librarySyncChanged(nodeIDs: Set<String>, files: Set<String>) async {
         #if DEBUG
@@ -12572,7 +12583,9 @@ extension CorpusStore {
         if files.contains(Tombstones.fileName), let root = await service.containerRootURL() {
             let marked = Set(Tombstones.marks(root: root).keys)
             ids.formUnion(nodes.lazy.map(\.id).filter { marked.contains($0) })
+            ChatCopies.deleted.formUnion(marked)
         }
+        defer { if !ids.isEmpty || files.contains(Tombstones.fileName) { NotificationCenter.default.post(name: ChatCopies.changed, object: nil) } }
         for id in ids { await reconcileNode(id: id) }
         if !files.isEmpty { await service.resolveAggregateConflicts(files) }
         if files.contains("tags.json"), let t = try? await service.loadTags(), !t.isEmpty { tags = t }

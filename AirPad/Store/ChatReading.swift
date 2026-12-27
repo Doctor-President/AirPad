@@ -161,6 +161,54 @@ final class ChatReading {
         }
         return out
     }
+    /// Part E — pictures of entries taken out of the chat leave its record (their bytes stay in the cache, unused).
+    func forgetPictures(chat: UUID, of entries: Set<String>) {
+        guard !entries.isEmpty, let r = record(chat),
+              r.questions.contains(where: { q in (q.pictures ?? []).contains { $0.node.map(entries.contains) == true } }) else { return }
+        edit(chat) { r in
+            for i in r.questions.indices {
+                let kept = (r.questions[i].pictures ?? []).filter { !($0.node.map(entries.contains) ?? false) }
+                r.questions[i].pictures = kept.isEmpty ? nil : kept
+            }
+        }
+    }
+    /// Part E (ruling 10, "Remove those answers") — the entry leaves every question's record of this chat.
+    func forgetEntry(chat: UUID, entry: String) {
+        edit(chat) { r in
+            for i in r.questions.indices {
+                r.questions[i].reads.removeAll { $0.id == entry }
+                if r.questions[i].toolReads != nil { r.questions[i].toolReads!.removeAll { $0.id == entry } }
+            }
+        }
+    }
+    /// Part E — what the chat is holding (ruling 9: entries, files and pictures), minus what the user took back.
+    /// `exists` filters out entries now Private or deleted (their copies are cut by the sweep).
+    struct Holding: Equatable {
+        var entries: [String] = []                              // entry ids, first read first
+        var files: [(sha: String, name: String)] = []
+        var pictures: [(sent: String, label: String)] = []      // attached pictures (an entry's go with the entry)
+        var isEmpty: Bool { entries.isEmpty && files.isEmpty && pictures.isEmpty }
+        static func == (a: Holding, b: Holding) -> Bool {
+            a.entries == b.entries && a.files.map(\.sha) == b.files.map(\.sha) && a.pictures.map(\.sent) == b.pictures.map(\.sent)
+        }
+    }
+    func holding(_ chatID: UUID, keep: (String) -> Bool) -> Holding {
+        guard let r = record(chatID) else { return Holding() }
+        let dropped = Set(r.dropped ?? [])
+        var h = Holding(), seen = Set<String>()
+        for q in r.questions {
+            for read in q.reads + (q.toolReads ?? []) where !dropped.contains("entry:" + read.id) && keep(read.id) {
+                if seen.insert("e" + read.id).inserted { h.entries.append(read.id) }
+            }
+            for f in q.files ?? [] where !dropped.contains("file:" + f.sha) {
+                if seen.insert("f" + f.sha).inserted { h.files.append((f.sha, f.name)) }
+            }
+            for p in q.pictures ?? [] where p.node == nil && !dropped.contains("pic:" + p.sent) {
+                if seen.insert("p" + p.sent).inserted { h.pictures.append((p.sent, p.label)) }
+            }
+        }
+        return h
+    }
     func noteAnswer(chat: UUID, question: UUID, answer: UUID, marks: [Int: Int]) {
         editQuestion(chat, question) { q in
             q.answer = answer.uuidString

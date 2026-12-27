@@ -791,6 +791,11 @@ struct ContentView: View {
         #if DEBUG
         .overlay { if BlobParityRig.requested { BlobParityRig() } }   // blob pilot — old | new, the looks guard's rig
         .task { if BlobLabExport.requested { await BlobLabExport.run(store: store) } }   // blob pilot — the Lab's app stills
+        // Part E (ruling 10) — saved chats lose their copies of entries now Private or deleted: at launch, and on each change.
+        .task { await ChatCopies.sweepAll(router.chatStore, store: store, except: router.chat.id) }
+        .onReceive(NotificationCenter.default.publisher(for: ChatCopies.changed)) { _ in
+            Task { await ChatCopies.sweepAll(router.chatStore, store: store, except: router.chat.id) }
+        }
         #endif
         #if targetEnvironment(macCatalyst)
         // E fix-up 5 (L3) — T saw a blue outline round the whole window "appearing unpredictably": this highlight is

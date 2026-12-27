@@ -207,6 +207,118 @@ extension ChatRemembersSelfTest {
         t.row("C · \"Search the web instead\" leaves the chat's library switch where it was", lib.libraryOn(chat))
     }
 
+    /// Part E — what a chat holds and taking it back; ruling 10 (Private or deleted after a chat read it). Synthetic, on the
+    /// Sample Library and the stand-in.
+    static func copies(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        // E1 — the cut, pure.
+        let packet = """
+        ENTRIES READ IN FULL (the complete text of your most relevant entries — answer from these):
+        [1] Alpha · authored by you · 1 Jan 2026 — read in full
+        alpha body line one
+        alpha body line two
+
+        ———
+
+        [2] Bravo secret · authored by you · 2 Jan 2026 — read in full
+        bravo body words here
+
+        ENTRIES ON THIS TOPIC:
+        [3] Charlie · authored by you · 3 Jan 2026 — charlie gist
+        [4] Delta · authored by you · 4 Jan 2026 — delta gist
+
+        PASSAGES:
+        [5] Bravo secret · authored by you · 2 Jan 2026
+        bravo passage text
+        """
+        let cut = PacketCut.remove([2, 3, 5], from: packet)
+        t.row("E · the cut: the entry's block, line and passages become one line each; nothing of it is left; others untouched",
+              !cut.contains("Bravo") && !cut.contains("bravo") && !cut.contains("Charlie") && cut.contains("alpha body line two")
+                && cut.contains("[4] Delta") && cut.contains(PacketCut.line(2)) && cut.contains(PacketCut.line(3)) && cut.contains(PacketCut.line(5))
+                && PacketCut.remove([2, 3, 5], from: cut) == cut, cut)
+        t.row("E · the holding line counts entries, files and pictures",
+              ChatHoldingBar.line(.init(entries: ["a", "b", "c"], files: [("s", "f.pdf")], pictures: [])) == "This chat is holding 3 entries and 1 file"
+                && ChatHoldingBar.line(.init(entries: ["a"], files: [], pictures: [("p", "x")])) == "This chat is holding 1 entry and 1 picture")
+
+        guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("E · pointed at the stand-in", false); return }
+        let d = UserDefaults.standard
+        let savedAuto = d.object(forKey: "PlanCardAuto")
+        defer { d.set(savedAuto, forKey: "PlanCardAuto") }
+        d.set("send", forKey: "PlanCardAuto")
+        CloudBoundary.recordConsent(.anthropic)
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 }
+        var two: [(Node, String)] = []
+        for n in room where two.count < 2 {
+            let text = await store.readInFullText(nodeID: n.id)
+            if text.count > 400 { two.append((n, String(text.split(whereSeparator: \.isWhitespace).prefix(12).joined(separator: " ").prefix(60)))) }
+        }
+        guard two.count == 2 else { t.row("E · two Sample Library entries with text", false); return }
+        let (a, probeA) = two[0], (b, probeB) = two[1]
+        func has(_ body: [String: Any], _ s: String) -> Bool { allText(body).split(whereSeparator: \.isWhitespace).joined(separator: " ").contains(s) }
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+        let chat = ChatSession()
+        await lib.groundedSend(query: "Summarise \"\(a.title)\" in two lines.", store: store, chat: chat)
+        await lib.groundedSend(query: "Now summarise \"\(b.title)\" in two lines.", store: store, chat: chat)
+        let held = ChatReading.shared.holding(chat.id) { _ in true }
+        t.row("E · the chat is holding both entries it read", held.entries.contains(a.id) && held.entries.contains(b.id), "\(held.entries.count)")
+        // E2 — take one out: the next request is without it; the questions and answers stay; the other is still carried.
+        ChatReading.shared.drop(chat: chat.id, key: "entry:" + a.id)
+        ChatCopies.sweep(chat, store: store)
+        AnthropicClient.debugBodies = []
+        await lib.groundedSend(query: "Which of the two is longer?", store: store, chat: chat)
+        let bd = bodies().first
+        t.row("E · taken out: the next request has none of its text, the other entry's text is still there, the questions stay",
+              bd.map { !has($0, probeA) && has($0, probeB) && allText($0).contains("Summarise \"\(a.title)\"") && allText($0).contains("(taken out of this chat)") } == true,
+              bd == nil ? "nothing sent" : "")
+        t.row("E · taken out of the saved chat too, and out of what it holds",
+              !chat.messages.contains { ($0.modelText ?? "").contains(probeA) }
+                && !ChatReading.shared.holding(chat.id) { _ in true }.entries.contains(a.id))
+        // E3 — ruling 10: b marked Private after the chat read it: its copy leaves the saved chat, a one-time notice.
+        guard let k = store.nodes.firstIndex(where: { $0.id == b.id }) else { return }
+        store.nodes[k].isPrivate = true
+        store.registerCloudBoundary()
+        ChatCopies.sweep(chat, store: store)
+        let pend = ChatCopies.pending(chat.id, store: store)
+        t.row("E · marked Private after it was read: its copy is cut from the saved chat and the chat shows the notice once",
+              !chat.messages.contains { ($0.modelText ?? "").contains(probeB) } && pend.map(\.id) == [b.id] && pend.first?.gone == .private)
+        AnthropicClient.debugBodies = []
+        await lib.groundedSend(query: "Anything else?", store: store, chat: chat)
+        t.row("E · and no later request has it", bodies().allSatisfy { !has($0, probeB) && !allText($0).contains(b.title) })
+        ChatCopies.choose(chat, entry: b.id, remove: false)
+        t.row("E · \"Keep the chat as it is\": the notice goes and doesn't come back",
+              ChatCopies.pending(chat.id, store: store).isEmpty && { ChatCopies.sweep(chat, store: store); return ChatCopies.pending(chat.id, store: store).isEmpty }())
+        // "Remove those answers" on a second chat.
+        let chat2 = ChatSession()
+        store.nodes[k].isPrivate = false; store.registerCloudBoundary()
+        await lib.groundedSend(query: "Summarise \"\(b.title)\" in two lines.", store: store, chat: chat2)
+        await lib.groundedSend(query: "What is the capital of France?", store: store, chat: chat2)
+        store.nodes[k].isPrivate = true; store.registerCloudBoundary()
+        ChatCopies.sweep(chat2, store: store)
+        ChatCopies.choose(chat2, entry: b.id, remove: true)
+        let carry2 = await chat2.claudeCarry(existingIDs: Set(store.nodes.map(\.id)))
+        t.row("E · \"Remove those answers\": the exchange that read it goes, the rest of the chat stays and is carried again",
+              !chat2.messages.contains { $0.text.contains(b.title) } && chat2.messages.contains { $0.text == "What is the capital of France?" }
+                && carry2.dropped == 0 && !carry2.turns.isEmpty, "dropped \(carry2.dropped) · turns \(carry2.turns.count)")
+        store.nodes[k].isPrivate = false; store.registerCloudBoundary()
+        // E4 — deleted (a tombstone): the copy is cut, the exchange is not dropped, the notice says deleted.
+        let chat3 = ChatSession()
+        await lib.groundedSend(query: "Summarise \"\(a.title)\" in two lines.", store: store, chat: chat3)
+        await lib.groundedSend(query: "Thanks. And the weather on Mars?", store: store, chat: chat3)
+        ChatCopies.deleted.insert(a.id)
+        let carry3 = ChatSession.claudeHistory(chat3.messages, record: ChatReading.shared.record(chat3.id), privateIDs: [],
+                                               existingIDs: Set(store.nodes.map(\.id)).subtracting([a.id]), ledger: CloudLedger.shared)
+        let saved = ChatCopies.cut(chat3.messages, record: ChatReading.shared.record(chat3.id)!, remove: [a.id], droppedFiles: [])
+        let goneKinds = ChatCopies.gone(ChatReading.shared.record(chat3.id)!, nodes: Dictionary(store.nodes.filter { $0.id != a.id }.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x }))
+        t.row("E · deleted: its copy leaves the request and the saved chat, the rest is carried, the notice says deleted",
+              carry3.dropped == 0 && !carry3.turns.contains { $0.content.contains(probeA) } && carry3.turns.count >= 3
+                && saved.map { !$0.contains { ($0.modelText ?? "").contains(probeA) } } == true && goneKinds[a.id] == .deleted,
+              "dropped \(carry3.dropped) · turns \(carry3.turns.count)")
+        ChatCopies.deleted.remove(a.id)
+        t.row("E · an entry merely missing (no tombstone) is never treated as deleted",
+              ChatCopies.gone(ChatReading.shared.record(chat3.id)!, nodes: [:])[a.id] == nil)
+    }
+
     static func remember(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
         guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("remember: pointed at the stand-in", false); return }
         let d = UserDefaults.standard

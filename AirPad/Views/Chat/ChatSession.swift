@@ -1221,14 +1221,21 @@ final class ChatSession {
         var seenRead = Set<String>()
         var titles: [String: String] = [:]
         for m in chat where m.role == .assistant { for c in m.citations ?? [] { if let n = c.nodeID { titles[n] = c.title } } }
+        // Part E — what the user took back, and entries since deleted: cut out of the packets that carried them (by their
+        // number there), here as well as in the saved chat (the sweep), so the very next request is without them.
+        let droppedKeys = Set(record?.dropped ?? [])
+        func removed(_ id: String) -> Bool { droppedKeys.contains("entry:" + id) || (existingIDs.map { !$0.contains(id) } ?? false) }
+        var previousQ: ChatReadingRecord.Question? = nil
         for m in chat {
             if tainted { out.dropped += 1; continue }
             if m.role == .user {
                 lastUser = m
                 let q = record?.question(m.id)
                 lastQuestion = q
+                let prevQ = previousQ
+                previousQ = q
                 let ids = q.map { $0.reads.map(\.id) } ?? ledger.packetIDs(m.id)
-                guard let packet = m.modelText else {
+                guard var packet = m.modelText else {
                     out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
                     continue
                 }
@@ -1238,29 +1245,41 @@ final class ChatSession {
                     out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
                     continue
                 }
-                if ids.contains(where: privateIDs.contains) || (existingIDs.map { e in ids.contains { !e.contains($0) } } ?? false) {
+                if ids.contains(where: privateIDs.contains) {
                     tainted = true; out.dropped += 1; continue
+                }
+                if let q {
+                    // A file whose text was this message's material, taken back: the question goes as typed.
+                    if (q.files ?? []).contains(where: { !$0.whole && droppedKeys.contains("file:" + $0.sha) }) {
+                        out.turns.append(.init(role: "user", content: m.text, typed: [m.text])); continue
+                    }
+                    var numbers = Set(q.reads.filter { removed($0.id) }.compactMap(\.n))
+                    numbers.formUnion((prevQ?.toolReads ?? []).filter { removed($0.id) }.compactMap(\.n))
+                    if !numbers.isEmpty { packet = PacketCut.remove(numbers, from: packet) }
+                } else if existingIDs.map({ e in ids.contains { !e.contains($0) } }) ?? false {
+                    tainted = true; out.dropped += 1; continue   // an older version's question: nothing says where to cut
                 }
                 var t = CloudDraft.Turn(role: "user", content: packet, typed: [m.text])
                 for p in q?.pictures ?? [] {
+                    if p.node.map(removed) == true || droppedKeys.contains("pic:" + p.sent) { continue }
                     guard let d = bytes(p.sent) else { out.missingBytes += 1; continue }
                     t.pictures.append(ModelPicture(origin: p.node == nil ? .attached : .entry, nodeID: p.node, label: p.label, mediaType: p.type,
                                                    data: d, width: p.w, height: p.h, sourceHash: p.source, sentHash: p.sent, dHash: p.dHash))
                     out.heldPictures.insert(pictureKey(nodeID: p.node, label: p.label))
                 }
-                for f in q?.files ?? [] {
+                for f in q?.files ?? [] where !droppedKeys.contains("file:" + f.sha) {
                     out.heldFiles[f.sha] = f.name
                     guard f.whole else { continue }   // a file's text was in the message itself
                     guard let d = bytes(f.sha) else { out.missingBytes += 1; continue }
                     t.documents.append(ModelDocument(name: f.name, kind: ModelDocument.Kind(rawValue: f.kind) ?? .pdf, data: d, text: "",
                                                      pageCount: f.pages, sha256: f.sha))
                 }
-                for r in q?.reads ?? [] {
+                for r in q?.reads ?? [] where !removed(r.id) {
                     out.heldAny.insert(r.id)
                     if r.whole { out.heldWhole[r.id] = max(out.heldWhole[r.id] ?? 0, r.mod ?? 0) }
                     if let n = r.n { out.maxNumber = max(out.maxNumber, n) }
                 }
-                for id in ids where seenRead.insert(id).inserted { out.readEntries.append(CloudReadEntry(nodeID: id, title: titles[id] ?? "")) }
+                for id in ids where !removed(id) && seenRead.insert(id).inserted { out.readEntries.append(CloudReadEntry(nodeID: id, title: titles[id] ?? "")) }
                 for r in q?.toolReads ?? [] { if let n = r.n { out.maxNumber = max(out.maxNumber, n) } }
                 out.turns.append(t)
             } else {
@@ -1280,8 +1299,8 @@ final class ChatSession {
         }
         // The last question's tool reads wait for the next message (any earlier question's were carried by the one after).
         if !tainted, let lastQ = chat.last(where: { $0.role == .user }), let q = record?.question(lastQ.id), let tr = q.toolReads,
-           !tr.contains(where: { r in privateIDs.contains(r.id) || (existingIDs.map { e in !e.contains(r.id) } ?? false) }) {
-            out.pendingToolReads = tr.filter { out.heldWhole[$0.id] == nil }
+           !tr.contains(where: { r in privateIDs.contains(r.id) }) {
+            out.pendingToolReads = tr.filter { out.heldWhole[$0.id] == nil && !removed($0.id) }
         }
         return out
     }
@@ -2831,6 +2850,9 @@ final class ChatSession {
         if let resend = resendHandler { await resend(userText) } else { await send(userText) }
     }
 
+    /// Part E — the sweep's cut and ruling 10's "Remove those answers" (nothing streams meanwhile).
+    func replaceMessagesForCopies(_ m: [Message]) { guard !isStreaming else { return }; messages = m }
+    func removeMessagesForCopies(_ ids: Set<UUID>) { guard !isStreaming else { return }; messages.removeAll { ids.contains($0.id) } }
     nonisolated static func pictureKey(nodeID: String?, label: String) -> String { "\(nodeID ?? "-")|\(label)" }
     /// Review #1 — set by a re-ask of a question sent with "Ask without them"; read once by the Librarian.
     @ObservationIgnored var pendingWithoutLibrary = false

@@ -472,3 +472,138 @@ struct ClaudeEnteredPriceRow: View {
         return v
     }
 }
+
+// MARK: - Chat remembers (Part E): what the chat is holding, and ruling 10's notice
+
+/// A quiet bar above the composer: ruling 10's one-time notice for each entry the chat read that has since been marked
+/// Private or deleted (two choices), and "This chat is holding 3 entries and 1 file", which opens the list where any one can
+/// be taken back. Structure and today's styling; the wording and the look are T's (drafts).
+struct ChatHoldingBar: View {
+    let session: ChatSession
+    @Environment(CorpusStore.self) private var store
+    @Environment(\.appBodyFont) private var appFont
+    @State private var showList = false
+
+    private var holding: ChatReading.Holding {
+        ChatReading.shared.holding(session.id) { id in
+            store.nodes.first(where: { $0.id == id }).map { !$0.isPrivate } ?? false
+        }
+    }
+
+    static func line(_ h: ChatReading.Holding) -> String {
+        var parts: [String] = []
+        if !h.entries.isEmpty { parts.append("\(h.entries.count) \(h.entries.count == 1 ? "entry" : "entries")") }
+        if !h.files.isEmpty { parts.append("\(h.files.count) \(h.files.count == 1 ? "file" : "files")") }
+        if !h.pictures.isEmpty { parts.append("\(h.pictures.count) \(h.pictures.count == 1 ? "picture" : "pictures")") }
+        let list = parts.count > 1 ? parts.dropLast().joined(separator: ", ") + " and " + parts.last! : parts.first ?? ""
+        return "This chat is holding \(list)"
+    }
+
+    var body: some View {
+        let pending = ChatCopies.pending(session.id, store: store)
+        let h = holding
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(pending, id: \.id) { p in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(ChatCopies.noticeText(p.gone))
+                        .font(appFont.font(size: 13, relativeTo: .footnote))
+                        .foregroundStyle(AppearancePalette.ink.opacity(0.8))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 14) {
+                        Button(ChatCopies.keepLabel) { ChatCopies.choose(session, entry: p.id, remove: false) }
+                            .accessibilityIdentifier("chat.notice.keep")
+                        Button(ChatCopies.removeLabel) { ChatCopies.choose(session, entry: p.id, remove: true) }
+                            .accessibilityIdentifier("chat.notice.remove")
+                    }
+                    .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                    .foregroundStyle(Color(hexString: "1B59C2"))
+                    .buttonStyle(.plain)
+                }
+                .accessibilityIdentifier("chat.notice")
+            }
+            if !h.isEmpty {
+                Button { showList = true } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "tray.full").font(.system(size: 11, weight: .semibold))
+                        Text(Self.line(h)).font(appFont.font(size: 12, relativeTo: .caption1))
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.55))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.holding")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, pending.isEmpty && h.isEmpty ? 0 : 6)
+        .task(id: session.id) { ChatCopies.sweep(session, store: store) }
+        .onReceive(NotificationCenter.default.publisher(for: ChatCopies.changed)) { _ in ChatCopies.sweep(session, store: store) }
+        .sheet(isPresented: $showList) {
+            ChatHoldingList(session: session).environment(store).presentationDetents([.medium, .large])
+        }
+    }
+}
+
+/// The list behind the holding line: each entry, file and picture the chat holds, with "Take out" (draft). Taken out = out of
+/// every later request; the questions and answers stay.
+struct ChatHoldingList: View {
+    let session: ChatSession
+    @Environment(CorpusStore.self) private var store
+    @Environment(\.appBodyFont) private var appFont
+    @Environment(\.dismiss) private var dismiss
+
+    /// "The next question re-reads the rest · about 2¢" (Claude, while the chat's cache is warm: a take-back rewrites it once).
+    private var rereadLine: String? {
+        guard case .anthropic(let model) = ModelRouter.active, let p = ClaudePrices.price(for: model),
+              let at = ChatSession.claudeCacheAt[session.id], Date().timeIntervalSince(at) < 300,
+              let carry = session.lastCarry else { return nil }
+        let tokens = Double(carry.turns.reduce(0) { $0 + $1.content.count }) / CostEstimate.charsPerToken
+        let usd = tokens * p.input * ClaudePrices.cacheWriteFactor / 1_000_000
+        return "The next question re-reads the rest · about \(ClaudePrices.dollars(usd))"
+    }
+
+    var body: some View {
+        let h = ChatReading.shared.holding(session.id) { id in store.nodes.first(where: { $0.id == id }).map { !$0.isPrivate } ?? false }
+        NavigationStack {
+            List {
+                if !h.entries.isEmpty {
+                    Section("Entries") {
+                        ForEach(h.entries, id: \.self) { id in
+                            row(store.nodes.first { $0.id == id }?.title.nilIfEmpty ?? "Untitled entry", key: "entry:" + id)
+                        }
+                    }
+                }
+                if !h.files.isEmpty {
+                    Section("Files") { ForEach(h.files, id: \.sha) { f in row(f.name, key: "file:" + f.sha) } }
+                }
+                if !h.pictures.isEmpty {
+                    Section("Pictures") { ForEach(h.pictures, id: \.sent) { p in row(p.label, key: "pic:" + p.sent) } }
+                }
+                if let rereadLine {
+                    Text(rereadLine).font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(ChatTypography.secondaryText)
+                }
+            }
+            .navigationTitle("What this chat holds")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+
+    private func row(_ title: String, key: String) -> some View {
+        HStack {
+            Text(title).font(appFont.font(size: 15, relativeTo: .body)).lineLimit(2)
+            Spacer()
+            Button("Take out") {
+                ChatReading.shared.drop(chat: session.id, key: key)
+                ChatCopies.sweep(session, store: store)
+            }
+            .font(appFont.font(size: 14, weight: .semibold, relativeTo: .subheadline))
+            .foregroundStyle(Color(hexString: "1B59C2"))
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.holding.takeOut")
+        }
+    }
+}
+
+private extension String { var nilIfEmpty: String? { isEmpty ? nil : self } }

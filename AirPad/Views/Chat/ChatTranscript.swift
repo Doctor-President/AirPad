@@ -97,6 +97,7 @@ struct ChatTranscript: View {
         #endif
         VStack(spacing: 0) {
             transcript
+            ChatHoldingBar(session: session)   // Part E — what the chat holds; ruling 10's notice
             if let error = session.lastError {
                 errorBanner(error)
             }

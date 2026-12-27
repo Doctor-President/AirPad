@@ -77,7 +77,7 @@ enum MacWebKeySelfTest {
         row("search route picks Brave", exec is BraveSearchToolExecutor, String(describing: type(of: exec)))
 
         // 2. The search itself: the request reaches the provider with the key (the stub logs token=match).
-        let result = await exec.execute(name: AgentTools.webSearch, arguments: ["query": "stub test query", "count": 3])
+        let result = await exec.execute(name: AgentTools.webSearch, arguments: ["query": "stub test query", "count": 3], ownWords: [])
         row("search returned the stub's result", result.links.contains { $0.url.contains("example.com/stub") }, "\(result.links.count) link(s)")
 
         // 3. Reopened, Settings shows a key (the field is filled from the Keychain).

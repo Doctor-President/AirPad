@@ -981,8 +981,8 @@ enum HostWebSelfTest {
         let d = UserDefaults.standard
         let priorBase = d.string(forKey: "WebSearchBaseURL")
         d.set("http://127.0.0.1:1", forKey: "WebSearchBaseURL")
-        let brave = await BraveSearchToolExecutor(apiKey: "stub").execute(name: AgentTools.webSearch, arguments: ["query": "Which world leaders have died since 2024?"])
-        let tavily = await TavilySearchToolExecutor(apiKey: "stub").execute(name: AgentTools.webSearch, arguments: ["query": "Which world leaders have died since 2024?"])
+        let brave = await BraveSearchToolExecutor(apiKey: "stub").execute(name: AgentTools.webSearch, arguments: ["query": "Which world leaders have died since 2024?"], ownWords: [])
+        let tavily = await TavilySearchToolExecutor(apiKey: "stub").execute(name: AgentTools.webSearch, arguments: ["query": "Which world leaders have died since 2024?"], ownWords: [])
         if let priorBase { d.set(priorBase, forKey: "WebSearchBaseURL") } else { d.removeObject(forKey: "WebSearchBaseURL") }
         row("brave-unreachable-is-a-failure", brave.failed && brave.links.isEmpty, brave.textForModel)
         row("tavily-unreachable-is-a-failure", tavily.failed && tavily.links.isEmpty, tavily.textForModel)

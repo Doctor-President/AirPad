@@ -183,11 +183,15 @@ extension WebEvidence {
         if webKey {
             let executor = WebSearchBackend.make()
             let window = SearchFreshness.forTurn(question: question, query: searchQuery)
+            // Part A (F21) — the app's own words for a small model's search pass the Private check like Claude's: they
+            // were written from the chat's earlier questions and answers, and an answer may have read a Private entry.
+            let own = chat.typedInChat
             result = await executor.execute(name: AgentTools.webSearch,
-                                            arguments: ["query": searchQuery, "count": AppleWebQuery.requestCount, "freshness": window.rawValue])
+                                            arguments: ["query": searchQuery, "count": AppleWebQuery.requestCount, "freshness": window.rawValue],
+                                            ownWords: own)
             firstLinks = result.links
             // Sweep 2b · 1d follow-up — too few articles after the drop → the turn's second search (`topStoriesTopUp`)
-            if topStories { result = await topStoriesTopUp(result, executor: executor, freshness: window) }
+            if topStories { result = await topStoriesTopUp(result, executor: executor, freshness: window, ownWords: own) }
         }
         let web = result.links.filter { AppleWebGrounding.live29 || !AppleWebQuery.isSocial($0.url) }
         let wiki = await wikiSources
@@ -212,15 +216,16 @@ extension WebEvidence {
     /// the top page's text (`fetchTop`, a factual question) and the Wikipedia articles join; every passage reranked against
     /// `query` within the model's budget.
     static func hostEvidence(_ result: ToolResult, appSearch: Bool, fetchTop: Bool, executor: ToolExecutor,
-                             wiki: [Source]?, query: String, budget: Budget, callStart: Int = 0, topStories: Bool = false) async
+                             wiki: [Source]?, query: String, budget: Budget, callStart: Int = 0, topStories: Bool = false,
+                             ownWords: [String]) async
         -> (links: [ToolLink], scored: [Scored], ms: Int, sources: [Source]) {
         // Sweep 2b · 1d follow-up — too few articles after the drop → the turn's second search (`topStoriesTopUp`)
-        let result = appSearch && topStories ? await topStoriesTopUp(result, executor: executor) : result
+        let result = appSearch && topStories ? await topStoriesTopUp(result, executor: executor, ownWords: ownWords) : result
         let web = WebGrounding.hostLinks(result.links)
         var sources = web.map(source)
         if appSearch {
             if fetchTop, let top = web.first {
-                let page = await executor.execute(name: AgentTools.fetchURL, arguments: ["url": top.url])
+                let page = await executor.execute(name: AgentTools.fetchURL, arguments: ["url": top.url], ownWords: ownWords)
                 if !page.failed, !page.textForModel.hasPrefix("Couldn't fetch"), !page.textForModel.hasPrefix("Invalid URL") {
                     sources[0] = Source(title: top.title, url: top.url, published: top.published, wikipedia: false,
                                         text: (top.snippet ?? "") + "\n" + String(page.textForModel.prefix(pageChars)))
@@ -285,14 +290,14 @@ extension WebEvidence {
         links.filter { !AppleWebQuery.isSocial($0.url) && !isFrontOrSectionPage($0.url) }.count
     }
     static func topStoriesTopUp(_ first: ToolResult, executor: ToolExecutor, count: Int = AppleWebQuery.requestCount,
-                                freshness: SearchFreshness = .day) async -> ToolResult {
+                                freshness: SearchFreshness = .day, ownWords: [String] = []) async -> ToolResult {
         let have = topStoriesArticleCount(first.links)
         guard have < topStoriesMin, !first.rateLimited, !first.unavailable else { return first }
         #if DEBUG
         let start = WebTrace.shared.ms
         #endif
         let second = await executor.execute(name: AgentTools.webSearch, arguments: ["query": topStoriesRetryQuery, "count": count,
-                                                                                    "freshness": freshness.rawValue])
+                                                                                    "freshness": freshness.rawValue], ownWords: ownWords)
         #if DEBUG
         WebTrace.shared.note("tool", ["name": AgentTools.webSearch, "id": "app_search_retry", "startMs": start,
                                       "args": ["query": topStoriesRetryQuery], "links": WebTrace.links(second.links),

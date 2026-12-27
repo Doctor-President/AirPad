@@ -626,10 +626,12 @@ final class ChatSession {
         let priorTurns = Array(messages.dropLast(searchActivity == nil ? 1 : 2))
         var cloudDropped = 0
         let history: [ModelRouter.WireMessage]
+        var cloudTurns: [CloudDraft.Turn] = []   // Part A — the same history with its tags (what the user typed)
         if cloudModel != nil {
             let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
             let h = Self.cloudHistory(priorTurns, privateIDs: privateIDs, ledger: CloudLedger.shared)
             history = h.turns.map { ["role": $0.role, "content": $0.content] }
+            cloudTurns = h.turns
             cloudDropped = h.dropped
         } else {
             history = Self.historyWire(priorTurns, replayFrom: replayFrom, reserveChars: systemPrompt.count + modelText.count, windowTokens: numCtx)
@@ -682,13 +684,12 @@ final class ChatSession {
                 // reaches the cloud only if it was built inside `CloudBoundary.building`.
                 if packetTurn && !CloudBoundary.building { throw CloudBoundaryError.routeChanged }
                 cloudReads = packetTurn ? (packetReads ?? []) : []
+                // Part A — this turn's message is material (the packet) with the typed question tagged inside it.
                 var draft = CloudDraft(model: cloudModel, system: systemPrompt,
-                                       messages: CloudDraft.alternating(history.map { .init(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
-                                                                        + [.init(role: "user", content: modelText)]),
+                                       messages: CloudDraft.alternating(cloudTurns + [.init(role: "user", content: modelText, typed: [displayText])]),
                                        maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: cloudReads)
                 draft.pictures = pictures   // vision — checked by `seal` (the fourth check), sent as image blocks
                 draft.documents = documents // step 6 — attached PDFs, checked by `seal` (text + the fifth check), sent whole
-                draft.userTypedHistory = history.filter { $0["role"] == "user" }.compactMap { $0["content"] }
                 var sealed = try await CloudBoundary.seal(draft)
                 // Librarian rebuild step 4 — the cost before sending, from the sealed request (what will really go). The
                 // card shows per the hand's setting; while it waits nothing is sent and the turn clock is off.
@@ -725,11 +726,9 @@ final class ChatSession {
                         cloudReads = []
                         sentPictures = pictures.filter { $0.origin == .attached }
                         var bare = CloudDraft(model: cloudModel, system: prompt,
-                                              messages: CloudDraft.alternating(history.map { .init(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
-                                                                               + [.init(role: "user", content: displayText)]),
+                                              messages: CloudDraft.alternating(cloudTurns + [.init(role: "user", content: displayText, typed: [displayText])]),
                                               maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: [])
                         bare.pictures = sentPictures
-                        bare.userTypedHistory = draft.userTypedHistory
                         sealed = try await CloudBoundary.seal(bare)
                         estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: false))
                         lastEstimate = estimate
@@ -1107,6 +1106,8 @@ final class ChatSession {
         return base + "\n\n(The web results behind this answer:\n" + lines.joined(separator: "\n") + ")"
     }
     static let carriedHistoryLimit = 5
+    /// Part A — everything the user typed in this chat (the Private check's exemption: their own words are theirs to send).
+    var typedInChat: [String] { messages.filter { $0.role == .user }.map(\.text) + [pendingUser].compactMap { $0 } }
     /// The answer whose sources go with the next question: the last answer, if it came from a search.
     nonisolated static func sourcedLastAnswer(_ chat: [Message]) -> UUID? {
         guard let last = chat.last(where: { $0.role == .assistant }), last.webSources?.isEmpty == false else { return nil }
@@ -1141,10 +1142,10 @@ final class ChatSession {
     /// cites a private entry, or when a cloud answer read one. Everything after is left out too because a later answer
     /// (a local model's, written while private entries were showing) can quote what an earlier turn read.
     nonisolated static func cloudHistory(_ msgs: [Message], privateIDs: Set<String>, ledger: CloudLedgerReading)
-        -> (turns: [(role: String, content: String)], dropped: Int) {
+        -> (turns: [CloudDraft.Turn], dropped: Int) {
         let chat = withoutDeclined(msgs.filter { $0.role != .activity })
         let sourced = sourcedLastAnswer(chat)
-        var turns: [(role: String, content: String)] = []
+        var turns: [CloudDraft.Turn] = []
         var tainted = false, dropped = 0
         var lastUser: Message? = nil
         for m in chat {
@@ -1165,7 +1166,10 @@ final class ChatSession {
                 }
             }
             if tainted { dropped += 1; continue }
-            turns.append((m.role == .user ? "user" : "assistant", Self.historyText(m, carrySources: m.id == sourced)))
+            // Part A — a question goes as the user typed it, tagged as theirs; an answer is material (scanned).
+            let text = Self.historyText(m, carrySources: m.id == sourced)
+            turns.append(m.role == .user ? CloudDraft.Turn(role: "user", content: text, typed: [m.text])
+                                         : CloudDraft.Turn(role: "assistant", content: text))
         }
         return (turns, dropped)
     }
@@ -1346,14 +1350,16 @@ final class ChatSession {
                         #else
                         let callStart = 0
                         #endif
-                        var result = await executor.execute(name: call.name, arguments: args)
+                        // Part A (F21) — the words are checked first: the model's own and the app's (the app words a small
+                        // model's search from the chat's earlier questions and answers).
+                        var result = await executor.execute(name: call.name, arguments: args, ownWords: typedInChat)
                         #if DEBUG
                         WebTrace.shared.note("tool", ["name": call.name, "id": call.id, "startMs": callStart,
                                                       "args": args.mapValues { "\($0)" }, "links": WebTrace.links(result.links),
                                                       "failed": result.failed, "rateLimited": result.rateLimited,
                                                       "text": String(result.textForModel.prefix(12_000))])
                         #endif
-                        if call.name == AgentTools.webSearch {
+                        if call.name == AgentTools.webSearch, !result.notSentPrivate {
                             // Social / video hosts out; then the pipeline: the app's search adds the Wikipedia articles and,
                             // for a factual question, the top page's text (the read); every passage is reranked by meaning
                             // against the query and only those above the floor reach the model, numbered by source.
@@ -1364,7 +1370,8 @@ final class ChatSession {
                             let wiki = call.id == "app_search" ? await wikiTask?.value : nil
                             let rr = await WebEvidence.hostEvidence(result, appSearch: call.id == "app_search", fetchTop: prefetch == .searchAndFetch,
                                                                     executor: executor, wiki: wiki, query: q, budget: budget, callStart: callStart,
-                                                                    topStories: call.id == "app_search" && WebGrounding.isTopStories(displayText))
+                                                                    topStories: call.id == "app_search" && WebGrounding.isTopStories(displayText),
+                                                                    ownWords: typedInChat)
                             result = ToolResult(textForModel: result.textForModel, links: rr.links, rateLimited: result.rateLimited,
                                                 unavailable: result.unavailable, failed: result.failed)
                         }
@@ -1467,7 +1474,8 @@ final class ChatSession {
                     switch backend {
                     case .ollama(let endpoint, let model):
                         let next = Self.serverContinuation(ServerLoopState(working: working, endpoint: endpoint, model: model, links: citationLinks,
-                                                                           steps: step, tools: turnTools, question: displayText),
+                                                                           steps: step, tools: turnTools, question: displayText,
+                                                                           ownWords: typedInChat),
                                                            executor: executor)
                         let offer: @Sendable (URLRequest) -> Void = { req in
                             Task { @MainActor in
@@ -1674,6 +1682,7 @@ final class ChatSession {
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         let h = Self.cloudHistory(priorTurns, privateIDs: privateIDs, ledger: CloudLedger.shared)
         let history = h.turns.map { ["role": $0.role, "content": $0.content] }
+        let cloudTurns = h.turns
         let maxTokens = ModelProfile.profile(for: route).answerCap(AnswerCap.route(question: displayText, library: false), think: false) ?? 4_096
         toolRunaway = RunawayGuard()
         armTurnLimit()
@@ -1703,10 +1712,8 @@ final class ChatSession {
 
         do {
             var draft = CloudDraft(model: cloudModel, system: systemPrompt,
-                                   messages: CloudDraft.alternating(history.map { .init(role: $0["role"] ?? "user", content: $0["content"] ?? "") }
-                                                                    + [.init(role: "user", content: displayText)]),
+                                   messages: CloudDraft.alternating(cloudTurns + [.init(role: "user", content: displayText, typed: [displayText])]),
                                    maxTokens: maxTokens, typedQuestion: displayText, readEntries: [])
-            draft.userTypedHistory = history.filter { $0["role"] == "user" }.compactMap { $0["content"] }
             draft.tools = ClaudeSearch.toolSet(runner)
             let sealed = try await CloudBoundary.seal(draft)
             // The cost before sending (step 4), with the searches counted (one when the question looks searchable).
@@ -1931,6 +1938,8 @@ final class ChatSession {
         let tools: [[String: Any]]?
         let question: String
         var activities: [ToolActivity] = []
+        /// Part A — everything the user typed in the chat (the Private check's exemption for the copy's searches).
+        var ownWords: [String] = []
     }
 
     /// What follows a handed-over server search step: read the reply; tool calls → run them (the provider's results,
@@ -1956,18 +1965,21 @@ final class ChatSession {
                 case AgentTools.webSearch:
                     var args = call.arguments
                     args["count"] = AppleWebQuery.requestCount
-                    let result = await executor.execute(name: call.name, arguments: args)
+                    let result = await executor.execute(name: call.name, arguments: args, ownWords: s.ownWords)
                     let links = Array(WebGrounding.hostLinks(result.links).prefix(WebEvidence.hostWebBudget(model: s.model).topK))
-                    s.activities.append(.init(icon: "magnifyingglass", label: links.isEmpty ? "Searched the web — nothing relevant" : "Searched the web",
+                    s.activities.append(.init(icon: "magnifyingglass",
+                                              label: result.notSentPrivate ? ToolResult.notSentRowLabel
+                                                : links.isEmpty ? "Searched the web — nothing relevant" : "Searched the web",
                                               detail: call.arguments["query"] as? String, links: links))
                     content = links.isEmpty ? result.textForModel : WebGrounding.packet(links, start: s.links.count, now: Date())
                     s.links += links
                 case AgentTools.fetchURL:
                     let url = (call.arguments["url"] as? String) ?? ""
-                    let result = await executor.execute(name: call.name, arguments: call.arguments)
-                    s.activities.append(.init(icon: "doc.text", label: result.pageCut?.userLabel ?? "Fetched a page", detail: url, links: []))
+                    let result = await executor.execute(name: call.name, arguments: call.arguments, ownWords: s.ownWords)
+                    s.activities.append(.init(icon: "doc.text", label: result.notSentPrivate ? ToolResult.notReadRowLabel
+                                                : result.pageCut?.userLabel ?? "Fetched a page", detail: url, links: []))
                     let n = s.links.firstIndex { WebGrounding.normalize($0.url) == WebGrounding.normalize(url) }
-                    content = result.failed ? result.textForModel
+                    content = result.failed || result.notSentPrivate ? result.textForModel
                         : WebGrounding.fetchedPage(index: n.map { $0 + 1 }, title: n.map { s.links[$0].title }, url: url, text: result.textForModel)
                             + (result.pageCut?.modelNote(canAskMore: false) ?? "")
                 default:
@@ -2106,7 +2118,9 @@ final class ChatSession {
         switch call.name {
         case AgentTools.webSearch:
             icon = "magnifyingglass"
-            if result.unavailable {
+            if result.notSentPrivate {
+                label = ToolResult.notSentRowLabel   // Part A: nothing was sent, and the row says so
+            } else if result.unavailable {
                 // NOTHING searched — the backend isn't configured. Reuse the executor's own
                 // factual line so the chip AGREES with the model's prose (never "no results",
                 // which would assert a search that never happened).
@@ -2119,7 +2133,8 @@ final class ChatSession {
             detail = call.arguments["query"] as? String
         case AgentTools.fetchURL:
             icon = "doc.text"
-            label = result.pageCut?.userLabel ?? "Fetched a page"   // fix-up 2 (A5): said when a page was cut
+            label = result.notSentPrivate ? ToolResult.notReadRowLabel
+                : result.pageCut?.userLabel ?? "Fetched a page"   // fix-up 2 (A5): said when a page was cut
             detail = call.arguments["url"] as? String
         default:
             icon = "wrench.and.screwdriver"

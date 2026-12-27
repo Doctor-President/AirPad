@@ -440,12 +440,17 @@ struct ClaudeLoopState: @unchecked Sendable {
             let q = (input["query"] as? String) ?? question
             var args = input
             args["count"] = AppleWebQuery.requestCount
-            let result = await executor.execute(name: name, arguments: args)
+            // Part A (F21) — the words are checked before they go; a search the check keeps back is listed, not sent.
+            let result = await executor.execute(name: name, arguments: args, ownWords: sealed.draft.ownWords)
+            if result.notSentPrivate {
+                activities.append(.init(icon: "magnifyingglass", label: ToolResult.notSentRowLabel, detail: q, links: []))
+                return (result.textForModel, true)
+            }
             if result.rateLimited { rateLimited = true }
             var links = WebGrounding.hostLinks(result.links)
             if !background, !links.isEmpty {
                 links = await WebEvidence.hostEvidence(result, appSearch: false, fetchTop: false, executor: executor, wiki: nil,
-                                                       query: q, budget: WebEvidence.claudeWebBudget).links
+                                                       query: q, budget: WebEvidence.claudeWebBudget, ownWords: sealed.draft.ownWords).links
             } else {
                 links = Array(links.prefix(WebEvidence.claudeWebBudget.topK))
             }
@@ -468,7 +473,11 @@ struct ClaudeLoopState: @unchecked Sendable {
                 activities.append(.init(icon: "doc.text", label: "Didn't read a private address", detail: nil, links: []))
                 return ("That address is on a private network; AirPad doesn't read it for a cloud model.", true)
             }
-            let result = await executor.execute(name: name, arguments: input)
+            let result = await executor.execute(name: name, arguments: input, ownWords: sealed.draft.ownWords)
+            if result.notSentPrivate {
+                activities.append(.init(icon: "doc.text", label: ToolResult.notReadRowLabel, detail: url, links: []))
+                return (result.textForModel, true)
+            }
             activities.append(.init(icon: "doc.text", label: result.pageCut?.userLabel ?? "Fetched a page", detail: url, links: []))
             guard !result.failed, !result.textForModel.hasPrefix("Couldn't fetch"), !result.textForModel.hasPrefix("Invalid URL") else {
                 return (result.textForModel, true)

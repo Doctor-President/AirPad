@@ -2015,6 +2015,8 @@ struct ToolResult: Sendable {
     var failed: Bool = false
     /// Fix-up 2 (A5) — a fetched page that was cut: which characters of its readable text were sent, of how many.
     var pageCut: PageCut? = nil
+    /// Chat remembers (Part A) — the Private check kept this call back: nothing reached the provider.
+    var notSentPrivate: Bool = false
 }
 
 /// One tool call the model requested (OpenAI shape). `argumentsJSON` is the raw
@@ -2045,8 +2047,37 @@ struct AgentTurn: Sendable {
 /// `BraveSearchToolExecutor` (BYO Brave key) with `WebSearchUnavailableExecutor` as the
 /// keyless state; a thin-relay implementation drops in behind the SAME method later
 /// without touching the loop.
+///
+/// Chat remembers (Part A, F21) — an executor runs only a `CheckedOutbound`: a search's words and a page's address pass
+/// `CloudBoundary.checkOutbound` first, on every route, so no caller can reach a provider unchecked. Callers use
+/// `execute(name:arguments:ownWords:)`, which checks and, when the check keeps the call back, returns a result that says
+/// so (`notSentPrivate`) without running anything.
 protocol ToolExecutor: Sendable {
-    func execute(name: String, arguments: [String: Any]) async -> ToolResult
+    func run(_ call: CheckedOutbound) async -> ToolResult
+}
+extension ToolExecutor {
+    /// `ownWords`: everything the user typed in this chat (theirs to send).
+    func execute(name: String, arguments: [String: Any], ownWords: [String]) async -> ToolResult {
+        switch await CloudBoundary.checkOutbound(name: name, arguments: arguments, ownWords: ownWords) {
+        case .success(let call): return await run(call)
+        case .failure: return .notSentPrivate(name)
+        }
+    }
+}
+extension ToolResult {
+    /// A search or page read the Private check kept back: nothing was sent. The model is told plainly; the app's row
+    /// says so under the answer.
+    static func notSentPrivate(_ name: String) -> ToolResult {
+        var r = ToolResult(textForModel: name == AgentTools.fetchURL
+                           ? "That page wasn't read: its address matched an entry the user marked Private, and AirPad doesn't send those. Answer without it."
+                           : "That search wasn't sent: its words matched an entry the user marked Private, and AirPad doesn't send those to a search provider. Answer without it, or search with other words.",
+                           links: [])
+        r.notSentPrivate = true
+        return r
+    }
+    /// The words of the row under the answer for a call that wasn't sent (draft, T's to reword).
+    static let notSentRowLabel = "Search not sent: its words matched an entry marked Private"
+    static let notReadRowLabel = "Page not read: its address matched an entry marked Private"
 }
 
 /// The FIXED tool contract — identical names/shapes in the test executor AND the
@@ -2253,7 +2284,7 @@ extension ModelRouter {
 /// agreement (breaks on markup change, blocks under volume) and was the only path that sent
 /// user text somewhere T didn't deliberately choose.
 struct WebSearchUnavailableExecutor: ToolExecutor {
-    func execute(name: String, arguments: [String: Any]) async -> ToolResult {
+    func run(_ call: CheckedOutbound) async -> ToolResult {
         ToolResult(textForModel: "Web search requires a Brave Search API key, which can be added in Settings.", links: [], unavailable: true)
     }
 }
@@ -2359,7 +2390,8 @@ struct WebSearchMockExecutor: ToolExecutor {
             """),
     ]
 
-    func execute(name: String, arguments: [String: Any]) async -> ToolResult {
+    func run(_ call: CheckedOutbound) async -> ToolResult {
+        let name = call.name, arguments = call.arguments
         // `-WebSearchMockDelayMs n` — a live search's latency, so a UI test can SEE the tool status line.
         let delay = UserDefaults.standard.integer(forKey: "WebSearchMockDelayMs")
         if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000) }
@@ -2629,7 +2661,8 @@ final class BraveSearchToolExecutor: ToolExecutor, @unchecked Sendable {
     /// live-31 (3) — this search's request to the provider failed (`ToolResult.failed`).
     private var requestFailed = false
 
-    func execute(name: String, arguments: [String: Any]) async -> ToolResult {
+    func run(_ call: CheckedOutbound) async -> ToolResult {
+        let name = call.name, arguments = call.arguments
         switch name {
         case AgentTools.webSearch:
             let query = (arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2825,7 +2858,8 @@ final class TavilySearchToolExecutor: ToolExecutor, @unchecked Sendable {
     /// live-31 (3) — this search's request to the provider failed (`ToolResult.failed`).
     private var requestFailed = false
 
-    func execute(name: String, arguments: [String: Any]) async -> ToolResult {
+    func run(_ call: CheckedOutbound) async -> ToolResult {
+        let name = call.name, arguments = call.arguments
         switch name {
         case AgentTools.webSearch:
             let query = (arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

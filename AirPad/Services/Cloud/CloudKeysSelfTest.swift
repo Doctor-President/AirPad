@@ -38,6 +38,7 @@ enum CloudKeysSelfTest {
             PrivateEntries.shared.debugSetRevealed(false)
         }
         if wants("pure") { await pure(t); store.registerCloudBoundary() }
+        if wants("boundary") { await ChatRemembersSelfTest.boundary(t); store.registerCloudBoundary() }   // chat remembers, Part A
         if wants("net") { await net(t) }
         if wants("search") { await search(store: store, t: t) }   // Librarian rebuild step 5
         if wants("files") { await files(store: store, t: t) }     // Librarian rebuild step 6
@@ -150,9 +151,10 @@ enum CloudKeysSelfTest {
             CloudBoundary.recordConsent(.anthropic)
             CloudBoundary.privateEntries = { [mark] }
             let draft = CloudDraft(model: "claude-sonnet-5-5", system: "s",
-                                   messages: [.init(role: "user", content: "What's in my harbour tide notebook?"), .init(role: "assistant", content: "I can't see it."),
-                                              .init(role: "user", content: "Something else entirely")],
-                                   maxTokens: 10, typedQuestion: "Something else entirely", userTypedHistory: ["What's in my harbour tide notebook?"], readEntries: [])
+                                   messages: [.init(role: "user", content: "What's in my harbour tide notebook?", typed: ["What's in my harbour tide notebook?"]),
+                                              .init(role: "assistant", content: "I can't see it."),
+                                              .init(role: "user", content: "Something else entirely", typed: ["Something else entirely"])],
+                                   maxTokens: 10, typedQuestion: "Something else entirely", readEntries: [])
             let sealed = try? await CloudBoundary.seal(draft)
             t.row("guard: an earlier question the user typed (naming a private title) doesn't block later turns", sealed != nil)
         }

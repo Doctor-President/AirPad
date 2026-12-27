@@ -104,8 +104,8 @@ enum WebEvidenceSelfTest {
         // merged without duplicates; 3 or more → no second search.
         final class Spy: ToolExecutor, @unchecked Sendable {
             var calls: [[String: String]] = []
-            func execute(name: String, arguments: [String: Any]) async -> ToolResult {
-                calls.append(arguments.mapValues { "\($0)" })
+            func run(_ call: CheckedOutbound) async -> ToolResult {
+                calls.append(call.arguments.mapValues { "\($0)" })
                 return ToolResult(textForModel: "", links: (articles + [fronts[0]]).map { ToolLink(title: "T", url: $0, snippet: "s") })
             }
             let articles: [String], fronts: [String]
@@ -382,13 +382,13 @@ enum WebRetrievalRun {
                         let args: [String: Any] = ["query": sq.query, "count": AppleWebQuery.requestCount,
                                                    "freshness": SearchFreshness.forTurn(question: q, query: sq.query).rawValue]
                         let start = WebTrace.shared.ms
-                        let result = await executor.execute(name: AgentTools.webSearch, arguments: args)
+                        let result = await executor.execute(name: AgentTools.webSearch, arguments: args, ownWords: [q])
                         WebTrace.shared.note("tool", ["name": AgentTools.webSearch, "id": "app_search", "startMs": start,
                                                       "args": args.mapValues { "\($0)" }, "links": WebTrace.links(result.links),
                                                       "failed": result.failed, "rateLimited": result.rateLimited, "text": ""])
                         let rr = await WebEvidence.hostEvidence(result, appSearch: true, fetchTop: plan.prefetch == "searchAndFetch",
                                                                 executor: executor, wiki: await wiki, query: sq.wikiQuery,
-                                                                budget: WebEvidence.hostWebBudget(model: models[tier]), callStart: start)
+                                                                budget: WebEvidence.hostWebBudget(model: models[tier]), callStart: start, ownWords: [q])
                         query = sq.query; links = rr.links; didSearch = true
                         text = links.isEmpty ? "" : WebGrounding.appSearchTurn(query: sq.query, question: q, links: links, now: Date())
                     }

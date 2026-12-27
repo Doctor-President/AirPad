@@ -1,0 +1,76 @@
+{
+ "_doc": "Part J Tier 2 web rows (s65): the search-using turns of cases-web.json (W1\u2013W4), run against the fixed stub with --echo-other (no real provider, no key). Graded for search behaviour only (grade_web.py): answers can't be judged against synthetic results.",
+ "library": "sample",
+ "chats": [
+  {
+   "id": "news-t",
+   "turns": [
+    {
+     "id": "W1",
+     "type": "news-top",
+     "mode": "general",
+     "question": "What are some of today's top new stories from the web?"
+    },
+    {
+     "id": "W1b",
+     "type": "news-followup",
+     "mode": "general",
+     "question": "List them out for me"
+    }
+   ]
+  },
+  {
+   "id": "news-top",
+   "turns": [
+    {
+     "id": "W2",
+     "type": "news-top",
+     "mode": "general",
+     "question": "What are today's top news stories?"
+    },
+    {
+     "id": "W2b",
+     "type": "news-followup",
+     "mode": "general",
+     "question": "List them"
+    }
+   ]
+  },
+  {
+   "id": "news-topic1",
+   "turns": [
+    {
+     "id": "W3",
+     "type": "news-topic",
+     "mode": "general",
+     "question": "What's the news about SpaceX this week?",
+     "topic": [
+      "spacex",
+      "starship",
+      "falcon",
+      "musk"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "news-topic2",
+   "turns": [
+    {
+     "id": "W4",
+     "type": "news-topic",
+     "mode": "general",
+     "question": "Any news about electric vehicles this week?",
+     "topic": [
+      "electric",
+      "ev",
+      "evs",
+      "tesla",
+      "battery",
+      "charging"
+     ]
+    }
+   ]
+  }
+ ]
+}

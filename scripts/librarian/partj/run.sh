@@ -10,7 +10,7 @@ cases=${0:A:h}/cases-partj.json
 [[ ${1:-} == -- ]] && shift
 mkdir -p $out; rm -f $out/stub.jsonl
 PORT=18480
-python3 ${0:A:h}/fixed_search_stub.py --port $PORT --log $out/stub.jsonl > $out/stub.out 2>&1 & stub=$!
+python3 ${0:A:h}/fixed_search_stub.py --port $PORT --log $out/stub.jsonl ${=STUB_ARGS:-} > $out/stub.out 2>&1 & stub=$!
 sleep 1
 B=com.doctorpresident.airpad
 DATA=$(xcrun simctl get_app_container $BENCH_SIM $B data 2>/dev/null); [[ -n $DATA ]] && rm -f $DATA/tmp/webtrace.jsonl

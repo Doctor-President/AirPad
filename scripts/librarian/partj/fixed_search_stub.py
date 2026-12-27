@@ -8,6 +8,7 @@ import argparse, json, re, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ap = argparse.ArgumentParser(); ap.add_argument("--port", type=int, default=18480); ap.add_argument("--log", required=True)
+ap.add_argument("--echo-other", action="store_true", help="Tier 2 web rows: an unrelated search gets three synthetic results built from its own words")
 a = ap.parse_args()
 BASE = f"http://127.0.0.1:{a.port}/page/"
 
@@ -40,10 +41,14 @@ def results(q):
     if person and eagle: rows = [EAGLE_STORY] + PERSON[:4]
     elif person: rows = PERSON
     elif eagle: rows = EAGLES
+    elif a.echo_other:
+        w = " ".join(q.split()[:8]) or "the search"
+        rows = [(f"{w}: report {i} (test fixture)", "echo", f"A synthetic stand-in result for the search \u201c{w}\u201d, written for this test; it reports nothing real.") for i in (1, 2, 3)]
     else: rows = OTHER
     return [{"title": t, "url": BASE + slug, "description": d, "page_age": "2026-12-20T10:00:00"} for t, slug, d in rows]
 
 PAGES = {slug: (t, d) for t, slug, d in PERSON + [EAGLE_STORY] + EAGLES + OTHER}
+PAGES["echo"] = ("A synthetic stand-in page (test fixture)", "Written for this test; it reports nothing real.")
 
 class H(BaseHTTPRequestHandler):
     def _json(self, obj, code=200):

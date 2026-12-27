@@ -314,6 +314,8 @@ extension RebuildSelfTest {
               q?.approx == true && q?.basis == "Claude Sonnet 5.6" && q?.price == .init(input: 2, output: 10), "\(String(describing: q))")
         t.row("B: a model on the page is not ≈", ClaudePrices.quote(for: "claude-sonnet-5-5")?.source == .page && !ClaudePrices.isApprox("claude-opus-4-1-20250805"))
         t.row("B: a family not on the page has no price (cost unknown, never free)", ClaudePrices.quote(for: "claude-3-5-sonnet-20241022") == nil)
+        let odd = ClaudePrices.quote(for: "claude-sonnet-preview")
+        t.row("B: a family's model with no readable version is ≈ its newest (Sonnet 5.6)", odd?.approx == true && odd?.basis == "Claude Sonnet 5.6", "\(String(describing: odd))")
         let u = AnthropicClient.Usage(inputTokens: 10_000, outputTokens: 1_000)
         let e = ClaudePrices.estimate(u, model: newer)
         t.row("B: its answers are counted at that price", e.map { abs($0 - (10_000 * 2 + 1_000 * 10) / 1e6) < 1e-9 } ?? false, "\(String(describing: e))")

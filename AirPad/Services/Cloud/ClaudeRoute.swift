@@ -127,7 +127,16 @@ enum ClaudePrices {
     }
     static func quote(for model: String, promptTokens: Int = 0) -> Quote? {
         if let p = entered(model) { return Quote(price: p, source: .entered) }
-        guard let v = version(of: model) else { return nil }
+        guard let v = version(of: model) else {
+            // An ID that names a family on the page but no version AirPad can read ("claude-sonnet-preview"): ≈ that
+            // family's newest model. The Claude 3 naming ("claude-3-5-sonnet-…") is not on the page and stays unknown.
+            let parts = model.lowercased().split(separator: "-").map(String.init)
+            guard parts.count >= 2, parts[0] == "claude", Int(parts[1]) == nil,
+                  let fam = parts.dropFirst().first(where: { ["fable", "mythos", "opus", "sonnet", "haiku"].contains($0) }),
+                  let newest = table.keys.filter({ $0.family == fam }).max(by: { ($0.major, $0.minor) < ($1.major, $1.minor) }),
+                  let p = table[newest] else { return nil }
+            return Quote(price: p, source: .nearestOlder, basis: displayName(newest))
+        }
         func long(_ w: Version, _ p: Price) -> Price {
             w.family == "haiku" && w.major == 5 && w.minor == 5 && promptTokens > haikuLongPromptTokens ? haikuLong : p
         }

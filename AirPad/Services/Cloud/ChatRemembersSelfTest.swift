@@ -631,6 +631,21 @@ extension ChatRemembersSelfTest {
               Set(m8b.questions.map(\.id)) == ["q-a", "q-b"] && m8b.question(forKey: "q-a")?.reads.count == 1 && m8b.libraryOn == false
                 && m8b.dropped == ["entry:e-9"])
         ChatReading.shared.removeChat(cid)
+        // R2-9 — equal (or missing) stamps: the same winner whichever device merges (before: each kept its own, for ever).
+        var tieA = R(id: cid.uuidString), tieB = R(id: cid.uuidString)
+        tieA.questions = [R.Question(id: "q-t", reads: [.init(id: "e-1", whole: true, n: 1, at: 1)], updated: 10),
+                          R.Question(id: "q-n", reads: [.init(id: "e-5", whole: true, n: 5, at: 1)])]
+        tieB.questions = [R.Question(id: "q-t", reads: [.init(id: "e-1", whole: true, n: 1, at: 1), .init(id: "e-2", whole: false, n: 2, at: 1)], updated: 10),
+                          R.Question(id: "q-n", reads: [.init(id: "e-6", whole: true, n: 6, at: 1)])]
+        tieA.libraryOn = true; tieA.libraryOnAt = 30; tieB.libraryOn = false; tieB.libraryOnAt = 30
+        tieA.notices = ["e-9": "shown"]; tieA.noticesAt = ["e-9": 7]; tieB.notices = ["e-9": "kept"]; tieB.noticesAt = ["e-9": 7]
+        tieA.setAside = ["c:2", "c:1"]; tieB.setAside = ["c:1", "c:3"]
+        let ab = ChatReadingRecord.merged(tieA, tieB), ba = ChatReadingRecord.merged(tieB, tieA)
+        func byID(_ r: R) -> [String: R.Question] { Dictionary(uniqueKeysWithValues: r.questions.map { ($0.id, $0) }) }
+        t.row("R2-9 · a tie (equal or missing stamps) has one winner whichever device merges: questions, switch, notice, set-aside order",
+              byID(ab) == byID(ba) && ab.question(forKey: "q-t")?.reads.count == 2 && ab.libraryOn == ba.libraryOn && ab.libraryOn == false
+                && ab.notices == ba.notices && ab.notices?["e-9"] == "kept" && ab.setAside == ba.setAside,
+              "q-t reads \(ab.question(forKey: "q-t")?.reads.count ?? -1)/\(ba.question(forKey: "q-t")?.reads.count ?? -1) · q-n \(ab.question(forKey: "q-n")?.reads.first?.id ?? "-")/\(ba.question(forKey: "q-n")?.reads.first?.id ?? "-") · switch \(String(describing: ab.libraryOn))/\(String(describing: ba.libraryOn))")
 
         // Fix 9 — the cut ends an entry's block only at the builder's real block boundary: a body line "---" or a footnote
         // list "[2] …" doesn't end it, and the turn line and question after the last block stay.

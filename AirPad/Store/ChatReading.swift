@@ -74,39 +74,61 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
 
     /// ★ Review fix 8 — two devices' records of one chat, merged so neither loses the other's: questions united by id (per
     /// question the newer record wins); what the user took back (`dropped`) and what was set aside united; the library
-    /// switch, each notice choice and Apple's summary by their own timestamps (the newer wins; a tie keeps `a`).
+    /// switch, each notice choice and Apple's summary by their own timestamps (the newer wins).
+    /// ★ Review fix R2-9 — a tie (equal or missing stamps) is broken the same way on every device, never "keep mine": a
+    /// question — the record with more reads wins, then the one whose bytes sort first; the switch — off wins; a notice —
+    /// the stronger choice (removed > kept > shown > the rest); the summary and the tool list — the one that sorts first.
+    /// So merged(a, b) and merged(b, a) agree on every field (two devices converge).
     static func merged(_ a: ChatReadingRecord, _ b: ChatReadingRecord) -> ChatReadingRecord {
         var out = a
         var qs = a.questions
         for qb in b.questions {
             if let i = qs.firstIndex(where: { $0.id == qb.id }) {
-                if (qb.updated ?? 0) > (qs[i].updated ?? 0) { qs[i] = qb }
+                if Self.wins(qb, over: qs[i]) { qs[i] = qb }
             } else { qs.append(qb) }
         }
         out.questions = qs
         func union(_ x: [String]?, _ y: [String]?) -> [String]? {
             var u = x ?? []
             for k in y ?? [] where !u.contains(k) { u.append(k) }
-            return u.isEmpty ? nil : u
+            return u.isEmpty ? nil : u.sorted()   // R2-9 — the same order whichever side starts
         }
         out.dropped = union(a.dropped, b.dropped)
         out.setAside = union(a.setAside, b.setAside)
-        if (b.libraryOnAt ?? 0) > (a.libraryOnAt ?? 0) || (a.libraryOn == nil && a.libraryOnAt == nil) {
-            if b.libraryOn != nil { out.libraryOn = b.libraryOn; out.libraryOnAt = b.libraryOnAt }
+        let la = a.libraryOnAt ?? 0, lb = b.libraryOnAt ?? 0
+        if b.libraryOn != nil, a.libraryOn == nil || lb > la || (lb == la && b.libraryOn == false && a.libraryOn == true) {
+            out.libraryOn = b.libraryOn; out.libraryOnAt = b.libraryOnAt
         }
-        if (b.summaryAt ?? 0) > (a.summaryAt ?? 0) || (a.summary == nil && a.summaryAt == nil) {
-            if b.summary != nil || b.summaryAt != nil { out.summary = b.summary; out.summaryAt = b.summaryAt }
+        let sa = a.summaryAt ?? 0, sb = b.summaryAt ?? 0
+        if b.summary != nil || b.summaryAt != nil,
+           (a.summary == nil && a.summaryAt == nil) || sb > sa || (sb == sa && (b.summary ?? "") < (a.summary ?? "")) {
+            out.summary = b.summary; out.summaryAt = b.summaryAt
         }
         var notices = a.notices ?? [:], at = a.noticesAt ?? [:]
+        func strength(_ v: String) -> Int { ["removed": 3, "kept": 2, "shown": 1][v] ?? 0 }
         for (k, v) in b.notices ?? [:] {
-            let tb = b.noticesAt?[k] ?? 0
-            if notices[k] == nil || tb > (at[k] ?? 0) { notices[k] = v; if tb > 0 { at[k] = tb } }
+            let tb = b.noticesAt?[k] ?? 0, ta = at[k] ?? 0
+            let tie = tb == ta && notices[k].map { strength(v) > strength($0) || (strength(v) == strength($0) && v < $0) } == true
+            if notices[k] == nil || tb > ta || tie { notices[k] = v; if tb > 0 { at[k] = tb } }
         }
         out.notices = notices.isEmpty ? nil : notices
         out.noticesAt = at.isEmpty ? nil : at
-        out.tools = a.tools ?? b.tools
+        out.tools = [a.tools, b.tools].compactMap { $0 }.min()
         out.updated = max(a.updated, b.updated)
         return out
+    }
+    /// R2-9 — does question record `x` win over `y`? The newer stamp; on a tie more reads (and tool reads), then the one
+    /// whose bytes sort first (a stable content order, the same on every device).
+    static func wins(_ x: Question, over y: Question) -> Bool {
+        let tx = x.updated ?? 0, ty = y.updated ?? 0
+        if tx != ty { return tx > ty }
+        let rx = x.reads.count + (x.toolReads?.count ?? 0), ry = y.reads.count + (y.toolReads?.count ?? 0)
+        if rx != ry { return rx > ry }
+        return stableBytes(x) < stableBytes(y)
+    }
+    private static func stableBytes(_ q: Question) -> String {
+        let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]
+        return (try? e.encode(q)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 }
 

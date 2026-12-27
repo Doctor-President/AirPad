@@ -599,6 +599,14 @@ extension ChatRemembersSelfTest {
         let h4c = ChatSession.claudeHistory([tq, ta, tq2, ta2], record: rec4, privateIDs: [], existingIDs: nil, ledger: noLedger)
         t.row("fix 4 · second device: an entry Claude read by tool, now Private, leaves that exchange and everything after out",
               h4.turns.isEmpty && h4.dropped >= 4 && h4c.turns.count == 4, "turns \(h4.turns.count) · dropped \(h4.dropped) · control \(h4c.turns.count)")
+
+        // Fix 5 — a short typing is not cut out of its message before the scan (the 12-character floor, as findPrivate's).
+        let packet5 = "ENTRIES READ IN FULL\n[1] Garden · authored by you\nThe ferry keeper counts eleven lamps along the quay\n\nQuestion: a"
+        let short5 = CloudDraft.Turn(role: "user", content: packet5, typed: ["a"])
+        let long5 = CloudDraft.Turn(role: "user", content: "Question: What does the garden note say?", typed: ["What does the garden note say?"])
+        t.row("fix 5 · typing \"a\" no longer blanks every \"a\" in its packet; a real question is still cut out",
+              short5.scanned == packet5 && (long5.scanned ?? "").trimmingCharacters(in: .whitespaces) == "Question:",
+              String((short5.scanned ?? "nil").prefix(40)))
     }
 }
 #endif

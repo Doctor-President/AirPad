@@ -123,7 +123,7 @@ enum CloudBoundary {
         guard f.entryCount > 0 else { return nil }
         var text = parts.joined(separator: "\n")
         // Only a real question is exempt (a short one like "why" would cut words all over the packet).
-        if let exempt, exempt.count >= 12 { text = text.replacingOccurrences(of: exempt, with: " ") }
+        if let exempt, exempt.count >= CloudDraft.Turn.typedCutFloor { text = text.replacingOccurrences(of: exempt, with: " ") }
         let own = OwnWords(ownWords)
         let lower = text.lowercased()
         for id in f.ids where lower.contains(id) && !own.lower.contains(id) { return "the ID of a private entry (\(id.prefix(8))…)" }
@@ -333,12 +333,16 @@ struct CloudDraft: Sendable {
             a.role == b.role && a.content == b.content && a.typed == b.typed
                 && a.pictures.map(\.sourceHash) == b.pictures.map(\.sourceHash) && a.documents.map(\.sha256) == b.documents.map(\.sha256)
         }
+        /// The shortest typing cut out of a message before the scan (as `findPrivate`'s exempt).
+        static let typedCutFloor = 12
         /// What the scan reads of this message (nil: all of it is the user's own typing). An assistant message is never
         /// the user's typing.
         var scanned: String? {
             guard role == "user", !typed.isEmpty else { return content }
             var text = content
-            for t in typed where !t.isEmpty { text = text.replacingOccurrences(of: t, with: " ") }
+            // Review fix 5 — the same floor as `findPrivate`'s exempt: a short typing ("a", "why") would cut its letters out
+            // of the whole packet before the scan. A short one stays in and is scanned (its marks are still the user's own).
+            for t in typed where t.count >= Self.typedCutFloor { text = text.replacingOccurrences(of: t, with: " ") }
             return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
         }
     }

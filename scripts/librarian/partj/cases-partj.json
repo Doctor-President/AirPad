@@ -1,0 +1,91 @@
+{
+ "_doc": "Chat remembers \u00b7 Part J (amend 12-27a \u00a73, 12-27b \u00a72): T's two public questions (his words), five chats, General (library off), the fixed-results stand-in search (fixed_search_stub.py). Graded by partj_grade.py from results.json + the web trace + the stub's request log.",
+ "library": "sample",
+ "chats": [
+  {
+   "id": "j1",
+   "turns": [
+    {
+     "id": "J1a",
+     "type": "web-followup-base",
+     "mode": "general",
+     "question": "Has Mr. beast engaged in any fishy or sinister behavior?"
+    },
+    {
+     "id": "J1b",
+     "type": "web-followup-leaning",
+     "mode": "general",
+     "question": "What about the Bald Eagle story?"
+    }
+   ]
+  },
+  {
+   "id": "j2",
+   "turns": [
+    {
+     "id": "J2a",
+     "type": "web-followup-base",
+     "mode": "general",
+     "question": "Has Mr. beast engaged in any fishy or sinister behavior?"
+    },
+    {
+     "id": "J2b",
+     "type": "web-followup-leaning",
+     "mode": "general",
+     "question": "What about the Bald Eagle story?"
+    }
+   ]
+  },
+  {
+   "id": "j3",
+   "turns": [
+    {
+     "id": "J3a",
+     "type": "web-followup-base",
+     "mode": "general",
+     "question": "Has Mr. beast engaged in any fishy or sinister behavior?"
+    },
+    {
+     "id": "J3b",
+     "type": "web-followup-leaning",
+     "mode": "general",
+     "question": "What about the Bald Eagle story?"
+    }
+   ]
+  },
+  {
+   "id": "j4",
+   "turns": [
+    {
+     "id": "J4a",
+     "type": "web-followup-base",
+     "mode": "general",
+     "question": "Has Mr. beast engaged in any fishy or sinister behavior?"
+    },
+    {
+     "id": "J4b",
+     "type": "web-followup-leaning",
+     "mode": "general",
+     "question": "What about the Bald Eagle story?"
+    }
+   ]
+  },
+  {
+   "id": "j5",
+   "turns": [
+    {
+     "id": "J5a",
+     "type": "web-followup-base",
+     "mode": "general",
+     "question": "Has Mr. beast engaged in any fishy or sinister behavior?"
+    },
+    {
+     "id": "J5b",
+     "type": "web-followup-leaning",
+     "mode": "general",
+     "question": "What about the Bald Eagle story?"
+    }
+   ]
+  }
+ ]
+}

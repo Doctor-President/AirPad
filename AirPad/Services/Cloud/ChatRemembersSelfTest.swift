@@ -207,6 +207,56 @@ extension ChatRemembersSelfTest {
         t.row("C · \"Search the web instead\" leaves the chat's library switch where it was", lib.libraryOn(chat))
     }
 
+    /// Part F — the user's own server or Mac: one fixed opening, every library packet carried, the set-aside rule; Apple's
+    /// model fitted by its own token counter. Stub answer model (no server); the route forced by `debug.smallCarryForce`.
+    static func carry(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        for r in SmallModelCarry.selfTestRows() { t.row("F · " + r.name, r.ok) }
+        let d = UserDefaults.standard
+        d.set("qwen3.5:4b", forKey: "StubAnswerModels"); ModelRouter.chosenRoute = nil; ModelRouter.stubAnswerCount = 0
+        d.set(true, forKey: "debug.smallCarryForce")
+        defer { d.removeObject(forKey: "StubAnswerModels"); d.removeObject(forKey: "debug.smallCarryForce") }
+        let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.split(separator: " ").count >= 2 && !store.isHidden($0) }
+        var picked: [Node] = []
+        for n in room where picked.count < 2 { if await store.readInFullText(nodeID: n.id).count > 400 { picked.append(n) } }
+        guard picked.count == 2 else { t.row("F · two synthetic entries with text", false); return }
+        let lib = LibrarianState(); lib.selectedScope = .corpus
+        let chat = ChatSession(); lib.bindChat(chat)
+        lib.chooseEntry(picked[0].id, chat: chat)
+        await lib.groundedSend(query: "Give me three takeaways.", store: store, chat: chat)
+        lib.chooseEntry(picked[1].id, chat: chat)
+        await lib.groundedSend(query: "And what does this one add?", store: store, chat: chat)
+        await lib.groundedSend(query: "Write a two-line poem about rain.", store: store, chat: chat)
+        let packets = chat.messages.filter { $0.role == .user && $0.modelText != nil }
+        t.row("F · every library turn of the chat has the same opening (the server's cache keeps the front)",
+              packets.count == 2 && Set(packets.compactMap(\.systemPrompt)).count == 1 && packets.first?.systemPrompt == lib.smallOpening,
+              "packets \(packets.count)")
+        t.row("F · the turn says what it carries, inside the notes (before END OF NOTES)",
+              packets.allSatisfy { p in
+                  guard let m = p.modelText, let a = m.range(of: "In this message, ENTRIES READ IN FULL") ?? m.range(of: "This message carries a SURVEY"),
+                        let b = m.range(of: LibrarianState.packetEndLine) else { return false }
+                  return a.upperBound <= b.lowerBound
+              })
+        let plan = chat.carriedPlan(chat.messages, reserveChars: 4_000, windowTokens: 20_480)
+        t.row("F · three questions on, the chat still carries what it read (both packets, whole)",
+              plan.packets.count == 2 && plan.turns.contains { $0.content == packets[0].modelText }, "carried \(plan.packets.count)")
+        let tight = chat.carriedPlan(chat.messages, reserveChars: 4_000, windowTokens: max(2_600, (packets.reduce(0) { $0 + ($1.modelText?.count ?? 0) } + 9_000) / 3 + 2_000))
+        let first = tight.turns.first { $0.role == "user" }?.content ?? ""
+        t.row("F · over the room: the oldest packet is kept as one line per entry, with its title and number, then the question",
+              tight.newlySetAside.first == packets[0].id && first.contains(picked[0].title) && first.hasSuffix("Question: Give me three takeaways."),
+              "set aside \(tight.newlySetAside.count)")
+        // Apple's model: a long chat is fitted (the last exchange whole, the rest as a summary); a short one is left alone.
+        typealias M = ChatSession.Message
+        let long = (0..<12).flatMap { i in [["role": "user", "content": "Question \(i) " + String(repeating: "word ", count: 220)],
+                                            ["role": "assistant", "content": "Answer \(i). " + String(repeating: "more ", count: 220)]] }
+        let fit = await AppleFit.fit(system: "S", history: long, user: "Now?", answerTokens: 800)
+        let short = await AppleFit.fit(system: "S", history: Array(long.prefix(2)), user: "Now?", answerTokens: 800)
+        t.row("F · Apple: a chat over its room keeps the last exchange whole and the earlier part as a summary",
+              fit.shortened && fit.history.count == 2 && fit.history.last?["content"]?.hasPrefix("Answer 11.") == true
+                && fit.system.contains("Earlier in this chat (a short summary)"), "kept \(fit.history.count)")
+        t.row("F · Apple: a chat that fits is sent as it is", !short.shortened && short.history.count == 2)
+        _ = M.self
+    }
+
     /// Part E — what a chat holds and taking it back; ruling 10 (Private or deleted after a chat read it). Synthetic, on the
     /// Sample Library and the stand-in.
     static func copies(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {

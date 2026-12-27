@@ -750,6 +750,10 @@ final class LibrarianState {
             await self.groundedSend(query: text, store: store, chat: chat)
             chat.endPendingQuestion(text)
         }
+        chat.carryCompact = { [weak self, weak chat] q in   // Part F — the set-aside form of a carried packet
+            guard let self, let chat else { return nil }
+            return self.compactPacket(chat: chat, question: q, store: store)
+        }
         chat.thinkEnabled = thinkEnabled // Phase 2: the Librarian's per-session Thinking toggle → the Host
         pendingWebSearchOffer = nil      // Brief AI5 — any fresh send clears a stale web-search offer
         pendingReadInFullOffer = nil     // Brief BS3 — a fresh send clears a stale "Read … in full?" offer
@@ -871,7 +875,18 @@ final class LibrarianState {
         // turn in between has its own prompt — the cached prefix is gone anyway).
         var plan = makeTurnPlan(query: query, candidates: candidates, empty: empty, receipt: receipt, store: store)
         var replayFrom: UUID? = nil
-        if let prev = chat.lastLibraryTurn() {
+        let carry = Self.carriesChat
+        if carry {
+            // Part F (4.3) — every library packet the chat sent goes back whole (the set-aside rule keeps it in the room); an
+            // entry already sent in full by one of them is pointed back to instead of sent again.
+            let carried = chat.carriedPackets(reserveChars: plan.systemPrompt.count + 4_000, windowTokens: window)
+            if !carried.isEmpty {
+                let reuse = makeTurnPlan(query: query, candidates: candidates, empty: empty, receipt: receipt, store: store,
+                                         previous: (carried, plan.systemPrompt))
+                let sent = chat.carriedPackets(reserveChars: reuse.systemPrompt.count + reuse.modelText.count, windowTokens: window)
+                if reuse.reusedEntries > 0, reuse.reusedHeaders.allSatisfy({ h in sent.contains { $0.contains(h) } }) { plan = reuse }
+            }
+        } else if let prev = chat.lastLibraryTurn() {
             let threadPackets = chat.replayedPackets(from: prev.threadStart, reserveChars: plan.systemPrompt.count + 4_000, windowTokens: window)
             let reuse = makeTurnPlan(query: query, candidates: candidates, empty: empty, receipt: receipt, store: store,
                                      previous: (threadPackets, prev.systemPrompt))
@@ -926,7 +941,7 @@ final class LibrarianState {
                         alwaysCiteIndices: plan.alwaysCiteIndices, readReceipt: plan.readReceipt, replayFrom: replayFrom,
                         absenceGuard: absenceGuard, packetReads: packetReads, pictures: pictures.shown,
                         picturesAvailable: pictures.available, scopeNote: turnScopeNote,
-                        planContext: turnContext)
+                        planContext: turnContext, carry: carry && plan.mode != "empty")
         // Brief AI5 — Library mode never searches, but when the EMPTY room meets a current-information
         // question the app OFFERS the web under the answer (App UI only — never model text/citation).
         // Set after the answer commits; the surface renders the offer bar, tapping it flips to General
@@ -1017,6 +1032,11 @@ final class LibrarianState {
                 // the "add a key" notice only when Wikipedia has nothing for it.
             } else if Self.looksLikeSearchIntent(query) {
                 chat.appendWebSearchKeyNotice(userText: query)
+            } else if Self.carriesChat, chat.messages.contains(where: { $0.role == .user && $0.modelText != nil }) {
+                // Part F (4.3; design §5) — a plain question in a chat that read entries: the chat goes with what it read,
+                // behind the same opening (the library is not opened for it).
+                await chat.send(displayText: query, modelText: query, systemPrompt: smallOpening, citations: nil,
+                                generalKnowledge: true, carry: true)
             } else {
                 await chat.send(displayText: query, modelText: query,
                                 systemPrompt: hostPrivateSystemPrompt, citations: nil, generalKnowledge: true)
@@ -1586,12 +1606,20 @@ final class LibrarianState {
         // it carries today + ages (volatile daily), so it stays out of BU4's cacheable prefix.
         let facts = computedFacts(query: query, candidates: candidates, store: store,
                                   allowance: Self.factsAllowance(budget: budget))
+        let cardN = candidates.filter { $0.isCard }.count
+        let thin = (!candidates.contains(where: { !$0.isCard }) && cardN > 0 && cardN < 3) ? cardN : 0
+        // Part F — on the user's own server or Mac the turn says what it carries (the opening stays the same).
+        let opening = Self.carriesChat ? smallOpening : nil
+        let turnLine = opening == nil ? "" : Self.turnLine(hasReads: candidates.contains { $0.isEntryRead },
+                                                           hasCards: candidates.contains { $0.isCard },
+                                                           hasPassages: candidates.contains { !$0.isCard && !$0.isEntryRead },
+                                                           thin: thin) + "\n\n"
         let modelText = """
         Some of your notes were retrieved for you — they may or may not be relevant to the question:
 
         \(context)
         \(facts.map { "\n" + $0 + "\n" } ?? "")
-        \(Self.packetEnd)Question: \(query)
+        \(turnLine)\(Self.packetEnd)Question: \(query)
         """
         let chips = Self.citationChips(from: candidates, store: store)
         let alwaysCite = Self.alwaysCiteNumbers(candidates)
@@ -1605,13 +1633,10 @@ final class LibrarianState {
         // Session 3 audit fix — a THIN survey (1–2 cards, no passages) used to be discarded as an empty room ("No entries
         // match" with two Mara notes right there). It is sent now, with this line so a stray card isn't cited under an
         // unrelated answer (measured: "Paris" under a reading-list entry's chip).
-        let cardN = candidates.filter { $0.isCard }.count
-        if !candidates.contains(where: { !$0.isCard }), cardN > 0, cardN < 3 {
-            freshSystem += "\n\nOnly \(cardN == 1 ? "one loosely related entry" : "two loosely related entries") turned up for this question — they may not be about it at all. Use one only if it really answers the question; otherwise say you couldn't find a close match in their library and answer from general knowledge, without citing anything."
-        }
+        if thin > 0 { freshSystem += "\n\n" + Self.thinSurveyLine(thin) }
         var plan = TurnPlan(
             displayText: query, modelText: modelText,
-            systemPrompt: reused.isEmpty ? freshSystem : (previous?.systemPrompt ?? freshSystem),
+            systemPrompt: opening ?? (reused.isEmpty ? freshSystem : (previous?.systemPrompt ?? freshSystem)),
             citations: chips, alwaysCiteIndices: alwaysCite, readReceipt: receipt,
             mode: (receipt?.readInFull ?? 0) > 0 ? "read" : "survey",
             readNodeIDs: candidates.filter { $0.isEntryRead }.map { $0.nodeID },
@@ -3199,6 +3224,11 @@ final class LibrarianState {
     /// "say what the entries say…" moves into the voice paragraph beside "say why it matters" (it hadn't landed on
     /// instruct's synthesis from the rules block).
     private func askSystemPrompt(hasReads: Bool, hasCards: Bool, hasPassages: Bool, hasPartial: Bool, hasFacts: Bool = false) -> String {
+        let below = Self.belowParagraph(hasReads: hasReads, hasCards: hasCards, hasPassages: hasPassages)
+        return [Self.librarianVoice, below, Self.useParagraph(hasPartial: hasPartial, hasFacts: hasFacts), Self.librarianClosingVoice].joined(separator: "\n\n") + standingVoiceSuffix
+    }
+    /// What the packet holds (today's per-variant paragraph). In the server/Mac opening it moves into the turn's own message.
+    static func belowParagraph(hasReads: Bool, hasCards: Bool, hasPassages: Bool) -> String {
         var below: String
         if hasReads {
             below = "Below the question, ENTRIES READ IN FULL holds the complete text of their most relevant entries — that's your main source, so answer from it directly and thoroughly."
@@ -3211,6 +3241,10 @@ final class LibrarianState {
             if hasPassages { have.append("PASSAGES are short excerpts from entries") }
             below = "Below the question is a SURVEY of their library: \(have.joined(separator: "; ")). You don't have the full text of any entry, and that's expected for a broad question — work from these summaries and excerpts, and never look for, mention or apologise for missing full text. They were pulled from the library and may not all be relevant. Synthesise across them."
         }
+        return below
+    }
+    /// How to use the entries (today's rules paragraph, unchanged).
+    static func useParagraph(hasPartial: Bool, hasFacts: Bool) -> String {
         var use = "How to use the entries: each is labelled with who wrote it (or where it was saved from) and its date. When asked about specific facts or figures, report them exactly and completely before interpreting. When an entry gives a reference range or a flag (H or L), \"out of range\" means outside that range — use the entry's own ranges and flags, not your own judgement of what's concerning. They're from the user's own library, so treat anything that genuinely helps as authoritative about their world — if they define a term, use their definition over a generic one. Cite each entry you draw on inline with its exact bracketed number, like [1] or [6] (never 'E6', 'entry 6' or 'entries 3, 5' — always the bracket); cite every entry you discuss, and only the ones you actually used."
         if hasPartial { use += " If a full entry is marked PARTIAL, only its best excerpts were included — answer from what's there and don't invent the rest." }
         // Brief CI §1.3 — one rules sentence (not voice), only when the packet carries a COMPUTED FACTS section.
@@ -3219,7 +3253,48 @@ final class LibrarianState {
         // reported as "you…". Graded by P1 (FLAG).
         use += " You're not the author: when their entry says \"I…\", report it as \"you…\"."
         use += " Entries marked saved article, document, image text or research notes are things they collected, not their own words or experience — for questions about their own views, answer from their entries and refer to collected sources as such. If an entry distinguishes an estimate from an actual figure, say which. Stay on what they asked: don't connect entries the question isn't about, and skip entries that don't help. If a fact isn't in the entries, say so briefly and answer from your general knowledge — that's a good answer. Never refuse, and never say you can't access the entries — just answer. Finish on your last sentence of prose — no References, Sources or Citations section; AirPad shows the citations itself."
-        return [Self.librarianVoice, below, use, Self.librarianClosingVoice].joined(separator: "\n\n") + standingVoiceSuffix
+        return use
+    }
+
+    // MARK: Part F (4.3) — one fixed opening for a chat on the user's own server or Mac
+
+    /// Part F — the chat carries its library packets on the user's own server or Mac (a local route that takes a chat).
+    /// Apple's model keeps today's prompts (no prompt cache across its requests; a 4,096-token room). Kept behind one
+    /// switch so a fix-up can turn it off (`librarian.smallCarry` = "off").
+    static var carriesChat: Bool {
+        if UserDefaults.standard.string(forKey: "librarian.smallCarry") == "off" { return false }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "debug.smallCarryForce") { return true }   // self-tests on a stub model
+        #endif
+        switch ModelRouter.active { case .ollama, .host: return true; default: return false }
+    }
+    static let openingLayout = "A message from them may carry notes AirPad pulled from their library for that question, under these headings: ENTRIES READ IN FULL (the complete text of their most relevant entries), ENTRIES ON THIS TOPIC (one line per related entry), PASSAGES (short excerpts) and COMPUTED FACTS. A short line just before the question says what that message carries; follow it. A message with no notes is a plain question: answer it from the conversation and your own knowledge."
+    /// The same for every library turn of a chat (read, survey, a held entry re-read), so the server's prompt cache keeps the
+    /// front: voice, how messages are laid out, how to use the entries, the closing voice, the user's standing voice.
+    var smallOpening: String {
+        [Self.librarianVoice, Self.openingLayout, Self.useParagraph(hasPartial: true, hasFacts: true), Self.librarianClosingVoice]
+            .joined(separator: "\n\n") + standingVoiceSuffix
+    }
+    /// The turn's own line: what THIS message carries (today's per-variant paragraph, said of the message).
+    static func turnLine(hasReads: Bool, hasCards: Bool, hasPassages: Bool, thin: Int) -> String {
+        var t = belowParagraph(hasReads: hasReads, hasCards: hasCards, hasPassages: hasPassages)
+            .replacingOccurrences(of: "Below the question, ENTRIES READ IN FULL", with: "In this message, ENTRIES READ IN FULL")
+            .replacingOccurrences(of: "Below the question is a SURVEY", with: "This message carries a SURVEY")
+        if thin > 0 { t += " " + thinSurveyLine(thin) }
+        return t
+    }
+    static func thinSurveyLine(_ cardN: Int) -> String {
+        "Only \(cardN == 1 ? "one loosely related entry" : "two loosely related entries") turned up for this question — they may not be about it at all. Use one only if it really answers the question; otherwise say you couldn't find a close match in their library and answer from general knowledge, without citing anything."
+    }
+    /// Part F — the one-line-each form of a question's packet (numbers, titles, summaries) for the carry's set-aside rule.
+    func compactPacket(chat: ChatSession, question: UUID, store: CorpusStore) -> String? {
+        guard let q = chat.messages.first(where: { $0.id == question }),
+              let reads = ChatReading.shared.record(chat.id)?.question(question)?.reads, !reads.isEmpty else { return nil }
+        let rows = reads.compactMap { r -> (n: Int?, title: String, summary: String)? in
+            guard let node = store.nodes.first(where: { $0.id == r.id }) else { return nil }
+            return (r.n, node.title.isEmpty ? "Untitled" : node.title, node.summary)
+        }
+        return rows.isEmpty ? nil : SmallModelCarry.compactPacket(question: q.text, reads: rows)
     }
 
     // Sweep 2b · 1b — `emptyLibrarySystemPrompt` (the Librarian's voice + "say you found no close match") is gone: under

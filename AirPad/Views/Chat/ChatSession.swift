@@ -556,7 +556,7 @@ final class ChatSession {
     /// `WebAnswerFilter` (no tool ran, so only a URL the user typed may appear) and, when the question is FACTUAL
     /// (T ruling 2026-10-09), carries the app's general-knowledge line.
     func send(displayText: String, modelText: String, systemPrompt: String, citations: [Message.Citation]? = nil, alwaysCiteIndices: Set<Int> = [], readReceipt: Message.ReadReceipt? = nil, generalKnowledge: Bool = false, replayFrom: UUID? = nil, absenceGuard: AbsenceGuard? = nil, webResults: Int? = nil, searchActivity: ToolActivity? = nil, webPassages: String? = nil, packetReads: [CloudReadEntry]? = nil, pictures: [ModelPicture] = [], picturesAvailable: Int? = nil, scopeNote: String? = nil, planContext: PlanContext? = nil, documents: [ModelDocument] = [], attachedFile: String? = nil,
-              cardOnlyOverLine: Bool = false, withoutLibraryPrompt: String? = nil) async {
+              cardOnlyOverLine: Bool = false, withoutLibraryPrompt: String? = nil, carry: Bool = false) async {
         guard !displayText.isEmpty, !isStreaming else { return }
         // Fix-up 1 (B1) — "Ask without them" chosen on the card: this turn went with the chat so far and nothing from the
         // library (no receipt, no entry chips, no library pictures on the answer).
@@ -629,7 +629,8 @@ final class ChatSession {
         // fit the window), so this request EXTENDS the previous one and Ollama's prompt cache covers the prefix.
         let priorTurns = Array(messages.dropLast(searchActivity == nil ? 1 : 2))
         var cloudDropped = 0
-        let history: [ModelRouter.WireMessage]
+        var history: [ModelRouter.WireMessage]
+        var sendSystem = systemPrompt   // Part F — Apple's model may get the earlier chat as a summary in its instructions
         var cloudTurns: [CloudDraft.Turn] = []   // Part A — the same history with its tags (what the user typed)
         if cloudModel != nil {
             let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
@@ -637,8 +638,28 @@ final class ChatSession {
             history = h.turns.map { ["role": $0.role, "content": $0.content] }
             cloudTurns = h.turns
             cloudDropped = h.dropped
+        } else if carry {
+            // Part F (4.3) — the user's own server or Mac: every library packet goes back as it was sent, with the oldest set
+            // aside (one line each) only when the chat would pass ~85 % of the model's room; said once, where it happened.
+            let p = carriedPlan(priorTurns, reserveChars: systemPrompt.count + modelText.count, windowTokens: numCtx)
+            history = p.turns.map { ["role": $0.role, "content": $0.content] }
+            if !p.newlySetAside.isEmpty { noteSetAside(p, before: userID) }
         } else {
             history = Self.historyWire(priorTurns, replayFrom: replayFrom, reserveChars: systemPrompt.count + modelText.count, windowTokens: numCtx)
+        }
+        // Part F (4.4) — Apple's model: the request fitted to its window by its own token counter (the last exchange whole,
+        // the earlier part as a short summary), with ruling 6's line the first time this chat is shortened.
+        if case .foundationModel = route, !history.isEmpty {
+            let fit = await AppleFit.fit(system: systemPrompt, history: history, user: modelText, answerTokens: 800)
+            if fit.shortened {
+                history = fit.history; sendSystem = fit.system
+                if !messages.contains(where: { $0.role == .activity && $0.text == AppleFit.line }),
+                   let u = messages.lastIndex(where: { $0.id == userID }) {
+                    messages.insert(Message(role: .activity, text: AppleFit.line,
+                                            activity: ToolActivity(icon: SmallModelCarry.lineIcon, label: AppleFit.line, detail: nil, links: [])), at: u)
+                }
+            }
+            LibRec.set("appleFit", .bool(fit.shortened))
         }
         // live-28 (1) — the answer budget for this route, the loop guard, and the turn limit.
         // Rebuild step 2 — the answer cap is the answering model's (Claude 8,192; a local model's grows with its window).
@@ -658,7 +679,7 @@ final class ChatSession {
         var sampled = false
         #if DEBUG
         // Brief CH-0 — Gauntlet v2 render tap (inert without -GauntletTapDir).
-        GauntletTap.shared.beginTurn(requestID: hostRequestID, think: thinkEnabled, systemPrompt: systemPrompt,
+        GauntletTap.shared.beginTurn(requestID: hostRequestID, think: thinkEnabled, systemPrompt: sendSystem,
                                      history: history,
                                      userContent: modelText, numCtx: numCtx)
         #endif
@@ -783,7 +804,7 @@ final class ChatSession {
                     rearmTurnLimit()
                 }
                 stream = ModelRouter.generateStreaming(
-                    systemPrompt: systemPrompt,
+                    systemPrompt: sendSystem,
                     history: history,
                     userContent: userContent,
                     numCtx: numCtx,
@@ -1341,6 +1362,32 @@ final class ChatSession {
               let sp = messages[i].systemPrompt, let ts = messages[i].threadStart,
               messages[(i + 1)...].contains(where: { $0.role == .assistant && $0.isPartial != true }) else { return nil }
         return (ts, sp)
+    }
+    /// Part F (4.3) — the compact (one line each) form of a question's packet, set by the Librarian (it knows the entries).
+    var carryCompact: ((UUID) -> String?)?
+    /// Part F — the carried history for a server/Mac turn; what the chat already set aside stays set aside (the sidecar).
+    func carriedPlan(_ msgs: [Message], reserveChars: Int, windowTokens: Int) -> SmallModelCarry.Plan {
+        let aside = Set((ChatReading.shared.record(id)?.setAside ?? []).compactMap { $0.hasPrefix("q:") ? UUID(uuidString: String($0.dropFirst(2))) : nil })
+        let compact = carryCompact ?? { _ in nil }
+        return SmallModelCarry.plan(msgs, reserveChars: reserveChars, windowTokens: windowTokens, setAside: aside, compact: compact)
+    }
+    /// The packets a server/Mac follow-up would carry whole (what a new packet may point back to).
+    func carriedPackets(reserveChars: Int, windowTokens: Int) -> [String] {
+        carriedPlan(messages, reserveChars: reserveChars, windowTokens: windowTokens).packets
+    }
+    /// Part F — remembers what was set aside and says so once, in the chat, just above the question that needed the room.
+    private func noteSetAside(_ p: SmallModelCarry.Plan, before userID: UUID) {
+        let others = (ChatReading.shared.record(id)?.setAside ?? []).filter { !$0.hasPrefix("q:") }
+        ChatReading.shared.setAside(chat: id, ids: others + p.setAside.map { "q:" + $0.uuidString })
+        let rec = ChatReading.shared.record(id)
+        let entries = p.newlySetAside.reduce(0) { $0 + (rec?.question($1)?.reads.count ?? 1) }
+        let model = messages.last(where: { $0.role == .assistant && $0.provenance != nil && $0.provenance?.isAppNotice != true })?.provenance?.name
+        let line = SmallModelCarry.setAsideLine(model: (model?.isEmpty == false ? model! : "this model"), entries: max(1, entries))
+        if let u = messages.lastIndex(where: { $0.id == userID }) {
+            messages.insert(Message(role: .activity, text: line,
+                                    activity: ToolActivity(icon: SmallModelCarry.lineIcon, label: line, detail: nil, links: [])), at: u)
+        }
+        LibRec.set("setAside", .int(entries))
     }
     /// The packets a follow-up replaying from `threadStart` would carry (empty when they wouldn't fit).
     func replayedPackets(from threadStart: UUID, reserveChars: Int, windowTokens: Int) -> [String] {

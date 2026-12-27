@@ -1175,6 +1175,8 @@ final class LibrarianState {
         }
 
         // The first pass (Part D): AirPad sends what the question plainly needs; Claude can search for more.
+        // Part K — the plus's entry is the user's own pointing (a Private match in it stops and asks, never left out).
+        if let c = entryChosenForNext, c.chatID == chat.id { t.chosenEntry = c.id }
         var (candidates, _, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "ClaudeFirstPassOff") { candidates = [] }   // self-test: Claude's tools alone

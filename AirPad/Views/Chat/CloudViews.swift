@@ -197,6 +197,61 @@ struct CloudAnswerFooter: View {
     }
 }
 
+/// Part K (K2) — under an answer: what the Private check left out of its request by itself (a first-pass pick's text, a
+/// picture, a carried packet's entry, a tool's result). Quiet; a tap shows, on this device only, which entry and "Open the
+/// entry". Draft wording, T's.
+struct PrivateLeftOutLine: View {
+    let message: ChatSession.Message
+    let session: ChatSession
+    let context: TranscriptRowContext
+    @Environment(\.appBodyFont) private var appFont
+
+    static func line(items: Int, entries: Int) -> String {
+        "Left out \(items == 1 ? "1 item" : "\(items) items") from \(entries <= 1 ? "an entry" : "entries") marked Private"
+    }
+    static let openEntry = "Open the entry"
+    static let unknownEntry = "An entry marked Private"
+
+    var body: some View {
+        if message.role == .assistant, let q = ChatReading.shared.question(answering: message.id, chat: session.id),
+           let ids = q.leftOut, !ids.isEmpty {
+            let entries = ids.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            let open = context.expandedLeftOut.contains(message.id)
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    if open { context.expandedLeftOut.remove(message.id) } else { context.expandedLeftOut.insert(message.id) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(Self.line(items: ids.count, entries: entries.count))
+                            .font(appFont.font(size: 12, relativeTo: .caption1))
+                        Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(ChatTypography.secondaryText)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("cloud.leftOutPrivate")
+                if open {
+                    ForEach(entries, id: \.self) { id in
+                        HStack(spacing: 10) {
+                            Text(id.isEmpty ? Self.unknownEntry : (CloudBoundary.entryTitle(id).map { $0.isEmpty ? "Untitled entry" : $0 } ?? Self.unknownEntry))
+                                .font(appFont.font(size: 13, relativeTo: .footnote))
+                                .foregroundStyle(ChatTypography.secondaryText)
+                            if !id.isEmpty, context.onOpenNode != nil {
+                                Button(Self.openEntry) { context.onOpenNode?(id) }
+                                    .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                                    .foregroundStyle(Color(hexString: "1B59C2"))
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.leading, 8)
+                }
+            }
+            .padding(.top, 1)
+        }
+    }
+}
+
 /// "Show the last request" (testing builds): the exact request that last left the device for Anthropic — the address,
 /// the headers (the key redacted), the body byte for byte (each picture shown as its size), and the pictures: dimensions, bytes, tokens.
 enum CloudLastRequest {

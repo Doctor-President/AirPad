@@ -67,10 +67,11 @@ extension CorpusStore {
     /// The fingerprints of every picture file in an entry marked Private: SHA-256 and the look (difference hash), cached
     /// per file by size and date so a turn re-reads only what changed. Read by `CloudBoundary.seal` when a request
     /// carries pictures. A file that can't be read yet (an iCloud download) is asked for and counted as `unreadable`.
+    /// Part K — each fingerprint keeps the Private entry it belongs to (device only), so a stop can name it.
     func privatePictureIndex() async -> CloudBoundary.PrivatePictures {
-        var urls: [URL] = []
-        for n in nodes where n.isPrivate { urls += await pictureFileURLs(for: n, linkImages: true) }
-        let list = urls
+        var files: [(url: URL, owner: String)] = []
+        for n in nodes where n.isPrivate { files += await pictureFileURLs(for: n, linkImages: true).map { (url: $0, owner: n.id) } }
+        let list = files
         return await Task.detached(priority: .userInitiated) { PrivatePictureHashCache.shared.index(list) }.value
     }
 }
@@ -83,16 +84,24 @@ final class PrivatePictureHashCache: @unchecked Sendable {
 
     private var looks: [String: UInt64] = [:]
 
-    func index(_ urls: [URL]) -> CloudBoundary.PrivatePictures {
+    func index(_ urls: [URL]) -> CloudBoundary.PrivatePictures { index(urls.map { ($0, "") }) }
+    func index(_ files: [(url: URL, owner: String)]) -> CloudBoundary.PrivatePictures {
         var out = CloudBoundary.PrivatePictures()
-        for u in urls {
+        func own(_ h: String, _ l: UInt64?, _ owner: String) {
+            guard !owner.isEmpty else { return }
+            if out.shaOwner[h] == nil { out.shaOwner[h] = owner }
+            if let l, out.lookOwner[l] == nil { out.lookOwner[l] = owner }
+        }
+        for (u, owner) in files {
             let attrs = try? FileManager.default.attributesOfItem(atPath: u.path)
             let size = (attrs?[.size] as? NSNumber)?.intValue ?? -1
             let date = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             let key = "\(u.path)|\(size)|\(date)"
             if let h = lock.withLock({ cache[key] }) {
                 out.sha.insert(h)
-                if let l = lock.withLock({ looks[key] }) { out.looks.append(l) }
+                let l = lock.withLock({ looks[key] })
+                if let l { out.looks.append(l) }
+                own(h, l, owner)
                 continue
             }
             // Not on this device yet (iCloud): ask for it, and count it — `seal` then refuses attached pictures, which
@@ -107,6 +116,7 @@ final class PrivatePictureHashCache: @unchecked Sendable {
             lock.withLock { cache[key] = h; if let l { looks[key] = l } }
             out.sha.insert(h)
             if let l { out.looks.append(l) }
+            own(h, l, owner)
         }
         return out
     }

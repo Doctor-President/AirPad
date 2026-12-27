@@ -688,6 +688,7 @@ final class CorpusStore {
         }
         CloudBoundary.privatePictures = { [weak self] in await self?.privatePictureIndex() ?? CloudBoundary.PrivatePictures() }
         CloudBoundary.privateFiles = { [weak self] in await self?.privateFileHashes() ?? [] }
+        CloudBoundary.entryTitle = { [weak self] id in self?.nodes.first(where: { $0.id == id })?.title }   // Part K, on screen only
     }
 
     /// Librarian rebuild step 6 — the SHA-256 of every file in a Private entry (documents, the legacy file field, and its

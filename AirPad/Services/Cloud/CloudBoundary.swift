@@ -50,10 +50,16 @@ enum CloudBoundary {
     /// Step 6 — the SHA-256 of every file in a Private entry (documents and pictures): an attached PDF that is one of
     /// them is refused. Registered by the store; read only when a request carries a document.
     @MainActor static var privateFiles: () async -> Set<String> = { [] }
+    /// Part K — an entry's title by id, for the user's own screen (a stop names the entry; the line under an answer lists
+    /// what was left out). Registered by the store.
+    @MainActor static var entryTitle: (String) -> String? = { _ in nil }
     struct PrivatePictures: Sendable {
         var sha: Set<String> = []          // the files' exact bytes
         var looks: [UInt64] = []           // what they show (difference hashes): catches a re-encoded or resized copy
         var unreadable = 0                 // files not on this device yet (asked for)
+        /// Part K — which Private entry each fingerprint belongs to (device only: the stop names it on screen).
+        var shaOwner: [String: String] = [:]
+        var lookOwner: [UInt64: String] = [:]
     }
 
     /// The fingerprints of every private entry, precomputed for `seal`.
@@ -66,6 +72,9 @@ enum CloudBoundary {
         /// Review fix 3 — titles guarded in a search's words and a page's address only: two or more words, or one word of
         /// six letters or more (normalised: case, punctuation and spacing don't matter).
         var searchTitles: [(title: String, id: String)] = []
+        /// Part K — each Private entry's title by id (device only: what a stop names on screen).
+        var names: [String: String] = [:]
+        var original: [String: String] = [:]   // lower-cased id → the id as stored
     }
     static let shingleWords = 6
 
@@ -74,6 +83,8 @@ enum CloudBoundary {
         f.entryCount = marks.count
         for m in marks {
             f.ids.insert(m.id.lowercased())
+            f.names[m.id] = m.title
+            f.original[m.id.lowercased()] = m.id
             let t = m.title.trimmingCharacters(in: .whitespacesAndNewlines)
             // A short title ("Notes", "Meeting notes") is too common to guard on its own: it would block ordinary requests
             // (fresh-eyes review). Titles of 3+ words or 16+ characters are guarded; every title's words still count
@@ -119,28 +130,148 @@ enum CloudBoundary {
     /// Chat remembers (Part A) — `ownWords`: everything the user typed in this chat. A mark (an ID, a file name, a title,
     /// a run of six words) that is in their own typing is theirs to send wherever it appears — a search Claude words from
     /// their question, a carried packet that quotes it. Marks they never typed are scanned everywhere.
+    /// Part K (K6) — the words say which kind of mark only: never the entry, never its id.
     static func findPrivate(in parts: [String], exempt: String?, ownWords: [String] = [], fingerprints f: Fingerprints) -> String? {
+        guard let m = matchPrivate(in: parts, exempt: exempt, ownWords: ownWords, fingerprints: f) else { return nil }
+        noteMatched(m)
+        return m.said
+    }
+
+    /// Part K — a mark found in text: which rule, whose (device only) and the words it matched (device only).
+    struct TextMatch: Sendable, Equatable {
+        let rule: Hit.Rule
+        let entryID: String
+        let matched: String
+        var said: String {
+            switch rule {
+            case .id: return "the ID of a private entry"
+            case .fileName: return "a file name from a private entry"
+            case .title: return "the title of a private entry"
+            default: return "text from a private entry"
+            }
+        }
+    }
+    /// The rules, in order: an id, a file name, a guarded title, a run of six words (see `findPrivate`).
+    static func matchPrivate(in parts: [String], exempt: String?, ownWords: [String] = [], fingerprints f: Fingerprints) -> TextMatch? {
         guard f.entryCount > 0 else { return nil }
         var text = parts.joined(separator: "\n")
         // Only a real question is exempt (a short one like "why" would cut words all over the packet).
         if let exempt, exempt.count >= CloudDraft.Turn.typedCutFloor { text = text.replacingOccurrences(of: exempt, with: " ") }
         let own = OwnWords(ownWords)
         let lower = text.lowercased()
-        for id in f.ids where lower.contains(id) && !own.lower.contains(id) { return "the ID of a private entry (\(id.prefix(8))…)" }
-        for (n, id) in f.fileNames where lower.contains(n) && !own.lower.contains(n) { return "a file name from a private entry (\(id.prefix(8))…)" }
+        for id in f.ids where lower.contains(id) && !own.lower.contains(id) { return TextMatch(rule: .id, entryID: f.original[id] ?? id, matched: id) }
+        for (n, id) in f.fileNames where lower.contains(n) && !own.lower.contains(n) { return TextMatch(rule: .fileName, entryID: id, matched: n) }
         let w = words(text)
         let flat = " " + w.joined(separator: " ") + " "
-        for (t, id) in f.titles where flat.contains(" " + t + " ") && !own.flat.contains(" " + t + " ") { return "the title of a private entry (\(id.prefix(8))…)" }
+        for (t, id) in f.titles where flat.contains(" " + t + " ") && !own.flat.contains(" " + t + " ") {
+            return TextMatch(rule: .title, entryID: id, matched: t)
+        }
         if w.count >= shingleWords {
             for i in 0...(w.count - shingleWords) {
                 let key = w[i..<(i + shingleWords)].joined(separator: " ").hashValue
                 if !own.shingles.contains(key), let id = f.shingles[key] {
-                    #if DEBUG
-                    NSLog("[CloudBoundary] matched words: %@", w[i..<(i + shingleWords)].joined(separator: " "))
-                    MainActor.assumeIsolated { debugMatchedWords.append(w[i..<(i + shingleWords)].joined(separator: " ")) }
-                    #endif
-                    return "text from a private entry (\(id.prefix(8))…)"
+                    return TextMatch(rule: .words, entryID: id, matched: w[i..<(i + shingleWords)].joined(separator: " "))
                 }
+            }
+        }
+        return nil
+    }
+    /// Self-tests tell a public duplicate's words from a leak by the words matched (DEBUG, in memory; never logged).
+    static func noteMatched(_ m: TextMatch) {
+        #if DEBUG
+        if m.rule == .words { MainActor.assumeIsolated { debugMatchedWords.append(m.matched) } }
+        #endif
+    }
+
+    // MARK: - Part K — what the check found, and where
+
+    /// Part K — one thing the Private check found: which rule fired and where in the request. `entryID`, `entryTitle` and
+    /// `matched` are for the user's own screen only (the stop names the entry and the words): `description` — what a log
+    /// line, an error's description or a test file prints — carries the rule and the place and nothing else (K6).
+    struct Hit: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+        enum Rule: String, Sendable {
+            case id, fileName = "file name", title, words = "six-word run", pictureEntry = "picture of a Private entry",
+                 pictureByte = "picture byte", pictureLook = "picture look", listing, fileByte = "file byte",
+                 readEntry = "an entry this request reads"
+        }
+        enum Place: String, Sendable {
+            case system = "the system prompt", thisTurn = "this turn's packet", carried = "a carried packet",
+                 answer = "an earlier answer", toolResult = "a tool result", picture = "a picture", file = "a file",
+                 search = "search words"
+        }
+        var rule: Rule
+        var place: Place
+        /// Device only: the Private entry (its id as stored), its title, and the words or name that matched.
+        var entryID: String? = nil
+        var entryTitle: String? = nil
+        var matched: String = ""
+        /// Where to leave it out: the request message it sits in (nil: the system prompt, this turn's own pictures and
+        /// files), the picture (its sent bytes' hash), the file (its hash).
+        var messageIndex: Int? = nil
+        var pictureHash: String? = nil
+        var fileSHA: String? = nil
+        /// The content-free line (K6): which rule, where. Never words, never the entry, never its id.
+        var line: String { "rule=\(rule.rawValue) · where=\(place.rawValue)" }
+        var description: String { line }
+        var debugDescription: String { line }
+    }
+
+    /// Part K — the text check over a whole request, with where it matched. The same rules as before over the same text
+    /// (the system prompt, every message as `Turn.scanned` reads it, every attached file's text, joined), so nothing that
+    /// was caught is missed; then the part it is in, looking first where AirPad can leave something out (this turn's
+    /// packet, then carried packets), then files, earlier answers, the system prompt. A run of six words across two parts
+    /// is placed in the part where it ends.
+    static func textHit(_ draft: CloudDraft, fingerprints f: Fingerprints) -> Hit? {
+        guard f.entryCount > 0 else { return nil }
+        let own = draft.ownWords
+        typealias Part = (text: String, place: Hit.Place, index: Int?, sha: String?)
+        var parts: [Part] = [(draft.system, .system, nil, nil)]
+        let last = draft.messages.count - 1
+        for (i, m) in draft.messages.enumerated() {
+            guard let s = m.scanned else { continue }
+            parts.append((s, m.role == "assistant" ? .answer : (i == last ? .thisTurn : .carried), i, nil))
+        }
+        for d in draft.allDocuments { parts.append((d.text, .file, nil, d.sha256)) }
+        guard matchPrivate(in: parts.map(\.text), exempt: nil, ownWords: own, fingerprints: f) != nil else { return nil }
+        func hit(_ p: Part, _ m: TextMatch) -> Hit {
+            noteMatched(m)
+            return Hit(rule: m.rule, place: p.place, entryID: m.entryID, entryTitle: f.names[m.entryID], matched: m.matched,
+                       messageIndex: p.index, fileSHA: p.sha)
+        }
+        for place in [Hit.Place.thisTurn, .carried, .file, .answer, .system] {
+            for p in parts where p.place == place {
+                if let m = matchPrivate(in: [p.text], exempt: nil, ownWords: own, fingerprints: f) { return hit(p, m) }
+            }
+        }
+        var upTo: [String] = []
+        for p in parts {
+            upTo.append(p.text)
+            if let m = matchPrivate(in: upTo, exempt: nil, ownWords: own, fingerprints: f) { return hit(p, m) }
+        }
+        return nil
+    }
+
+    /// Part K — the picture check over a whole request, with which picture and whose: one from an entry must come from an
+    /// entry the request lists as read and that isn't Private; no picture's bytes (as stored or as sent), and no picture
+    /// that looks the same, may be a Private entry's picture, whoever attached it.
+    static func pictureHit(_ draft: CloudDraft, privateIDs: Set<String>, names: [String: String], index: PrivatePictures) -> Hit? {
+        let listed = Set(draft.readEntries.map(\.nodeID))
+        var all: [(pic: ModelPicture, message: Int?)] = []
+        for (i, m) in draft.messages.enumerated() { for p in m.pictures { all.append((p, i)) } }
+        for p in draft.pictures { all.append((p, nil)) }
+        func hit(_ rule: Hit.Rule, _ p: (pic: ModelPicture, message: Int?), owner: String?) -> Hit {
+            Hit(rule: rule, place: .picture, entryID: owner, entryTitle: owner.flatMap { names[$0] },
+                messageIndex: p.message, pictureHash: p.pic.sentHash)
+        }
+        for p in all {
+            if let n = p.pic.nodeID, privateIDs.contains(n) { return hit(.pictureEntry, p, owner: n) }
+            if let n = p.pic.nodeID, !listed.contains(n) { return hit(.listing, p, owner: nil) }
+        }
+        for p in all {
+            if let o = index.shaOwner[p.pic.sourceHash] ?? index.shaOwner[p.pic.sentHash] { return hit(.pictureByte, p, owner: o) }
+            if index.sha.contains(p.pic.sourceHash) || index.sha.contains(p.pic.sentHash) { return hit(.pictureByte, p, owner: nil) }
+            if let d = p.pic.dHash, let l = index.looks.first(where: { PictureKit.looksSame($0, d) }) {
+                return hit(.pictureLook, p, owner: index.lookOwner[l])
             }
         }
         return nil
@@ -162,53 +293,24 @@ enum CloudBoundary {
         // Chat remembers (Part A, F15) — what is scanned is decided by a tag set where each message is built, never by
         // matching strings: the parts the user typed (`Turn.typed`) are theirs and are cut out of their message; everything
         // else — carried packets, answers, this turn's material, a tool's results — is material and is scanned on every
-        // request, wherever it sits. (Before: any earlier user message whose text equalled a typed question was skipped
-        // whole, so a packet carried in one would have gone unread.)
-        // Step 6 — an attached file's text is scanned like the rest (the user chose it, but a copy of a Private entry's
-        // text still never goes).
-        let parts = [draft.system] + draft.messages.compactMap(\.scanned) + draft.allDocuments.map(\.text)
-        if let hit = findPrivate(in: parts, exempt: nil, ownWords: draft.ownWords, fingerprints: f) {
+        // request, wherever it sits. Step 6 — an attached file's text is scanned like the rest.
+        // Part K — the check says which rule fired and where (`Hit`); the caller decides: leave out what AirPad gathered
+        // by itself, or stop and ask (nothing here logs: the caller's one line is content-free, K6).
+        if let hit = textHit(draft, fingerprints: f) {
             refusals += 1
-            NSLog("[CloudBoundary] REFUSED a request: it held %@", hit)
-            #if DEBUG
-            for (i, p) in parts.enumerated() where findPrivate(in: [p], exempt: nil, ownWords: draft.ownWords, fingerprints: f) != nil {
-                NSLog("[CloudBoundary] … in part %d of %d (%@, %d chars): %@", i, parts.count, i == 0 ? "system" : (i == parts.count - 1 ? "this turn" : "history"),
-                      p.count, String(p.prefix(300)))
-            }
-            #endif
             throw CloudBoundaryError.privateContent(hit)
         }
-        // Vision — the fourth check: every picture. One from an entry must come from an entry this request lists as read
-        // and that isn't Private; and no picture's bytes (as stored, or as sent) may be a Private entry's picture, whoever
-        // attached it.
-        // Part A — every picture in the request: this turn's and any a carried message holds.
+        // Vision — the fourth check: every picture (this turn's and any a carried message holds).
         let pictures = draft.allPictures
         if !pictures.isEmpty {
-            let privateIDs = Set(marks.map(\.id))
-            let listed = Set(draft.readEntries.map(\.nodeID))
-            for p in pictures {
-                if let n = p.nodeID, privateIDs.contains(n) || !listed.contains(n) {
-                    refusals += 1
-                    NSLog("[CloudBoundary] REFUSED a request: a picture from entry %@ (%@)", String(n.prefix(8)),
-                          privateIDs.contains(n) ? "Private" : "not listed as read")
-                    throw CloudBoundaryError.privatePicture
-                }
-            }
             let index = await privatePictures()
-            // The same bytes, or the same picture re-encoded or resized (fresh-eyes review P1: the app stores a photo
-            // re-encoded, so the copy a user attaches from Photos is never byte-identical to the Private entry's file).
-            if let p = pictures.first(where: { pic in
-                index.sha.contains(pic.sourceHash) || index.sha.contains(pic.sentHash)
-                    || (pic.dHash.map { d in index.looks.contains { PictureKit.looksSame($0, d) } } ?? false)
-            }) {
+            if let hit = pictureHit(draft, privateIDs: Set(marks.map(\.id)), names: f.names, index: index) {
                 refusals += 1
-                NSLog("[CloudBoundary] REFUSED a request: a picture (%@) is a Private entry's picture", String(p.sourceHash.prefix(12)))
-                throw CloudBoundaryError.privatePicture
+                throw CloudBoundaryError.privatePicture(hit)
             }
             // A Private entry's picture that isn't on this device yet can't be compared: an attached picture waits.
             if index.unreadable > 0, pictures.contains(where: { $0.origin == .attached }) {
                 refusals += 1
-                NSLog("[CloudBoundary] REFUSED an attached picture: %d Private picture(s) not on this device yet", index.unreadable)
                 throw CloudBoundaryError.privatePicturesNotChecked
             }
         }
@@ -217,8 +319,8 @@ enum CloudBoundary {
             let files = await privateFiles()
             if let d = draft.allDocuments.first(where: { files.contains($0.sha256) }) {
                 refusals += 1
-                NSLog("[CloudBoundary] REFUSED a request: the attached file (%@) is a Private entry's file", String(d.sha256.prefix(12)))
-                throw CloudBoundaryError.privateFile
+                let at = draft.messages.firstIndex { $0.documents.contains { $0.sha256 == d.sha256 } }
+                throw CloudBoundaryError.privateFile(Hit(rule: .fileByte, place: .file, messageIndex: at, fileSHA: d.sha256))
             }
         }
         return SealedCloudRequest(draft: draft, checkedPrivateEntries: marks.count)
@@ -232,11 +334,24 @@ enum CloudBoundary {
         guard hasConsent(sealed.draft.provider) else { throw CloudBoundaryError.noConsent }
         let marks = await privateEntries()
         let f = fingerprints(marks)
+        // Part K — a tool's results are checked (and anything matching left out) before they join the tail
+        // (`ClaudeLoopState.leaveOutPrivateResults`); what is still caught here stops, saying where: Claude's own words of
+        // this answer, or a result.
+        for turn in tail {
+            let parts = CloudTailTurn.scannedText(turn.content)
+            if let m = matchPrivate(in: parts, exempt: sealed.draft.typedQuestion, ownWords: sealed.draft.ownWords, fingerprints: f) {
+                noteMatched(m)
+                refusals += 1
+                throw CloudBoundaryError.privateContent(Hit(rule: m.rule, place: turn.role == "assistant" ? .answer : .toolResult,
+                                                            entryID: m.entryID, entryTitle: f.names[m.entryID], matched: m.matched))
+            }
+        }
         let parts = tail.flatMap { CloudTailTurn.scannedText($0.content) }
-        if let hit = findPrivate(in: parts, exempt: sealed.draft.typedQuestion, ownWords: sealed.draft.ownWords, fingerprints: f) {
+        if let m = matchPrivate(in: parts, exempt: sealed.draft.typedQuestion, ownWords: sealed.draft.ownWords, fingerprints: f) {
+            noteMatched(m)
             refusals += 1
-            NSLog("[CloudBoundary] REFUSED a search step: it held %@", hit)
-            throw CloudBoundaryError.privateContent(hit)
+            throw CloudBoundaryError.privateContent(Hit(rule: m.rule, place: .toolResult, entryID: m.entryID,
+                                                        entryTitle: f.names[m.entryID], matched: m.matched))
         }
         return SealedCloudRequest(draft: sealed.draft, checkedPrivateEntries: marks.count, tail: tail,
                                   noMoreTools: noMoreTools || sealed.noMoreTools)
@@ -292,13 +407,38 @@ enum CloudBoundary {
     #endif
 }
 
-enum CloudBoundaryError: LocalizedError, Equatable {
+enum CloudBoundaryError: LocalizedError, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
     case noConsent
-    case privateContent(String)
-    case privatePicture
+    /// Part K — each Private match carries what was found and where (`CloudBoundary.Hit`): the stop names the entry and the
+    /// words on the user's screen; the error's description (a log, a test file) says only the rule and the place.
+    case privateContent(CloudBoundary.Hit)
+    case privatePicture(CloudBoundary.Hit)
     case privatePicturesNotChecked
-    case privateFile
+    case privateFile(CloudBoundary.Hit)
     case routeChanged
+
+    /// What was found and where, for a Private match.
+    var hit: CloudBoundary.Hit? {
+        switch self {
+        case .privateContent(let h), .privatePicture(let h), .privateFile(let h): return h
+        default: return nil
+        }
+    }
+    var isPrivatePicture: Bool { if case .privatePicture = self { return true } else { return false } }
+    var isPrivateFile: Bool { if case .privateFile = self { return true } else { return false } }
+    var isPrivateContent: Bool { if case .privateContent = self { return true } else { return false } }
+    /// K6 — content-free (what `String(describing:)` and the walk-away log print).
+    var description: String {
+        switch self {
+        case .noConsent: return "noConsent"
+        case .routeChanged: return "routeChanged"
+        case .privatePicturesNotChecked: return "privatePicturesNotChecked"
+        case .privateContent(let h): return "privateContent(\(h.line))"
+        case .privatePicture(let h): return "privatePicture(\(h.line))"
+        case .privateFile(let h): return "privateFile(\(h.line))"
+        }
+    }
+    var debugDescription: String { description }
 
     var errorDescription: String? {
         switch self {
@@ -328,6 +468,9 @@ struct CloudDraft: Sendable {
         var typed: [String] = []
         var pictures: [ModelPicture] = []
         var documents: [ModelDocument] = []
+        /// Part K — the chat messages this turn was built from (a carried question, its answer): where a match sits, so a
+        /// stop can leave that exchange out. Not sent; not compared.
+        var sourceIDs: [UUID] = []
 
         static func == (a: Turn, b: Turn) -> Bool {
             a.role == b.role && a.content == b.content && a.typed == b.typed
@@ -376,6 +519,7 @@ struct CloudDraft: Sendable {
                 out[out.count - 1].typed += t.typed
                 out[out.count - 1].pictures += t.pictures
                 out[out.count - 1].documents += t.documents
+                out[out.count - 1].sourceIDs += t.sourceIDs
             } else { out.append(t) }
         }
         return out

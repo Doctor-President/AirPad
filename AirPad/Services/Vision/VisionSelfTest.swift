@@ -164,26 +164,26 @@ enum VisionSelfTest {
         let ok = await sealed([pic, entryPic(blue, "pub-1")], reads: [.init(nodeID: "pub-1", title: "p")])
         t.row("seal: an attached picture and a listed public entry's picture pass", ok == nil, ok.map { "\($0)" } ?? "")
         let e1 = await sealed([entryPic(blue, "priv-1")], reads: [.init(nodeID: "priv-1", title: "x")])
-        t.row("seal: a Private entry's picture is refused", (e1 as? CloudBoundaryError) == .privatePicture)
+        t.row("seal: a Private entry's picture is refused", (e1 as? CloudBoundaryError)?.isPrivatePicture == true)
         let e2 = await sealed([entryPic(blue, "pub-9")], reads: [.init(nodeID: "pub-1", title: "p")])
-        t.row("seal: a picture from an entry the request doesn't list as read is refused", (e2 as? CloudBoundaryError) == .privatePicture)
+        t.row("seal: a picture from an entry the request doesn't list as read is refused", (e2 as? CloudBoundaryError)?.isPrivatePicture == true)
         let attachedPrivate = PictureKit.make(data: red, origin: .attached, nodeID: nil, label: "a", limits: .claude)!
         let e3 = await sealed([attachedPrivate], reads: [])
         t.row("seal: an ATTACHED picture whose bytes are a Private entry's picture is refused (whoever attaches it)",
-              (e3 as? CloudBoundaryError) == .privatePicture)
+              (e3 as? CloudBoundaryError)?.isPrivatePicture == true)
         // Fresh-eyes review P1 — the same photo re-encoded and resized (as the app stores a hero) is caught by its look;
         // a different photo isn't.
         let copy = PictureKit.make(data: pattern(seed: 7, scale: 3, jpeg: true), origin: .attached, nodeID: nil, label: "a", limits: .claude)!
         let e4 = await sealed([copy], reads: [])
         t.row("seal: an attached RE-ENCODED, RESIZED copy of a Private entry's picture is refused (by what it shows)",
-              (e4 as? CloudBoundaryError) == .privatePicture, "bits apart \(((copy.dHash ?? 0) ^ PictureKit.dHash(data: privPattern)!).nonzeroBitCount)")
+              (e4 as? CloudBoundaryError)?.isPrivatePicture == true, "bits apart \(((copy.dHash ?? 0) ^ PictureKit.dHash(data: privPattern)!).nonzeroBitCount)")
         var falseHits = 0
         for seed in UInt64(100)..<UInt64(140) {
             let other = PictureKit.make(data: pattern(seed: seed), origin: .attached, nodeID: nil, label: "o", limits: .claude)!
             if await sealed([other], reads: []) != nil { falseHits += 1 }
         }
         t.row("seal: 40 different pictures all pass (no false match by look)", falseHits == 0, "\(falseHits) refused")
-        t.row("plain words: a refused picture", CloudBoundaryError.privatePicture.errorDescription?.contains("Private entries' pictures never go to Claude") == true)
+        t.row("plain words: a refused picture", CloudBoundaryError.privatePicture(.init(rule: .pictureByte, place: .picture)).errorDescription?.contains("Private entries' pictures never go to Claude") == true)
         // Fresh-eyes review P2 — a Private picture not on this device yet: an attached picture waits; a listed public
         // entry's picture still goes.
         CloudBoundary.privatePictures = { CloudBoundary.PrivatePictures(sha: [], looks: [], unreadable: 1) }

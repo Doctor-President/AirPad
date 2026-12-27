@@ -139,7 +139,7 @@ enum CloudKeysSelfTest {
             ("busy", w("overloaded_error", 529), "busy right now"),
             ("offline", CloudError.offline.errorDescription ?? "", "You're offline"),
             ("no consent", CloudBoundaryError.noConsent.errorDescription ?? "", "agree to what it sends"),
-            ("guard", CloudBoundaryError.privateContent("x").errorDescription ?? "", "Private entries never go to Claude"),
+            ("guard", CloudBoundaryError.privateContent(.init(rule: .words, place: .thisTurn)).errorDescription ?? "", "Private entries never go to Claude"),
         ]
         for (n, got, want) in words { t.row("plain words: \(n)", got.contains(want), got) }
         t.row("offline: a can't-connect is offline", (CloudError.wrap(URLError(.notConnectedToInternet)) as? CloudError) == .offline)

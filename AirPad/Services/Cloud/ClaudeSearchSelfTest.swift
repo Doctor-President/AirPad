@@ -258,7 +258,7 @@ extension CloudKeysSelfTest {
         CloudBoundary.privateEntries = { [] }
         CloudBoundary.privateFiles = { [doc.sha256] }
         var refusedFile = false
-        do { _ = try await CloudBoundary.seal(draft) } catch { refusedFile = (error as? CloudBoundaryError) == .privateFile }
+        do { _ = try await CloudBoundary.seal(draft) } catch { refusedFile = (error as? CloudBoundaryError)?.isPrivateFile == true }
         t.row("files: a PDF that IS a Private entry's file is refused (control: same bytes)", refusedFile)
         CloudBoundary.privateFiles = savedFiles
         CloudBoundary.privateEntries = savedEntries

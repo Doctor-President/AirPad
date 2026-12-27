@@ -383,6 +383,8 @@ struct ClaudeLoopState: @unchecked Sendable {
     var webOn = false
     /// The step limit in a carrying chat: further calls were answered with an error once (no `tool_choice`).
     var refusedAfterLimit = false
+    /// Part K (K2) — tool results the Private check left out of this answer (each replaced by a line saying so).
+    var leftOut: [CloudBoundary.Hit] = []
     var carries: Bool { sealed.draft.carries }
     /// The number the next thing found gets.
     /// Review fix 10 — after the chat's material, everything found this turn, and every number the library search handed
@@ -466,6 +468,9 @@ struct ClaudeLoopState: @unchecked Sendable {
                 results.append(["type": "tool_result", "tool_use_id": c.id, "content": r.text] .merging(r.isError ? ["is_error": true] : [:]) { $1 })
             }
             onStatus?(nil)
+            // Part K (K2) — a result holding a Private entry's mark is left out (replaced by a line saying so) before it joins
+            // the request; the rest goes, and the answer says what was left out.
+            s.leftOut += await Self.leaveOutPrivateResults(&results, ownWords: s.sealed.draft.ownWords)
             // The step limit: the last step's results end with "that was the last search"; a call after it is answered with
             // an error once (a carrying chat) or ends the turn with what was written. No `tool_choice` (it would rewrite the
             // chat's cache).
@@ -477,6 +482,28 @@ struct ClaudeLoopState: @unchecked Sendable {
         default:
             return (s, .answer(numbered(reply, into: &s)))
         }
+    }
+
+    /// Part K (K2) — what replaces a tool's result the Private check left out (what Claude is told).
+    static let leftOutResultText = "This result was left out: it matched an entry the user marked Private, and AirPad doesn't send those. Answer without it."
+    /// Part K (K2) — each tool result is checked on its own (the same rules as `extend`, with no exemption but the user's
+    /// own typing); one holding a Private entry's mark is replaced by `leftOutResultText`.
+    @MainActor static func leaveOutPrivateResults(_ results: inout [[String: Any]], ownWords: [String]) async -> [CloudBoundary.Hit] {
+        var out: [CloudBoundary.Hit] = []
+        var f: CloudBoundary.Fingerprints? = nil
+        for i in results.indices {
+            guard results[i]["type"] as? String == "tool_result", let text = results[i]["content"] as? String, !text.isEmpty else { continue }
+            if f == nil { f = CloudBoundary.fingerprints(await CloudBoundary.privateEntries()) }
+            guard let fp = f, fp.entryCount > 0 else { return out }
+            guard let m = CloudBoundary.matchPrivate(in: [text], exempt: nil, ownWords: ownWords, fingerprints: fp) else { continue }
+            CloudBoundary.noteMatched(m)
+            results[i]["content"] = leftOutResultText
+            results[i]["is_error"] = true
+            let hit = CloudBoundary.Hit(rule: m.rule, place: .toolResult, entryID: m.entryID, entryTitle: fp.names[m.entryID], matched: m.matched)
+            PrivateCheckLog.note(.leftOut, hit)
+            out.append(hit)
+        }
+        return out
     }
 
     /// One of Claude's own tool calls, run by AirPad with the user's key: the provider's results, social and video hosts

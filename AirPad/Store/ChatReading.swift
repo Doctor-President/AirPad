@@ -47,6 +47,9 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         var withoutLibrary: Bool? = nil
         /// Review fix 8 — when this question's record last changed (two devices' records of one question: the newer wins).
         var updated: Double? = nil
+        /// Part K (K2) — what the Private check left out of this question's requests by itself: one Private entry id per
+        /// item ("" when the entry is unknown). The answer's quiet line counts them; the entries are named on the device.
+        var leftOut: [String]? = nil
     }
     struct AsideLine: Codable, Equatable, Sendable {
         var id: String                      // entry id
@@ -317,6 +320,15 @@ final class ChatReading {
     func noteToolReads(chat: UUID, question: UUID, reads: [ChatReadingRecord.Read]) {
         guard !reads.isEmpty else { return }
         editQuestion(chat, question) { $0.toolReads = reads }
+    }
+    /// Part K (K2) — the items the Private check left out of this question's requests (Private entry ids).
+    func noteLeftOut(chat: UUID, question: UUID, entries: [String]) {
+        guard !entries.isEmpty else { return }
+        editQuestion(chat, question) { $0.leftOut = entries }
+    }
+    /// The question record an answer answers (Part K's line under it).
+    func question(answering answerID: UUID, chat: UUID) -> ChatReadingRecord.Question? {
+        record(chat)?.questions.first { $0.answer == answerID.uuidString }
     }
     func markWithoutLibrary(chat: UUID, question: UUID) { editQuestion(chat, question) { $0.withoutLibrary = true } }
     func setLibrary(chat: UUID, on: Bool) { let now = Date().timeIntervalSince1970; edit(chat) { $0.libraryOn = on; $0.libraryOnAt = now } }

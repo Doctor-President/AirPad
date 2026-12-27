@@ -1193,8 +1193,8 @@ final class ChatSession {
             if tainted { dropped += 1; continue }
             // Part A — a question goes as the user typed it, tagged as theirs; an answer is material (scanned).
             let text = Self.historyText(m, carrySources: m.id == sourced)
-            turns.append(m.role == .user ? CloudDraft.Turn(role: "user", content: text, typed: [m.text])
-                                         : CloudDraft.Turn(role: "assistant", content: text))
+            turns.append(m.role == .user ? CloudDraft.Turn(role: "user", content: text, typed: [m.text], sourceIDs: [m.id])
+                                         : CloudDraft.Turn(role: "assistant", content: text, sourceIDs: [m.id]))
         }
         return (turns, dropped)
     }
@@ -1327,7 +1327,7 @@ final class ChatSession {
                 }
                 let ids = q.map { $0.reads.map(\.id) } ?? ledger.packetIDs(m.id)
                 guard var packet = m.modelText else {
-                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
+                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
                     continue
                 }
                 if let ids, ids.contains(where: privateIDs.contains) {
@@ -1337,7 +1337,7 @@ final class ChatSession {
                     // No record of what it read: the question goes as typed (its packet can't be checked against Private).
                     out.olderVersion += 1
                     out.olderVersionIDs.append(m.id)
-                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
+                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
                     continue
                 }
                 // ★ Review fix R2-1 — a packet holding an entry this device doesn't have (not in its library, not deleted: a
@@ -1345,24 +1345,24 @@ final class ChatSession {
                 // (another device may have marked it): the question goes as typed (its answer follows, scanned) until the
                 // node arrives. Nothing is cut from the saved chat; no notice.
                 if let onDevice, (ids + (prevQ?.toolReads ?? []).map(\.id)).contains(where: { !onDevice.contains($0) && !removed($0) }) {
-                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
+                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
                     continue
                 }
                 guard byClaude.contains(m.id) else {
                     // Review fix 2 — another route's packet stays out: the question as typed (its answer follows as material).
-                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text]))
+                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
                     continue
                 }
                 if let q {
                     // A file whose text was this message's material, taken back: the question goes as typed.
                     if (q.files ?? []).contains(where: { !$0.whole && droppedKeys.contains("file:" + $0.sha) }) {
-                        out.turns.append(.init(role: "user", content: m.text, typed: [m.text])); continue
+                        out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id])); continue
                     }
                     // ★ Review fix R2-8 — a removed entry with no number (ids adopted from the device ledger) can't be cut by
                     // number: the question goes as typed (its answer follows, scanned) — it never drops the exchange and
                     // everything after by itself (Private still does, above).
                     if q.reads.contains(where: { removed($0.id) && $0.n == nil }) {
-                        out.turns.append(.init(role: "user", content: m.text, typed: [m.text])); continue
+                        out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id])); continue
                     }
                     var numbers = Set(q.reads.filter { removed($0.id) }.compactMap(\.n))
                     numbers.formUnion((prevQ?.toolReads ?? []).filter { removed($0.id) }.compactMap(\.n))
@@ -1370,7 +1370,7 @@ final class ChatSession {
                 } else if ids.contains(where: deletedIDs.contains) {
                     // An older version's question (the ledger's ids, no numbers): nothing says where to cut, so it goes as
                     // typed (R2-8: never the exchange and everything after by itself).
-                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text])); continue
+                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id])); continue
                 }
                 // Review fix 14 — set aside: one line per entry and the question (its numbers still stand); nothing of it is
                 // held whole any more, so a later question that needs it reads it again.
@@ -1392,11 +1392,11 @@ final class ChatSession {
                     for l in kept where seenRead.insert(l.id).inserted { out.readEntries.append(CloudReadEntry(nodeID: l.id, title: l.title)) }
                     let line = kept.isEmpty ? m.text
                         : SmallModelCarry.compactPacket(question: m.text, reads: kept.map { (n: $0.n, title: $0.title, summary: $0.summary) })
-                    out.turns.append(.init(role: "user", content: line, typed: [m.text]))
+                    out.turns.append(.init(role: "user", content: line, typed: [m.text], sourceIDs: [m.id]))
                     continue
                 }
                 out.packetQuestions.append(m.id)
-                var t = CloudDraft.Turn(role: "user", content: packet, typed: [m.text])
+                var t = CloudDraft.Turn(role: "user", content: packet, typed: [m.text], sourceIDs: [m.id])
                 for p in q?.pictures ?? [] {
                     if p.node.map(removed) == true || droppedKeys.contains("pic:" + p.sent) { continue }
                     guard let d = bytes(p.sent) else { out.missingBytes += 1; continue }
@@ -1439,7 +1439,7 @@ final class ChatSession {
                 }
                 lastNumbered = []
                 let marks = lastQuestion?.answer == m.id.uuidString ? lastQuestion?.marks : nil
-                out.turns.append(.init(role: "assistant", content: carriedAnswer(m, marks: marks)))
+                out.turns.append(.init(role: "assistant", content: carriedAnswer(m, marks: marks), sourceIDs: [m.id]))
             }
         }
         // The last question's tool reads wait for the next message (any earlier question's were carried by the one after).
@@ -2056,6 +2056,9 @@ final class ChatSession {
         var onDevice: Set<String> = []                  // review fix R2-1: every entry id in this device's library
         var library: ClaudeLibraryTools? = nil          // Part D — runs search_library / read_entry
         var carryMaterial = true                        // ruling 4: "Continue without them" carries questions as typed
+        /// Part K — the entry the user chose with the plus for this question (pointed at by him: a match in it stops and
+        /// asks; anything else AirPad gathered is left out).
+        var chosenEntry: String? = nil
         /// The card's extra choices for coming back after a pause (ruling 4) are offered by the turn itself.
     }
     #if DEBUG
@@ -2083,14 +2086,15 @@ final class ChatSession {
         if ids != olderVersionQuestions { olderVersionQuestions = ids }
     }
 
-    func sendClaudeChat(_ t: ClaudeTurn) async {
+    func sendClaudeChat(_ turn: ClaudeTurn) async {
+        var t = turn   // Part K (K2) — what the Private check leaves out of this turn is taken out of it here
         guard !t.displayText.isEmpty, !isStreaming else { return }
         let route = ModelRouter.active
         guard case .anthropic(let cloudModel) = route else { return }
         lastError = nil
         let priorTurns = messages
         let userID = UUID()
-        let full = ClaudeChat.message(material: t.material, turnLine: ClaudeChat.turnLine(t.facts), question: t.displayText)
+        var full = ClaudeChat.message(material: t.material, turnLine: ClaudeChat.turnLine(t.facts), question: t.displayText)
         // Every Claude question keeps the exact text it sent (`modelText`): a later request carries it byte for byte.
         var userTurn = Message(id: userID, role: .user, text: t.displayText, modelText: full)
         if let attached = t.pictures.first(where: { $0.origin == .attached }) {
@@ -2110,7 +2114,7 @@ final class ChatSession {
         streamingThinking = ""
         streamingMessageID = UUID()
         ModelRouter.lastAnswerSource = nil
-        let libraryTurn = !t.material.isEmpty || t.pictures.contains { $0.origin == .entry }
+        var libraryTurn = !t.material.isEmpty || t.pictures.contains { $0.origin == .entry }
         let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route, path: "Claude chat")
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
@@ -2120,7 +2124,7 @@ final class ChatSession {
         noteOlderVersion(carry)
         if !t.carryMaterial {
             // Ruling 4, "Continue without them": the questions as typed and the answers; nothing the chat read goes.
-            carry.turns = carry.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }
+            carry.turns = carry.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed, sourceIDs: $0.sourceIDs) : $0 }
             carry.readEntries = []
         }
         // ★ Review fix 7 / R2-6 — valid citations: this question's new material and the held material actually in THIS request
@@ -2163,14 +2167,49 @@ final class ChatSession {
         }
 
         do {
-            var draft = CloudDraft(model: cloudModel, system: t.opening,
-                                   messages: CloudDraft.alternating(carry.turns + [.init(role: "user", content: full, typed: [t.displayText])]),
-                                   maxTokens: maxTokens, typedQuestion: t.displayText, readEntries: readEntries)
-            draft.pictures = t.pictures
-            draft.documents = t.documents
-            draft.tools = .chat(web: t.web)
-            draft.carries = true
-            let sealed = try await CloudBoundary.seal(draft)
+            // ★ Part K (K2) — what AirPad gathered by itself and the check catches (a first-pass pick's block, a picture of
+            // one, a carried packet's entry, a carried entry picture) is left out, the rebuilt request is checked again, and
+            // the rest goes; the answer says so under it. Anything the user attached or pointed at stops and asks (K3).
+            let carriedReads = carry.readEntries
+            func makeDraft(_ w: PrivateWork, listed: [CloudReadEntry]? = nil) -> CloudDraft {
+                var rd = listed ?? carriedReads
+                for r in w.packetReads where !rd.contains(where: { $0.nodeID == r.nodeID }) { rd.append(r) }
+                var d = CloudDraft(model: cloudModel, system: t.opening, messages: CloudDraft.alternating(w.carry + [w.lastTurn]),
+                                   maxTokens: maxTokens, typedQuestion: t.displayText, readEntries: rd)
+                d.pictures = w.pictures
+                d.documents = t.documents
+                d.tools = .chat(web: t.web)
+                d.carries = true
+                return d
+            }
+            var work = PrivateWork(carry: carry.turns, material: t.material, facts: t.facts, question: t.displayText, pictures: t.pictures,
+                                   citations: t.citations, packetReads: t.packetReads, reads: t.reads, chosenEntry: t.chosenEntry,
+                                   materialIsFile: !t.files.isEmpty)
+            var leftOut: [CloudBoundary.Hit] = []
+            /// Takes what the check left out into the turn: the question's saved text, its sidecar record and what it lists.
+            func adopt(_ w: PrivateWork, _ hits: [CloudBoundary.Hit]) {
+                work = w   // what the next re-check starts from (the bare carry after "Continue without them", too)
+                guard !hits.isEmpty else { return }
+                leftOut = hits
+                t.material = w.material; t.facts = w.facts; t.pictures = w.pictures; t.citations = w.citations
+                t.packetReads = w.packetReads; t.reads = w.reads
+                carry.turns = w.carry
+                lastCarry = carry
+                full = w.full
+                if let u = messages.firstIndex(where: { $0.id == userID }) { messages[u].modelText = full }
+                ChatReading.shared.noteQuestion(chat: id, question: userID, reads: t.reads, pictures: t.pictures, files: t.files)
+                CloudLedger.shared.notePacket(userID, nodeIDs: t.packetReads.map(\.nodeID))
+                libraryTurn = !t.material.isEmpty || t.pictures.contains { $0.origin == .entry }
+                library = t.citations + Self.heldInRequest(t.heldCitations, carry: carry, bare: !t.carryMaterial, newMaterial: t.citations)
+                walkAway.candidates = library
+                readEntries = carriedReads
+                for r in t.packetReads where !readEntries.contains(where: { $0.nodeID == r.nodeID }) { readEntries.append(r) }
+                beginAnswerStream(candidates: t.citations)
+            }
+            let first = try await Self.sealDropping(work, make: { makeDraft($0) })
+            adopt(first.work, first.leftOut)
+            var draft = first.sealed.draft
+            let sealed = first.sealed
             // The cost before sending, knowing the cache: the carried front at the read price while it's warm.
             let warm = Self.claudeCacheAt[id].map { Date().timeIntervalSince($0) < ClaudePrices.cacheLifetime } ?? false
             let likely = webOn && (WebGrounding.isFactualQuestion(t.displayText) || WebGrounding.asksCurrentState(t.displayText)
@@ -2219,11 +2258,13 @@ final class ChatSession {
                 }
                 if choice == .withoutLibrary {
                     // "Continue without them": the conversation as typed and answered, this question's material kept.
-                    let bare = carry.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }
-                    var d2 = draft
-                    d2.messages = CloudDraft.alternating(bare + [.init(role: "user", content: full, typed: [t.displayText])])
-                    d2.readEntries = t.packetReads
-                    sealedToSend = try await CloudBoundary.seal(d2)
+                    let bare = carry.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed, sourceIDs: $0.sourceIDs) : $0 }
+                    var w2 = work
+                    w2.carry = bare
+                    let second = try await Self.sealDropping(w2, make: { makeDraft($0, listed: []) })
+                    adopt(second.work, leftOut + second.leftOut)
+                    sealedToSend = second.sealed
+                    draft = sealedToSend.draft
                     lastEstimate = CostEstimate.of(sealedToSend, typicalAnswer: CostEstimate.typicalAnswer(library: libraryTurn))
                         .withCache(carriedTokens: 0, warm: false)
                     library = t.citations   // R2-6 — nothing the chat held is in this request
@@ -2243,33 +2284,42 @@ final class ChatSession {
                 let nowPrivate = Set(await CloudBoundary.privateEntries().map(\.id))
                 let unionPrivate = privateIDs.union(nowPrivate)
                 if unionPrivate != privateIDs {
-                    if t.packetReads.contains(where: { nowPrivate.contains($0.nodeID) })
-                        || t.pictures.contains(where: { $0.nodeID.map(nowPrivate.contains) == true }) {
-                        throw CloudBoundaryError.privateContent("an entry this question read was marked Private while the card waited")
+                    // Part K — an entry this question read, marked Private while the card waited: left out like any other
+                    // pick of AirPad's (its block and its pictures), unless the user chose it with the plus (then: stop).
+                    var waited: [CloudBoundary.Hit] = []
+                    for id in Set(work.packetReads.map(\.nodeID) + work.pictures.compactMap(\.nodeID)) where nowPrivate.contains(id) {
+                        let hit = CloudBoundary.Hit(rule: .readEntry, place: .thisTurn, entryID: id,
+                                                    entryTitle: await CloudBoundary.privateEntries().first { $0.id == id }?.title)
+                        guard id != work.chosenEntry else { throw CloudBoundaryError.privateContent(hit) }
+                        work.removeEntry(id)
+                        PrivateCheckLog.note(.leftOut, hit)
+                        waited.append(hit)
                     }
                     var fresh = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: unionPrivate,
                                                    deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil })
                     let bareNow = !t.carryMaterial || choice == .withoutLibrary
                     if bareNow {
-                        fresh.turns = fresh.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }
+                        fresh.turns = fresh.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed, sourceIDs: $0.sourceIDs) : $0 }
                         fresh.readEntries = []
                     }
                     if !fresh.newAsideLines.isEmpty { ChatReading.shared.noteAsideLines(chat: id, fresh.newAsideLines) }   // R2-4
                     carry = fresh
                     lastCarry = fresh
-                    var d3 = sealedToSend.draft
-                    d3.messages = CloudDraft.alternating(fresh.turns + [.init(role: "user", content: full, typed: [t.displayText])])
-                    var entries = fresh.readEntries
-                    for r in t.packetReads where !entries.contains(where: { $0.nodeID == r.nodeID }) { entries.append(r) }
-                    d3.readEntries = entries
-                    readEntries = entries
-                    sealedToSend = try await CloudBoundary.seal(d3)
+                    var w3 = work
+                    w3.carry = fresh.turns
+                    let freshReads = fresh.readEntries
+                    let third = try await Self.sealDropping(w3, make: { makeDraft($0, listed: freshReads) })
+                    adopt(third.work, leftOut + waited + third.leftOut)
+                    sealedToSend = third.sealed
+                    readEntries = sealedToSend.draft.readEntries
                     lastEstimate = estimateOf(sealedToSend, noCache: choice == .withoutLibrary)   // R2-7 — priced as it goes
                     library = t.citations + Self.heldInRequest(t.heldCitations, carry: fresh, bare: bareNow, newMaterial: t.citations)   // R2-6
                     walkAway.candidates = library
                     LibRec.set("recheckedAfterCard", .bool(true))
                 } else {
-                    sealedToSend = try await CloudBoundary.seal(sealedToSend.draft)   // the scan again, with the marks as they are now
+                    let again = try await Self.sealDropping(work, make: { makeDraft($0, listed: sealedToSend.draft.readEntries) })   // the scan again, with the marks as they are now
+                    adopt(again.work, leftOut + again.leftOut)
+                    sealedToSend = again.sealed
                 }
             }
             ModelRouter.lastAnswerSource = .init(route: .server, model: ChatProvenance.cloudTag(cloudModel))
@@ -2361,6 +2411,10 @@ final class ChatSession {
             if stopRequest == nil, (finalAnswer ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw CloudError.badResponse }
             // Part D — what Claude read with its tools is kept with the question, for the next message to carry.
             let now = Date().timeIntervalSince1970
+            // Part K (K2) — what the check left out of this answer's requests (its first-pass reading, pictures, a carried
+            // packet's entry, a tool's result): recorded with the question, for the quiet line under the answer.
+            let leftOutIDs = (leftOut + st.leftOut).filter { $0.rule != .listing }.map { $0.entryID ?? "" }
+            if !leftOutIDs.isEmpty { ChatReading.shared.noteLeftOut(chat: id, question: userID, entries: leftOutIDs) }
             ChatReading.shared.noteToolReads(chat: id, question: userID, reads: st.libraryCitations.compactMap { c in
                 c.nodeID.map { ChatReadingRecord.Read(id: $0, whole: true, n: c.index, at: now, mod: nil) }
             })
@@ -3757,5 +3811,190 @@ enum RetryTrace {
     }
     static func text() -> String {
         lock.withLock { lines.isEmpty ? "(no regenerate / retry taps yet)" : "Regenerate / retry taps:\n" + lines.joined(separator: "\n") }
+    }
+}
+
+// MARK: - Part K (K2) — what AirPad gathered by itself is left out, not stopped
+
+extension ChatSession {
+    /// What a Claude turn's request is made of, as far as the Private check may change it: the carried conversation, this
+    /// question's material, turn line facts, pictures, and what it lists as read.
+    struct PrivateWork {
+        var carry: [CloudDraft.Turn]
+        var material: String
+        var facts: ClaudeChat.TurnFacts
+        var question: String
+        var pictures: [ModelPicture]
+        var citations: [Message.Citation]
+        var packetReads: [CloudReadEntry]
+        var reads: [ChatReadingRecord.Read]
+        /// The plus's entry: the user pointed at it (a match in it stops and asks).
+        var chosenEntry: String? = nil
+        /// This question's material is an attached file's text: the user attached it (a match in it stops and asks).
+        var materialIsFile = false
+
+        /// The question's message, built as `sendClaudeChat` builds it (byte for byte when nothing was left out).
+        var full: String { ClaudeChat.message(material: material, turnLine: ClaudeChat.turnLine(facts), question: question) }
+        var lastTurn: CloudDraft.Turn { .init(role: "user", content: full, typed: [question]) }
+
+        /// One entry leaves this question: its block (by its number, as Part E cuts it), its record, its pictures.
+        mutating func removeEntry(_ id: String) {
+            let numbers = Set(citations.filter { $0.nodeID == id }.map(\.index) + reads.filter { $0.id == id }.compactMap(\.n))
+            if !numbers.isEmpty { material = PacketCut.remove(numbers, from: material) }
+            let wasWhole = reads.contains { $0.id == id && $0.whole }
+            let wasRead = reads.contains { $0.id == id }
+            citations.removeAll { $0.nodeID == id }
+            reads.removeAll { $0.id == id }
+            packetReads.removeAll { $0.nodeID == id }
+            pictures.removeAll { $0.origin == .entry && $0.nodeID == id }
+            if wasWhole { facts.entriesWhole = max(0, facts.entriesWhole - 1) }
+            else if wasRead { if facts.passages > 0 { facts.passages -= 1 } else { facts.entriesLines = max(0, facts.entriesLines - 1) } }
+            facts.pictures = pictures
+        }
+        /// All of this question's reading leaves it (the match isn't in one entry's block: the computed facts, or across
+        /// blocks). An attached picture stays.
+        mutating func removeAllMaterial() {
+            material = ""
+            citations = []; reads = []; packetReads = []
+            pictures.removeAll { $0.origin == .entry }
+            facts.entriesWhole = 0; facts.entriesLines = 0; facts.passages = 0; facts.rereadEntries = 0; facts.picturesNotShown = 0
+            facts.pictures = pictures
+        }
+    }
+
+    /// At most this many things are left out of one request before the check stops instead (a request that keeps
+    /// matching after this many is not one to keep cutting).
+    static let maxLeftOut = 24
+
+    /// Seals a Claude turn's request, leaving out what AirPad gathered by itself whenever the check catches it, checking
+    /// the rebuilt request again each time. Throws the check's error when the match is in something the user attached or
+    /// pointed at, an earlier answer, or the system prompt — those stop and ask (K3).
+    static func sealDropping(_ start: PrivateWork, make: (PrivateWork) -> CloudDraft) async throws
+        -> (sealed: SealedCloudRequest, work: PrivateWork, leftOut: [CloudBoundary.Hit]) {
+        var work = start
+        var hits: [CloudBoundary.Hit] = []
+        var f: CloudBoundary.Fingerprints? = nil
+        while true {
+            let draft = make(work)
+            do {
+                return (try await CloudBoundary.seal(draft), work, hits)
+            } catch let e as CloudBoundaryError {
+                guard let hit = e.hit, hits.count < maxLeftOut else { throw e }
+                if f == nil { f = CloudBoundary.fingerprints(await CloudBoundary.privateEntries()) }
+                let fp = f!, own = draft.ownWords
+                let holds: (CloudDraft.Turn) -> Bool = { turn in
+                    turn.scanned.map { CloudBoundary.matchPrivate(in: [$0], exempt: nil, ownWords: own, fingerprints: fp) != nil } ?? false
+                }
+                guard leaveOut(hit, messages: draft.messages, from: &work, holds: holds) else { throw e }
+                PrivateCheckLog.note(.leftOut, hit)
+                hits.append(hit)
+            }
+        }
+    }
+
+    /// Leaves out what the hit points at when AirPad gathered it by itself; false when it is the user's (an attached
+    /// picture or file, the plus's entry), an earlier answer, the system prompt, or can't be found. `holds` says whether a
+    /// message still holds a Private match on its own.
+    nonisolated static func leaveOut(_ hit: CloudBoundary.Hit, messages: [CloudDraft.Turn], from w: inout PrivateWork,
+                                     holds: (CloudDraft.Turn) -> Bool) -> Bool {
+        switch hit.place {
+        case .thisTurn:
+            guard !w.materialIsFile, !w.material.isEmpty else { return false }
+            if holds(w.lastTurn) {
+                // The entry whose block holds it: cut by its number, the rest of the reading stays.
+                for c in w.citations.sorted(by: { $0.index < $1.index }) {
+                    var trial = w
+                    trial.material = PacketCut.remove([c.index], from: w.material)
+                    guard trial.material != w.material, !holds(trial.lastTurn) else { continue }
+                    if let id = c.nodeID {
+                        guard id != w.chosenEntry else { return false }
+                        w.removeEntry(id)
+                    } else {
+                        w.material = trial.material
+                        w.citations.removeAll { $0.index == c.index }
+                    }
+                    return true
+                }
+            }
+            if let chosen = w.chosenEntry, w.packetReads.contains(where: { $0.nodeID == chosen }) { return false }
+            w.removeAllMaterial()
+            return true
+        case .carried:
+            guard let i = hit.messageIndex, i < messages.count, !messages[i].sourceIDs.isEmpty else { return false }
+            let ids = Set(messages[i].sourceIDs)
+            var changed = false
+            for k in w.carry.indices where w.carry[k].role == "user" && !ids.isDisjoint(with: w.carry[k].sourceIDs) {
+                let turn = w.carry[k]
+                guard holds(turn) else { continue }
+                var cut: CloudDraft.Turn? = nil
+                for n in packetNumbers(turn.content) {
+                    var c = turn
+                    c.content = PacketCut.remove([n], from: turn.content)
+                    if c.content != turn.content, !holds(c) { cut = c; break }
+                }
+                if cut == nil {
+                    // Not one entry's block: that question goes as typed (its pictures and files are checked on their own).
+                    var c = turn
+                    c.content = turn.typed.first ?? ""
+                    guard !holds(c) else { return false }
+                    cut = c
+                }
+                w.carry[k] = cut!
+                changed = true
+            }
+            return changed
+        case .picture:
+            guard let h = hit.pictureHash else { return false }
+            if let k = w.pictures.firstIndex(where: { $0.sentHash == h }) {
+                let p = w.pictures[k]
+                // A picture the user attached, or one of the entry he chose: his own act — stop and ask.
+                guard p.origin == .entry, p.nodeID == nil || p.nodeID != w.chosenEntry else { return false }
+                w.pictures.remove(at: k)
+                w.facts.pictures = w.pictures
+                return true
+            }
+            for k in w.carry.indices {
+                guard let j = w.carry[k].pictures.firstIndex(where: { $0.sentHash == h }) else { continue }
+                guard w.carry[k].pictures[j].origin == .entry else { return false }
+                w.carry[k].pictures.remove(at: j)
+                return true
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
+    /// The entry numbers a packet's blocks carry ("[n] " at the start of a line), in order.
+    nonisolated static func packetNumbers(_ packet: String) -> [Int] {
+        guard let re = try? NSRegularExpression(pattern: #"(?m)^\[(\d+)\] "#) else { return [] }
+        let ns = packet as NSString
+        var out: [Int] = []
+        for m in re.matches(in: packet, range: NSRange(location: 0, length: ns.length)) {
+            if let n = Int(ns.substring(with: m.range(at: 1))), !out.contains(n) { out.append(n) }
+        }
+        return out
+    }
+}
+
+/// Part K (K6) — one content-free line on every stop and every thing left out: which rule fired and where it matched.
+/// Never the words, never the entry, never its id.
+enum PrivateCheckLog {
+    enum Outcome: String { case stopped, leftOut = "left out" }
+    nonisolated(unsafe) private static var lines: [String] = []
+    private static let lock = NSLock()
+    static func line(_ outcome: Outcome, _ hit: CloudBoundary.Hit) -> String { "Private check \(outcome.rawValue) · \(hit.line)" }
+    static func note(_ outcome: Outcome, _ hit: CloudBoundary.Hit) {
+        let l = line(outcome, hit)
+        NSLog("[CloudBoundary] %@", l)
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+        lock.withLock {
+            lines.append("\(f.string(from: Date())) \(l)")
+            if lines.count > 40 { lines.removeFirst(lines.count - 40) }
+        }
+    }
+    static var recent: [String] { lock.withLock { lines } }
+    static func text() -> String {
+        lock.withLock { lines.isEmpty ? "(the Private check stopped or left out nothing yet)" : "Private check:\n" + lines.joined(separator: "\n") }
     }
 }

@@ -38,6 +38,8 @@ final class TranscriptRowContext {
     var switches: [UUID: String] = [:]
     /// Cloud keys first cut — Claude answers whose "What it read" list is open.
     var expandedCloudReads: Set<UUID> = []
+    /// Part K — answers whose "Left out … marked Private" line is open (which entry, on this device).
+    var expandedLeftOut: Set<UUID> = []
 }
 
 /// The content of one cell.
@@ -289,6 +291,8 @@ struct ChatMessageRow: View {
                 }
                 // Cloud keys first cut — under a Claude answer: what it cost and what it read (nothing for other answers).
                 CloudAnswerFooter(message: message, session: session, context: context, isLast: isLast)
+                // Part K (K2) — what the Private check left out of this answer's request by itself (tap: which entry).
+                PrivateLeftOutLine(message: message, session: session, context: context)
                 // Vision — the pictures the model was shown for this answer (any route).
                 if let notes = message.pictures, !notes.isEmpty { PicturesShownLine(notes: notes, available: message.picturesAvailable, onOpenNode: context.onOpenNode) }
                 else if let n = message.picturesAvailable, n > 0 {

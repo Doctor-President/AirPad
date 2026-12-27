@@ -2253,7 +2253,9 @@ final class LibrarianState {
         // notes… END OF NOTES… Question:" wrapper) so the RENDERED packet never exceeds `budget` (BN3: never
         // overflow). Both are conservative — a slightly smaller packet is always safe.
         let overheadPerItem = 120
-        let sectionReserve = 440   // S3 — +120 for `packetEndLine`
+        // s65 — Part F moved the per-turn paragraph into the notes (`turnLine`, before END OF NOTES) on the server/Mac: it is
+        // part of the rendered packet, so it is reserved too (gauntlet 9 at the forced 4K window: 5,397 > 5,124).
+        let sectionReserve = 440 + (Self.carriesChat ? Self.turnLineReserve : 0)   // S3 — +120 for `packetEndLine`
         let ranking = Self.entryRanking(passages: rankedPassages)
         func aggregate(_ nodeID: String) -> Float { ranking.first { $0.nodeID == nodeID }?.aggregate ?? 1.0 }
 
@@ -3325,6 +3327,14 @@ final class LibrarianState {
             .joined(separator: "\n\n") + standingVoiceSuffix
     }
     /// The turn's own line: what THIS message carries (today's per-variant paragraph, said of the message).
+    /// The longest `turnLine` any packet can carry (+ its blank line), reserved in the packet budget when the chat carries.
+    static let turnLineReserve: Int = {
+        var m = 0
+        for r in [false, true] { for c in [false, true] { for p in [false, true] { for t in [0, 1, 2] {
+            m = max(m, turnLine(hasReads: r, hasCards: c, hasPassages: p, thin: t).count + 2)
+        } } } }
+        return m
+    }()
     static func turnLine(hasReads: Bool, hasCards: Bool, hasPassages: Bool, thin: Int) -> String {
         var t = belowParagraph(hasReads: hasReads, hasCards: hasCards, hasPassages: hasPassages)
             .replacingOccurrences(of: "Below the question, ENTRIES READ IN FULL", with: "In this message, ENTRIES READ IN FULL")

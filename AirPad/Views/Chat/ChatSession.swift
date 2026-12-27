@@ -711,7 +711,9 @@ final class ChatSession {
                     card.offersWithout = packetTurn && withoutLibraryPrompt != nil
                         && (!cloudReads.isEmpty || pictures.contains { $0.origin != .attached })
                     turnWatchdog?.cancel()
+                    walkAway.waitingAtCard = true   // fix-up 2 (D, oddity ii): no request yet, nothing to hand over
                     let choice = await awaitPlan(card)
+                    walkAway.waitingAtCard = false
                     if choice == .cancel || Task.isCancelled {
                         if stopRequest == nil { stopRequest = .notSent; walkAwayEndWhy = "cancelled on the plan card" }
                         throw CancellationError()
@@ -762,7 +764,9 @@ final class ChatSession {
                                         why: nil, scope: scopeNote, estimate: nil, entries: packetReads ?? [], pictures: pictures.count,
                                         readAllMinutes: readAll.minutes)
                     turnWatchdog?.cancel()
+                    walkAway.waitingAtCard = true   // fix-up 2 (D, oddity ii): no request yet, nothing to hand over
                     let choice = await awaitPlan(card)
+                    walkAway.waitingAtCard = false
                     if choice == .cancel || Task.isCancelled {
                         if stopRequest == nil { stopRequest = .notSent; walkAwayEndWhy = "cancelled on the plan card" }
                         throw CancellationError()
@@ -1272,6 +1276,7 @@ final class ChatSession {
                 Task { @MainActor in
                     guard let self else { return }
                     self.appendAnswerDelta(delta)   // route a leaked CoT to the Thought-process block
+                    walkAway.progress(chars: self.streamingText.count)   // fix-up 2 (D, oddity iii): the log's count was 0
                     if self.toolRunaway.feed(delta) { self.stop(.tooLong) }
                 }
             }
@@ -1719,7 +1724,9 @@ final class ChatSession {
                                                                 cost: estimate.line ?? "cost unknown"),
                                     why: PlanCard.why(estimate), scope: nil, estimate: estimate, entries: [], pictures: 0, readAllMinutes: nil)
                 turnWatchdog?.cancel()
-                let choice = await awaitPlan(card)
+                walkAway.waitingAtCard = true   // fix-up 2 (D, oddity ii): no request yet, nothing to hand over
+                    let choice = await awaitPlan(card)
+                    walkAway.waitingAtCard = false
                 if choice == .cancel || Task.isCancelled {
                     if stopRequest == nil { stopRequest = .notSent; walkAwayEndWhy = "cancelled on the plan card" }
                     throw CancellationError()

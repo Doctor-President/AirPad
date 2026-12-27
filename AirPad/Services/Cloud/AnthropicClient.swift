@@ -355,6 +355,9 @@ enum CloudError: LocalizedError, Equatable {
             switch u.code {
             case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff, .cannotFindHost,
                  .cannotConnectToHost, .dnsLookupFailed:
+                // Fix-up 2 (D, oddity i) — which of these it was ("offline" right after a return, in T's log): -1005 is a
+                // pooled connection that went stale while suspended; -1009 really no network.
+                WalkAway.log("Claude request: read as offline (URL error \(u.code.rawValue))")
                 return CloudError.offline
             case .cancelled: return CancellationError()
             default: return CloudError.transport(u.localizedDescription)

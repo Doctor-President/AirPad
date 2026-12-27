@@ -172,6 +172,9 @@ enum WalkAway {
                 leftAt = Date()
                 log("leaving · \(Turn.current.map { "a turn is running (\($0.route.rawValue))" } ?? "no turn running") · \(Turn.live.count) handed over")
                 Turn.current?.appLeft()
+                #if DEBUG
+                fakeLockBounce()
+                #endif
             }
         }
         nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
@@ -184,6 +187,9 @@ enum WalkAway {
         nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
                 Turn.current?.appBecameActive()
+                // Fix-up 2 (D, fault c) — the return check runs from here too, not only when a chat screen is showing (its
+                // own guards skip a chat that is streaming or whose last answer isn't handed over).
+                for t in Turn.live { if let s = t.session { Reconcile.check(s) } }
                 askFullNotificationPermissionIfDue()
             }
         }
@@ -195,7 +201,7 @@ enum WalkAway {
         }
         nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
-                log("back \(since(leftAt)) after leaving · \(Turn.current.map { "turn still running (\($0.route.rawValue), \($0.chars) chars)" } ?? "no turn running") · \(Turn.live.count) handed over")
+                log("back \(since(leftAt)) after leaving · \(Turn.current.map { $0.waitingAtCard ? "a turn waits for Send on the card (\($0.route.rawValue))" : "turn still running (\($0.route.rawValue), \($0.chars) chars)" } ?? "no turn running") · \(Turn.live.count) handed over")
                 Background.shared.appReturned()
                 PickUp.appReturned()
             }
@@ -208,6 +214,28 @@ enum WalkAway {
         }
         _ = Background.shared.session   // re-attach to the session (answers that finished while AirPad was gone)
     }
+
+    #if DEBUG
+    /// Fix-up 2 (D) — `-WalkAwayFakeBounce <ms>`: the lock's bounce that every lock in T's log shows (leaving → back →
+    /// leaving within about 0.2 s), which the Simulator's "go to Settings" doesn't make. After the real resign-active, the
+    /// turn is told the app came back and, `ms` later, that it left again, in the order a real lock delivers them. Once
+    /// per launch-to-leave (the bounce is never repeated by its own second leave).
+    private static var bouncing = false
+    @MainActor private static func fakeLockBounce() {
+        guard !bouncing, let v = UserDefaults.standard.string(forKey: "WalkAwayFakeBounce"), let ms = Int(v), ms >= 0 else { return }
+        bouncing = true
+        DispatchQueue.main.async {
+            log("(fake lock bounce) back · \(Turn.current.map { "a turn is running (\($0.route.rawValue))" } ?? "no turn running")")
+            Turn.current?.appBecameActive()
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) {
+                leftAt = Date()
+                log("leaving · (fake lock bounce) · \(Turn.current.map { "a turn is running (\($0.route.rawValue))" } ?? "no turn running") · \(Turn.live.count) handed over")
+                Turn.current?.appLeft()
+                bouncing = false
+            }
+        }
+    }
+    #endif
 
     /// Background time for a whole Ask turn, from its first moment (preparation included). iPhone only.
     @MainActor static func holdForTurn() -> UIBackgroundTaskIdentifier {
@@ -281,6 +309,12 @@ enum WalkAway {
         private(set) var leftAt: Date?
         private(set) var handedOff = false
         private var resigned = false
+        /// Fix-up 2 (D, oddity ii) — the turn is waiting for Send on the cost card: no request exists yet, so leaving
+        /// hands nothing over, arms no pick-up, and the turn isn't "running".
+        var waitingAtCard = false
+        /// Fix-up 2 (D, one request on lock) — the cancel of a started copy, held for `bounceWait` after "back".
+        private var pendingCancel: DispatchWorkItem?
+        static let bounceWait: TimeInterval = 0.5
         private var foregroundStopped = false
         private var bgTask: URLSessionTask?
         private(set) var chars = 0
@@ -331,9 +365,7 @@ enum WalkAway {
             // the copy would repeat this step and the next, so it is cancelled and the next step is handed over instead.
             if handedOff, !foregroundStopped {
                 WalkAway.log("search loop: the step finished on screen: its started copy is cancelled")
-                bgTask?.cancel(); bgTask = nil
-                handedOff = false
-                Turn.live.removeAll { $0 === self }
+                cancelCopy()
             }
             guard !handedOff else { return }
             recipe = nil
@@ -369,8 +401,22 @@ enum WalkAway {
 
         func appLeft() {
             guard WalkAway.enabled else { return }
+            // Fix-up 2 (D) — the lock's bounce (leaving → back → leaving within about 0.2 s on every lock in T's log): the
+            // first copy carries on; no second request is started.
+            if let p = pendingCancel {
+                p.cancel(); pendingCancel = nil
+                if handedOff, !ended {
+                    resigned = true
+                    WalkAway.log("lock bounce: back and leaving again \(WalkAway.since(bounceBackAt)) later: the copy carries on (one request)")
+                    return
+                }
+            }
             leftAt = Date()
             resigned = true
+            if waitingAtCard {   // oddity (ii)
+                WalkAway.log("left \(WalkAway.since(startedAt)) after send · waiting for Send on the card: nothing to hand over, the card waits")
+                return
+            }
             let remaining = UIApplication.shared.backgroundTimeRemaining
             WalkAway.log("left \(WalkAway.since(startedAt)) after send · \(chars) chars · time left \(remaining > 1e6 ? "unlimited" : String(format: "%.0f s", remaining))")
             if route == .apple, !ended { watchAppleTime() }
@@ -405,7 +451,27 @@ enum WalkAway {
         func appBecameActive() {
             resigned = false
             guard handedOff, !foregroundStopped, !ended else { return }
-            WalkAway.log("back before going to the background: the copy is cancelled, the answer goes on here")
+            // Fix-up 2 (D, faults a and b; "one request on lock") — before, the copy was cancelled here at once and the
+            // bounce's second "leaving" started another: two requests, and the first one's cancellation was read as the
+            // hand-over failing (pick-up armed while copy 2 ran; copy 2's answer then found no turn). Now the cancel waits
+            // `bounceWait`: a leave in that time calls it off (`appLeft`); really back (still active), the copy goes.
+            bounceBackAt = Date()
+            pendingCancel?.cancel()
+            let w = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.pendingCancel = nil
+                guard UIApplication.shared.applicationState == .active, !self.resigned, self.handedOff, !self.foregroundStopped, !self.ended else { return }
+                WalkAway.log("back before going to the background: the copy is cancelled, the answer goes on here")
+                self.cancelCopy()
+            }
+            pendingCancel = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.bounceWait, execute: w)
+        }
+        private var bounceBackAt: Date?
+        /// Cancel the started copy because the answer goes on here (back before leaving, finished on screen). Its
+        /// completion is then not a failure (`Background.cancelledHere`).
+        func cancelCopy() {
+            if let id = bgTask?.taskIdentifier { Background.shared.cancelledHere.insert(id) }
             bgTask?.cancel(); bgTask = nil
             handedOff = false
             Turn.live.removeAll { $0 === self }
@@ -447,8 +513,8 @@ enum WalkAway {
         private var appleWatch: Task<Void, Never>?
 
         private func graceExpired() {
-            WalkAway.log("iOS ended the background time \(WalkAway.since(leftAt)) after leaving (\(chars) chars)")
-            if !ended, !handedOff {
+            WalkAway.log("iOS ended the background time \(WalkAway.since(leftAt)) after leaving (\(chars) chars)\(waitingAtCard ? " · waiting for Send on the card: left as it is" : "")")
+            if !ended, !handedOff, !waitingAtCard {
                 if route == .apple {
                     appleCut = true   // the plain line goes on the answer when the turn commits (`end`)
                     session?.walkAwayStop(.leftApp, why: "Apple Intelligence: the background time ran out", note: WalkAway.appleNeedsOpenNote)
@@ -472,8 +538,9 @@ enum WalkAway {
             guard !ended else { return }
             ended = true
             // Finished on screen while a copy was only started (an alert, never backgrounded): the copy is not needed.
+            pendingCancel?.cancel(); pendingCancel = nil
             if handedOff, !foregroundStopped {
-                bgTask?.cancel(); bgTask = nil; handedOff = false; Turn.live.removeAll { $0 === self }
+                cancelCopy()
                 WalkAway.log("finished on screen: the started copy is cancelled")
             }
             WalkAway.log("turn ended · \(finished ? "complete" : handedOff ? "handed over" : "not complete") · \(why) · \(chars) chars · \(WalkAway.since(startedAt)) after send")
@@ -537,6 +604,9 @@ enum WalkAway {
                 try? await Task.sleep(for: .milliseconds(600))   // the chat settles on screen first
                 for it in todo {
                     guard let s = it.session else { WalkAway.log("pick-up skipped: the chat is gone"); continue }
+                    // Fix-up 2 (D, fault b) — an answer that arrived while away goes in first; the re-ask then finds the
+                    // answer finished and skips itself (before, the re-ask removed the turn and the kept answer found none).
+                    WalkAway.applyPending(to: s)
                     WalkAway.log("pick-up: " + (await s.walkAwayPickUp(messageID: it.messageID)))
                 }
             }
@@ -601,8 +671,14 @@ enum WalkAway {
                     let got = task.countOfBytesReceived
                     if got != lastBytes { lastBytes = got; quietSince = Date() }
                     let quiet = Date().timeIntervalSince(quietSince)
-                    if quiet >= stallSeconds(route: tag.route) {
-                        WalkAway.log("on return: the background request isn't arriving (task \(task.taskIdentifier), \(got) bytes, none new for \(Int(quiet)) s): cancelled and asked again here")
+                    // Fix-up 2 (D, fault c: back while a copy wrote, nothing showed until it finished, ~25 s in T's log) —
+                    // the user's own server costs nothing to ask again, so its copy is taken back at once and the answer is
+                    // written on screen. Claude's copy (asking again costs money) is still left to land while it arrives.
+                    let serverNow = tag.route == RouteKind.server.rawValue
+                    if serverNow || quiet >= stallSeconds(route: tag.route) {
+                        WalkAway.log(serverNow
+                            ? "on return: your server's copy is still writing (task \(task.taskIdentifier), \(got) bytes): taken back and asked again here, so the answer shows as it's written"
+                            : "on return: the background request isn't arriving (task \(task.taskIdentifier), \(got) bytes, none new for \(Int(quiet)) s): cancelled and asked again here")
                         let live = Turn.live.first { $0.messageID == id }
                         Background.shared.cancelledOnReturn.insert(task.taskIdentifier)
                         if live == nil || live?.session !== session {
@@ -666,6 +742,8 @@ enum WalkAway {
 
         /// Fix-up 1 — tasks cancelled by `Reconcile` (their failure is the take-back, logged as such).
         @MainActor var cancelledOnReturn: Set<Int> = []
+        /// Fix-up 2 (D) — tasks cancelled because the answer went on in the app (`Turn.cancelCopy`): their end is no failure.
+        @MainActor var cancelledHere: Set<Int> = []
         /// The system's task carrying this answer, with its tag.
         @MainActor func task(forMessage id: UUID) async -> (URLSessionTask, Tag)? {
             let tasks = await session.allTasks
@@ -738,6 +816,16 @@ enum WalkAway {
             WalkAway.log("background task \(task.taskIdentifier) done · HTTP \(status) · \(data.count) bytes\(error.map { " · error \(WalkAway.describe($0))" } ?? "")")
             Task { @MainActor in
                 guard let tag else { WalkAway.log("background request ended without its tag"); return }
+                // Fix-up 2 (D, fault a) — a copy cancelled because the answer went on here, or one this turn no longer
+                // waits on, ends quietly: it is not the hand-over failing (before, on the plain path, it armed pick-up and
+                // took the turn off the live list while the copy that mattered was still running).
+                if Background.shared.cancelledHere.remove(task.taskIdentifier) != nil {
+                    WalkAway.log("background task \(task.taskIdentifier): cancelled because the answer went on in the app: not a failure"); return
+                }
+                if let turn = Turn.live.first(where: { $0.messageID == tag.messageID }), let current = turn.currentTaskID,
+                   current != task.taskIdentifier {
+                    WalkAway.log("background task \(task.taskIdentifier) isn't the copy this turn waits on (task \(current)): ignored"); return
+                }
                 if Background.shared.cancelledOnReturn.remove(task.taskIdentifier) != nil {
                     WalkAway.log("background task \(task.taskIdentifier): taken back on return (asked again here)")
                 }
@@ -786,15 +874,28 @@ enum WalkAway {
             var parser = SSEParser()
             let record = AnthropicClient.TurnRecord()
             var text = "", done = false
+            // Fix-up 2 (D, oddity i: a 6.9 MB request came back 3,146 bytes, "0 chars", in T's log) — what such a reply
+            // was made of, content-free: its stop reason, its blocks by kind, an error event's type.
+            var stop: String?, errorType: String?, blocks: [String: Int] = [:]
             for l in lines {
                 guard let ev = parser.feed(l) else { continue }
-                switch (try? AnthropicClient.handle(event: ev, record: record)) ?? .none {
-                case .text(let t): text += t
-                case .done: done = true
-                default: break
+                if let o = (try? JSONSerialization.jsonObject(with: Data(ev.data.utf8))) as? [String: Any],
+                   o["type"] as? String == "content_block_start", let k = (o["content_block"] as? [String: Any])?["type"] as? String {
+                    blocks[k, default: 0] += 1
+                }
+                do {
+                    switch try AnthropicClient.handle(event: ev, record: record) {
+                    case .text(let t): text += t
+                    case .done: done = true
+                    case .stop(let r): stop = r
+                    case .none: break
+                    }
+                } catch {
+                    if case CloudError.api(let type, _, _) = error { errorType = type } else { errorType = "unreadable" }
                 }
             }
-            log("background reply (Claude): \(text.count) chars\(done ? "" : ", NO end marker")")
+            let kinds = blocks.keys.sorted().map { "\($0)×\(blocks[$0]!)" }.joined(separator: ",")
+            log("background reply (Claude): \(text.count) chars\(done ? "" : ", NO end marker") · stop \(stop ?? "none") · blocks \(kinds.isEmpty ? "none" : kinds)\(errorType.map { " · error event \($0)" } ?? "")")
             return (text.isEmpty || !done) ? nil : Parsed(text: text, usage: record.usage, model: record.model.isEmpty ? nil : record.model)
         }
         var text = "", model: String?, done = false

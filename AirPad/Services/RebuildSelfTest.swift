@@ -296,7 +296,91 @@ extension RebuildSelfTest {
     static func fixup2(_ t: Rec) async {
         fixup2Form(t)
         await fixup2FormFile(t)
+        fixup2Prices(t)
+        fixup2Spend(t)
+        fixup2Pages(t)
+        fixup2Menu(t)
     }
+
+    /// B (ruling 15) — a model newer than the page is priced ≈ as the nearest older model of its family; an entered price
+    /// is used without ≈ and can be cleared; a family not on the page has no price (never $0.00); F20's fallback.
+    static func fixup2Prices(_ t: Rec) {
+        let newer = "claude-sonnet-5-7"   // synthetic: newer than any Sonnet on the page
+        let saved = UserDefaults.standard.dictionary(forKey: ClaudePrices.enteredKey)
+        defer { UserDefaults.standard.set(saved, forKey: ClaudePrices.enteredKey) }
+        UserDefaults.standard.removeObject(forKey: ClaudePrices.enteredKey)
+        let q = ClaudePrices.quote(for: newer)
+        t.row("B: a Sonnet newer than the page is priced ≈ as the nearest older Sonnet (5.6, $2 / $10)",
+              q?.approx == true && q?.basis == "Claude Sonnet 5.6" && q?.price == .init(input: 2, output: 10), "\(String(describing: q))")
+        t.row("B: a model on the page is not ≈", ClaudePrices.quote(for: "claude-sonnet-5-5")?.source == .page && !ClaudePrices.isApprox("claude-opus-4-1-20250805"))
+        t.row("B: a family not on the page has no price (cost unknown, never free)", ClaudePrices.quote(for: "claude-3-5-sonnet-20241022") == nil)
+        let u = AnthropicClient.Usage(inputTokens: 10_000, outputTokens: 1_000)
+        let e = ClaudePrices.estimate(u, model: newer)
+        t.row("B: its answers are counted at that price", e.map { abs($0 - (10_000 * 2 + 1_000 * 10) / 1e6) < 1e-9 } ?? false, "\(String(describing: e))")
+        var est = CostEstimate.of(system: "s", messages: [String(repeating: "x", count: 3_500)], pictures: [], model: newer, typicalAnswer: 1_100, maxTokens: 4_000)
+        t.row("B: the card's figure carries ≈", est.line?.hasPrefix("about ≈") == true, est.line ?? "nil")
+        t.row("B: the card says whose price it is", PlanCard.why(est, mode: .aboveLine, line: 0.001).contains("priced as Claude Sonnet 5.6"),
+              PlanCard.why(est, mode: .aboveLine, line: 0.001))
+        ClaudePrices.setEntered(.init(input: 3, output: 15), for: newer)
+        let q2 = ClaudePrices.quote(for: newer + "-20270101")
+        t.row("B: an entered price is used without ≈ (a dated ID shares it)", q2?.source == .entered && q2?.price == .init(input: 3, output: 15) && !ClaudePrices.isApprox(newer))
+        est = CostEstimate.of(system: "s", messages: ["x"], pictures: [], model: newer, typicalAnswer: 1_100, maxTokens: 4_000)
+        t.row("B: with an entered price the card has no ≈", est.line?.contains("≈") == false, est.line ?? "nil")
+        ClaudePrices.setEntered(nil, for: newer)
+        t.row("B: a cleared price goes back to ≈", ClaudePrices.isApprox(newer))
+        t.row("B: the price table is dated today's reading (26 Dec 2026)", ClaudePrices.asOf == "2026-12-26" && ClaudePrices.asOfDisplay == "26 Dec 2026")
+        t.row("F20: with no price at all, a dated question plans at the dearest model on the page", ClaudePrices.dearest == .init(input: 15, output: 75))
+        let info = CloudAnswerInfo(model: newer, usage: u, estimateUSD: e, priceTableDate: ClaudePrices.asOf, readEntries: [], historyTurns: 0,
+                                   droppedHistoryTurns: 0, estimateApprox: true)
+        var day = CloudSpend.Day(); day.answers = 3; day.dollars = 0.09; day.approx = 1
+        let line = CloudAnswerFooter.costLine(info, chat: (0.03, 1, 0), today: day, chatApprox: 1)
+        t.row("B: the line under the answer, the chat and today carry ≈ and say whose price",
+              line.contains("about ≈$0.07") && line.contains("this chat ≈$0.03") && line.contains("today ≈$0.09") && line.contains("priced as Claude Sonnet 5.6"), line)
+        t.row("B: Today says how many were at an estimated price", CloudSpend.line(day).hasPrefix("≈$0.09 on 3 answers, 1 at an estimated price"), CloudSpend.line(day))
+    }
+
+    /// A6 / F25 — Yesterday and the last 7 days from the 60 days kept; days saved before fix-up 2 still read.
+    static func fixup2Spend(_ t: Rec) {
+        let old = #"{"answers":4,"inputTokens":100,"outputTokens":10,"dollars":0.12,"unpriced":1}"#
+        let d = try? JSONDecoder().decode(CloudSpend.Day.self, from: Data(old.utf8))
+        t.row("A6: a day saved before fix-up 2 (no ≈ count) still reads", d?.answers == 4 && d?.dollars == 0.12 && d?.approx == 0)
+        var a = CloudSpend.Day(); a.answers = 2; a.dollars = 0.05
+        var b = CloudSpend.Day(); b.answers = 3; b.dollars = 0.10; b.unpriced = 1; b.approx = 1
+        let sum = a + b
+        t.row("A6: totals add (answers, dollars, unpriced, ≈)", sum.answers == 5 && abs(sum.dollars - 0.15) < 1e-9 && sum.unpriced == 1 && sum.approx == 1)
+        let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()) ?? Date()
+        t.row("A6: yesterday is the calendar day before today", CloudSpend.dayKey(Calendar.current.date(byAdding: .day, value: -1, to: noon)!)
+              == CloudSpend.dayKey(noon.addingTimeInterval(-86_400)))
+    }
+
+    /// A5 / F26 — a cut page: which part, said to the model and the user; Claude can ask for the next part.
+    static func fixup2Pages(_ t: Rec) {
+        let text = String(repeating: "abcdefghij", count: 2_000)   // 20,000 characters
+        let (p1, c1) = WebReadability.readablePart(of: text, from: 0, budget: 6_000)
+        t.row("A5: from the start the text is what it always was (the part, then …)", p1 == String(text.prefix(6_000)) + "…" && c1 == PageCut(from: 0, to: 6_000, total: 20_000))
+        t.row("A5: the user's line says how much was read", c1?.userLabel == "Read part of a page (6,000 of 20,000 characters)", c1?.userLabel ?? "nil")
+        t.row("A5: Claude is told the part and where the next one starts", c1?.modelNote(canAskMore: true).contains("call fetch_url again with \"from\": 6000") == true)
+        t.row("A5: a small model is told the rest wasn't read", c1?.modelNote(canAskMore: false).contains("the first 6,000 characters of the page's 20,000; the rest wasn't read") == true)
+        let (p2, c2) = WebReadability.readablePart(of: text, from: 18_000, budget: 6_000)
+        t.row("A5: the last part ends without … and says it's the end", p2.count == 2_000 && !p2.hasSuffix("…") && c2?.modelNote(canAskMore: true).contains("its end") == true
+              && c2?.userLabel == "Read more of a page (characters 18,001–20,000 of 20,000)", c2?.userLabel ?? "nil")
+        let (p3, c3) = WebReadability.readablePart(of: "short page", from: 0, budget: 6_000)
+        t.row("A5: a page that fits whole has no cut and no note", p3 == "short page" && c3 == nil)
+        t.row("A5: Claude's fetch tool takes \"from\"", WebSearchExecutorFrom.check())
+        let html = "<html><body><article><h2>Results</h2><p>The tide rose.</p><ul><li>One</li><li>Two</li></ul><p>Done<b>ne</b>.</p></article></body></html>"
+        let r = WebReadability.readableText(from: html)
+        t.row("F26: a heading and the next sentence keep a space; inline tags don't split words", r == "Results The tide rose. One Two Donene.", r)
+    }
+
+    /// A2 / A3 (ruling 17) — the groups' second lines.
+    static func fixup2Menu(_ t: Rec) {
+        t.row("A3: Your server names its model", HostCatalog.groupLine(model: "Qwen3 8B", reachable: true) == "Qwen3 8B")
+        t.row("A3/A2: not reachable says so, with the model when known", HostCatalog.groupLine(model: "Qwen3 8B", reachable: false) == "Qwen3 8B · Not reachable right now"
+              && HostCatalog.groupLine(model: nil, reachable: false) == "Not reachable right now")
+        t.row("A3: never \"Your server\" as its own second line", HostCatalog.groupLine(model: nil, reachable: true) == nil)
+        t.row("C: the ruled symbols", ModelGroupSymbols.server == "server.rack" && ModelGroupSymbols.mac == "desktopcomputer")
+    }
+
 
     /// A4 — a synthetic form with printed labels: boxes and radio buttons take the words beside them, text fields the words
     /// to their left; the internal names ("…c1_11[0]") never reach the model.
@@ -382,6 +466,15 @@ extension RebuildSelfTest {
         let chip = AttachedFileChip(document: l, cloud: false, fieldsThatGo: fit, onRemove: {})
         t.row("F24: the chip says how many fields go when not all of them do",
               chip.detail.contains("its text and \(fit) of 35 filled-in fields go with your question"), chip.detail)
+    }
+}
+/// Self-test helper: Claude's own fetch_url schema carries the optional "from".
+enum WebSearchExecutorFrom {
+    static func check() -> Bool {
+        let tools = ClaudeToolSet.clientSearch.wire ?? []
+        guard let fetch = tools.first(where: { $0["name"] as? String == AgentTools.fetchURL }),
+              let props = (fetch["input_schema"] as? [String: Any])?["properties"] as? [String: Any] else { return false }
+        return props["from"] != nil && BraveSearchToolExecutor.fetchFrom(["from": 6000]) == 6000 && BraveSearchToolExecutor.fetchFrom([:]) == 0
     }
 }
 #endif

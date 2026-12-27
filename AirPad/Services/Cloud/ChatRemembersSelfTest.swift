@@ -768,6 +768,28 @@ extension ChatRemembersSelfTest {
         t.row("fix 15 · a carried picture or file whose bytes aren't on this device is said in the turn line",
               ClaudeChat.turnLine(facts15).contains(ClaudeChat.missingCarriedLine) && !ClaudeChat.turnLine(ClaudeChat.TurnFacts()).contains(ClaudeChat.missingCarriedLine))
 
+        // Fix 16 — the small ones.
+        t.row("fix 16 · a saved \"anthropic\" runner reads as the user's own key while Anthropic's search isn't offered",
+              ClaudeHandView.shownRunner(saved: ClaudeSearch.Runner.anthropic.rawValue, offered: false) == ClaudeSearch.Runner.ownKey.rawValue
+                && ClaudeHandView.shownRunner(saved: ClaudeSearch.Runner.anthropic.rawValue, offered: true) == ClaudeSearch.Runner.anthropic.rawValue)
+        do {
+            // The callout's order: the new chat first, then its switch — the chat bound before keeps its own.
+            let lib16 = LibrarianState(), c16 = ChatSession()
+            lib16.bindChat(c16); lib16.corpusAware = false
+            let oldID = c16.id
+            c16.debugAppendUser("an earlier question")
+            c16.startNew(); lib16.bindChat(c16); lib16.corpusAware = true
+            t.row("fix 16 · starting a new chat for a callout question leaves the old chat's switch where it was",
+                  ChatReading.shared.record(oldID)?.libraryOn == false && lib16.libraryOn(c16) && c16.id != oldID)
+            ChatReading.shared.removeChat(oldID); ChatReading.shared.removeChat(c16.id)
+        }
+        var d16 = CloudDraft(model: "claude-sonnet-5-5", system: "s", messages: [.init(role: "user", content: "q", typed: ["q"])],
+                             maxTokens: 10, typedQuestion: "q", readEntries: [])
+        d16.tools = .anthropicSearch(maxUses: 3)
+        let body16 = AnthropicClient.body(SealedCloudRequest(debugDraft: d16))
+        t.row("fix 16 · no request carries tool_choice (the unreachable step-limit path is gone; the tools stay for the way back)",
+              body16["tool_choice"] == nil && body16["tools"] != nil)
+
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries
         store.registerCloudBoundary()

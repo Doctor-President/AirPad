@@ -102,6 +102,11 @@ struct PlanCardView: View {
 /// request", and the way into the audit list. No per-entry allow-list, no review step. Reached from Settings › Models ›
 /// Claude (testing) now; the composer's hand (step 6) opens it too.
 struct ClaudeHandView: View {
+    /// Review fix 16 — the runner Settings shows: while Anthropic's search isn't offered, always the user's own key.
+    static func shownRunner(saved: String, offered: Bool = ClaudeSearch.anthropicOffered) -> String {
+        guard offered else { return ClaudeSearch.Runner.ownKey.rawValue }
+        return saved.isEmpty ? ClaudeSearch.chosen.rawValue : saved
+    }
     @State private var mode = ClaudeHand.mode
     @State private var cents = Int((ClaudeHand.costLine * 100).rounded())
     /// F25 — bumped at midnight (the system's significant-time-change), so the spend rows are read again.
@@ -147,7 +152,9 @@ struct ClaudeHandView: View {
                 Text("With \"Only above my cost line\", the card shows when a question would cost more than this.")
             }
             if WebSearchBackend.isEnabled {
-                let shown = searchRunner.isEmpty ? ClaudeSearch.chosen.rawValue : searchRunner
+                // Review fix 16 — while Anthropic's search isn't offered, a runner saved by an earlier build ("anthropic") is
+                // read as the user's own key (as `ClaudeSearch.chosen` does): no caption for a search that can't run.
+                let shown = Self.shownRunner(saved: searchRunner)
                 Section {
                     if ClaudeSearch.anthropicOffered {
                         Picker("Claude's searches", selection: Binding(get: { shown }, set: { searchRunner = $0 })) {

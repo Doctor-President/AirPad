@@ -162,10 +162,9 @@ enum AnthropicClient {
         }
         // Step 5 — the search loop: the tool Claude may use, and the loop's later messages (Claude's blocks echoed back
         // exactly, then the tool results), after the sealed messages.
-        if let tools = r.draft.tools.wire {
-            b["tools"] = tools
-            if r.noMoreTools { b["tool_choice"] = ["type": "none"] }   // review #2: the step limit, enforced
-        }
+        // Review fix 16 — no `tool_choice` anywhere: the step limit is the "last search" line, then an error result (the
+        // loop, `ClaudeLoopState.advance`); every Claude request today is a carrying one, where it would rewrite the cache.
+        if let tools = r.draft.tools.wire { b["tools"] = tools }
         if !r.tail.isEmpty, var msgs = b["messages"] as? [[String: Any]] {
             for t in r.tail { msgs.append(["role": t.role, "content": t.blocks]) }
             b["messages"] = msgs

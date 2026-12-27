@@ -400,7 +400,8 @@ struct SealedCloudRequest: Sendable {
     let checkedPrivateEntries: Int
     /// Step 5 — the search loop's later messages (empty on the first request). Only `CloudBoundary.extend` adds them.
     let tail: [CloudTailTurn]
-    /// The step limit was reached: the tools stay declared (the history holds tool blocks) but `tool_choice` is none.
+    /// The step limit was reached: the tools stay declared (the history holds tool blocks); a further call gets an error
+    /// result (no `tool_choice`, review fix 16).
     let noMoreTools: Bool
     fileprivate init(draft: CloudDraft, checkedPrivateEntries: Int, tail: [CloudTailTurn] = [], noMoreTools: Bool = false) {
         self.draft = draft

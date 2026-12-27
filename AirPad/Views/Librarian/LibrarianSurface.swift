@@ -2574,8 +2574,10 @@ struct LibrarianSurface: View {
     /// persisted default is Private). Same path as the composer's send.
     private func sendCalloutQuestion(_ question: String, librarian: LibrarianState) {
         guard !librarian.askUnavailable, !router.chat.isTurnBusy else { return }
-        librarian.corpusAware = true
+        // Review fix 16 — the new chat (if one starts) first, then its switch: the chat that was bound before keeps its own.
         startNewChatIfFromLauncher()
+        librarian.bindChat(router.chat)
+        librarian.corpusAware = true
         isViewingActiveChat = true
         panelModel.expandToFull(animated: true)
         let chat = router.chat

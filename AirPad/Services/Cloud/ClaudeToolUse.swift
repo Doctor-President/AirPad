@@ -466,8 +466,9 @@ struct ClaudeLoopState: @unchecked Sendable {
                 results.append(["type": "tool_result", "tool_use_id": c.id, "content": r.text] .merging(r.isError ? ["is_error": true] : [:]) { $1 })
             }
             onStatus?(nil)
-            // The step limit (review #2): the next request may not use a tool (`tool_choice` none), so it answers from
-            // what it has.
+            // The step limit: the last step's results end with "that was the last search"; a call after it is answered with
+            // an error once (a carrying chat) or ends the turn with what was written. No `tool_choice` (it would rewrite the
+            // chat's cache).
             let last = s.clientSteps >= ClaudeSearch.maxClientSteps
             if last { results.append(["type": "text", "text": "That was the last search for this question: answer now from the results above."]) }
             s.sealed = try await CloudBoundary.extend(s.sealed, tail: s.sealed.tail + [reply.echo, CloudTailTurn(role: "user", blocks: results)],

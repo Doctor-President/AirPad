@@ -12,51 +12,86 @@ enum PacketCut {
     private static let headings = ["ENTRIES READ IN FULL", "ENTRIES YOU READ WITH read_entry", "ENTRIES ON THIS TOPIC:",
                                    "PASSAGES:", "COMPUTED FACTS"]
 
+    /// ★ Review fix 9 (s65) — an entry's block ends only at the packet builder's real block boundary: the next block's
+    /// header (`[n] <title> · <ownership> · <date>…`, the first line after the section heading or right after the builder's
+    /// separator — a blank line, "———" (whole entries) or "---" (passages), a blank line), the section's end, or the end of
+    /// the material (the turn line and the question are never part of a block). A body line that is "---" or starts with
+    /// "[n]" (a footnote list) no longer ends the cut. (Before, the rest of a removed entry's text after such a line was
+    /// left in the packet, and a removed last block swallowed the turn line and the question.)
     static func remove(_ numbers: Set<Int>, from packet: String) -> String {
         guard !numbers.isEmpty, !packet.isEmpty else { return packet }
-        // Split into sections at each heading (a heading starts a line).
-        var sections: [String] = []
+        let end = materialEnd(packet)
+        let material = packet[..<end], tail = packet[end...]
+        // Split into sections at each heading (a heading starts a line, at the start or after a blank line).
+        let lines = material.split(separator: "\n", omittingEmptySubsequences: false)
+        var sections: [[Substring]] = []
         var current: [Substring] = []
-        for raw in packet.split(separator: "\n", omittingEmptySubsequences: false) {
-            if headings.contains(where: { raw.hasPrefix($0) }), !current.isEmpty {
-                sections.append(current.joined(separator: "\n")); current = []
-            }
+        for (i, raw) in lines.enumerated() {
+            let heading = headings.contains(where: { raw.hasPrefix($0) }) && (i == 0 || lines[i - 1].isEmpty)
+            if heading, !current.isEmpty { sections.append(current); current = [] }
             current.append(raw)
         }
-        if !current.isEmpty { sections.append(current.joined(separator: "\n")) }
-        return sections.map { cutSection($0, numbers) }.joined(separator: "\n")
+        if !current.isEmpty { sections.append(current) }
+        return sections.map { cutSection($0, numbers) }.joined(separator: "\n") + tail
+    }
+
+    /// Where a packet's material ends: the Claude turn line before "Question: " (`ClaudeChat.message`), a small model's
+    /// "END OF NOTES" line, else the last "Question: ". Everything from there on is never cut.
+    static func materialEnd(_ p: String) -> String.Index {
+        if let r = p.range(of: "\n\n(Today is ", options: .backwards),
+           p[r.lowerBound...].range(of: #"^\n\n\(Today is [^\n]*\)\n\nQuestion: "#, options: .regularExpression) != nil { return r.lowerBound }
+        if let r = p.range(of: "\nEND OF NOTES", options: .backwards) { return r.lowerBound }
+        if let r = p.range(of: "\n\nQuestion: ", options: .backwards) { return r.lowerBound }
+        return p.endIndex
     }
 
     private static func number(at s: Substring) -> Int? {
         guard s.hasPrefix("["), let close = s.firstIndex(of: "]") else { return nil }
         return Int(s[s.index(after: s.startIndex)..<close])
     }
+    private static func isSeparator(_ s: Substring) -> Bool { s == "———" || s == "---" }
+    /// A block header as the builder writes it: "[n] " then a title, " · " ownership, " · " date.
+    private static func isHeader(_ s: Substring) -> Bool {
+        guard number(at: s) != nil, let close = s.firstIndex(of: "]") else { return false }
+        let rest = s[s.index(after: close)...]
+        return rest.hasPrefix(" ") && rest.components(separatedBy: " · ").count >= 3
+    }
+    /// A small model's turn line inside the notes (after a blank line): it isn't part of the block above it.
+    private static func isTurnLine(_ s: Substring) -> Bool { s.hasPrefix("In this message, ") || s.hasPrefix("This message carries") }
 
-    private static func cutSection(_ section: String, _ numbers: Set<Int>) -> String {
-        let lines = section.split(separator: "\n", omittingEmptySubsequences: false)
-        guard let head = lines.first else { return section }
+    private static func cutSection(_ lines: [Substring], _ numbers: Set<Int>) -> String {
+        guard let head = lines.first else { return "" }
         if head.hasPrefix("ENTRIES ON THIS TOPIC:") {
             // One line per entry.
             return lines.map { l in number(at: l).map { numbers.contains($0) ? line($0) : String(l) } ?? String(l) }
                 .joined(separator: "\n")
         }
         let isBlocks = head.hasPrefix("ENTRIES READ IN FULL") || head.hasPrefix("ENTRIES YOU READ WITH read_entry") || head.hasPrefix("PASSAGES:")
-        guard isBlocks else { return section }
-        // Blocks start at a line "[n] …" and run to the next block's start or the section's end; separators ("———", "---")
-        // between blocks stay where they are.
-        var out: [String] = [String(head)]
-        var skipping = false
-        for l in lines.dropFirst() {
-            if let n = number(at: l) {
-                skipping = numbers.contains(n)
-                out.append(skipping ? line(n) : String(l))
-                continue
-            }
-            let isSeparator = l == "———" || l == "---"
-            if isSeparator { skipping = false; out.append(String(l)); continue }
-            if !skipping { out.append(String(l)) }
+        guard isBlocks else { return lines.joined(separator: "\n") }
+        let body = Array(lines.dropFirst())
+        // The builder's block starts: the first line, or a header right after "", separator, "".
+        var starts: [Int] = []
+        for (i, l) in body.enumerated() where isHeader(l) {
+            if i == 0 || (i >= 3 && body[i - 1].isEmpty && isSeparator(body[i - 2]) && body[i - 3].isEmpty) { starts.append(i) }
         }
-        // A cut block leaves its trailing blank line before a separator; keep the layout as it was otherwise.
+        guard let first = starts.first else { return lines.joined(separator: "\n") }
+        var out: [Substring] = [head] + body[0..<first]
+        for (k, st) in starts.enumerated() {
+            let last = k + 1 == starts.count
+            var stop = last ? body.count : starts[k + 1] - 3
+            // A small model's turn line after the last block stays.
+            if last, let t = ((st + 1)..<body.count).first(where: { body[$0 - 1].isEmpty && isTurnLine(body[$0]) }) { stop = t - 1 }
+            if let n = number(at: body[st]), numbers.contains(n) {
+                // The block becomes one line; blank lines that ended it stay where they were.
+                var trailing = stop
+                while trailing > st + 1, body[trailing - 1].isEmpty { trailing -= 1 }
+                out.append(Substring(line(n)))
+                out += body[trailing..<stop]
+            } else {
+                out += body[st..<stop]
+            }
+            if last { out += body[stop..<body.count] } else { out += body[stop..<starts[k + 1]] }   // the separator, as it was
+        }
         return out.joined(separator: "\n")
     }
 }

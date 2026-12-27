@@ -632,6 +632,47 @@ extension ChatRemembersSelfTest {
                 && m8b.dropped == ["entry:e-9"])
         ChatReading.shared.removeChat(cid)
 
+        // Fix 9 — the cut ends an entry's block only at the builder's real block boundary: a body line "---" or a footnote
+        // list "[2] …" doesn't end it, and the turn line and question after the last block stay.
+        let packet9 = """
+        ENTRIES READ IN FULL (the complete text of your most relevant entries — answer from these):
+        [1] Kelp diary · authored by you · 2026-01-01 — read in full
+        kelp line one
+        ---
+        kelp after the rule
+        [2] kelp footnote two
+        [3] kelp footnote three
+
+        ———
+
+        [2] Oyster notes · authored by you · 2026-01-02 — read in full
+        oyster body line
+
+        PASSAGES:
+        [4] Kelp diary · authored by you · 2026-01-01
+        kelp passage text
+        ---
+        kelp passage after a rule
+
+        ---
+
+        [5] Oyster notes · authored by you · 2026-01-02
+        oyster passage text
+
+        (Today is Monday, January 5, 2026. This message carries 2 entries read in full, 2 passages.)
+
+        Question: Compare them.
+        """
+        let cut9 = PacketCut.remove([1, 4], from: packet9)
+        let cut9b = PacketCut.remove([2, 5], from: packet9)
+        t.row("fix 9 · a body \"---\" or footnote list \"[2] …\" doesn't end the cut: nothing of the entry is left, the others and the question stay",
+              !cut9.lowercased().contains("kelp") && cut9.contains("[2] Oyster notes") && cut9.contains("oyster body line") && cut9.contains("oyster passage text")
+                && cut9.contains(PacketCut.line(1)) && cut9.contains(PacketCut.line(4)) && cut9.hasSuffix("Question: Compare them.")
+                && cut9.contains("(Today is Monday") && PacketCut.remove([1, 4], from: cut9) == cut9, cut9)
+        t.row("fix 9 · cutting the last block keeps the turn line and the question; the other entry's footnote lines stay",
+              !cut9b.contains("Oyster") && !cut9b.contains("oyster") && cut9b.contains("[2] kelp footnote two") && cut9b.contains("kelp passage after a rule")
+                && cut9b.hasSuffix("(Today is Monday, January 5, 2026. This message carries 2 entries read in full, 2 passages.)\n\nQuestion: Compare them."), cut9b)
+
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries
         store.registerCloudBoundary()

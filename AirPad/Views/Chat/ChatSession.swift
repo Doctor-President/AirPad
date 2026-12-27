@@ -1228,6 +1228,12 @@ final class ChatSession {
         /// Part D — entries Claude read with read_entry for the last answer, not yet in the conversation (the next
         /// question's message carries them).
         var pendingToolReads: [ChatReadingRecord.Read] = []
+        /// Review fix 14 — the carried Claude questions with material, oldest first; those set aside (one line per entry),
+        /// and those this request set aside for the first time.
+        var packetQuestions: [UUID] = []
+        var setAsideKept: [UUID] = []
+        var setAside: [UUID] = []
+        var newlySetAside: [UUID] = []
     }
 
     /// Chat remembers (Part B, audit 4.2) — the conversation a Claude request carries: every question as it was sent
@@ -1237,7 +1243,38 @@ final class ChatSession {
     /// later answer may quote it); Part E adds the notice. The scan in `CloudBoundary.seal` still reads all of it.
     nonisolated static func claudeHistory(_ msgs: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
                                           deletedIDs: Set<String>, ledger: CloudLedgerReading,
-                                          bytes: (String) -> Data? = { ChatCarryCache.get($0) }) -> ClaudeCarry {
+                                          bytes: (String) -> Data? = { ChatCarryCache.get($0) },
+                                          compact: (UUID) -> String? = { _ in nil },
+                                          ceilingTokens: Int = claudeCeilingTokens) -> ClaudeCarry {
+        // ★ Review fix 14 — the ~150k-token ceiling on what a Claude chat carries. Over it, the oldest reading is set aside:
+        // its question's message keeps one line per entry (number, title, summary) and the question, without its pictures
+        // and files. What is set aside is sticky (the sidecar's "c:<question id>"), so the cached front stays the same from
+        // turn to turn; more is set aside only when the chat passes the ceiling again, down to ~110k, so it happens rarely.
+        let sticky = Set((record?.setAside ?? []).compactMap { $0.hasPrefix(claudeAsidePrefix) ? UUID(uuidString: String($0.dropFirst(claudeAsidePrefix.count))) : nil })
+        var aside = sticky
+        var out = claudeHistoryPass(msgs, record: record, privateIDs: privateIDs, deletedIDs: deletedIDs, ledger: ledger, bytes: bytes,
+                                    aside: aside, compact: compact)
+        func tokens(_ c: ClaudeCarry) -> Int { c.turns.reduce(0) { $0 + $1.content.count } / 4 }
+        if tokens(out) > ceilingTokens {
+            let floor = ceilingTokens * 11 / 15
+            for id in out.packetQuestions where !aside.contains(id) && compact(id) != nil {
+                aside.insert(id)
+                out = claudeHistoryPass(msgs, record: record, privateIDs: privateIDs, deletedIDs: deletedIDs, ledger: ledger, bytes: bytes,
+                                        aside: aside, compact: compact)
+                if tokens(out) <= floor { break }
+            }
+        }
+        out.setAside = out.packetQuestions.filter { aside.contains($0) } + out.setAsideKept.filter { !out.packetQuestions.contains($0) }
+        out.newlySetAside = Array(aside.subtracting(sticky)).filter { out.setAside.contains($0) }
+        return out
+    }
+    /// Review fix 14 — about 150k tokens: what a Claude chat carries before its oldest reading is set aside.
+    nonisolated static let claudeCeilingTokens = 150_000
+    nonisolated static let claudeAsidePrefix = "c:"
+
+    nonisolated static func claudeHistoryPass(_ msgs: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
+                                              deletedIDs: Set<String>, ledger: CloudLedgerReading, bytes: (String) -> Data?,
+                                              aside: Set<UUID>, compact: (UUID) -> String?) -> ClaudeCarry {
         var out = ClaudeCarry()
         let chat = withoutDeclined(msgs.filter { $0.role != .activity })
         var tainted = false
@@ -1313,6 +1350,23 @@ final class ChatSession {
                 } else if ids.contains(where: deletedIDs.contains) {
                     tainted = true; out.dropped += 1; continue   // an older version's question: nothing says where to cut
                 }
+                // Review fix 14 — set aside: one line per entry and the question (its numbers still stand); nothing of it is
+                // held whole any more, so a later question that needs it reads it again.
+                if aside.contains(m.id), let line = compact(m.id) {
+                    out.setAsideKept.append(m.id)
+                    out.packetQuestions.append(m.id)
+                    lastNumbered = []
+                    for r in q?.reads ?? [] where !removed(r.id) {
+                        if let n = r.n {
+                            out.maxNumber = max(out.maxNumber, n)
+                            if out.numbers[r.id] == nil { out.numbers[r.id] = n; lastNumbered.append(r.id) }
+                        }
+                    }
+                    for r in q?.toolReads ?? [] { if let n = r.n { out.maxNumber = max(out.maxNumber, n) } }
+                    out.turns.append(.init(role: "user", content: line, typed: [m.text]))
+                    continue
+                }
+                out.packetQuestions.append(m.id)
                 var t = CloudDraft.Turn(role: "user", content: packet, typed: [m.text])
                 for p in q?.pictures ?? [] {
                     if p.node.map(removed) == true || droppedKeys.contains("pic:" + p.sent) { continue }
@@ -1429,6 +1483,20 @@ final class ChatSession {
                                     activity: ToolActivity(icon: SmallModelCarry.lineIcon, label: line, detail: nil, links: [])), at: u)
         }
         LibRec.set("setAside", .int(entries))
+    }
+    /// Review fix 14 — remembers what the ceiling set aside (sticky, "c:<question id>") and says so once in the chat, with
+    /// ruling 6's line, just above the question that needed the room.
+    private func noteClaudeSetAside(_ c: ClaudeCarry, model: String, before userID: UUID) {
+        let others = (ChatReading.shared.record(id)?.setAside ?? []).filter { !$0.hasPrefix(Self.claudeAsidePrefix) }
+        ChatReading.shared.setAside(chat: id, ids: others + c.setAside.map { Self.claudeAsidePrefix + $0.uuidString })
+        let rec = ChatReading.shared.record(id)
+        let entries = c.newlySetAside.reduce(0) { $0 + max(1, rec?.question($1)?.reads.count ?? 1) }
+        LibRec.set("setAside", .int(entries))
+        let line = SmallModelCarry.setAsideLine(model: ClaudeCatalog.shared.name(for: model), entries: max(1, entries))
+        guard !messages.contains(where: { $0.role == .activity && $0.activity?.icon == SmallModelCarry.lineIcon && $0.text.hasPrefix("To fit Claude") || $0.text == line }),
+              let u = messages.lastIndex(where: { $0.id == userID }) else { return }
+        messages.insert(Message(role: .activity, text: line,
+                                activity: ToolActivity(icon: SmallModelCarry.lineIcon, label: line, detail: nil, links: [])), at: u)
     }
     /// The packets a follow-up replaying from `threadStart` would carry (empty when they wouldn't fit).
     func replayedPackets(from threadStart: UUID, reserveChars: Int, windowTokens: Int) -> [String] {
@@ -1956,7 +2024,7 @@ final class ChatSession {
     func claudeCarry(deletedIDs: Set<String>) async -> ClaudeCarry {
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         return Self.claudeHistory(messages, record: ChatReading.shared.record(id), privateIDs: privateIDs, deletedIDs: deletedIDs,
-                                  ledger: CloudLedger.shared)
+                                  ledger: CloudLedger.shared, compact: carryCompact ?? { _ in nil })
     }
 
     func sendClaudeChat(_ t: ClaudeTurn) async {
@@ -1993,7 +2061,8 @@ final class ChatSession {
         walkAway.candidates = library
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
-                                       deletedIDs: t.deletedIDs, ledger: CloudLedger.shared)
+                                       deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, compact: carryCompact ?? { _ in nil })
+        if !carry.newlySetAside.isEmpty { noteClaudeSetAside(carry, model: cloudModel, before: userID) }
         if !t.carryMaterial {
             // Ruling 4, "Continue without them": the questions as typed and the answers; nothing the chat read goes.
             carry.turns = carry.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }
@@ -2112,7 +2181,7 @@ final class ChatSession {
                         throw CloudBoundaryError.privateContent("an entry this question read was marked Private while the card waited")
                     }
                     var fresh = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: nowPrivate,
-                                                   deletedIDs: t.deletedIDs, ledger: CloudLedger.shared)
+                                                   deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, compact: carryCompact ?? { _ in nil })
                     let bareNow = !t.carryMaterial || choice == .withoutLibrary
                     if bareNow {
                         fresh.turns = fresh.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed) : $0 }

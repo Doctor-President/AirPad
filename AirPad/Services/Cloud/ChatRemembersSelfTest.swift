@@ -720,6 +720,34 @@ extension ChatRemembersSelfTest {
               missing.turns.first?.content.contains("oyster beds need cold water") == true
                 && deleted.turns.first.map { !$0.content.contains("oyster beds") && $0.content.contains(PacketCut.line(1)) } == true)
 
+        // Fix 14 — over the ceiling the oldest reading is set aside as one line per entry; with that remembered (sticky), the
+        // next turn's carried front is byte-identical. (A small ceiling stands in for ~150k tokens.)
+        var chat14: [M] = []
+        var rec14 = R(id: UUID().uuidString)
+        for i in 1...3 {
+            let q = "Question \(i)?"
+            let um = M(role: .user, text: q, modelText: claudePacket(i, "Entry \(i)", String(repeating: "word\(i) ", count: 240), q: q))
+            let am = claudeAnswer("Answer \(i) [\(i)].")
+            chat14 += [um, am]
+            rec14.questions.append(R.Question(id: um.id.uuidString, reads: [.init(id: "e-\(i)", whole: true, n: i, at: 0)], answer: am.id.uuidString))
+        }
+        let compact14: (UUID) -> String? = { id in
+            guard let m = chat14.first(where: { $0.id == id }), let q = rec14.question(id) else { return nil }
+            return SmallModelCarry.compactPacket(question: m.text, reads: q.reads.map { (n: $0.n, title: "Entry \($0.n ?? 0)", summary: "one line") })
+        }
+        let over = ChatSession.claudeHistory(chat14, record: rec14, privateIDs: [], deletedIDs: [], ledger: noLedger, compact: compact14, ceilingTokens: 1_000)
+        var rec14b = rec14
+        rec14b.setAside = over.setAside.map { ChatSession.claudeAsidePrefix + $0.uuidString }
+        let next14 = ChatSession.claudeHistory(chat14, record: rec14b, privateIDs: [], deletedIDs: [], ledger: noLedger, compact: compact14, ceilingTokens: 1_000)
+        t.row("fix 14 · a chat over the ceiling sets aside its oldest reading (one line per entry, its number kept)",
+              over.newlySetAside.first == chat14[0].id && over.turns.count == 6 && over.turns[0].content.contains("[1] Entry 1 — one line")
+                && !over.turns[0].content.contains("word1") && over.turns[4].content.contains("word3 word3"),
+              "set aside \(over.setAside.count)")
+        t.row("fix 14 · the next turn's carried front is byte-identical (what was set aside stays set aside)",
+              next14.newlySetAside.isEmpty && next14.turns == over.turns && next14.numbers["e-1"] == 1)
+        t.row("fix 14 · under the ceiling nothing is set aside",
+              ChatSession.claudeHistory(chat14, record: rec14, privateIDs: [], deletedIDs: [], ledger: noLedger, compact: compact14).setAside.isEmpty)
+
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries
         store.registerCloudBoundary()

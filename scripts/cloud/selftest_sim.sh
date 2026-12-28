@@ -8,7 +8,7 @@
 NAME=$1; TO=$2; shift 2
 SIM=${SELFTEST_SIM:-D1B51F26-FCEC-4AA1-9BD1-F599E11172BA}
 W=~/Developer/AirPad/.claude/worktrees/ws-librarian-rebuild
-APP=$W/build/DerivedData/Build/Products/Debug-iphonesimulator/AirPad.app
+APP=${SELFTEST_APP:-$W/build/DerivedData/Build/Products/Debug-iphonesimulator/AirPad.app}
 OUT=${SELFTEST_OUT:-${CLAUDE_JOB_DIR:-/tmp}/tmp}/$NAME.$(date +%H%M%S).log
 xcrun simctl boot $SIM 2>/dev/null; xcrun simctl bootstatus $SIM >/dev/null 2>&1
 xcrun simctl terminate $SIM com.doctorpresident.airpad 2>/dev/null

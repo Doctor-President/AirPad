@@ -1285,7 +1285,10 @@ final class LibrarianState {
                                      leadIsHeld: Bool = false) -> Bool {
         guard clearMatchOnly else { return anyWholeRead || looksLikeOwnershipQuestion(query) }
         switch mode {
-        case "read(pin)", "read(title)", "read(subject)", "read(held)": return true
+        // s66 (FirstPass G8): a title matched by shared words only ("Is cold brew less acidic…" ↔ "cold brew isn't cold
+        // coffee") is a resemblance, not naming: on Claude it sends only with own-things wording. A title typed whole or
+        // quoted is "read(pin)" and still sends.
+        case "read(pin)", "read(subject)", "read(held)": return true
         case "read(dominance)" where leadIsHeld: return true
         default: return claudeAboutOwnThings(query)
         }

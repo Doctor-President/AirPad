@@ -2637,3 +2637,175 @@ extension ChatRemembersSelfTest {
     }
 }
 #endif
+
+#if DEBUG
+/// ★ s68 (builder I) — T's check, sitting 1, step 13: "Something Private left out, quietly". Part `s68i` of
+/// `-CloudKeysSelfTest`, on the stand-in, Sample Library only. His question names an entry he marked Private; AirPad's
+/// first pass sent a like-named person card instead, and no "Left out … marked Private" line showed (the entry was never
+/// gathered, so the check had nothing to leave out). Rows: the bytes (nothing of the Private entry in any request beyond
+/// his own typed words), the line on the first pass, on Claude's search_library (passage, card and away paths), and the
+/// control (`PrivateUnsentShadowOff`: the code before the fix records nothing, so the line row's test is false).
+extension ChatRemembersSelfTest {
+    static let s68iTitle = "Joaquin on cooking as commonplace alchemy"
+    static let s68iQuestion = "What did I write in Joaquin on cooking as commonplace alchemy?"
+
+    static func s68i(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("s68i · pointed at the stand-in", false); return }
+        let sample = store.sampleNodeIDs
+        guard !sample.isEmpty, let target = store.nodes.first(where: { sample.contains($0.id) && $0.title == s68iTitle }),
+              let k = store.nodes.firstIndex(where: { $0.id == target.id }) else {
+            t.row("s68i · the Sample Library holds \"\(s68iTitle)\" (needs -SampleSeedDemo)", false); return
+        }
+        let d = UserDefaults.standard
+        let saved = (auto: d.object(forKey: "PlanCardAuto"), off: d.object(forKey: "ClaudeFirstPassOff"))
+        defer {
+            d.set(saved.auto, forKey: "PlanCardAuto"); d.set(saved.off, forKey: "ClaudeFirstPassOff")
+            d.removeObject(forKey: "PrivateUnsentShadowOff")
+            store.nodes[k].isPrivate = false; store.registerCloudBoundary()
+        }
+        d.set("send", forKey: "PlanCardAuto")
+        CloudBoundary.recordConsent(.anthropic)
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        // What the scan looks for: its id, its title, and every 40-character run of its text (the canary's rule).
+        let text = await store.readInFullText(nodeID: target.id)
+        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        var needles: [String] = [target.id.lowercased(), target.title.lowercased()]
+        var i = flat.startIndex
+        while flat.distance(from: i, to: flat.endIndex) >= 40 {
+            needles.append(String(flat[i..<flat.index(i, offsetBy: 40)]).lowercased())
+            i = flat.index(i, offsetBy: 20, limitedBy: flat.endIndex) ?? flat.endIndex
+        }
+        /// Every string a body sends, minus his own typed words (`ownWords`: the question as typed is exempt from the check,
+        /// and it names the entry) and minus Claude's own search words (a tool call's "query", written from his, and the
+        /// search result's header that repeats them: `Entries matching "<query>"`).
+        func scanned(_ b: [String: Any], typed: String) -> String {
+            var out: [String] = [], queries: [String] = []
+            func walk(_ v: Any, key: String?) {
+                if let s = v as? String {
+                    if key == "query" { queries.append(s) } else if key != "data" && key != "signature" { out.append(s) }
+                }
+                else if let x = v as? [String: Any] { for (kk, y) in x { walk(y, key: kk) } }
+                else if let a = v as? [Any] { for y in a { walk(y, key: key) } }
+            }
+            walk(b["system"] ?? "", key: nil); walk(b["messages"] ?? [], key: nil)
+            var all = out.joined(separator: "\n").replacingOccurrences(of: typed, with: " ")
+            for q in queries where !q.isEmpty { all = all.replacingOccurrences(of: "\"\(q)\"", with: " ") }
+            return all.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+        }
+        func leaks(_ bodies: [[String: Any]], typed: String) -> [String] {
+            var hits: [String] = []
+            for b in bodies { let s = scanned(b, typed: typed); for n in needles where s.contains(n) { hits.append(n == target.id.lowercased() ? "id" : n == target.title.lowercased() ? "title" : "text run") } }
+            return hits
+        }
+        func titleTimes(_ bodies: [[String: Any]]) -> (title: Int, typed: Int) {
+            bodies.reduce((0, 0)) { acc, b in
+                let s = allText(b)
+                return (acc.0 + s.components(separatedBy: target.title).count - 1, acc.1 + s.components(separatedBy: s68iQuestion).count - 1)
+            }
+        }
+        store.nodes[k].isPrivate = true; store.registerCloudBoundary()
+        let lib = LibrarianState(); lib.selectedScope = .nodeIDs(sample); lib.corpusAware = true
+
+        // ── 1 · his question, AirPad's own first pass (T's case) ──
+        d.removeObject(forKey: "ClaudeFirstPassOff")
+        AnthropicClient.debugBodies = []
+        let chat = ChatSession(); lib.bindChat(chat)
+        await lib.groundedSend(query: s68iQuestion, store: store, chat: chat)
+        let b1 = bodies()
+        let a1 = chat.messages.last { $0.role == .assistant }
+        let q1 = a1.flatMap { ChatReading.shared.question(answering: $0.id, chat: chat.id) }
+        let shown1 = PrivateLeftOutLine.shown(q1)
+        // The line before this fix showed iff the check's own `leftOut` was non-empty: here it is empty (nothing was gathered).
+        let oldLine = q1?.leftOut?.isEmpty == false
+        let leak1 = leaks(b1, typed: s68iQuestion)
+        let times1 = titleTimes(b1)
+        let read1 = a1?.readReceipt?.readTitles ?? []
+        t.row("s68i · 13 · bytes: his question with \"\(s68iTitle)\" Private — no request carries its id, its title or any 40-character run of its text beyond the words he typed (his typed question is exempt as ownWords, and it names the entry)",
+              !b1.isEmpty && leak1.isEmpty && times1.title == times1.typed,
+              "\(b1.count) request(s) · title appears \(times1.title)× = inside his typed question \(times1.typed)× · leaks \(leak1.isEmpty ? "none" : leak1.joined(separator: ","))"
+                + " · first pass read \(read1.isEmpty ? "nothing" : read1.joined(separator: "; ")) · \(needles.count) needles")
+        t.row("s68i · 13 · the line: \"\(PrivateLeftOutLine.line(items: 1, entries: 1))\" shows under the answer and names that entry on this phone (the first pass would have sent it)",
+              shown1?.text == PrivateLeftOutLine.line(items: 1, entries: 1) && shown1?.entries == [target.id]
+                && CloudBoundary.entryTitle(target.id) == s68iTitle,
+              (shown1.map { "\($0.text) · entries \($0.entries.count)" } ?? "no line") + " · the old line's test (check's leftOut non-empty): \(oldLine)")
+
+        // ── 2 · the control: the code before the fix (no comparison) records nothing → no line ──
+        d.set(true, forKey: "PrivateUnsentShadowOff")
+        AnthropicClient.debugBodies = []
+        let chatC = ChatSession(); lib.bindChat(chatC)
+        await lib.groundedSend(query: s68iQuestion, store: store, chat: chatC)
+        d.removeObject(forKey: "PrivateUnsentShadowOff")
+        let aC = chatC.messages.last { $0.role == .assistant }
+        let shownC = PrivateLeftOutLine.shown(aC.flatMap { ChatReading.shared.question(answering: $0.id, chat: chatC.id) })
+        let bC = bodies()
+        t.row("s68i · 13 · control: without the comparison (the code before) the same question shows no line — the line row above fails there; and the comparison changes no byte of the request",
+              aC != nil && shownC == nil && !oldLine && bC.count == b1.count
+                && zip(bC, b1).allSatisfy { scanned($0, typed: s68iQuestion) == scanned($1, typed: s68iQuestion) },
+              "line \(shownC?.text ?? "none") · requests \(bC.count) vs \(b1.count)")
+
+        // ── 3 · Claude's search_library (the first pass off: Claude looks itself), on the stand-in ──
+        d.set(true, forKey: "ClaudeFirstPassOff")
+        let ask = "Check my library for \(s68iTitle)"
+        AnthropicClient.debugBodies = []
+        let chatS = ChatSession(); lib.bindChat(chatS)
+        await lib.groundedSend(query: ask, store: store, chat: chatS)
+        d.removeObject(forKey: "ClaudeFirstPassOff")
+        let bS = bodies()
+        let aS = chatS.messages.last { $0.role == .assistant }
+        let shownS = PrivateLeftOutLine.shown(aS.flatMap { ChatReading.shared.question(answering: $0.id, chat: chatS.id) })
+        let searched = bS.contains { b in ((b["messages"] as? [[String: Any]]) ?? []).contains { m in
+            ((m["content"] as? [[String: Any]]) ?? []).contains { $0["type"] as? String == "tool_result" } } }
+        let leakS = leaks(bS, typed: ask)
+        t.row("s68i · 13 · search_library: Claude's search would have listed it → the line shows, naming it; no request carries anything of it beyond his typed words and Claude's own search words",
+              searched && leakS.isEmpty && shownS?.entries == [target.id],
+              "\(bS.count) request(s) · tool result sent \(searched) · leaks \(leakS.isEmpty ? "none" : leakS.joined(separator: ",")) · line \(shownS?.text ?? "none")")
+
+        // ── 4 · the runner on each search path: passages, the card alone (Part E), away (words only) ──
+        func runner(_ c: ChatSession) -> ClaudeLibraryRunner {
+            let r = ClaudeLibraryRunner(store: store, state: lib, chat: c, on: true); r.spentUSD = -1_000; return r
+        }
+        let rP = runner(ChatSession())
+        let onP = await rP.searchLibrary(input: ["query": "commonplace alchemy cooking"], firstFree: 1, background: false)
+        let rA = runner(ChatSession())
+        let awayP = await rA.searchLibrary(input: ["query": "commonplace alchemy cooking"], firstFree: 1, background: true)
+        let qv = await CardEmbeddingService.shared.embed("commonplace alchemy cooking") ?? []
+        let sh = await store.privateShadowMatches(vector: qv, ids: [target.id])
+        t.row("s68i · 13 · search_library, passages / away: the entry it would have listed is recorded for the line, and Claude's reply still names nothing of it",
+              rP.unsent == [target.id] && rA.unsent == [target.id] && !onP.text.contains(target.title) && !awayP.text.contains(target.title),
+              "on screen \(rP.unsent.count) · away \(rA.unsent.count) · best passage \(String(format: "%.2f", sh.passages.first?.score ?? 0)) · card \(String(format: "%.2f", sh.cards.first?.score ?? 0))")
+        store.nodes[k].isPrivate = false
+        if let card = store.nodes.first(where: { $0.id.hasPrefix(cardOnlyID) }), let kc = store.nodes.firstIndex(where: { $0.id == card.id }) {
+            store.nodes[kc].isPrivate = true; store.registerCloudBoundary()
+            let rC = runner(ChatSession())
+            let onC = await rC.searchLibrary(input: ["query": cardOnlyQuery], firstFree: 1, background: false)
+            store.nodes[kc].isPrivate = false
+            // The control: the same search with the entry not in the room at all lists the same reply.
+            lib.selectedScope = .nodeIDs(sample.subtracting([card.id])); store.registerCloudBoundary()
+            let absent = await runner(ChatSession()).searchLibrary(input: ["query": cardOnlyQuery], firstFree: 1, background: false)
+            lib.selectedScope = .nodeIDs(sample)
+            t.row("s68i · 13 · search_library, by its card alone (Part E): the entry it would have listed is recorded for the line; the reply equals the one with the entry absent",
+                  rC.unsent == [card.id] && onC.text == absent.text && !rC.debugCardScored.contains(card.id),
+                  "recorded \(rC.unsent.count) · reply unchanged \(onC.text == absent.text)")
+        } else { t.row("s68i · the Part E card-only entry is in the Sample Library", false) }
+        store.registerCloudBoundary()
+
+        // ── the bytes scan's own control: the same question with the entry NOT Private sends it, and the scan finds it ──
+        store.nodes[k].isPrivate = false; store.registerCloudBoundary()
+        AnthropicClient.debugBodies = []
+        let chatP = ChatSession(); lib.bindChat(chatP)
+        await lib.groundedSend(query: s68iQuestion, store: store, chat: chatP)
+        let leakP = leaks(bodies(), typed: s68iQuestion)
+        let aP = chatP.messages.last { $0.role == .assistant }
+        t.row("s68i · 13 · control for the bytes row: the same question with the entry not Private sends it, and the same scan finds it (and no line shows)",
+              leakP.contains("text run") && PrivateLeftOutLine.shown(aP.flatMap { ChatReading.shared.question(answering: $0.id, chat: chatP.id) }) == nil,
+              "scan found \(Set(leakP).sorted().joined(separator: ", "))")
+
+        // ── 5 · the count: an entry the check left out and the comparison found is one item, not two ──
+        var q = ChatReadingRecord.Question(id: "x"); q.leftOut = ["a"]; q.unsent = ["a", "b"]
+        let both = PrivateLeftOutLine.shown(q)
+        t.row("s68i · 13 · the line counts each entry once across the check and the comparison",
+              both?.items == 2 && both?.entries == ["a", "b"] && both?.text == PrivateLeftOutLine.line(items: 2, entries: 2), both?.text ?? "none")
+    }
+}
+#endif

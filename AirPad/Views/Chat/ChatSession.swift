@@ -2371,6 +2371,7 @@ final class ChatSession {
         messages.append(userTurn)
         ChatReading.shared.noteQuestion(chat: id, question: userID, reads: t.reads, pictures: t.pictures, files: t.files)
         CloudLedger.shared.notePacket(userID, nodeIDs: t.packetReads.map(\.nodeID))
+        (t.library as? ClaudeLibraryRunner)?.begin(question: userID)   // s68 step 13 — the "Left out … marked Private" line's record
         pendingUser = nil
         isStreaming = true
         streamingScopeNote = t.scopeNote

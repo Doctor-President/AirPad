@@ -50,6 +50,10 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         /// Part K (K2) — what the Private check left out of this question's requests by itself: one Private entry id per
         /// item ("" when the entry is unknown). The answer's quiet line counts them; the entries are named on the device.
         var leftOut: [String]? = nil
+        /// ★ s68 (T's check, step 13) — Private entries AirPad's own selection would have sent or listed for this question
+        /// had they not been Private (the first pass, Claude's search_library): they were never gathered, so the check had
+        /// nothing to leave out. Entry ids, once each, on this device's line only; never read for a request.
+        var unsent: [String]? = nil
         /// ★ Review fix R3-6 — what the Private check cut from this question's carried packet (entry numbers), and whether
         /// it now goes as typed: kept, so later requests carry it cut without matching again (and the line shows once).
         var cut: [Int]? = nil
@@ -396,6 +400,13 @@ final class ChatReading {
     func noteLeftOut(chat: UUID, question: UUID, entries: [String]) {
         guard !entries.isEmpty else { return }
         editQuestion(chat, question) { $0.leftOut = entries }
+    }
+    /// ★ s68 (step 13) — adds Private entries the selection would have sent or listed for this question (`Question.unsent`).
+    func noteUnsentPrivate(chat: UUID, question: UUID, entries: [String]) {
+        let have = record(chat)?.question(question)?.unsent ?? []
+        let add = entries.reduce(into: [String]()) { if !$1.isEmpty, !have.contains($1), !$0.contains($1) { $0.append($1) } }
+        guard !add.isEmpty else { return }
+        editQuestion(chat, question) { $0.unsent = ($0.unsent ?? []) + add }
     }
     /// The question record an answer answers (Part K's line under it).
     func question(answering answerID: UUID, chat: UUID) -> ChatReadingRecord.Question? {

@@ -912,6 +912,36 @@ final class CorpusStore {
         return scored.sorted { $0.score > $1.score }
     }
 
+    /// ★ s68 (T's check, step 13) — the Private entries `scope` would hold were they showing, whatever "Show private" says
+    /// or a cloud build hides. For the phone-only comparison behind the "Left out … marked Private" line under an answer
+    /// (`LibrarianState.claudeFirstPassPrivateShadow`, `ClaudeLibraryRunner`): never read for a request.
+    func privateNodes(in scope: CanvasScope) -> [Node] {
+        let all: [Node]
+        switch scope {
+        case .corpus: all = (sampleLibraryPresent && !userNodesIncludingPrivate.isEmpty) ? userNodesIncludingPrivate : nodes
+        case .collection(let id) where id == NodeCollection.journalID: all = nodes.filter { $0.journalDate != nil }
+        case .collection(let id): all = nodes.filter { $0.collectionIDs.contains(id) }
+        case .nodeIDs(let ids): all = nodes.filter { ids.contains($0.id) }
+        }
+        return all.filter(\.isPrivate)
+    }
+
+    /// ★ s68 (step 13) — the same scoring the search does (passages ≤ 3 per entry, and the catalog card), over the Private
+    /// entries `ids` only, on the phone. The caller reduces the result to entry ids at once: no passage, card text or score of
+    /// a Private entry leaves the comparison, and nothing here is cached or written.
+    func privateShadowMatches(vector: [Float], ids: [String], topK: Int = 30) async -> (passages: [BlockMatch], cards: [CardMatch]) {
+        guard !vector.isEmpty, !ids.isEmpty else { return ([], []) }
+        let passages = Self.diversifyByNode(
+            await blockEmbedding.findRelevantBlocks(queryVector: vector, candidateNodeIDs: ids, topK: max(topK * 5, 60)),
+            perNode: Self.maxBlocksPerNode, limit: topK)
+        var cards: [CardMatch] = []
+        for id in ids {
+            guard let card = await card(forNodeID: id), let emb = card.embedding, emb.count == vector.count else { continue }
+            cards.append(CardMatch(nodeID: id, gist: "", score: Self.cosine384(vector, emb)))
+        }
+        return (passages, cards.sorted { $0.score > $1.score })
+    }
+
     func findRelevantNodes(query: String, scope: CanvasScope = .corpus, topK: Int = 5) async -> [String] {
         guard let qvec = await CardEmbeddingService.shared.embed(query), !qvec.isEmpty else { return [] }
         // Block search over ALL in-scope nodes — no card pre-filter (see

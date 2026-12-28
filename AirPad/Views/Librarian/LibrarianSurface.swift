@@ -438,7 +438,7 @@ struct LibrarianSurface: View {
                     Task {
                         // Vision stills: the picture is attached (prepared) before the question goes.
                         if stillAttach { await librarian.attachPicture(VisionStills.photo()) }
-                        await librarian.groundedSend(query: q, store: store, chat: router.chat)
+                        librarian.startAsk(q, store: store, chat: router.chat)   // review s69 — as the Ask bar
                     }
                 }
             }
@@ -1447,9 +1447,7 @@ struct LibrarianSurface: View {
         startNewChatIfFromLauncher()
         isViewingActiveChat = true
         panelModel.expandToFull(animated: true)
-        let chat = router.chat
-        chat.showPendingQuestion(text)   // sweep 1 · 1.2 — the question shows at once (a Library turn reads first)
-        chat.startTurn { await librarian.groundedSend(query: text, store: store, chat: chat); chat.endPendingQuestion(text) }
+        librarian.startAsk(text, store: store, chat: router.chat)   // review s69 — the one way a Librarian turn starts
     }
 
     /// Part H (T's ruling 1, both platforms) — asking from the launcher (not in a chat: the home, All chats, search
@@ -1930,7 +1928,7 @@ struct LibrarianSurface: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Button {
-                Task { await librarian.acceptWebSearchOffer(store: store, chat: router.chat) }
+                librarian.startWebSearchOffer(store: store, chat: router.chat)   // review s69 — bound to this chat
             } label: {
                 Text("Search the web instead")
                     .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
@@ -1964,7 +1962,7 @@ struct LibrarianSurface: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Button {
-                Task { await librarian.acceptReadInFullOffer(store: store, chat: router.chat) }
+                librarian.startReadInFullOffer(store: store, chat: router.chat)   // review s69 — bound to this chat
             } label: {
                 Text("Read it in full")
                     .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
@@ -2606,9 +2604,7 @@ struct LibrarianSurface: View {
         librarian.corpusAware = true
         isViewingActiveChat = true
         panelModel.expandToFull(animated: true)
-        let chat = router.chat
-        chat.showPendingQuestion(question)   // sweep 1 · 1.2
-        Task { await librarian.groundedSend(query: question, store: store, chat: chat); chat.endPendingQuestion(question) }
+        librarian.startAsk(question, store: store, chat: router.chat)   // review s69 — bound to this chat, as the Ask bar
     }
 
     /// Seeds `selectedScope` from the host the first time the surface

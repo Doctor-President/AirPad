@@ -1197,11 +1197,11 @@ final class ChatSession {
         for (i, m) in chat.enumerated() {
             let replay = start != nil && i >= start! && m.role == .user && m.modelText != nil
             if replay { packets.append(m.modelText!) }
-            turns.append((m.role == .user ? "user" : "assistant", replay ? m.modelText! : Self.historyText(m, carrySources: m.id == sourced)))
+            turns.append((m.role == .user ? "user" : "assistant", replay ? m.modelText! : Self.smallModelText(m, carrySources: m.id == sourced)))
         }
         let total = turns.reduce(0) { $0 + $1.content.count }
         if start != nil, total > windowTokens * 3 - reserveChars - 6_000 {
-            return (chat.map { ($0.role == .user ? "user" : "assistant", Self.historyText($0, carrySources: $0.id == sourced)) }, [])
+            return (chat.map { ($0.role == .user ? "user" : "assistant", Self.smallModelText($0, carrySources: $0.id == sourced)) }, [])
         }
         return (turns, packets)
     }
@@ -1219,6 +1219,18 @@ final class ChatSession {
         return base + "\n\n(The web results behind this answer:\n" + lines.joined(separator: "\n") + ")"
     }
     static let carriedHistoryLimit = 5
+    /// ★ Review s69 (finding 6) — what the small models (his server, his Mac, Apple's model) are given of an answer: as
+    /// before s68, a Claude answer goes without its plain marks (`[#n]`, a number no source stands behind), each taken out
+    /// with the one space before it, as the numberer dropped such a mark then. Claude's own carry keeps them
+    /// (`cloudHistory` / `claudeHistory` read `historyText`).
+    nonisolated static func smallModelText(_ m: Message, carrySources: Bool) -> String {
+        withoutPlainMarks(historyText(m, carrySources: carrySources), of: m)
+    }
+    nonisolated static func withoutPlainMarks(_ text: String, of m: Message) -> String {
+        guard m.role == .assistant, m.provenance?.isCloud == true, text.contains("[#") else { return text }
+        return plainMarkWithSpace.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+    }
+    nonisolated private static let plainMarkWithSpace = try! NSRegularExpression(pattern: #" ?\[#\d{1,3}(?:, \d{1,3})*\]"#)
     /// Part A — everything the user typed in this chat (the Private check's exemption: their own words are theirs to send).
     /// ★ Amend 12-28e — only this chat's questions are his words here (a question stamped with another chat isn't).
     var typedInChat: [String] { messages.filter { $0.role == .user && ($0.chatID == nil || $0.chatID == id) }.map(\.text) + [pendingUser].compactMap { $0 } }
@@ -1981,7 +1993,7 @@ final class ChatSession {
                 let sourced = Self.sourcedLastAnswer(prior)
                 for m in prior where m.role == .user || m.role == .assistant {
                     working.append(["role": m.role == .user ? "user" : "assistant",
-                                    "content": m.id == sourced ? Self.historyText(m, carrySources: true) : m.text])
+                                    "content": m.id == sourced ? Self.smallModelText(m, carrySources: true) : Self.withoutPlainMarks(m.text, of: m)])
                 }
                 let userContent = nudge && prefetch == .none ? displayText + "\n\n(Use the web_search tool for this.)" : displayText
                 working.append(["role": "user", "content": userContent])
@@ -3740,6 +3752,8 @@ final class ChatSession {
             guard p.isStreaming else { return }
             walkAwayEndWhy = walkAwayEndWhy ?? why
             inflightCut = (reason, note)
+            // ★ Review s69 (finding 7) — saved now, stopped and with its line, in ITS chat (as the open-chat branch below).
+            ChatTurnScope.$current.withValue(ChatTurnScope(session: ObjectIdentifier(self), chat: chat)) { flush() }
             if stopRequest == nil { stopRequest = reason }
             p.task?.cancel()
             return
@@ -3972,6 +3986,9 @@ final class ChatSession {
 
         let prompt = buildContinuationPrompt(partialHead: head)
         streamingThinking = ""
+        // ★ Review s69 (finding 4) — the continuation's text is its own (a chat opened meanwhile resets the session's
+        // `streamingText`); `streamingText` only shows it.
+        var tail = ""
         do {
             for try await delta in ModelRouter.generateStreaming(
                 systemPrompt: Self.systemPrompt,
@@ -3980,16 +3997,20 @@ final class ChatSession {
             ) {
                 switch delta {
                 case .thinking(let t): streamingThinking += t
-                case .answer(let t): streamingText += t
+                case .answer(let t):
+                    tail += t; streamingText = tail
+                    #if DEBUG
+                    await debugMidTurnPoint()
+                    #endif
                 case .finished: break
                 }
             }
-            mergeContinuation(tail: streamingText, complete: true)
+            mergeContinuation(tail: tail, complete: true)
         } catch {
             // Dropped AGAIN — keep whatever extra arrived and stay partial so the
             // user can resume once more. Nothing new streamed → the turn is left
             // exactly as it was (still resumable), no banner.
-            mergeContinuation(tail: streamingText, complete: false)
+            mergeContinuation(tail: tail, complete: false)
         }
 
         streamingText = ""
@@ -4026,7 +4047,7 @@ final class ChatSession {
     private func buildContinuationPrompt(partialHead: String) -> String {
         var lines: [String] = []
         for m in messages.dropLast() where m.role == .user || m.role == .assistant {
-            lines.append(m.role == .user ? "User: \(m.text)" : "Assistant: \(m.text)")
+            lines.append(m.role == .user ? "User: \(m.text)" : "Assistant: \(Self.withoutPlainMarks(m.text, of: m))")
         }
         lines.append("Assistant: \(partialHead)")
         lines.append("")
@@ -4186,7 +4207,16 @@ final class ChatSession {
         let chat = asked ?? liveID
         if !claimed {
             var waited = false
-            while let r = runningTurnChat, r != chat { waited = true; try? await Task.sleep(for: .milliseconds(150)) }
+            while let r = runningTurnChat, r != chat {
+                waited = true
+                // ★ Review s69 (finding 5) — a waiting turn that is cancelled ends here (it never spins on the main actor).
+                do { try await Task.sleep(for: .milliseconds(150)) } catch {}
+                if Task.isCancelled {
+                    ChatBoundary.log("a question waiting for the answer in another chat was cancelled: not sent")
+                    if liveID == chat, parked?.chat != chat { livePendingUser = nil }
+                    return
+                }
+            }
             if waited { ChatBoundary.log("a question waited for the answer still being written in another chat") }
             guard liveID == chat else {
                 ChatBoundary.log("a question asked in a chat that was left before it could start was not sent")
@@ -4201,7 +4231,28 @@ final class ChatSession {
         if runningTurnDepth <= 0 { turnEnded(chat) }
     }
 
+    /// ★ Review s69 (finding 1) — every turn runs bound to its chat. The app's turns start with `startTurn` (the Ask bar, the
+    /// Sample's questions, the two offers: `LibrarianState.startAsk` / `startWebSearchOffer` / `startReadInFullOffer`); a
+    /// caller that forgot is bound here, at its start, and logged (content-free) so it shows in the walk-away log. The turn
+    /// funnels (`LibrarianState.groundedSend`, the offers' accepts) run through this, so a new button can't start an unbound
+    /// turn.
+    func ensureBound(_ what: String, _ body: @MainActor () async -> Void) async {
+        #if DEBUG
+        if Self.debugOldEntryPaths { await body(); return }   // the control: the code before review s69
+        #endif
+        if turnChatID != nil { await body(); return }
+        ChatBoundary.log("a turn (\(what)) started without startTurn: bound to its chat at its start")
+        #if DEBUG
+        Self.debugUnboundStarts += 1
+        #endif
+        await bound(body)
+    }
+
     #if DEBUG
+    /// Review s69 — the self-tests' control: the entry points as they were at ec82e054 (a bare `Task`, no binding).
+    static var debugOldEntryPaths: Bool { UserDefaults.standard.bool(forKey: "ChatEntryOldPaths") }
+    /// How many turns reached `ensureBound` unbound (the app's own entry points never do).
+    nonisolated(unsafe) static var debugUnboundStarts = 0
     /// The chat-boundary self-tests — run once, awaited, at a turn's first answer words (inside the turn): the test leaves
     /// and returns, opens another chat, deletes one, outside the turn, at a deterministic point.
     nonisolated(unsafe) static var debugMidTurn: (@MainActor () async -> Void)?

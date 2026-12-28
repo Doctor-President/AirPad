@@ -43,7 +43,7 @@ enum SmallModelCarry {
                     if aside.contains(m.id) { return (role, compact(m.id) ?? m.text) }
                     return (role, packet)
                 }
-                return (role, ChatSession.historyText(m, carrySources: m.id == sourced))
+                return (role, ChatSession.smallModelText(m, carrySources: m.id == sourced))   // review s69 (finding 6)
             }
         }
         func size(_ t: [(role: String, content: String)]) -> Int { t.reduce(reserveChars) { $0 + $1.content.count } }

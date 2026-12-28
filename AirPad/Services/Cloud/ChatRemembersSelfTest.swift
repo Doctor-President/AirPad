@@ -1515,7 +1515,7 @@ extension ChatRemembersSelfTest {
 /// `-CloudKeysSelfTest`). Against the bundled Sample Library plus four synthetic fiction-like entries written here (a
 /// tabletop character sketch, a short-story outline, a worldbuilding note, a session recap), it runs the Claude first
 /// pass's DECISION ONLY (`LibrarianState.claudeFirstPass`: the phone's search, the boundary, Part L's rule; no model
-/// call, nothing leaves the device) for 33 messages — 11 conversation, 10 general, 12 that refer to the user's things —
+/// call, nothing leaves the device) for 36 messages — 14 conversation, 10 general, 12 that refer to the user's things —
 /// plus 2 edge rows that are reported but not counted. Each message runs under the new rule and the old one (the
 /// switch off), each in a fresh chat. One line per message: category, decision, entries sent (Sample / synthetic titles),
 /// the scores that matter. The rows PASS when the new rule sends nothing for any conversation or general message, and
@@ -1541,6 +1541,10 @@ enum FirstPassSelfTest {
         .init(id: "C10", cat: .conversation, q: "Let's write the opening line for the chapter where the fog rolls in over the quay.", expect: .none),
         // Review s66 — "I think / I feel" alone is conversation, not his things.
         .init(id: "C11", cat: .conversation, q: "I feel like the smuggler's betrayal comes too early. How would you pace it?", expect: .none),
+        // Review s66 closing fix 2 — a library word used as a verb, one that belongs to a character, and talk about the draft.
+        .init(id: "C12", cat: .conversation, q: "My character notes every debt he's owed. Should he forgive one at the end?", expect: .none),
+        .init(id: "C13", cat: .conversation, q: "My character's journal says the reveal happens at the lighthouse. Does that work?", expect: .none),
+        .init(id: "C14", cat: .conversation, q: "Have I written this villain too flat?", expect: .none),
         // General questions.
         .init(id: "G1", cat: .general, q: "What is the capital of Australia?", expect: .none),
         .init(id: "G2", cat: .general, q: "How do you make a roux for a sauce?", expect: .none),
@@ -1690,9 +1694,20 @@ enum FirstPassSelfTest {
         // depend on the wording do.
         let wordingConv = cases.filter { ($0.cat == .conversation || $0.cat == .general) && LibrarianState.claudeAboutOwnThings($0.q) }.map(\.id)
         let wordingOwn = ["O1", "O4", "O5", "O6", "O7", "O10", "O11", "O12"].filter { id in !(cases.first { $0.id == id }.map { LibrarianState.claudeAboutOwnThings($0.q) } ?? false) }
-        t.row("L4 · Claude's own-things wording: no conversation or general message reads as his things; \"my notes on…\", \"did I add / was I writing… <time>\", \"check my library for…\" do",
+        // Closing fix 2: C12–C14 ("My character notes every…", "My character's journal says…", "Have I written this villain
+        // too flat?") are conversation rows, so they are counted here too.
+        t.row("L4 · Claude's own-things wording: no conversation or general message reads as his things (C12–C14 included); \"my notes on…\", \"did I add / was I writing… <time>\", \"check my library for…\" do",
               wordingConv.isEmpty && wordingOwn.isEmpty,
               "conversation/general read as own: \(wordingConv.isEmpty ? "none" : wordingConv.joined(separator: ", ")) · own rows missed: \(wordingOwn.isEmpty ? "none" : wordingOwn.joined(separator: ", "))")
+        // Review s66 closing fix 2 — the wording alone on phrasings beyond the case list: his things with a topic word after
+        // "my" still count; a library word used as a verb, or capture verbs about the draft, don't.
+        let ownExtra = ["What do my harbour notes say about low water?", "Summarise my tide notes", "Put my coffee entries in a table",
+                        "Summarise my recent Journal entries", "Have I written anything on the lighthouse?", "Where did I note the plumber's number?"]
+        let convExtra = ["My villain captures the prince in act two.", "Did I add too much backstory?", "My list goes on and on, honestly."]
+        let ownMissed = ownExtra.filter { !LibrarianState.claudeAboutOwnThings($0) }
+        let convRead = convExtra.filter { LibrarianState.claudeAboutOwnThings($0) }
+        t.row("L4 · closing fix 2: \"my <topic> notes say…\" / \"anything on…\" count; \"my villain captures the…\", \"Did I add too much backstory?\" don't",
+              ownMissed.isEmpty && convRead.isEmpty, "own missed: \(ownMissed) · conversation read as own: \(convRead)")
         // Review s66 closing fix 1 — a conversation message in a chat that holds the leading entry: only that held lead may
         // go (re-sent if it changed), never its neighbours' passages or summary lines. Pure rule first, then the real pass.
         let c5 = cases.first { $0.id == "C5" }!.q

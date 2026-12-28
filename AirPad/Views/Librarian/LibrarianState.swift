@@ -1300,25 +1300,43 @@ final class LibrarianState {
         clearMatchOnly && leadIsHeld && mode == "read(dominance)" && !claudeAboutOwnThings(query)
     }
 
-    /// ★ Review s66 fix 1 — Claude only: is the message about the user's own things? Whole words, two shapes:
-    ///   (a) a possessive that governs a library word: "my notes / entries / library / journal / captures / saved /
-    ///       list…" (one word may sit between: "my coffee notes", "my own journal"), "my writing / drafts on|about…",
-    ///       or "<library word> / anything of mine";
-    ///   (b) the user asking what they recorded: "did / have / had / was I (ever) write, save, note, add, capture, jot,
-    ///       log, record, settle…", "what / anything / things I've written / saved…", "what have I got on…".
-    /// "My character…", "For my campaign…", "I think…", "I feel…", "Do I write it in first person?" do not count. Small
+    /// ★ Review s66 fix 1 (tightened by closing fix 2) — Claude only: is the message about the user's own things? Whole
+    /// words, these shapes:
+    ///   (a) "my" + a library word ("my notes / entries / library / journal / captures / saved / list…"), with at most one
+    ///       word between, never a possessive ("my character's journal"). A word from a short list may always sit there
+    ///       ("my own journal", "my recent notes", "my saved entries"); any other word only before a noun-only library word
+    ///       ("my coffee entries", "my campaign journal"), or before notes / list / captures / saved when they then go on
+    ///       with on / about / of / for / say… or end the clause ("my harbour notes say…", "Summarise my tide notes"), so
+    ///       "My character notes every debt" and "My villain captures the prince" are verbs, not his things. The library
+    ///       word must not be followed by a word that makes it a verb ("notes every", "captures the", "list goes");
+    ///   (b) "my writing / drafts on|about…", or "<library word> / anything of mine";
+    ///   (c) the user asking what they recorded — "did / have / had / was I write, save, note, add, capture, jot, log,
+    ///       record, settle…" counts only when, within two words, it goes on with about / on / down / anything / something /
+    ///       that / what ("Have I written anything on…"), when its sentence begins with what / when / where / which /
+    ///       anything ("What did I add last week?"), or with "ever" ("Did I ever settle V60 vs Chemex?"); "Have I written
+    ///       this villain too flat?" is talk about the draft;
+    ///   (d) "what / anything / things I've written / saved…", "what have I got on…".
+    /// "My character…", "For my campaign…", "I think…", "I feel…", "Do I write it in first person?" do not count. Wording
+    /// alone can't tell every draft-talk sentence apart ("Given what I've written so far…" still counts, by (d)). Small
     /// models keep `looksLikeOwnershipQuestion` (their bars were measured with it).
     nonisolated static func claudeAboutOwnThings(_ query: String) -> Bool {
         let q = query.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
         let library = "notes?|entr(?:y|ies)|library|journals?|captures?|saved|lists?|archive|bookmarks|clippings"
+        let middle = "own|old|older|recent|latest|earlier|past|last|saved"           // the one word allowed after "my"
+        let verbAfter = "every|each|all|the|a|an|his|her|their|him|them|goes"       // "notes every…": a verb, not his notes
         let capture = "write|wrote|written|writing|save|saved|saving|note|noted|noting|add|added|adding|"
             + "capture|captured|jot|jotted|log|logged|record|recorded|settle|settled|put down"
+        let didI = #"\b(?:did|have|had|was|were)\s+i\s+(?:ever\s+|already\s+|actually\s+|just\s+)?(?:\#(capture))\b"#
         let patterns = [
-            #"\bmy\s+(?:[a-z0-9'-]+\s+)?(?:\#(library))\b"#,
-            #"\bmy\s+(?:own\s+)?(?:writings?|drafts)\s+(?:on|about|of)\b"#,
+            #"\bmy\s+(?:(?:\#(middle))\s+)?(?:\#(library))\b(?!\s+(?:\#(verbAfter))\b)"#,                  // (a)
+            #"\bmy\s+[a-z0-9-]+\s+(?:entr(?:y|ies)|library|journals?|archive|bookmarks|clippings)\b(?!\s+(?:\#(verbAfter))\b)"#,
+            #"\bmy\s+[a-z0-9-]+\s+(?:notes?|lists?|captures?|saved)(?:\s+(?:on|about|of|from|for|in|say|says|said)\b|\s*(?:[.,;:!?]|$))"#,
+            #"\bmy\s+(?:own\s+)?(?:writings?|drafts)\s+(?:on|about|of)\b"#,                                 // (b)
             #"\b(?:\#(library)|writings?|anything|something)\s+of\s+mine\b"#,
-            #"\b(?:did|have|had|was|were)\s+i\s+(?:ever\s+|already\s+|actually\s+|just\s+)?(?:\#(capture))\b"#,
-            #"\b(?:what|anything|something|everything|things|stuff)\s+(?:that\s+)?i(?:'ve|\s+have|\s+had)?\s+(?:ever\s+|already\s+)?(?:\#(capture))\b"#,
+            didI + #"(?:\s+[a-z0-9'-]+){0,2}?\s+(?:about|on|down|anything|something|that|what)\b"#,         // (c)
+            #"(?:^|[.!?]\s+)(?:what|when|where|which|anything)\b[^.!?]*?"# + didI,
+            #"\b(?:did|have|had)\s+i\s+ever\s+(?:\#(capture))\b"#,
+            #"\b(?:what|anything|something|everything|things|stuff)\s+(?:that\s+)?i(?:'ve|\s+have|\s+had)?\s+(?:ever\s+|already\s+)?(?:\#(capture))\b"#,   // (d)
             #"\bwhat\s+(?:have\s+i\s+got|do\s+i\s+have)\s+(?:on|about)\b"#,
         ]
         return patterns.contains { q.range(of: $0, options: .regularExpression) != nil }

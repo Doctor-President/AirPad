@@ -269,8 +269,8 @@ final class ChatSession {
         // goes on writing to its own chat, never to the one opened; a turn in another chat waits for it.
         // The chat is taken NOW (the question was asked here), so a chat opened before the task starts can't take it.
         let chat = liveID
-        let claimed = turnChatID == nil && runningTurnChat == nil
-        if claimed { runningTurnChat = chat }
+        let claimed = turnChatID == nil && (runningTurnChat == nil || runningTurnChat == chat)
+        if claimed { runningTurnChat = chat; runningTurnDepth += 1 }
         turnTask = Task { await self.bound(chat: chat, claimed: claimed) { await work() }; WalkAway.release(prep) }
     }
 
@@ -3968,8 +3968,10 @@ final class ChatSession {
 
     // MARK: - ★ Amend 12-28e: a turn belongs to the chat it was asked in
 
-    /// The turn running on this session, by the chat it was asked in (set by `bound`).
+    /// The turn running on this session, by the chat it was asked in (set by `bound`), and how many bound calls for that
+    /// chat are under way (a held-answer resume and an Ask in the same chat overlap: the chat is free when both are done).
     @ObservationIgnored var runningTurnChat: UUID?
+    @ObservationIgnored var runningTurnDepth = 0
     /// A turn whose chat was left while it ran: its chat's state, written by the turn until it ends.
     @ObservationIgnored var parked: ChatTurnSide?
 
@@ -4005,7 +4007,7 @@ final class ChatSession {
     /// The turn bound by `bound` is over. A parked one has saved into its own chat; the chat's row shows an answer is
     /// waiting (unless the chat was deleted meanwhile: then the answer is dropped, its cost stays in Today).
     func turnEnded(_ chat: UUID) {
-        if runningTurnChat == chat { runningTurnChat = nil }
+        if runningTurnChat == chat { runningTurnChat = nil; runningTurnDepth = 0 }
         guard let p = parked, p.chat == chat else { return }
         parked = nil
         let deleted = store?.isDeleted(chat) == true
@@ -4041,7 +4043,6 @@ final class ChatSession {
     func bound(chat asked: UUID? = nil, claimed: Bool = false, _ body: @MainActor () async -> Void) async {
         if turnChatID != nil { await body(); return }   // already bound (the Ask bar's `startTurn`)
         let chat = asked ?? liveID
-        var outer = claimed
         if !claimed {
             var waited = false
             while let r = runningTurnChat, r != chat { waited = true; try? await Task.sleep(for: .milliseconds(150)) }
@@ -4051,11 +4052,12 @@ final class ChatSession {
                 if livePendingUser != nil, parked == nil { livePendingUser = nil }
                 return
             }
-            outer = runningTurnChat == nil
-            if outer { runningTurnChat = chat }
+            runningTurnChat = chat
+            runningTurnDepth += 1
         }
         await ChatTurnScope.$current.withValue(ChatTurnScope(session: ObjectIdentifier(self), chat: chat)) { await body() }
-        if outer { turnEnded(chat) }
+        runningTurnDepth -= 1
+        if runningTurnDepth <= 0 { turnEnded(chat) }
     }
 
     #if DEBUG

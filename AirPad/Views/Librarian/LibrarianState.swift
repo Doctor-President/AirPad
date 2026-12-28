@@ -1261,7 +1261,7 @@ final class LibrarianState {
         Self.logGeneralTurn(query: query, scope: selectedScope, tool: t.material.isEmpty ? "claude-chat" : "claude-chat+library", retry: false, store: store)
         chat.prefillNotice = t.material.isEmpty ? nil : (t.readReceipt?.readTitles?.first.map { "Reading \($0)…" } ?? "Reading your library…")
         await chat.sendClaudeChat(t)
-        if t.facts.noWebKey { chat.appendAppNoticeLine(Self.claudeNoKeyLine) }
+        if t.facts.noWebKey { chat.appendLineUnderClaude(Self.claudeNoKeyLine) }   // walk fix h
     }
     /// Part L — the switch: on (the default), Claude's first pass sends only on a clear match; off, it sends as before
     /// Part L (any whole read, or ownership wording). A fix-up can turn it off with `librarian.claudeClearMatchOnly` = NO.

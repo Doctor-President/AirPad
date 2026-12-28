@@ -2772,14 +2772,23 @@ final class ChatSession {
     }
     func appendLibraryOffNotice() {
         // Walk fix g5 — when Claude has just answered, the notice is a line under its answer, not a second answer.
-        if let i = messages.indices.last, messages[i].role == .assistant, messages[i].provenance?.isCloud == true,
-           !messages[i].text.isEmpty {
-            messages[i].appNote = Self.libraryOffLineUnderClaude
-            flush()
-            return
-        }
+        if noteUnderClaudeAnswer(Self.libraryOffLineUnderClaude) { return }
         messages.append(Message.appNotice(Self.libraryOffNoticeText))
         flush()
+    }
+    /// Walk fix h — an app line after a Claude answer: under that answer (`appNote`, a second line on a new line), never a
+    /// second answer bubble (whose empty receipt read "No matching entries"); else the app's own notice bubble.
+    func appendLineUnderClaude(_ text: String) {
+        if noteUnderClaudeAnswer(text) { return }
+        appendAppNoticeLine(text)
+    }
+    private func noteUnderClaudeAnswer(_ text: String) -> Bool {
+        guard let i = messages.indices.last, messages[i].role == .assistant, messages[i].provenance?.isCloud == true,
+              !messages[i].text.isEmpty else { return false }
+        let old = messages[i].appNote ?? ""
+        if !old.contains(text) { messages[i].appNote = old.isEmpty ? text : old + "\n" + text }
+        flush()
+        return true
     }
     /// Walk fix g5 — the library-off notice as a line under Claude's answer (draft wording, T's).
     static let libraryOffLineUnderClaude = "Library access is off for this chat, so Claude didn't look in your library. Turn it on to let it look."

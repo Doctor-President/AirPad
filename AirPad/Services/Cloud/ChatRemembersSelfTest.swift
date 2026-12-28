@@ -225,6 +225,30 @@ extension ChatRemembersSelfTest {
         lib.pendingWebSearchOffer = "latest news about tides"
         await lib.acceptWebSearchOffer(store: store, chat: chat)
         t.row("C · \"Search the web instead\" leaves the chat's library switch where it was", lib.libraryOn(chat))
+
+        // ★ Walk fix h — on Claude with no search key, a question that wants the web: the app's "add a search key" line sits
+        // under Claude's answer, not as a second answer with "No matching entries" under it (s66 walk-13e).
+        if AnthropicClient.baseURL.host == "127.0.0.1", !WebSearchBackend.hasKey {
+            let savedAuto = d.object(forKey: "PlanCardAuto")
+            defer { d.set(savedAuto, forKey: "PlanCardAuto"); ModelRouter.chosenRoute = nil }
+            d.removeObject(forKey: "StubAnswerModels")
+            d.set("send", forKey: "PlanCardAuto")
+            CloudBoundary.recordConsent(.anthropic)
+            ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+            ModelRouter.chosenRoute = .claude
+            let cl = LibrarianState(); cl.selectedScope = .corpus; cl.corpusAware = true
+            let kc = ChatSession(); cl.bindChat(kc)
+            await cl.groundedSend(query: "What's the latest news about the Mars sample return mission?", store: store, chat: kc)
+            let after = kc.messages.drop { $0.role == .user }
+            let notices = after.filter { $0.provenance == .appNotice }
+            let last = kc.messages.last
+            t.row("walk fix h · no search key on Claude: the \"add a search key\" line is under Claude's answer, no second bubble, no \"No matching entries\"",
+                  last?.provenance?.isCloud == true && last?.appNote == LibrarianState.claudeNoKeyLine && notices.isEmpty
+                    && !kc.messages.contains { $0.text == LibrarianState.claudeNoKeyLine },
+                  "last \(last?.provenance?.caption ?? "-") · note \(last?.appNote.map { String($0.prefix(30)) } ?? "none") · app notices \(notices.count)")
+        } else {
+            t.info("walk fix h · skipped: needs the stand-in and no search key")
+        }
     }
 
     /// Part F — the user's own server or Mac: one fixed opening, every library packet carried, the set-aside rule; Apple's

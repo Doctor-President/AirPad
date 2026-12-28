@@ -829,6 +829,20 @@ extension ChatRemembersSelfTest {
                         && (r7?.dropped ?? []).contains { $0.hasPrefix(ChatSession.firstReadPrefix + "e-ferry:") },
                       "left \(left.count) · carried \(h7.turns.count) · dropped \(h7.dropped) · later no-record sent \(h9.turns.contains { $0.content.contains("OLD-DEVICE-PROBE") })")
             }
+            // ★ Review s67 8 — two devices: what was in front of the model only grows in a merge (A's later tool read of P is
+            // kept although B's older copy of the question changed later and wins).
+            do {
+                var ra = R(id: "merge-s67"), rb = R(id: "merge-s67")
+                ra.questions = [R.Question(id: q2.id.uuidString, reads: [], toolReads: [.init(id: "e-ferry", whole: true, n: 1, at: 0)], updated: 10,
+                                           inFront: ["e-ferry", "e-tide"])]
+                rb.questions = [R.Question(id: q2.id.uuidString, reads: [], updated: 20, cut: [3], inFront: ["e-tide"])]
+                let ab = ChatReadingRecord.merged(ra, rb), ba = ChatReadingRecord.merged(rb, ra)
+                let qa = ab.question(forKey: q2.id.uuidString), qb = ba.question(forKey: q2.id.uuidString)
+                t.row("review s67 8 · a merge unites what was in front of the model and the tool reads (either order); the newer copy's other fields win",
+                      qa?.inFront == ["e-ferry", "e-tide"] && qb?.inFront == qa?.inFront && qa?.toolReads?.map(\.id) == ["e-ferry"]
+                        && qb?.toolReads?.map(\.id) == ["e-ferry"] && qa?.cut == [3] && qb?.cut == [3],
+                      "inFront \(qa?.inFront ?? []) / \(qb?.inFront ?? []) · tool \(qa?.toolReads?.map(\.id) ?? []) · cut \(qa?.cut ?? [])")
+            }
             // A chat begun on his own model (which carried the entry), then moved to Claude.
             let l1 = M(role: .user, text: "What's in my ferry ledger?", modelText: "Some of your notes were retrieved for you:\n[1] Ferry ledger · authored by you\nPRIVATE-PROBE the ferry keeper owes nine crowns\n\nQuestion: What's in my ferry ledger?")
             let la1 = localAnswer("The keeper owes nine crowns.")

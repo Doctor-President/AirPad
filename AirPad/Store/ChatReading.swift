@@ -105,7 +105,16 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         var qs = a.questions
         for qb in b.questions {
             if let i = qs.firstIndex(where: { $0.id == qb.id }) {
-                if Self.wins(qb, over: qs[i]) { qs[i] = qb }
+                let qa = qs[i]
+                if Self.wins(qb, over: qa) { qs[i] = qb }
+                // ★ Review s67 8 — what was in front of the model only ever grows: a device's later tool read must not be lost
+                // to the other device's older copy that changed later (a cut, a picture forgotten). United, in a stable order.
+                if qa.inFront != nil || qb.inFront != nil {
+                    qs[i].inFront = Array(Set(qa.inFront ?? []).union(qb.inFront ?? [])).sorted()
+                }
+                var tool = qs[i].toolReads ?? []
+                for r in (qa.toolReads ?? []) + (qb.toolReads ?? []) where !tool.contains(where: { $0.id == r.id }) { tool.append(r) }
+                if !tool.isEmpty { qs[i].toolReads = tool.sorted { $0.id < $1.id } }
             } else { qs.append(qb) }
         }
         out.questions = qs

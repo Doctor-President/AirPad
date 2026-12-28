@@ -2184,3 +2184,333 @@ extension ChatRemembersSelfTest {
     }
 }
 #endif
+
+#if DEBUG
+/// s68 (builder F) — T's check of 1.2, sitting 1, steps 3–9: what an answer read, what the chat holds, the numbers in a chat,
+/// and a take-out. Part `s68` of `-CloudKeysSelfTest`; through the real Claude turn on the stand-in (Sample Library only).
+/// Rows grade what the app SHOWS and what the REQUEST carries (the stand-in can't judge prose).
+extension ChatRemembersSelfTest {
+    static func s68(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("s68 · pointed at the stand-in", false); return }
+        let d = UserDefaults.standard
+        let saved = (auto: d.object(forKey: "PlanCardAuto"), off: d.object(forKey: "ClaudeFirstPassOff"))
+        defer { d.set(saved.auto, forKey: "PlanCardAuto"); d.set(saved.off, forKey: "ClaudeFirstPassOff") }
+        d.set("send", forKey: "PlanCardAuto")
+        CloudBoundary.recordConsent(.anthropic)
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 && !store.isHidden($0) }
+        var picked: [Node] = []
+        for n in room where picked.count < 4 {
+            if await store.readInFullText(nodeID: n.id).count > 400, !picked.contains(where: { $0.title == n.title }) { picked.append(n) }
+        }
+        guard picked.count == 4 else { t.row("s68 · four Sample Library entries with text", false, "\(picked.count)"); return }
+        let titleOf = Dictionary(store.nodes.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
+        /// The entries a request puts in front of Claude: every "[n] Title · …" header in its user messages (by title).
+        func carried(_ b: [String: Any]) -> Set<String> {
+            var out = Set<String>()
+            let re = try! NSRegularExpression(pattern: #"(?m)^\[(\d+)\] ([^\n]*?) · "#)
+            for u in userTexts(b) {
+                let ns = u as NSString
+                for m in re.matches(in: u, range: NSRange(location: 0, length: ns.length)) { out.insert(ns.substring(with: m.range(at: 2))) }
+            }
+            return out
+        }
+        /// number → title, as the request's material numbers them.
+        func numbering(_ b: [String: Any]) -> [Int: String] {
+            var out: [Int: String] = [:]
+            let re = try! NSRegularExpression(pattern: #"(?m)^\[(\d+)\] ([^\n]*?) · "#)
+            for u in userTexts(b) {
+                let ns = u as NSString
+                for m in re.matches(in: u, range: NSRange(location: 0, length: ns.length)) {
+                    if let n = Int(ns.substring(with: m.range(at: 1))), out[n] == nil { out[n] = ns.substring(with: m.range(at: 2)) }
+                }
+            }
+            return out
+        }
+        func assistantTexts(_ b: [String: Any]) -> [String] {
+            ((b["messages"] as? [[String: Any]]) ?? []).filter { $0["role"] as? String == "assistant" }.map { m in
+                (m["content"] as? String) ?? ((m["content"] as? [[String: Any]]) ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+            }
+        }
+        /// The four numbers under an answer, and the bar after it.
+        struct Four: CustomStringConvertible {
+            var readInFull: Int, whatNew: Int, whatHeld: Int, sources: Int, bar: Int, newIDs: Set<String>, barIDs: Set<String>
+            var description: String { "read \(readInFull) · what it read \(whatNew) new + \(whatHeld) held · \(sources) sources · bar \(bar)" }
+        }
+        func four(_ chat: ChatSession) -> Four {
+            let a = chat.messages.last { $0.role == .assistant }
+            let info = a.flatMap { CloudLedger.shared.answer($0.id) }
+            let h = ChatHoldingBar.holding(chat, store: store)
+            return Four(readInFull: a?.readReceipt?.readInFull ?? 0, whatNew: info?.readEntries.count ?? -1, whatHeld: info?.heldEntries ?? 0,
+                        sources: (a?.citations ?? []).filter { $0.nodeID != nil }.count, bar: h.entries.count,
+                        newIDs: Set((info?.readEntries ?? []).map(\.nodeID)), barIDs: Set(h.entries))
+        }
+
+        // ── 1/2 · Steps 3–4: two general turns where Claude reads by itself, then a named entry; the four numbers after each,
+        // and what the NEXT request carried (it must be the bar).
+        do {
+            d.set(true, forKey: "ClaudeFirstPassOff")
+            let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+            let chat = ChatSession(); lib.bindChat(chat)
+            var rows: [Four] = [], nexts: [Set<String>] = []
+            for (k, q) in ["Check my library for \(picked[0].title), and read two apart", "Check my library for \(picked[1].title), and read two apart",
+                           "What does \u{201C}\(picked[2].title)\u{201D} say?", "Thanks, that's all."].enumerated() {
+                if k == 2 { d.removeObject(forKey: "ClaudeFirstPassOff") }   // a named entry: AirPad's own first pass
+                AnthropicClient.debugBodies = []
+                await lib.groundedSend(query: q, store: store, chat: chat)
+                if k > 0, let b = bodies().first { nexts.append(carried(b)) }
+                if k < 3 { rows.append(four(chat)) }
+            }
+            let barTitles = rows.map { Set($0.barIDs.compactMap { titleOf[$0] }) }
+            let newTitles = rows.map { Set($0.newIDs.compactMap { titleOf[$0] }) }
+            var prevBar = Set<String>()
+            var ok = rows.count == 3 && nexts.count == 3
+            var detail: [String] = []
+            for (i, r) in rows.enumerated() {
+                let wantHeld = prevBar.subtracting(r.newIDs).count
+                // The next request carries the whole bar; anything else in it is that turn's own new reading (AirPad's).
+                let carriesBar = i < nexts.count && nexts[i].isSuperset(of: barTitles[i])
+                    && nexts[i].subtracting(barTitles[i]).isSubset(of: i + 1 < newTitles.count ? newTitles[i + 1] : [])
+                let agree = r.readInFull == r.whatNew && r.whatHeld == wantHeld && r.barIDs == prevBar.union(r.newIDs) && r.whatNew > 0 && carriesBar
+                if !agree { ok = false }
+                detail.append("turn \(i + 1): \(r) · next request carried \(i < nexts.count ? nexts[i].count : -1) (\(i < nexts.count ? nexts[i].intersection(barTitles[i]).count : -1) of the bar)\(agree ? "" : " ✗")")
+                prevBar = r.barIDs
+            }
+            t.row("s68 · 1/2 · a three-turn chat (Claude reads by itself twice, then a named entry): \"Read N in full\" = What it read's new, its held = the bar before, the bar = before ∪ new, and the next request carries exactly the bar",
+                  ok, detail.joined(separator: " | ") + " · labels: " + rows.map { CloudAnswerFooter.whatItReadLabel(new: $0.whatNew, held: $0.whatHeld) }.joined(separator: " / "))
+            // 5 · step 5 item 3 — a source row says how this answer used it: read whole for it ("read in full · …", AirPad's or
+            // Claude's read_entry) or held from earlier ("read earlier in this chat"); an entry held but not used isn't listed.
+            let ans = chat.messages.filter { $0.role == .assistant }
+            let turn2 = ans.count > 1 ? (ans[1].citations ?? []) : []
+            let a3 = ans.count > 2 ? ans[2] : nil
+            let s3 = (a3?.text ?? "") as NSString
+            let marked3 = Set(CitationReference.citationTokenRegex.matches(in: a3?.text ?? "", range: NSRange(location: 0, length: s3.length))
+                .flatMap { CitationReference.indices(inToken: s3.substring(with: $0.range)) })
+            let held3 = rows.count > 2 ? rows[1].barIDs.subtracting(rows[2].newIDs) : []
+            let heldSources = (a3?.citations ?? []).filter { $0.nodeID.map(held3.contains) == true }
+            // Answer 2 (Claude read two, the message carried the two read for answer 1): its sources are what it read or cited.
+            let s2 = ans.count > 1 ? ans[1].text as NSString : ""
+            let marked2 = Set(CitationReference.citationTokenRegex.matches(in: s2 as String, range: NSRange(location: 0, length: s2.length))
+                .flatMap { CitationReference.indices(inToken: s2.substring(with: $0.range)) })
+            let unused2 = turn2.filter { c in !marked2.contains(c.index) && !(rows.count > 1 && c.nodeID.map(rows[1].newIDs.contains) == true) }
+            t.row("s68 · 5 · sources: an entry Claude read whole with read_entry says \"read in full\"; one the chat held is a source only where the answer cites it, and says \"\(LibrarianState.heldSourceLine)\"",
+                  !turn2.isEmpty && unused2.isEmpty && turn2.allSatisfy { $0.snippet.hasPrefix("read in full") } && !(a3?.citations ?? []).isEmpty
+                    && heldSources.allSatisfy { marked3.contains($0.index) && $0.snippet == LibrarianState.heldSourceLine },
+                  "turn 2: \(turn2.count) sources, \(unused2.count) neither read nor cited, \(turn2.map { String($0.snippet.prefix(14)) }) · turn 3: \(a3?.citations?.count ?? 0) sources, \(heldSources.count) held (cited \(heldSources.filter { marked3.contains($0.index) }.count)): \(heldSources.map(\.snippet))")
+            ChatReading.shared.removeChat(chat.id)
+        }
+
+        // ── 3 · Step 5: a chat cites two (two marks), then reads two more and cites them in ONE bracket; the next request shows
+        // every earlier answer with marks pointing at the entries they were written for (by the request's own numbering).
+        do {
+            d.set(true, forKey: "ClaudeFirstPassOff")
+            let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+            let chat = ChatSession(); lib.bindChat(chat)
+            await lib.groundedSend(query: "Check my library for \(picked[0].title), and read two apart", store: store, chat: chat)
+            await lib.groundedSend(query: "Check my library for \(picked[3].title), and read two", store: store, chat: chat)
+            d.removeObject(forKey: "ClaudeFirstPassOff")
+            AnthropicClient.debugBodies = []
+            await lib.groundedSend(query: "Which of those did I write first?", store: store, chat: chat)
+            let b = bodies().first ?? [:]
+            let nums = numbering(b)
+            let answers = chat.messages.filter { $0.role == .assistant }
+            let carriedAnswers = assistantTexts(b)
+            var ok = answers.count >= 3 && carriedAnswers.count >= 2
+            var detail: [String] = []
+            for (i, a) in answers.prefix(2).enumerated() where i < carriedAnswers.count {
+                // The entries its marks open on screen (each shown number → that answer's own source).
+                let sa = a.text as NSString
+                let shownNums = CitationReference.citationTokenRegex.matches(in: a.text, range: NSRange(location: 0, length: sa.length))
+                    .flatMap { CitationReference.indices(inToken: sa.substring(with: $0.range)) }
+                let wrote = Set(shownNums.compactMap { n in a.citations?.first { $0.index == n }?.nodeID.flatMap { titleOf[$0] } })
+                let ns = carriedAnswers[i] as NSString
+                var pointed = Set<String>(), stray = 0
+                for m in CitationReference.citationTokenRegex.matches(in: carriedAnswers[i], range: NSRange(location: 0, length: ns.length)) {
+                    for n in CitationReference.indices(inToken: ns.substring(with: m.range)) {
+                        if let tt = nums[n] { pointed.insert(tt) } else { stray += 1 }
+                    }
+                }
+                let good = !wrote.isEmpty && pointed == wrote && stray == 0
+                if !good { ok = false }
+                detail.append("answer \(i + 1): cites \(wrote.count) on screen · its carried marks point at \(pointed.intersection(wrote).count) of them, \(pointed.subtracting(wrote).count) other, \(stray) at nothing")
+            }
+            // On screen, every mark still opens the entry it was written for (the answer's own citations, unchanged).
+            let opens = answers.prefix(2).allSatisfy { a in
+                let ns = a.text as NSString
+                let shown = CitationReference.citationTokenRegex.matches(in: a.text, range: NSRange(location: 0, length: ns.length))
+                    .flatMap { CitationReference.indices(inToken: ns.substring(with: $0.range)) }
+                return !shown.isEmpty && shown.allSatisfy { n in a.citations?.contains { $0.index == n && $0.nodeID != nil } == true }
+            }
+            t.row("s68 · 3 · cite two, then read two more and cite them in one bracket: the next request shows every earlier answer's marks on the entries they were written for, and on screen every mark opens its entry",
+                  ok && opens, detail.joined(separator: " | ") + " · on screen \(opens ? "all open" : "a mark opens nothing")")
+            ChatReading.shared.removeChat(chat.id)
+        }
+
+        // ── 7 · Step 9: an answer citing an entry; the entry taken out; a later question. The request says, by title, which
+        // entry was taken out and that the answers written while it was held stand; its text is gone; said once.
+        do {
+            d.set(true, forKey: "ClaudeFirstPassOff")
+            let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+            let chat = ChatSession(); lib.bindChat(chat)
+            await lib.groundedSend(query: "Check my library for \(picked[1].title)", store: store, chat: chat)
+            d.removeObject(forKey: "ClaudeFirstPassOff")
+            let cited = chat.messages.last { $0.role == .assistant }?.citations?.first { $0.nodeID != nil }
+            let x = cited?.nodeID ?? ""
+            let xText = await store.readInFullText(nodeID: x)
+            let probe = String(xText.split(whereSeparator: \.isWhitespace).prefix(10).joined(separator: " ").prefix(50))
+            await lib.groundedSend(query: "Say more about that.", store: store, chat: chat)   // the tool read is carried
+            ChatReading.shared.drop(chat: chat.id, key: "entry:" + x)
+            ChatCopies.sweep(chat, store: store)
+            AnthropicClient.debugBodies = []
+            await lib.groundedSend(query: "What did the one I just took out say?", store: store, chat: chat)
+            let b2 = bodies().first ?? [:]
+            let all2 = allText(b2).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let title = titleOf[x] ?? "?"
+            let last2 = userTexts(b2).last ?? ""
+            let note = last2.components(separatedBy: "\n").first { $0.contains("taken out") || $0.contains("took") } ?? ""
+            let says = !x.isEmpty && !all2.contains(probe) && note.contains(title) && note.lowercased().contains("taken out")
+                && (note.contains("right when") || note.contains("stand")) && note.contains("retract")
+            AnthropicClient.debugBodies = []
+            await lib.groundedSend(query: "OK. Anything else?", store: store, chat: chat)
+            let b3 = bodies().first ?? [:]
+            let times = userTexts(b3).joined(separator: "\n").components(separatedBy: "\u{201C}\(title)\u{201D}").count - 1
+            t.row("s68 · 7 · after a take-out the next request names the entry taken out (by title, its number), says the answers written while it was held stand and aren't to be retracted, without its text; later requests carry that once",
+                  says && times >= 1 && !userTexts(b3).dropLast().isEmpty && userTexts(b3).last?.contains("taken out") != true,
+                  "text gone \(!all2.contains(probe)) · note \"\(String(note.prefix(160)))\" · named \(times)× in the next request")
+            // The same entry marked Private afterwards: the Private rules hold (the exchanges that named it are left out; its
+            // title goes nowhere).
+            if let k = store.nodes.firstIndex(where: { $0.id == x }) {
+                store.nodes[k].isPrivate = true; store.registerCloudBoundary()
+                AnthropicClient.debugBodies = []
+                await lib.groundedSend(query: "One more thing?", store: store, chat: chat)
+                let b4 = bodies().first
+                store.nodes[k].isPrivate = false; store.registerCloudBoundary()
+                t.row("s68 · 7 · the taken-out entry marked Private later: no request names it again (the note's exchange is left out by the Private rule)",
+                      b4.map { !allText($0).contains("\u{201C}\(title)\u{201D}") && !allText($0).contains(probe) } ?? true,
+                      b4 == nil ? "nothing sent" : "sent without its title")
+            }
+            ChatReading.shared.removeChat(chat.id)
+        }
+
+        // ── 4 · Step 5 item 2: a mark Claude wrote that no source stands behind stays on screen, as a plain mark (Claude only);
+        // a small model's is still dropped; a carried answer gives it back as the number written only when the chat gave it.
+        do {
+            typealias C = ChatSession.Message.Citation
+            let cands = [C(index: 7, nodeID: "n7", title: "Seven", snippet: "")]
+            var k = CitationNumberer(candidates: cands, keepUnplaced: true)
+            k.feed("You cited your notes as [3] and [4], but they are [7]."); k.settleAll()
+            var small = CitationNumberer(candidates: cands)
+            small.feed("You cited your notes as [3] and [4], but they are [7]."); small.settleAll()
+            let kr = k.result()
+            var m = ChatSession.Message(role: .assistant, text: kr.text, citations: kr.citations)
+            m.provenance = ChatProvenance(route: .server, model: ChatProvenance.cloudTag("claude-sonnet-5-5"), name: "Claude Sonnet 5.5")
+            let carriedM = ChatSession.carriedAnswer(m, marks: ["1": 7], chatNumber: ["n7": 7, "gone": 3])
+            t.row("s68 · 4 · a Claude mark with no source shows as written (plain, no link) instead of vanishing; a small model's still drops; carried back as the number written only when the chat gave it",
+                  kr.text == "You cited your notes as [#3] and [#4], but they are [1]." && kr.citations.count == 1
+                    && small.result().text == "You cited your notes as and, but they are [1]."
+                    && carriedM == "You cited your notes as [3] and, but they are [7]."
+                    && CitationReference.citedIndices(in: kr.text) == [1],
+                  "\"\(kr.text)\" · small \"\(small.result().text)\" · carried \"\(carriedM)\"")
+        }
+
+        // ── 5/6/8 · sources say how they were used; Claude names entries by title; the take-out sheet's words.
+        t.row("s68 · 6 · Claude's opening names an entry by its title with the mark after it, never a bare number as subject or object (Claude's opening only: ClaudeChat.entryRules)",
+              ClaudeChat.opening(webTools: false, standingVoice: "").contains("name it by its title and put its number after the title")
+                && ClaudeChat.opening(webTools: true, standingVoice: "").contains("Never make a bare number the subject or object"))
+        t.row("s68 · 8 · the take-out sheet says its figure is the re-read, not the whole next question",
+              ChatHoldingList.rereadWords(usd: 0.0082) == "Re-reading the rest adds about $0.0082 to the next question", ChatHoldingList.rereadWords(usd: 0.0082))
+
+        // ── (a) · a read by tool, then a library-off question, then a library-on one: what Claude read stays carried.
+        do {
+            d.set(true, forKey: "ClaudeFirstPassOff")
+            let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+            let chat = ChatSession(); lib.bindChat(chat)
+            await lib.groundedSend(query: "Check my library for \(picked[2].title)", store: store, chat: chat)
+            d.removeObject(forKey: "ClaudeFirstPassOff")
+            let x = chat.messages.last { $0.role == .assistant }?.citations?.first { $0.nodeID != nil }?.nodeID ?? ""
+            let xText = await store.readInFullText(nodeID: x)
+            let probe = String(xText.split(whereSeparator: \.isWhitespace).prefix(10).joined(separator: " ").prefix(50))
+            func has(_ b: [String: Any]) -> Bool { allText(b).split(whereSeparator: \.isWhitespace).joined(separator: " ").contains(probe) }
+            ChatReading.shared.setLibrary(chat: chat.id, on: false); lib.corpusAware = false
+            AnthropicClient.debugBodies = []
+            await lib.groundedSend(query: "Give me a one-line summary of what you just read.", store: store, chat: chat)
+            let off = bodies().first.map(has) ?? false
+            ChatReading.shared.setLibrary(chat: chat.id, on: true); lib.corpusAware = true
+            AnthropicClient.debugBodies = []
+            await lib.groundedSend(query: "And one more line on it?", store: store, chat: chat)
+            let on = bodies().first.map(has) ?? false
+            let bar = ChatHoldingBar.holding(chat, store: store).entries
+            t.row("s68 · (a) · a read by tool, then a library-off question, then a library-on one: the entry is carried by both requests and the bar still counts it",
+                  !x.isEmpty && off && on && bar.contains(x), "library off carried \(off) · on carried \(on) · bar \(bar.count)")
+            ChatReading.shared.removeChat(chat.id)
+        }
+
+        // ── (b) · the cost line sums every request of a turn, once each: a three-request tool turn equals the stand-in's
+        // replies; and a request the walk-away copy recorded on the answer first is kept, not replaced by the turn's write.
+        do {
+            d.set(true, forKey: "ClaudeFirstPassOff")
+            defer { d.removeObject(forKey: "ClaudeFirstPassOff") }
+            func total(_ u: AnthropicClient.Usage) -> Int { u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens + u.outputTokens }
+            let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+            let chat = ChatSession(); lib.bindChat(chat)
+            AnthropicClient.debugReplyUsages = []; AnthropicClient.debugBodies = []
+            await lib.groundedSend(query: "Check my library for \(picked[3].title)", store: store, chat: chat)
+            let sum = AnthropicClient.debugReplyUsages.reduce(AnthropicClient.Usage()) { $0.adding($1) }
+            let line = chat.messages.last { $0.role == .assistant }.flatMap { CloudLedger.shared.answer($0.id) }?.usage ?? .init()
+            let requests = bodies().count
+            // A walk-away copy's step recorded on the answer before the turn's own write (as when it comes back first).
+            let saved = (mode: d.object(forKey: ClaudeHand.modeKey), line: d.object(forKey: ClaudeHand.costLineKey))
+            ClaudeHand.mode = .aboveLine; ClaudeHand.costLine = 0.0001
+            let away = AnthropicClient.Usage(inputTokens: 1_000, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0)
+            ChatSession.debugWhileCardWaited = { [weak chat] in
+                guard let chat else { return }
+                ChatSession.recordBackgroundUsage(away, model: "claude-sonnet-5-5", messageID: chat.debugStreamingMessageID)
+            }
+            AnthropicClient.debugReplyUsages = []
+            await lib.groundedSend(query: "Check my library for \(picked[0].title)", store: store, chat: chat)
+            ChatSession.debugWhileCardWaited = nil
+            d.set(saved.mode, forKey: ClaudeHand.modeKey); d.set(saved.line, forKey: ClaudeHand.costLineKey)
+            let sum2 = AnthropicClient.debugReplyUsages.reduce(away) { $0.adding($1) }
+            let line2 = chat.messages.last { $0.role == .assistant }.flatMap { CloudLedger.shared.answer($0.id) }?.usage ?? .init()
+            t.row("s68 · (b) · the line under an answer sums every request of its turn once (\(requests) requests), and keeps a walk-away copy's request recorded before the turn's own write",
+                  requests >= 3 && total(line) == total(sum) && line.outputTokens == sum.outputTokens && total(line2) == total(sum2) && chat.lastPlan != nil,
+                  "line \(total(line)) / replies \(total(sum)) · with a copy's step: line \(total(line2)) / replies+copy \(total(sum2)) · card \(chat.lastPlan != nil)")
+            ChatReading.shared.removeChat(chat.id)
+        }
+
+        // ── review of 7d96697c · the re-check after the card rebuilds from the LIVE record: a carried packet the first check
+        // cut stays cut in the rebuild (before: rebuilt uncut from an early copy, and the check had to cut it a second time).
+        do {
+            let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+            let chat = ChatSession(); lib.bindChat(chat)
+            await lib.groundedSend(query: "What does \u{201C}\(picked[1].title)\u{201D} say?", store: store, chat: chat)
+            let e = picked[1]
+            let eText = await store.readInFullText(nodeID: e.id)
+            let words = eText.split(whereSeparator: \.isWhitespace).prefix(40).joined(separator: " ")
+            let savedPriv = CloudBoundary.privateEntries
+            let saved = (mode: d.object(forKey: ClaudeHand.modeKey), line: d.object(forKey: ClaudeHand.costLineKey))
+            defer { CloudBoundary.privateEntries = savedPriv; d.set(saved.mode, forKey: ClaudeHand.modeKey); d.set(saved.line, forKey: ClaudeHand.costLineKey) }
+            // A synthetic Private entry whose words are the public entry's: the first check cuts it from the carried packet.
+            let p1 = CloudBoundary.PrivateMark(id: "5E680000-0000-4000-8000-0000000000A1", title: "Synthetic twin one", fileNames: [], text: words)
+            let p2 = CloudBoundary.PrivateMark(id: "5E680000-0000-4000-8000-0000000000A2", title: "Synthetic marked while waiting", fileNames: [], text: "Nothing here matches anything at all in the sample library text.")
+            CloudBoundary.privateEntries = { [p1] }
+            ClaudeHand.mode = .aboveLine; ClaudeHand.costLine = 0.0001
+            ChatSession.debugWhileCardWaited = { CloudBoundary.privateEntries = { [p1, p2] } }   // something else marked Private
+            AnthropicClient.debugBodies = []
+            await lib.groundedSend(query: "Thanks. Anything else in it?", store: store, chat: chat)
+            ChatSession.debugWhileCardWaited = nil
+            let q = chat.messages.last { $0.role == .user }
+            let rec = q.flatMap { ChatReading.shared.record(chat.id)?.question($0.id) }
+            let firstQ = chat.messages.first { $0.role == .user }
+            let cut = firstQ.flatMap { ChatReading.shared.record(chat.id)?.question($0.id) }?.cut ?? []
+            let sent = bodies().first.map { !allText($0).contains(String(words.prefix(60))) } ?? false
+            t.row("review 7d96697c · a carried packet cut by the Private check stays cut when the card's re-check rebuilds (from the live record): the check cuts it once, not again",
+                  chat.lastPlan != nil && !cut.isEmpty && sent && (rec?.leftOut?.count ?? 0) == 1,
+                  "card \(chat.lastPlan != nil) · cut kept \(cut) · sent without it \(sent) · left-out hits \(rec?.leftOut?.count ?? 0)")
+            ChatReading.shared.removeChat(chat.id)
+        }
+        d.removeObject(forKey: "ClaudeFirstPassOff")
+    }
+}
+#endif

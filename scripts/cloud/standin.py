@@ -615,23 +615,37 @@ def tool_turn_impl(self, body, model, msgs):
         got = next((b for b in lastc if b.get("type") == "tool_result"), {}) if has_results else {}
         content = got.get("content") if isinstance(got.get("content"), str) else json.dumps(got.get("content"))
         listed = re.search(r"(?m)^(\d+)\. ", content or "")   # review fix 10: results carry chat-wide numbers
+        # s68 (builder F) — "… and read two": Claude reads the first two entries listed (two read_entry calls in one step) and
+        # cites both in ONE bracket ("[a, b]"), as a frontier model often does; "… and read two apart" cites them "[a] [b]".
+        many = 2 if re.search(r"\bread two\b", q) else 1
         if last_tool == "search_library" and not got.get("is_error") and listed:
-            tid = f"toolu_standin_read_{int(time.time() * 1000)}"
-            text_block("Let me read the first one.")
-            start({"type": "tool_use", "id": tid, "name": "read_entry", "input": {}})
-            ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"number": int(listed.group(1))})}})
-            stop()
+            nums = [int(x) for x in re.findall(r"(?m)^(\d+)\. ", content or "")][:many]
+            text_block("Let me read the first one." if many == 1 else "Let me read the first two.")
+            for k, num in enumerate(nums):
+                tid = f"toolu_standin_read_{int(time.time() * 1000)}_{k}"
+                start({"type": "tool_use", "id": tid, "name": "read_entry", "input": {}})
+                ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"number": num})}})
+                stop()
             stop_reason = "tool_use"
         elif has_results:
-            first = re.search(r"\[(\d+)\] ([^\n·]{0,60})", content or "")
-            mark = f" [{first.group(1)}]" if first else ""
-            text_block(f"Stand-in read your library: {first.group(2).strip() if first else (content or '')[:80]}{mark} (stand-in).")
+            texts = [(b.get("content") if isinstance(b.get("content"), str) else json.dumps(b.get("content")))
+                     for b in lastc if b.get("type") == "tool_result"]
+            heads = [m for t in texts for m in re.finditer(r"\[(\d+)\] ([^\n·]{0,60})", t or "")][:many]
+            if len(heads) > 1:
+                names = " and ".join(f"“{h.group(2).strip()}”" for h in heads)
+                marks = " ".join(f"[{h.group(1)}]" for h in heads) if "apart" in q else "[" + ", ".join(h.group(1) for h in heads) + "]"
+                text_block(f"Stand-in read your library: {names} {marks} (stand-in).")
+            else:
+                first = heads[0] if heads else None
+                mark = f" [{first.group(1)}]" if first else ""
+                text_block(f"Stand-in read your library: {first.group(2).strip() if first else (content or '')[:80]}{mark} (stand-in).")
             stop_reason = "end_turn"
         else:
             tid = f"toolu_standin_lib_{int(time.time() * 1000)}"
             text_block("I'll look in your library.")
             start({"type": "tool_use", "id": tid, "name": "search_library", "input": {}})
-            words = re.sub("(?i)" + LIBRARY_CUE + "( for)?", "", question.split("Question:")[-1]).strip(" ?.") or question[:40]
+            words = re.sub("(?i)" + LIBRARY_CUE + "( for)?", "", question.split("Question:")[-1])
+            words = re.sub(r"(?i),? and read two( apart)?", "", words).strip(" ?.") or question[:40]
             ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"query": words[:60]})}})
             stop()
             stop_reason = "tool_use"

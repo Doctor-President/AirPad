@@ -410,6 +410,7 @@ struct LibrarianGlassPanel: View {
             } else {
                 Color.clear
                     .glassEffect(glass.variant.glass.tint(glass.tint.color.opacity(min(max(glass.tintStrength, 0), 0.8))), in: shape)
+                if dark { LibrarianDarkCalmLayer(shape: shape, calm: .current) }   // s68 — dark only, Librarian only
                 if grade.on { GradedTintFill(shape: shape, grade: grade, center: UnitPoint(x: 0.5, y: 0.55)) }
                 if veil > 0 { ReadingVeil(dark: dark, opacity: veil) }
             }
@@ -420,6 +421,76 @@ struct LibrarianGlassPanel: View {
         }
         .padding(.bottom, panelShape.bottomRunOff)
         .ignoresSafeArea(.container, edges: .bottom)
+    }
+}
+
+/// s68 (T 2026-12-28: "let's get dark mode in the librarian to be closer to the subtle translucency we see in light
+/// mode") — DARK ONLY, the Librarian panel only (the launcher and the chat). In light the off-white glass + grade + veil
+/// wash what shows through toward the surface, so the colour behind the words reads as a pale tint. In dark the
+/// near-black layers only DARKEN what shows through: a saturated blob behind the panel stays saturated (dimmed, still
+/// a coloured light on near-black). So dark gets two layers between the glass and the grade: the colour showing
+/// through pulled toward grey (a saturation-blend grey layer at `desaturate`), then the dark panel colour #141414 at
+/// `wash` over the whole panel. Values are CC's first pass, T's to overrule.
+struct LibrarianDarkCalm: Equatable {
+    var desaturate: Double   // 0…1 — share of the colour showing through the glass taken out (saturation blend, #808080)
+    var wash: Double         // 0…1 — #141414 over the whole panel, under the grade + reading veil
+
+    /// Before s68 (88ce6e63): no calm layers at all.
+    static let shipped = LibrarianDarkCalm(desaturate: 0, wash: 0)
+    /// CC's closest match to light's restraint (what ships): the wash holds the brightest glow down so body text keeps at
+    /// least light's contrast (12.35 vs 12.11:1 worst case, Sample Library); the desaturation leaves a little hue as a tint.
+    static let new = LibrarianDarkCalm(desaturate: 0.4, wash: 0.45)
+    /// More colour through than `new`, the same glow held down (for T to compare).
+    static let stronger = LibrarianDarkCalm(desaturate: 0.2, wash: 0.4)
+    /// Less colour through than `new` (for T to compare).
+    static let fainter = LibrarianDarkCalm(desaturate: 0.65, wash: 0.55)
+
+    var isOff: Bool { desaturate <= 0 && wash <= 0 }
+
+    /// What renders. Release: `new`. DEBUG renders only: `-LibrarianDarkLook shipped|new|stronger|fainter`, and
+    /// `-LibrarianDarkDesaturate <x>` / `-LibrarianDarkWash <x>` over it (the contact sheets).
+    static var current: LibrarianDarkCalm {
+        #if DEBUG
+        return debugResolve(UserDefaults.standard)
+        #else
+        return .new
+        #endif
+    }
+    #if DEBUG
+    static func debugResolve(_ d: UserDefaults) -> LibrarianDarkCalm {
+        var c: LibrarianDarkCalm
+        switch d.string(forKey: "LibrarianDarkLook") {
+        case "shipped"?: c = .shipped
+        case "stronger"?: c = .stronger
+        case "fainter"?: c = .fainter
+        default: c = .new
+        }
+        if d.object(forKey: "LibrarianDarkDesaturate") != nil { c.desaturate = d.double(forKey: "LibrarianDarkDesaturate") }
+        if d.object(forKey: "LibrarianDarkWash") != nil { c.wash = d.double(forKey: "LibrarianDarkWash") }
+        return c
+    }
+    #endif
+}
+
+/// The two dark-only calm layers inside the panel's shape (nothing when both are 0 — the pre-s68 panel exactly).
+struct LibrarianDarkCalmLayer<S: Shape>: View {
+    let shape: S
+    let calm: LibrarianDarkCalm
+
+    var body: some View {
+        if !calm.isOff {
+            ZStack {
+                if calm.desaturate > 0 {
+                    shape.fill(Color(hexString: "808080"))
+                        .blendMode(.saturation)
+                        .opacity(min(max(calm.desaturate, 0), 1))
+                }
+                if calm.wash > 0 {
+                    shape.fill(Color(hexString: LibrarianGlassAccessibility.solidHex(dark: true)).opacity(min(max(calm.wash, 0), 1)))
+                }
+            }
+            .allowsHitTesting(false)
+        }
     }
 }
 

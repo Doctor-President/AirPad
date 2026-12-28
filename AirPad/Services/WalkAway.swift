@@ -144,9 +144,12 @@ enum WalkAway {
     /// the answer. In-process only: if iOS ended AirPad meanwhile, the reply can't be continued and pick-up asks again.
     enum StepOutcome {
         case answer(text: String, candidates: [ChatSession.Message.Citation], activities: [ChatSession.ToolActivity],
-                    usage: AnthropicClient.Usage?, model: String)
+                    usage: AnthropicClient.Usage?, model: String, leftOut: [String] = [])
         case next(Recipe, StepContinuation)
         case failed(String)
+        /// ★ Review fix R3-2 — the Private check stopped a step while away: shown on return as the Part K banner (the entry
+        /// named on this device, "Continue without it" / "Open the entry"), never a plain failure, never asked again.
+        case stoppedPrivate(CloudBoundary.Hit)
     }
     typealias StepContinuation = @MainActor @Sendable (Data) async -> StepOutcome
 
@@ -600,6 +603,12 @@ enum WalkAway {
             if Turn.current === self { Turn.current = nil }
         }
 
+        /// ★ Review fix R3-2 — a Private stop while away ends the turn without a pick-up (asking again would stop again).
+        func stoppedPrivate() {
+            WalkAway.log("background answer stopped by the Private check \(WalkAway.since(startedAt)) after send")
+            Turn.live.removeAll { $0 === self }
+        }
+
         func delivered(ok: Bool) {
             if !ok, PickUp.takenBack[messageID] != nil {
                 PickUp.note(self); Turn.live.removeAll { $0 === self }; return   // Part I (6): a take-back, not a failure
@@ -781,6 +790,8 @@ enum WalkAway {
             var loop: Bool? = nil
             /// The search rows of the steps run while away (shown above the answer when it is delivered).
             var activities: [ChatSession.ToolActivity]? = nil
+            /// ★ Review fix R3-2 — entries the Private check left out of this answer's requests (the line under the answer).
+            var leftOut: [String]? = nil
         }
 
         /// Fix-up 1 (A1, F5/F6) — the copy is a DOWNLOAD task: the system writes the whole reply to a file itself and wakes
@@ -907,11 +918,16 @@ enum WalkAway {
                     switch await next(data) {
                     case .next(let r, let c):
                         turn.continueInBackground(r, next: c)
-                    case .answer(let text, let candidates, let activities, let usage, let model):
+                    case .answer(let text, let candidates, let activities, let usage, let model, let leftOut):
                         var t = tag
                         t.candidates = candidates
                         t.activities = activities
+                        t.leftOut = leftOut.isEmpty ? nil : leftOut
                         WalkAway.deliver(tag: t, parsed: Parsed(text: text, usage: usage, model: model))
+                    case .stoppedPrivate(let hit):
+                        WalkAway.log("search loop: the Private check stopped a background step (\(hit.rule.rawValue)): shown on return")
+                        if let s = turn.session, s.id == tag.chatID { s.walkAwayStoppedPrivate(messageID: tag.messageID, hit: hit) }
+                        turn.stoppedPrivate()
                     case .failed(let why):
                         WalkAway.log("search loop: the background step couldn't go on (\(why))")
                         WalkAway.deliver(tag: tag, parsed: nil)
@@ -996,7 +1012,7 @@ enum WalkAway {
                 CloudSpend.record(u, model: parsed.model ?? tag.model, countsAnswer: false)   // a repeated request adds cost, not an answer
             }
             if let s = turn?.session, s.id == tag.chatID {
-                let line = s.walkAwayDeliver(messageID: tag.messageID, text: parsed.text, usage: parsed.usage, model: parsed.model ?? tag.model, candidates: tag.candidates, activities: tag.activities ?? [])
+                let line = s.walkAwayDeliver(messageID: tag.messageID, text: parsed.text, usage: parsed.usage, model: parsed.model ?? tag.model, candidates: tag.candidates, activities: tag.activities ?? [], leftOut: tag.leftOut ?? [])
                 log(line)
                 if line.contains("partial kept") { turn?.delivered(ok: false); return }   // review #2: an empty answer isn't "ready"
             } else {
@@ -1025,7 +1041,7 @@ enum WalkAway {
             if let s, s.id == p.tag.chatID {
                 log("kept answer applied: " + s.walkAwayDeliver(messageID: p.tag.messageID, text: p.parsed.text, usage: p.parsed.usage,
                                                                  model: p.parsed.model ?? p.tag.model, candidates: p.tag.candidates,
-                                                                 activities: p.tag.activities ?? []))
+                                                                 activities: p.tag.activities ?? [], leftOut: p.tag.leftOut ?? []))
             } else { left.append(p) }
         }
         pending = left

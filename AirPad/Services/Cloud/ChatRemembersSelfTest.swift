@@ -1301,6 +1301,29 @@ extension ChatRemembersSelfTest {
         let admitted = AppleWebGrounding.admittedTurns([q1, a1, q2, a2, q3, a3]).map(\.question)
         t.row("R3-1 · a Claude question with modelText but no library material is a web turn (its subject carries); a Claude turn with material and a small model's packet are not",
               admitted == [q1.text], "\(admitted)")
+
+        // R3-2 — an answer finished while away records what the check left out (the line under it), and a stop while away
+        // is the Part K banner (the entry named, Continue without it), not a plain failure. Before: neither.
+        let away = ChatSession()
+        away.debugAppendUser("What's in the harbour notebook?")
+        away.debugAppendAssistant("Tide tables…")
+        let answerID = away.messages.last!.id
+        _ = away.walkAwayDeliver(messageID: answerID, text: "Tide tables and gull counts.", usage: nil, model: "claude-sonnet-5-5",
+                                 candidates: [], leftOut: ["r3-private-entry"])
+        let line = ChatReading.shared.question(answering: answerID, chat: away.id)?.leftOut
+        t.row("R3-2 · an answer finished while away carries the \"Left out … marked Private\" line (left-out entries recorded with its question)",
+              line == ["r3-private-entry"], "\(line ?? [])")
+        let stopChat = ChatSession()
+        stopChat.debugAppendUser("And the gulls?")
+        stopChat.debugAppendAssistant("Eleven")
+        let stopID = stopChat.messages.last!.id
+        stopChat.walkAwayStoppedPrivate(messageID: stopID, hit: CloudBoundary.Hit(rule: .readEntry, place: .toolResult,
+                                                                                    entryID: "r3-private-entry", entryTitle: "Synthetic pier notes"))
+        t.row("R3-2 · a Private stop while away shows on return as the Part K banner: the entry named, a way on (Continue), the answer so far kept",
+              stopChat.privateStop?.entryID == "r3-private-entry" && stopChat.privateStop?.canContinue == true
+                && stopChat.messages.last?.stopped == .leftApp && stopChat.messages.last?.text == "Eleven",
+              "\(stopChat.privateStop?.headline ?? "no banner")")
+        for c in [away, stopChat] { ChatReading.shared.removeChat(c.id) }
     }
 }
 

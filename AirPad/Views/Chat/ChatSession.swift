@@ -2384,7 +2384,8 @@ final class ChatSession {
                 #endif
                 if let recipe = WalkAway.claudeRecipe(st.sealed) {
                     walkAway.offerStep(recipe, next: Self.claudeContinuation(st.handedOver(shown: st.activities.count), executor: executor,
-                                                                             messageID: streamingMessageID, library: library))
+                                                                             messageID: streamingMessageID, library: library,
+                                                                             leftOut: leftOut.filter { $0.rule != .listing }.map { $0.entryID ?? "" }))
                 }
                 record = AnthropicClient.TurnRecord()
                 var reply: ClaudeReply? = nil
@@ -2553,8 +2554,10 @@ final class ChatSession {
 
     /// Walk-away — what follows a handed-over Claude search step: read the reply, run what it asks (no rerank while away),
     /// and either send the next step or deliver the answer.
+    /// ★ Review fix R3-2 — `leftOut`: what the check left out of the first request (its entry ids); the steps' own are in the
+    /// state. Both go with the answer, for the line under it; a stop while away is the Part K banner on return.
     static func claudeContinuation(_ state: ClaudeLoopState, executor: ToolExecutor?, messageID: UUID,
-                                   library: [Message.Citation] = []) -> WalkAway.StepContinuation {
+                                   library: [Message.Citation] = [], leftOut: [String] = []) -> WalkAway.StepContinuation {
         { data in
             guard let reply = ClaudeBlockAssembler.parse(data), reply.complete else { return .failed("the reply was cut short") }
             // Review #4 — each background step's cost is recorded as it comes back (a later step that fails can't lose it).
@@ -2565,13 +2568,15 @@ final class ChatSession {
                 case .answer(let a):
                     let text = WebAnswerFilter.apply(a, allowed: next.allowed).trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { return .failed("Claude wrote no answer") }   // review #2
+                    let ids = leftOut + next.leftOut.filter { $0.rule != .listing }.map { $0.entryID ?? "" }
                     return .answer(text: text, candidates: library + next.found,
-                                   activities: next.activities, usage: nil, model: next.model)
+                                   activities: next.activities, usage: nil, model: next.model, leftOut: ids)
                 case .request(let n):
                     guard let r = WalkAway.claudeRecipe(n.sealed) else { return .failed("no key") }
-                    return .next(r, claudeContinuation(n, executor: executor, messageID: messageID, library: library))
+                    return .next(r, claudeContinuation(n, executor: executor, messageID: messageID, library: library, leftOut: leftOut))
                 }
             } catch {
+                if let e = error as? CloudBoundaryError, let hit = e.hit { return .stoppedPrivate(hit) }
                 return .failed(WalkAway.describe(error))
             }
         }
@@ -3301,8 +3306,16 @@ final class ChatSession {
     /// A background request's whole answer replaces the kept partial, numbered against the turn's own sources. It is a
     /// fresh answer (the same request sent again), so it replaces the partial whole. Its tokens join the answer's cost.
     func walkAwayDeliver(messageID: UUID, text: String, usage: AnthropicClient.Usage?, model: String, candidates: [Message.Citation]?,
-                         activities: [ToolActivity] = []) -> String {
+                         activities: [ToolActivity] = [], leftOut: [String] = []) -> String {
         guard var i = messages.firstIndex(where: { $0.id == messageID && $0.role == .assistant }) else { return "the answer's turn isn't in this chat" }
+        // ★ Review fix R3-2 — what the check left out while away is recorded with the question, as on screen (the line under
+        // the answer); the answer is tied to its question so the line finds it.
+        if !leftOut.isEmpty, let q = messages[..<i].last(where: { $0.role == .user }) {
+            ChatReading.shared.noteLeftOut(chat: id, question: q.id, entries: leftOut)
+            if ChatReading.shared.question(answering: messageID, chat: id) == nil {
+                ChatReading.shared.noteAnswer(chat: id, question: q.id, answer: messageID, marks: [:])
+            }
+        }
         // Step 5 — the searches run while away show above the answer, as on screen.
         for a in activities {
             messages.insert(Message(role: .activity, text: a.label, activity: a), at: i)
@@ -3335,6 +3348,14 @@ final class ChatSession {
     }
 
     /// The background request failed or came back empty: the partial stays (pick-up asks again on return).
+    /// ★ Review fix R3-2 — the Private check stopped a step while away: the answer so far stays (stopped when you left), and
+    /// the Part K banner names the entry and offers the ways on, as a stop in the app does. Never asked again by itself.
+    func walkAwayStoppedPrivate(messageID: UUID, hit: CloudBoundary.Hit) {
+        if let i = messages.firstIndex(where: { $0.id == messageID && $0.role == .assistant }) { messages[i].stopped = .leftApp }
+        surface(CloudBoundaryError.privateContent(hit))
+        flush()
+    }
+
     func walkAwayFailed(messageID: UUID) {
         guard let i = messages.firstIndex(where: { $0.id == messageID && $0.role == .assistant }) else { return }
         messages[i].stopped = .leftApp

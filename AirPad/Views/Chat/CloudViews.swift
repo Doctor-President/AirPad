@@ -230,17 +230,29 @@ struct PrivateLeftOutLine: View {
     static let openEntry = "Open the entry"
     static let unknownEntry = "An entry marked Private"
 
+    /// What the line counts for one question: the check's items (`leftOut`), then ★ s68 (T's check, step 13) each Private
+    /// entry the selection would have sent or listed but never gathered (`unsent`) that the check didn't already count.
+    /// Nil: no line.
+    static func shown(_ q: ChatReadingRecord.Question?) -> (items: Int, entries: [String], text: String)? {
+        guard let q else { return nil }
+        let checked = q.leftOut ?? []
+        let quiet = (q.unsent ?? []).filter { !checked.contains($0) }
+        let ids = checked + quiet
+        guard !ids.isEmpty else { return nil }
+        let entries = ids.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        return (ids.count, entries, line(items: ids.count, entries: entries.count))
+    }
+
     var body: some View {
-        if message.role == .assistant, let q = ChatReading.shared.question(answering: message.id, chat: session.id),
-           let ids = q.leftOut, !ids.isEmpty {
-            let entries = ids.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        if message.role == .assistant, let shown = Self.shown(ChatReading.shared.question(answering: message.id, chat: session.id)) {
+            let entries = shown.entries
             let open = context.expandedLeftOut.contains(message.id)
             VStack(alignment: .leading, spacing: 4) {
                 Button {
                     if open { context.expandedLeftOut.remove(message.id) } else { context.expandedLeftOut.insert(message.id) }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(Self.line(items: ids.count, entries: entries.count))
+                        Text(shown.text)
                             .font(appFont.font(size: 12, relativeTo: .caption1))
                         Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 9, weight: .semibold))
                     }

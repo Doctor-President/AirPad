@@ -1258,6 +1258,8 @@ final class LibrarianState {
         // asks, never left out).
         if let c = entryChosenForNext, c.chatID == chat.id { t.chosenEntry = c.id }
         var (candidates, receipt) = await claudeFirstPass(query: query, store: store, chat: chat)
+        // ★ s68 (T's check, step 13) — what Private kept out of that pass, for the line under the answer (phone only).
+        runner.pendingUnsent = await claudeFirstPassPrivateShadow(query: query, store: store, chosenEntry: t.chosenEntry != nil)
         if !toolCarried.isEmpty { candidates = candidates.filter { !t.carriedToolIDs.contains($0.nodeID) } }
         // Ruling 1 — what the chat holds whole is not sent again, unless the entry changed since (then it is read again and
         // the newer copy is the one Claude trusts). Ruling 8 — a chat that holds something matching gets no fresh skim.
@@ -1525,6 +1527,85 @@ final class LibrarianState {
                                             ("clearMatchOnly", .bool(clearMatchOnly)), ("rule", .label(rule)),
                                             ("sent", .int(Set(candidates.map(\.nodeID)).count))]))
         return (candidates, receipt)
+    }
+
+    /// ★ s68 (T's check, step 13: "Interesting, it doesn't even seem to know it's missing") — the first pass again with the
+    /// Private entries showing, on the phone only: the Private entries it would have sent for this message. The real pass
+    /// never sees them (`CloudBoundary.building` hides them from every read path), so the check had nothing to leave out
+    /// and the "Left out … marked Private" line never showed. This follows the real pass's steps and Claude's send rule
+    /// (Part L) without touching any of its state: a title quoted or typed whole (read(pin), always sent); "what did I write
+    /// about X" (the entries naming X, read(subject), always sent); a title matched by its words, a named time, or the
+    /// search's clear picks (a passage at the clear bar, or a title sharing a distinctive word), each sent only with
+    /// own-things wording. A follow-up about what the chat holds, the plus's entry, or the held set answering the message
+    /// send nothing new, so nothing is compared. Entry ids only; nothing of it reaches the request (the turn is already
+    /// built from the real pass) or anything a request later carries (`Question.unsent` is read by the line alone).
+    func claudeFirstPassPrivateShadow(query: String, store: CorpusStore, chosenEntry: Bool,
+                                      clearMatchOnly: Bool = LibrarianState.claudeClearMatchOnly) async -> [String] {
+        #if DEBUG
+        let d = UserDefaults.standard
+        if d.bool(forKey: "PrivateUnsentShadowOff") || d.bool(forKey: "ClaudeFirstPassOff") { return [] }
+        #endif
+        guard !chosenEntry, claudeFirstPassRule != "heldFollowUp", firstPassMode != "read(held)" else { return [] }
+        let priv = store.privateNodes(in: selectedScope)
+        guard !priv.isEmpty else { return [] }
+        let privIDs = Set(priv.map(\.id))
+        let room = store.nodes(in: selectedScope).filter { !privIDs.contains($0.id) } + priv
+        func sends(_ mode: String) -> Bool {
+            Self.claudeFirstPassSends(mode: mode, query: query, clearMatchOnly: clearMatchOnly, anyWholeRead: true)
+        }
+        func privateOf(_ ids: [String]) -> [String] { ids.filter(privIDs.contains) }
+        // 1 · a title quoted or typed whole.
+        let pinned = Self.pinnedNodeIDs(question: query, nodes: room)
+        if !pinned.isEmpty { return privateOf(pinned) }
+        // 2 · "What did I write about X": the entries naming X go (≤ 6: read or listed); more → a survey over just them.
+        var surveyOnly: Set<String>? = nil
+        if Self.isSubjectLookupEnabled {
+            if let subject = Self.writtenAboutSubject(query), let lookup = SubjectLookup(subject: subject) {
+                let (strong, weak) = await Self.entriesNaming(lookup, nodes: room, store: store)
+                let primary = strong.isEmpty ? weak : strong
+                if !primary.isEmpty {
+                    if primary.count <= 6 { return privateOf(primary + (strong.isEmpty ? [] : weak)) }
+                    surveyOnly = Set(primary)
+                } else if lookup.isName { return [] }
+            } else if let members = Self.collectionSurveyMembers(query, store: store, roomNodes: room) {
+                surveyOnly = members
+            }
+        }
+        // 3 · a title matched by its words: the top read, up to four more as lines.
+        if surveyOnly == nil {
+            let titled = Self.titleMatchedEntryIDs(question: query, nodes: room)
+            if !titled.isEmpty { return sends("read(title)") ? privateOf(Array(titled.prefix(5))) : [] }
+        }
+        // 4 · a named time: every entry dated in it ("lately" widens to 60 days under three).
+        if surveyOnly == nil, !ComputedFacts.asksForAFact(query),
+           let w = ComputedFacts.relativeWindow(question: query, today: Date(), calendar: .current) {
+            let cal = Calendar.current
+            func inWindow(_ start: Date) -> [Node] {
+                let s0 = cal.startOfDay(for: start), e0 = cal.startOfDay(for: w.end)
+                return room.filter { let d = cal.startOfDay(for: $0.createdAt); return d >= s0 && d <= e0 }
+            }
+            var dated = inWindow(w.start)
+            if w.phrase == "lately" || w.phrase == "recently", dated.count < 3,
+               let s60 = cal.date(byAdding: .day, value: -59, to: cal.startOfDay(for: w.end)) { dated = inWindow(s60) }
+            if !dated.isEmpty { return sends("read(dated)") ? privateOf(dated.map(\.id)) : [] }
+        }
+        // 5 · the search: only clear picks go, and only with own-things wording.
+        guard sends("survey") else { return [] }
+        let inScope = priv.filter { surveyOnly?.contains($0.id) ?? true }
+        guard !inScope.isEmpty, let qvec = await CardEmbeddingService.shared.embed(query), !qvec.isEmpty else { return [] }
+        let shadow = await store.privateShadowMatches(vector: qvec, ids: inScope.map(\.id), topK: 12)
+        var top: [String: Float] = [:]
+        for m in shadow.passages { top[m.nodeID] = max(top[m.nodeID] ?? 0, m.score) }
+        let card = Dictionary(shadow.cards.map { ($0.nodeID, $0.score) }, uniquingKeysWith: max)
+        let words = Self.claudeDistinctiveWords(query)
+        let realBest = firstPassTopPassage.values.max() ?? 0
+        if Self.stopgapSendsNoMatch(bestPassage: max(realBest, top.values.max() ?? 0), query: query) { return [] }
+        return inScope.compactMap { n in
+            let p = top[n.id] ?? 0
+            if p >= Self.claudeClearPickBar { return n.id }
+            let found = p >= CorpusStore.minRelevanceScore || (card[n.id] ?? 0) >= CorpusStore.cardRelevanceFloor
+            return found && !words.isEmpty && !Self.claudeDistinctiveWords(n.title).isDisjoint(with: words) ? n.id : nil
+        }
     }
 
     /// Walk fix a — the switch for the clear-picks rule (on by default; `librarian.claudeClearPicksOnly` = NO turns it off and
@@ -4714,6 +4795,55 @@ extension LibrarianState {
     var debugCardScored = Set<String>()
     #endif
 
+    // MARK: ★ s68 (T's check, step 13) — what Private kept out of the selection, for the line under the answer
+    /// The chat this turn belongs to (kept as an id: the line is recorded on its question even if the session goes).
+    private let chatID: UUID?
+    /// The question this turn answers (set by `ChatSession.sendClaudeChat` once the message exists).
+    private(set) var questionID: UUID? = nil
+    /// Private entries the first pass would have sent (`LibrarianState.claudeFirstPassPrivateShadow`), recorded once the
+    /// question exists.
+    var pendingUnsent: [String] = []
+    /// Every Private entry recorded for this turn's line (the first pass's and each search's).
+    private(set) var unsent: [String] = []
+    /// Called once the question's message exists: its id, and the first pass's Private entries go on its record.
+    func begin(question: UUID) {
+        questionID = question
+        noteUnsent(pendingUnsent)
+    }
+    private func noteUnsent(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        for id in ids where !unsent.contains(id) { unsent.append(id) }
+        guard let chatID, let questionID else { return }
+        ChatReading.shared.noteUnsentPrivate(chat: chatID, question: questionID, entries: ids)
+    }
+    /// ★ s68 (step 13) — the search again with the Private entries showing, on the phone only: which of them it would have
+    /// listed in the ten (`passages` / `cards`: the real search's, over the entries the cloud may see). Returns ids only;
+    /// nothing of it changes what Claude is sent or told. The words-only search away from the app is compared the same way.
+    private func privateListedShadow(query q: String, scope: CanvasScope, background: Bool, qvec: [Float],
+                                     passages: [BlockMatch], cards: [CardMatch], keep: (Node) -> Bool) async -> [String] {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "PrivateUnsentShadowOff") { return [] }   // self-test control: the code before s68 step 13
+        #endif
+        let priv = store.privateNodes(in: scope).filter(keep)
+        guard !priv.isEmpty else { return [] }
+        let privIDs = Set(priv.map(\.id))
+        let ranked: [String]
+        if background {
+            let words = Set(CloudBoundary.words(q).filter { $0.count > 2 })
+            ranked = (store.nodes(in: scope).filter { !store.isHidden($0) && CloudBoundary.admit($0) && keep($0) } + priv).map { n -> (String, Int) in
+                (n.id, words.intersection(Set(CloudBoundary.words(n.title + " " + Self.gist(n)))).count)
+            }.filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }.map(\.0)
+        } else {
+            let shadow = await store.privateShadowMatches(vector: qvec, ids: Array(privIDs))
+            let pool = CorpusStore.diversifyByNode((passages + shadow.passages).sorted { $0.score > $1.score },
+                                                   perNode: CorpusStore.maxBlocksPerNode, limit: 30)
+            let byID = Dictionary(store.nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            ranked = Self.merged(passages: pool, cards: cards + shadow.cards, bar: Self.bar).map(\.id)
+                .filter { id in byID[id].map { privIDs.contains(id) || (CloudBoundary.admit($0) && !store.isHidden($0) && keep($0)) } ?? false }
+        }
+        return Array(ranked.prefix(10)).filter(privIDs.contains)
+    }
+
     /// Part E — the card's text, as the result line shows it and the card was embedded from (`CorpusStore.gist(for:)`).
     static func gist(_ n: Node) -> String { n.substrateSummary?.isEmpty == false ? n.substrateSummary! : n.summary }
 
@@ -4753,7 +4883,7 @@ extension LibrarianState {
     }
 
     init(store: CorpusStore, state: LibrarianState, chat: ChatSession, on: Bool) {
-        self.store = store; self.state = state; self.chat = chat; self.on = on
+        self.store = store; self.state = state; self.chat = chat; self.on = on; self.chatID = chat.id
     }
 
     static let offText = "Library access is off for this chat. Tell them it's off and that they can turn it on with the library switch beside the question field; don't promise to look."
@@ -4770,6 +4900,7 @@ extension LibrarianState {
         guard !q.isEmpty else { return .init(text: "Give a few words to search for.", isError: true) }
         let from = (input["from"] as? String).flatMap(Self.day), to = (input["to"] as? String).flatMap(Self.day)
         let scope = state?.selectedScope ?? .corpus
+        var shadowIn: (qvec: [Float], passages: [BlockMatch], cards: [CardMatch]) = ([], [], [])   // s68 step 13
         let ids: [String] = await CloudBoundary.$building.withValue(true) {
             var out: [String] = []
             if background {
@@ -4794,6 +4925,7 @@ extension LibrarianState {
                 debugCardScored.formUnion(cards.map(\.nodeID))
                 #endif
                 out = Self.merged(passages: passages, cards: cards, bar: Self.bar).map(\.id)
+                shadowIn = (qvec, passages, cards)
             }
             return out.filter { id in
                 guard let n = store.nodes.first(where: { $0.id == id }), CloudBoundary.admit(n), !store.isHidden(n) else { return false }
@@ -4807,6 +4939,15 @@ extension LibrarianState {
         #if DEBUG
         debugListedAll.formUnion(ids)
         #endif
+        // ★ s68 (T's check, step 13) — a Private entry this search would have listed is recorded for the line under the
+        // answer (on this phone). Claude's result below is built from `top` alone, as before.
+        noteUnsent(await privateListedShadow(query: q, scope: scope, background: background, qvec: shadowIn.qvec,
+                                             passages: shadowIn.passages, cards: shadowIn.cards, keep: { n in
+            let d = Calendar.current.startOfDay(for: n.createdAt)
+            if let from, d < from { return false }
+            if let to, d > to { return false }
+            return true
+        }))
         let df = DateFormatter(); df.locale = Locale(identifier: "en_US"); df.dateFormat = "d MMM yyyy"
         var lines: [String] = []
         var next = max(firstFree, highestNumber + 1)

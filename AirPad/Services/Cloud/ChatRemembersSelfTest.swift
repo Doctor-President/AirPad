@@ -1693,6 +1693,28 @@ enum FirstPassSelfTest {
         t.row("L4 · Claude's own-things wording: no conversation or general message reads as his things; \"my notes on…\", \"did I add / was I writing… <time>\", \"check my library for…\" do",
               wordingConv.isEmpty && wordingOwn.isEmpty,
               "conversation/general read as own: \(wordingConv.isEmpty ? "none" : wordingConv.joined(separator: ", ")) · own rows missed: \(wordingOwn.isEmpty ? "none" : wordingOwn.joined(separator: ", "))")
+        // Review s66 closing fix 1 — a conversation message in a chat that holds the leading entry: only that held lead may
+        // go (re-sent if it changed), never its neighbours' passages or summary lines. Pure rule first, then the real pass.
+        let c5 = cases.first { $0.id == "C5" }!.q
+        t.row("L4 · closing fix 1: a held lead on a conversation message → the lead only; own-things wording keeps the packet",
+              LibrarianState.claudeSendsHeldLeadOnly(mode: "read(dominance)", query: c5, clearMatchOnly: true, leadIsHeld: true)
+                && !LibrarianState.claudeSendsHeldLeadOnly(mode: "read(dominance)", query: "What are my notes on Brannoc?", clearMatchOnly: true, leadIsHeld: true)
+                && !LibrarianState.claudeSendsHeldLeadOnly(mode: "read(dominance)", query: c5, clearMatchOnly: true, leadIsHeld: false)
+                && !LibrarianState.claudeSendsHeldLeadOnly(mode: "read(dominance)", query: c5, clearMatchOnly: false, leadIsHeld: true))
+        do {
+            let sketch = runID("fp-synth-brannoc")
+            let lib = LibrarianState(); lib.selectedScope = scope; lib.corpusAware = true
+            let chat = ChatSession(); lib.bindChat(chat)
+            defer { ChatReading.shared.removeChat(chat.id) }
+            ChatReading.shared.noteQuestion(chat: chat.id, question: UUID(),
+                                            reads: [.init(id: sketch, whole: true, n: 1, at: now.timeIntervalSince1970,
+                                                          mod: store.nodes.first { $0.id == sketch }?.updatedAt.timeIntervalSince1970)],
+                                            pictures: [], files: [])
+            let (cands, _) = await lib.claudeFirstPass(query: c5, store: store, chat: chat, clearMatchOnly: true)
+            let others = Set(cands.map(\.nodeID)).subtracting([sketch])
+            t.row("L4 · closing fix 1: chat holds the sketch, C5 asked → nothing but the sketch is sent (no neighbours)",
+                  others.isEmpty, "mode \(lib.firstPassMode.isEmpty ? "-" : lib.firstPassMode) · sent \(cands.count) · others \(others.map { titles[$0] ?? $0 })")
+        }
         await store.deleteNodes(ids: Set(synthIDs))   // the scratch library as it was
     }
 }

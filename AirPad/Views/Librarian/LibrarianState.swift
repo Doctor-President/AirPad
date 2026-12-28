@@ -1294,6 +1294,12 @@ final class LibrarianState {
         }
     }
 
+    /// Review s66 closing fix 1 — the first pass sends only because the leading entry is one the chat holds (a message
+    /// that isn't about his own things, on the clear-match rule): then only that held lead may go, never its neighbours.
+    nonisolated static func claudeSendsHeldLeadOnly(mode: String, query: String, clearMatchOnly: Bool, leadIsHeld: Bool) -> Bool {
+        clearMatchOnly && leadIsHeld && mode == "read(dominance)" && !claudeAboutOwnThings(query)
+    }
+
     /// ★ Review s66 fix 1 — Claude only: is the message about the user's own things? Whole words, two shapes:
     ///   (a) a possessive that governs a library word: "my notes / entries / library / journal / captures / saved /
     ///       list…" (one word may sit between: "my coffee notes", "my own journal"), "my writing / drafts on|about…",
@@ -1335,6 +1341,12 @@ final class LibrarianState {
         if !Self.claudeFirstPassSends(mode: firstPassMode, query: query, clearMatchOnly: clearMatchOnly,
                                       anyWholeRead: candidates.contains(where: \.isEntryRead), leadIsHeld: leadIsHeld) {
             candidates = []
+        } else if Self.claudeSendsHeldLeadOnly(mode: firstPassMode, query: query, clearMatchOnly: clearMatchOnly, leadIsHeld: leadIsHeld),
+                  let lead = candidates.first(where: \.isEntryRead) {
+            // Review s66 closing fix 1 — the send was granted only because the chat holds the lead: the lead alone goes (the
+            // turn re-sends it only if it changed, ruling 1), never the dominance packet's neighbours (their passages and
+            // summary lines would otherwise go, and `wholeUnderLine` could make them whole entries the chat then keeps).
+            candidates = candidates.filter { $0.isEntryRead && $0.nodeID == lead.nodeID }
         }
         if candidates.isEmpty, clearMatchOnly {
             turnLookedAcross = nil

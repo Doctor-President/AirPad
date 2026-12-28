@@ -393,17 +393,18 @@ extension ChatRemembersSelfTest {
         // "Remove those answers" on a second chat.
         let chat2 = ChatSession()
         store.nodes[k].isPrivate = false; store.registerCloudBoundary()
+        await lib.groundedSend(query: "How do tides work?", store: store, chat: chat2)   // review s67 7 — before it was read
         await lib.groundedSend(query: "Summarise \"\(b.title)\" in two lines.", store: store, chat: chat2)
         await lib.groundedSend(query: "What is the capital of France?", store: store, chat: chat2)
         store.nodes[k].isPrivate = true; store.registerCloudBoundary()
         ChatCopies.sweep(chat2, store: store)
         ChatCopies.choose(chat2, entry: b.id, remove: true)
         let carry2 = await chat2.claudeCarry(deletedIDs: ChatCopies.deleted, onDevice: Set(store.nodes.map(\.id)))
-        // Review s67 5 — the France exchange had b in front of Claude (held): it stays on screen but isn't sent (its answer
-        // could restate b without a mark), as under "Keep the chat as it is".
-        t.row("E · \"Remove those answers\": the exchange that read it goes; the later one stays on screen, and is sent only if b was never in front of it (review s67 5)",
-              !chat2.messages.contains { $0.text.contains(b.title) } && chat2.messages.contains { $0.text == "What is the capital of France?" }
-                && !carry2.turns.contains { $0.content.contains("capital of France") } && carry2.dropped == 2,
+        // Review s67 7 — Remove takes exactly what the history would leave out: the exchange that read b and the France one
+        // (b was in front of Claude there); the exchange before b was read stays, and the chat is carried again.
+        t.row("E · \"Remove those answers\": the exchanges b was in front of leave the saved chat; the one before stays and is carried again (review s67 7)",
+              !chat2.messages.contains { $0.text.contains(b.title) } && !chat2.messages.contains { $0.text == "What is the capital of France?" }
+                && carry2.turns.contains { $0.content.contains("How do tides work?") } && carry2.dropped == 0,
               "dropped \(carry2.dropped) · turns \(carry2.turns.count)")
         store.nodes[k].isPrivate = false; store.registerCloudBoundary()
         // E4 — deleted (a tombstone): the copy is cut, the exchange is not dropped, the notice says deleted.
@@ -806,6 +807,27 @@ extension ChatRemembersSelfTest {
                 t.row("review s67 5 · a Private match in the held block (\(withLater ? "a later exchange after it" : "merged into the new question")): that entry is cut quietly, the other held entry and the request go",
                       res != nil && !block.contains("eleven lamps") && block.contains("HELD-PROBE") && res?.leftOut.count == 1,
                       res.map { "left out \($0.leftOut.count) · \($0.leftOut.first?.line ?? "-") · block keeps tide \(block.contains("HELD-PROBE"))" } ?? "stopped")
+            }
+            // ★ Review s67 7 — "Remove those answers" on a chat from an older build (no records of what was in front): exactly
+            // what the history would leave out goes from the saved chat (worked out before the entry leaves the record), so A2
+            // and A3 that restate it never go; where it was first read stays as a tombstone for any later exchange with no record.
+            do {
+                let s7 = ChatSession()
+                defer { ChatReading.shared.removeChat(s7.id) }
+                s7.replaceMessagesForCopies(chatP)
+                ChatReading.shared.noteQuestion(chat: s7.id, question: q1.id, reads: [.init(id: "e-ferry", whole: true, n: 1, at: 0),
+                                                                                    .init(id: "e-tide", whole: true, n: 2, at: 0)], pictures: [], files: [])
+                ChatCopies.choose(s7, entry: "e-ferry", remove: true)
+                let left = s7.messages.map(\.id)
+                let r7 = ChatReading.shared.record(s7.id)
+                let h7 = ChatSession.claudeHistory(s7.messages, record: r7, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger)
+                let q9 = M(role: .user, text: "From an older phone: and the ledger?"), a9 = claudeAnswer("OLD-DEVICE-PROBE")
+                let h9 = ChatSession.claudeHistory(s7.messages + [q9, a9], record: r7, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger)
+                t.row("review s67 7 · \"Remove those answers\" on an older-build chat: Q1–A3 (read it, or no record after it) leave the saved chat; Q0 stays and is carried; a later no-record exchange is still judged by the tombstone",
+                      left == [q0.id, a0.id] && h7.turns.flatMap(\.sourceIDs) == [q0.id, a0.id] && h7.dropped == 0
+                        && !h9.turns.contains { $0.content.contains("OLD-DEVICE-PROBE") }
+                        && (r7?.dropped ?? []).contains { $0.hasPrefix(ChatSession.firstReadPrefix + "e-ferry:") },
+                      "left \(left.count) · carried \(h7.turns.count) · dropped \(h7.dropped) · later no-record sent \(h9.turns.contains { $0.content.contains("OLD-DEVICE-PROBE") })")
             }
             // A chat begun on his own model (which carried the entry), then moved to Claude.
             let l1 = M(role: .user, text: "What's in my ferry ledger?", modelText: "Some of your notes were retrieved for you:\n[1] Ferry ledger · authored by you\nPRIVATE-PROBE the ferry keeper owes nine crowns\n\nQuestion: What's in my ferry ledger?")

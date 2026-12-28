@@ -1571,11 +1571,25 @@ final class ChatSession {
                 for id in ledger.answerReadIDs(m.id) where privateIDs.contains(id) { exchanges[k].touched.insert(id) }
             }
         }
-        guard let first = exchanges.firstIndex(where: { !$0.touched.isEmpty }) else { return [] }
+        // Review s67 7 — "Remove those answers" deleted where an entry was first read and stripped it from the record: its
+        // tombstone (the last message kept before that point, or the start) still marks it for exchanges with no record.
+        var firstIndices = exchanges.indices.filter { !exchanges[$0].touched.isEmpty }.prefix(1).map { $0 }
+        for key in record?.dropped ?? [] where key.hasPrefix(firstReadPrefix) {
+            let rest = key.dropFirst(firstReadPrefix.count)
+            guard let colon = rest.lastIndex(of: ":"), privateIDs.contains(String(rest[..<colon])) else { continue }
+            let anchor = String(rest[rest.index(after: colon)...])
+            if anchor == firstReadStart { firstIndices.append(0); continue }
+            if let a = UUID(uuidString: anchor), let k = exchanges.firstIndex(where: { $0.ids.contains(a) }) { firstIndices.append(k + 1) }
+            else { firstIndices.append(0) }   // the anchor is gone too: judge every exchange with no record (the safe side)
+        }
+        guard let first = firstIndices.min() else { return [] }
         var out = Set<UUID>()
         for (i, e) in exchanges.enumerated() where !e.touched.isEmpty || (!e.recorded && i >= first) { out.formUnion(e.ids) }
         return out
     }
+    /// Review s67 7 — "firstread:<entry id>:<the last message kept before its first read, or start>" (synced, united).
+    nonisolated static let firstReadPrefix = "firstread:"
+    nonisolated static let firstReadStart = "start"
     /// Review s67 1 — an entry the chat holds, as the library has it now (carried again when its exchange is left out).
     struct HeldText: Sendable { let title: String; let text: String }
     /// Review s67 1 — the heading of the held material carried again for exchanges left out (the model reads it).

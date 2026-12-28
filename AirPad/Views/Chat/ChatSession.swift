@@ -1281,7 +1281,7 @@ final class ChatSession {
             }
         }
         out.setAside = out.packetQuestions.filter { aside.contains($0) } + out.setAsideKept.filter { !out.packetQuestions.contains($0) }
-        out.newlySetAside = Array(aside.subtracting(sticky)).filter { out.setAside.contains($0) }
+        out.newlySetAside = out.setAside.filter { aside.contains($0) && !sticky.contains($0) }   // s66 — oldest first (a Set's order varied per launch)
         for id in out.setAside where stored[id.uuidString] == nil { if let l = snapshot(id) { out.newAsideLines[id] = l } }
         return out
     }

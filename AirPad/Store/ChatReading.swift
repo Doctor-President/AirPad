@@ -50,6 +50,10 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         /// Part K (K2) — what the Private check left out of this question's requests by itself: one Private entry id per
         /// item ("" when the entry is unknown). The answer's quiet line counts them; the entries are named on the device.
         var leftOut: [String]? = nil
+        /// ★ Review fix R3-6 — what the Private check cut from this question's carried packet (entry numbers), and whether
+        /// it now goes as typed: kept, so later requests carry it cut without matching again (and the line shows once).
+        var cut: [Int]? = nil
+        var asTyped: Bool? = nil
     }
     struct AsideLine: Codable, Equatable, Sendable {
         var id: String                      // entry id
@@ -329,6 +333,12 @@ final class ChatReading {
     /// The question record an answer answers (Part K's line under it).
     func question(answering answerID: UUID, chat: UUID) -> ChatReadingRecord.Question? {
         record(chat)?.questions.first { $0.answer == answerID.uuidString }
+    }
+    /// ★ Review fix R3-6 — a carried packet's cut, kept (nil number: the question goes as typed from now on).
+    func noteCarriedCut(chat: UUID, question: UUID, number: Int?) {
+        editQuestion(chat, question) { q in
+            if let n = number { var c = q.cut ?? []; if !c.contains(n) { c.append(n) }; q.cut = c } else { q.asTyped = true }
+        }
     }
     func markWithoutLibrary(chat: UUID, question: UUID) { editQuestion(chat, question) { $0.withoutLibrary = true } }
     func setLibrary(chat: UUID, on: Bool) { let now = Date().timeIntervalSince1970; edit(chat) { $0.libraryOn = on; $0.libraryOnAt = now } }

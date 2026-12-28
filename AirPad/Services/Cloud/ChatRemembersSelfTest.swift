@@ -1394,6 +1394,54 @@ extension ChatRemembersSelfTest {
             t.row("R3-5 · a Private run spanning two typed messages is not the user's typing (caught); typed in one message it is (passes)",
                   split != nil && whole == nil, "split \(split?.rule.rawValue ?? "passed") · whole \(whole?.rule.rawValue ?? "passed")")
         }
+
+        // R3-6 — a carried packet's cut is kept (sidecar): the next request carries it cut and leaves nothing out again (the
+        // line shows once). An attached text file's question is never cut to "as typed" without asking: it stops.
+        do {
+            let saved6 = (entries: CloudBoundary.privateEntries, consent: CloudBoundary.hasConsent(.anthropic))
+            defer { CloudBoundary.privateEntries = saved6.entries; if !saved6.consent { CloudBoundary.withdrawConsent(.anthropic) } }
+            CloudBoundary.recordConsent(.anthropic)
+            let words = "The ferry keeper counts eleven lamps along the quay before the fog bell rings at dusk."
+            CloudBoundary.privateEntries = { [CloudBoundary.PrivateMark(id: "r3-priv6", title: "Synthetic lamp count ledger", fileNames: [], text: words)] }
+            let q1 = UUID()
+            let packet = "ENTRIES READ IN FULL (the complete text of your most relevant entries — answer from these):\n"
+                + "[1] Harbour diary · authored by you · 2026-01-01 — read in full\nTide tables and gull counts for the harbour mouth."
+                + "\n\n———\n\n[2] Pier copy · authored by you · 2026-01-02 — read in full\n" + words
+                + "\n\n(Today is Monday, January 5, 2026. This message carries 2 entries read in full.)\n\nQuestion: What do they say?"
+            let ans = "Tides and gulls [1]."
+            func make6(_ w: ChatSession.PrivateWork) -> CloudDraft {
+                CloudDraft(model: "claude-sonnet-5-5", system: "s", messages: CloudDraft.alternating(w.carry + [w.lastTurn]),
+                           maxTokens: 10, typedQuestion: "And now?", readEntries: [])
+            }
+            func work6(_ carry: [CloudDraft.Turn]) -> ChatSession.PrivateWork {
+                ChatSession.PrivateWork(carry: carry, material: "", facts: ClaudeChat.TurnFacts(), question: "And now?", pictures: [],
+                                        citations: [], packetReads: [], reads: [])
+            }
+            let first = try? await ChatSession.sealDropping(work6([.init(role: "user", content: packet, typed: ["What do they say?"], sourceIDs: [q1]),
+                                                                  .init(role: "assistant", content: ans)]), make: make6)
+            let recorded = first?.work.carriedCuts == [ChatSession.PrivateWork.CarriedCut(question: q1, number: 2)]
+            let mq = M(id: q1, role: .user, text: "What do they say?", modelText: packet)
+            var ma = M(role: .assistant, text: ans); ma.provenance = cloud
+            var rec6 = ChatReadingRecord(id: UUID().uuidString)
+            var q6 = ChatReadingRecord.Question(id: q1.uuidString, reads: [.init(id: "e-diary", whole: true, n: 1, at: 0), .init(id: "e-pier", whole: true, n: 2, at: 0)],
+                                                answer: ma.id.uuidString)
+            q6.cut = [2]
+            rec6.questions = [q6]
+            let carried = ChatSession.claudeHistory([mq, ma], record: rec6, privateIDs: [], deletedIDs: [],
+                                                    ledger: CloudLedgerSnapshot(packets: [:], answerReads: [:]))
+            let applied = carried.turns.first.map { !$0.content.contains("eleven lamps") && $0.content.contains("Tide tables") } == true
+            let again = try? await ChatSession.sealDropping(work6(carried.turns), make: make6)
+            t.row("R3-6 · a carried packet's cut is recorded and kept: the next request carries it cut and leaves nothing out again (the line shows once)",
+                  recorded && applied && again != nil && again?.leftOut.isEmpty == true,
+                  "recorded \(recorded) · applied \(applied) · left out again \(again?.leftOut.count ?? -1)")
+            let qf = UUID()
+            var wf = work6([.init(role: "user", content: "THE ATTACHED FILE (notes.txt):\n" + words + "\n\nQuestion: Summarise it.", typed: ["Summarise it."], sourceIDs: [qf]),
+                            .init(role: "assistant", content: "A summary.")])
+            wf.fileQuestions = [qf]
+            var stoppedFile = false
+            do { _ = try await ChatSession.sealDropping(wf, make: make6) } catch { stoppedFile = error is SealStopped }
+            t.row("R3-6 · an earlier question's attached text file holding a Private match stops and asks (never cut to as-typed silently)", stoppedFile)
+        }
     }
 }
 

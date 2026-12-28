@@ -1366,6 +1366,10 @@ final class ChatSession {
                     continue
                 }
                 if let q {
+                    // ★ Review fix R3-6 — the Private check cut this packet to "as typed" on an earlier request: kept so.
+                    if q.asTyped == true {
+                        out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id])); continue
+                    }
                     // A file whose text was this message's material, taken back: the question goes as typed.
                     if (q.files ?? []).contains(where: { !$0.whole && droppedKeys.contains("file:" + $0.sha) }) {
                         out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id])); continue
@@ -1378,6 +1382,7 @@ final class ChatSession {
                     }
                     var numbers = Set(q.reads.filter { removed($0.id) }.compactMap(\.n))
                     numbers.formUnion((prevQ?.toolReads ?? []).filter { removed($0.id) }.compactMap(\.n))
+                    numbers.formUnion(q.cut ?? [])   // ★ Review fix R3-6 — what the Private check cut before, kept cut
                     if !numbers.isEmpty { packet = PacketCut.remove(numbers, from: packet) }
                 } else if ids.contains(where: deletedIDs.contains) {
                     // An older version's question (the ledger's ids, no numbers): nothing says where to cut, so it goes as
@@ -2208,12 +2213,16 @@ final class ChatSession {
             var work = PrivateWork(carry: carry.turns, material: t.material, facts: t.facts, question: t.displayText, pictures: t.pictures,
                                    citations: t.citations, packetReads: t.packetReads, reads: t.reads, chosenEntry: t.chosenEntry,
                                    materialIsFile: !t.files.isEmpty)
+            work.fileQuestions = Set((ChatReading.shared.record(id)?.questions ?? [])
+                .filter { ($0.files ?? []).contains { !$0.whole } }.compactMap { UUID(uuidString: $0.id) })
             var leftOut: [CloudBoundary.Hit] = []
             /// Takes what the check left out into the turn: the question's saved text, its sidecar record and what it lists.
             func adopt(_ w: PrivateWork, _ hits: [CloudBoundary.Hit]) {
                 work = w   // what the next re-check starts from (the bare carry after "Continue without them", too)
                 guard !hits.isEmpty else { return }
                 leftOut = hits
+                // ★ Review fix R3-6 — a carried packet's cut is kept: later requests carry it cut, silently.
+                for c in w.carriedCuts { ChatReading.shared.noteCarriedCut(chat: id, question: c.question, number: c.number) }
                 t.material = w.material; t.facts = w.facts; t.pictures = w.pictures; t.citations = w.citations
                 t.packetReads = w.packetReads; t.reads = w.reads
                 carry.turns = w.carry
@@ -3913,6 +3922,11 @@ extension ChatSession {
         var chosenEntry: String? = nil
         /// This question's material is an attached file's text: the user attached it (a match in it stops and asks).
         var materialIsFile = false
+        /// ★ Review fix R3-6 — earlier questions whose message carries an attached file's text (a match there stops and asks).
+        var fileQuestions: Set<UUID> = []
+        /// ★ Review fix R3-6 — the cuts made in carried packets (kept in the sidecar by the turn).
+        struct CarriedCut: Equatable, Sendable { let question: UUID; let number: Int? }
+        var carriedCuts: [CarriedCut] = []
 
         /// The question's message, built as `sendClaudeChat` builds it (byte for byte when nothing was left out).
         var full: String { ClaudeChat.message(material: material, turnLine: ClaudeChat.turnLine(facts), question: question) }
@@ -4005,15 +4019,18 @@ extension ChatSession {
         case .carried:
             guard let i = hit.messageIndex, i < messages.count, !messages[i].sourceIDs.isEmpty else { return false }
             let ids = Set(messages[i].sourceIDs)
+            // ★ Review fix R3-6 — an attached file's text is the user's: never cut to "as typed" without asking.
+            guard ids.isDisjoint(with: w.fileQuestions) else { return false }
             var changed = false
             for k in w.carry.indices where w.carry[k].role == "user" && !ids.isDisjoint(with: w.carry[k].sourceIDs) {
                 let turn = w.carry[k]
                 guard holds(turn) else { continue }
                 var cut: CloudDraft.Turn? = nil
+                var cutNumber: Int? = nil
                 for n in packetNumbers(turn.content) {
                     var c = turn
                     c.content = PacketCut.remove([n], from: turn.content)
-                    if c.content != turn.content, !holds(c) { cut = c; break }
+                    if c.content != turn.content, !holds(c) { cut = c; cutNumber = n; break }
                 }
                 if cut == nil {
                     // Not one entry's block: that question goes as typed (its pictures and files are checked on their own).
@@ -4023,6 +4040,7 @@ extension ChatSession {
                     cut = c
                 }
                 w.carry[k] = cut!
+                for q in turn.sourceIDs { w.carriedCuts.append(.init(question: q, number: cutNumber)) }
                 changed = true
             }
             return changed

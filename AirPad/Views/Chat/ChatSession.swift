@@ -2520,7 +2520,10 @@ final class ChatSession {
             if let committed = messages.last(where: { $0.role == .assistant && $0.id == streamingMessageID }) {
                 CloudLedger.shared.recordAnswer(committed.id, CloudAnswerInfo(
                     model: answeredBy, usage: usage, estimateUSD: ClaudePrices.estimate(usage, model: answeredBy),
-                    priceTableDate: ClaudePrices.asOf, readEntries: t.packetReads + (state?.libraryReads ?? []),
+                    priceTableDate: ClaudePrices.asOf,
+                    // Part L (L3) — what AirPad sent, then what Claude asked for that AirPad hadn't sent (once each): the
+                    // footer's list; Claude's asks also show as "Read an entry: “title”" rows under it.
+                    readEntries: t.packetReads + (state?.libraryReads ?? []).filter { r in !t.packetReads.contains { $0.nodeID == r.nodeID } },
                     historyTurns: history.count, droppedHistoryTurns: carry.dropped))
             }
         }

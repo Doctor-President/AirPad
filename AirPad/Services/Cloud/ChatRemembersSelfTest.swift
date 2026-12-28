@@ -244,7 +244,10 @@ extension ChatRemembersSelfTest {
         let plan = chat.carriedPlan(chat.messages, reserveChars: 4_000, windowTokens: 20_480)
         t.row("F · three questions on, the chat still carries what it read (both packets, whole)",
               plan.packets.count == 2 && plan.turns.contains { $0.content == packets[0].modelText }, "carried \(plan.packets.count)")
-        let tight = chat.carriedPlan(chat.messages, reserveChars: 4_000, windowTokens: max(2_600, (packets.reduce(0) { $0 + ($1.modelText?.count ?? 0) } + 9_000) / 3 + 2_000))
+        // A window whose room (3 chars a token, less 6,000) the whole chat fills to about 90 % — over the 85 % mark, whatever
+        // the entries' length (s66: the old fixed sum + 9,000 only crossed it for packets over ~23k chars).
+        let whole = plan.turns.reduce(4_000) { $0 + $1.content.count }
+        let tight = chat.carriedPlan(chat.messages, reserveChars: 4_000, windowTokens: (whole * 10 / 9 + 6_000) / 3)
         let first = tight.turns.first { $0.role == "user" }?.content ?? ""
         t.row("F · over the room: the oldest packet is kept as one line per entry, with its title and number, then the question",
               tight.newlySetAside.first == packets[0].id && first.contains(picked[0].title) && first.hasSuffix("Question: Give me three takeaways."),

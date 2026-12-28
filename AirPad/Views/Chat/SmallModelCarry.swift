@@ -110,7 +110,8 @@ enum SmallModelCarry {
         // 8k window (cap 18,576 chars; 85 % = 15,789; 60 % = 11,145): 2 × 9k is over → the oldest goes, and only it.
         let fits = plan(msgs, reserveChars: 1_000, windowTokens: 8_192, setAside: [], compact: compact)
         let sticky = plan(msgs, reserveChars: 1_000, windowTokens: 32_768, setAside: [q1.id], compact: compact)
-        let tiny = plan(msgs, reserveChars: 1_400, windowTokens: 2_500, setAside: [], compact: compact)
+        // 2.4k window (cap 1,200 chars): even with both packets set aside, the reserve alone is over it → the summary line.
+        let tiny = plan(msgs, reserveChars: 1_400, windowTokens: 2_400, setAside: [], compact: compact)
         return [
             ("carry: every library packet goes whole when it fits", roomy.packets.count == 2 && roomy.newlySetAside.isEmpty
                 && roomy.turns.count == 6 && roomy.turns[0].content == q1.modelText),

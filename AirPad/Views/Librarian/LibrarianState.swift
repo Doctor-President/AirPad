@@ -3355,6 +3355,9 @@ final class LibrarianState {
     static let roleStatementApple = "This conversation happens inside a private notes app, with one person, about their own library of notes, sketches, saved articles and half-formed thoughts. Here you read what the app shows you from that library and answer their questions. You can't add to, change or delete anything in the library: if they ask you to, say so plainly and offer the text for them to copy. Never say you saved, added or changed something."
     static var roleLine: String? {
         guard roleOn else { return nil }
+        #if DEBUG
+        if ModelRouter.debugSmallCarryForced { return roleStatement }   // s66 — the forced server/Mac carry: its opening
+        #endif
         if case .foundationModel = ModelRouter.active { return roleStatementApple }
         return roleStatement
     }
@@ -3400,7 +3403,7 @@ final class LibrarianState {
     static var carriesChat: Bool {
         if UserDefaults.standard.string(forKey: "librarian.smallCarry") == "off" { return false }
         #if DEBUG
-        if UserDefaults.standard.bool(forKey: "debug.smallCarryForce") { return true }   // self-tests on a stub model
+        if ModelRouter.debugSmallCarryForced { return true }   // self-tests on a stub model
         #endif
         switch ModelRouter.active { case .ollama, .host: return true; default: return false }
     }

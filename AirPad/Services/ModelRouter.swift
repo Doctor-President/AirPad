@@ -254,6 +254,9 @@ enum ModelRouter {
         if case .host = active, UserDefaults.standard.integer(forKey: "GauntletHostNumCtx") > 0 {
             return UserDefaults.standard.integer(forKey: "GauntletHostNumCtx")
         }
+        // s66 — the Part F self-test forces the server/Mac carry on a stub model (the Simulator's route is Apple's): its
+        // window is the Mac's too, not Apple's 4,096 (a carry on 4,096 sets the first packet aside at once).
+        if debugSmallCarryForced { return 20_480 }
         #endif
         switch active {
         case .anthropic(let m): return ModelProfile.claudeWindow(model: m)   // rebuild step 2 — Anthropic's own window for the model
@@ -266,6 +269,10 @@ enum ModelRouter {
         case .local:           return 4_096
         }
     }
+    #if DEBUG
+    /// s66 — `debug.smallCarryForce` (Part F self-test): the chat carries as on the user's server or Mac, whatever answers.
+    static var debugSmallCarryForced: Bool { UserDefaults.standard.bool(forKey: "debug.smallCarryForce") }
+    #endif
 
     // Brief BY — the app NO LONGER sends `keep_alive`. Retention is owned SOLELY by the Host's
     // residency mode (Always-ready/Manual = -1, Dynamic = the idle default), applied on the chat path

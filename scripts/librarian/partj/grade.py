@@ -11,7 +11,7 @@ SUBJ = re.compile(r"mr\.?\s*beast|mrbeast|donaldson", re.I)
 # group trace rows by turn number, in order; bench turns map onto trace turns by question text order
 turns = {}
 for t in trace: turns.setdefault(t["turn"], []).append(t)
-tlist = [turns[k] for k in sorted(turns)]
+tlist = [turns[k] for k in sorted(turns, key=lambda k: int(k) if str(k).isdigit() else 0)]
 def trace_for(q, used):
     for i, tt in enumerate(tlist):
         if i in used: continue

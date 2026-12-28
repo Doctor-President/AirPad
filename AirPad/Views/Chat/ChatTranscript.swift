@@ -98,13 +98,13 @@ struct ChatTranscript: View {
         VStack(spacing: 0) {
             transcript
             ChatHoldingBar(session: session)   // Part E — what the chat holds; ruling 10's notice
-            if let stop = session.privateStop {
+            if let stop = session.currentPrivateStop {   // review fix R3-3: never a stale stop over a newer answer
                 // ★ Part K (K3) — a Private stop names the entry and offers the ways on; never Retry.
                 PrivateStopBanner(stop: stop, busy: session.isStreaming,
                                   onContinue: { Task { await session.continueWithoutPrivate() } },
                                   onOpen: onOpenNode.flatMap { open in stop.entryID.map { id in { open(id) } } },
                                   onDismiss: { session.clearError() })
-            } else if let error = session.lastError {
+            } else if session.privateStop == nil, let error = session.lastError {
                 errorBanner(error)
             }
             if showsComposer {

@@ -565,7 +565,7 @@ final class ChatSession {
         streamingScopeNote = scopeNote
 
         // New attempt clears any prior transient failure banner.
-        lastError = nil
+        lastError = nil; privateStop = nil   // review fix R3-3: a new turn ends a stale stop
         #if DEBUG
         // live-32 — a General turn with no app search (an app-routed one began its trace row already).
         if generalKnowledge && webResults == nil { WebTrace.shared.beginTurn(displayText); WebTrace.shared.note("plan", ["prefetch": "none", "path": "plain"]) }
@@ -1600,7 +1600,7 @@ final class ChatSession {
             return false
         }
 
-        lastError = nil
+        lastError = nil; privateStop = nil   // review fix R3-3: a new turn ends a stale stop
         messages.append(Message(role: .user, text: displayText))
         pendingUser = nil
         isStreaming = true
@@ -2707,7 +2707,7 @@ final class ChatSession {
     func appendLibraryNotice(userText: String, text: String) {
         let q = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isStreaming else { return }
-        lastError = nil
+        lastError = nil; privateStop = nil   // review fix R3-3: a new turn ends a stale stop
         messages.append(Message(role: .user, text: q))
         let answer = Message.appNotice(text)
         messages.append(answer)
@@ -2726,7 +2726,7 @@ final class ChatSession {
     func appendAppAnswer(userText: String, text: String, kind: String) {
         let q = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isStreaming else { return }
-        lastError = nil
+        lastError = nil; privateStop = nil   // review fix R3-3: a new turn ends a stale stop
         messages.append(Message(role: .user, text: q))
         messages.append(Message(role: .assistant, text: text))
         pendingUser = nil
@@ -2748,7 +2748,7 @@ final class ChatSession {
     func appendSearchEmptyAnswer(userText: String, activity: ToolActivity?) {
         let q = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isStreaming else { return }
-        lastError = nil
+        lastError = nil; privateStop = nil   // review fix R3-3: a new turn ends a stale stop
         messages.append(Message(role: .user, text: q))
         if let activity { messages.append(Message(role: .activity, text: activity.label, activity: activity)) }
         messages.append(Message(role: .assistant, text: WebGrounding.searchEmptyLine))
@@ -2768,7 +2768,7 @@ final class ChatSession {
     func appendWebSearchKeyNotice(userText: String, news: Bool = false) {
         let text = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isStreaming else { return }
-        lastError = nil
+        lastError = nil; privateStop = nil   // review fix R3-3: a new turn ends a stale stop
         messages.append(Message(role: .user, text: text))
         messages.append(Message(role: .assistant,
             // live-28 (A2) — the switch off reads as off (the key is kept); on with no key names the chosen provider.
@@ -3100,6 +3100,14 @@ final class ChatSession {
     /// ★ Part K (K3) — the Private check stopped this question: what it matched (named on this screen only) and the way on.
     /// The banner offers "Continue without it" and "Open the entry", never Retry (the same request would stop again).
     private(set) var privateStop: PrivateStop? = nil
+    /// ★ Review fix R3-3 — the stop, while it is still the current one: made for the chat's last question, on Claude. A stop
+    /// over a newer question (any route), or after the route left Claude, is stale and never shown or acted on.
+    var currentPrivateStop: PrivateStop? {
+        guard let s = privateStop else { return nil }
+        guard ModelRouter.chosenRoute == .claude else { return nil }
+        if let q = s.question, q != messages.last(where: { $0.role == .user })?.id { return nil }
+        return s
+    }
 
     /// Show a failed ask in the banner, with the one-tap load offer when the failure was "not loaded".
     private func surface(_ error: Error) {
@@ -3108,7 +3116,7 @@ final class ChatSession {
             lastError = Self.humanError(for: s.error)
             claudeKeyError = false; loadOfferTag = nil
             if let hit = s.error.hit {
-                privateStop = PrivateStop(hit: hit, wayOn: s.wayOn)
+                privateStop = PrivateStop(hit: hit, wayOn: s.wayOn, question: messages.last(where: { $0.role == .user })?.id)
                 PrivateCheckLog.note(.stopped, hit)
             }
             return
@@ -3116,7 +3124,7 @@ final class ChatSession {
         if let e = error as? CloudBoundaryError, let hit = e.hit {
             lastError = Self.humanError(for: e)
             claudeKeyError = false; loadOfferTag = nil
-            privateStop = PrivateStop(hit: hit, wayOn: .resend)
+            privateStop = PrivateStop(hit: hit, wayOn: .resend, question: messages.last(where: { $0.role == .user })?.id)
             PrivateCheckLog.note(.stopped, hit)
             return
         }
@@ -3461,7 +3469,7 @@ final class ChatSession {
             return
         }
         let head = last.text
-        lastError = nil
+        lastError = nil; privateStop = nil   // review fix R3-3: a new turn ends a stale stop
         isStreaming = true
         streamingText = ""
         streamingMessageID = last.id   // continuation upserts onto the same turn
@@ -3554,7 +3562,7 @@ final class ChatSession {
         streamingText = ""
         pendingUser = nil
         isStreaming = false
-        lastError = nil
+        lastError = nil; privateStop = nil   // review fix R3-3: a new turn ends a stale stop
         id = UUID()
         createdAt = Date()
         room = nil   // AH2 — a fresh chat has no room until a host stamps it
@@ -4100,6 +4108,8 @@ extension ChatSession {
         }
         var hit: CloudBoundary.Hit
         var wayOn: WayOn
+        /// ★ Review fix R3-3 — the question it stopped (the chat's last user message when it stopped).
+        var question: UUID? = nil
         var canContinue: Bool { wayOn != .none }
         var entryID: String? { hit.entryID.flatMap { $0.isEmpty ? nil : $0 } }
 
@@ -4188,7 +4198,10 @@ extension ChatSession {
 
     /// ★ K3/K4 — "Continue without it": leave out what the stop matched (as its way on says), then ask the question again.
     func continueWithoutPrivate() async {
-        guard let stop = privateStop, stop.canContinue, !isStreaming else { return }
+        // ★ Review fix R3-3 — only the stop for the question still waiting, on Claude: anything else is stale (cleared, nothing
+        // written, nothing asked).
+        guard let stop = currentPrivateStop else { clearError(); return }
+        guard stop.canContinue, !isStreaming else { return }
         switch stop.wayOn {
         case .exclude(let ids): for m in ids { ChatReading.shared.drop(chat: id, key: Self.notSentKey(m)) }
         case .dropKey(let k): ChatReading.shared.drop(chat: id, key: k)

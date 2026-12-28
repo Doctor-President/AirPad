@@ -1324,6 +1324,26 @@ extension ChatRemembersSelfTest {
                 && stopChat.messages.last?.stopped == .leftApp && stopChat.messages.last?.text == "Eleven",
               "\(stopChat.privateStop?.headline ?? "no banner")")
         for c in [away, stopChat] { ChatReading.shared.removeChat(c.id) }
+
+        // R3-3 — a stop belongs to the question it stopped, on Claude: a newer question (any route) makes it stale — not shown,
+        // and its Continue writes nothing and asks nothing. Before: it stayed over a small model's answer and Continue acted.
+        let savedRoute = ModelRouter.chosenRoute
+        ModelRouter.chosenRoute = .claude
+        let st = ChatSession()
+        st.debugAppendUser("What does the pier log say?")
+        st.debugAppendAssistant("The pier")
+        st.walkAwayStoppedPrivate(messageID: st.messages.last!.id, hit: CloudBoundary.Hit(rule: .words, place: .answer, entryID: "r3-private-entry",
+                                                                                            entryTitle: "Synthetic pier notes", messageIndex: 0))
+        let current = st.currentPrivateStop != nil
+        st.debugAppendUser("And the harbour? (asked on a small model)")
+        st.debugAppendAssistant("The harbour is calm.")
+        let stale = st.currentPrivateStop == nil
+        if stale { await st.continueWithoutPrivate() }
+        let nothingWritten = (ChatReading.shared.record(st.id)?.dropped ?? []).isEmpty && st.privateStop == nil && !st.isStreaming
+        ModelRouter.chosenRoute = savedRoute
+        t.row("R3-3 · a Private stop is current only for its own question on Claude; after a newer question it isn't shown and Continue does nothing but clear it",
+              current && stale && nothingWritten, "current \(current) · stale \(stale) · nothing written \(nothingWritten)")
+        ChatReading.shared.removeChat(st.id)
     }
 }
 

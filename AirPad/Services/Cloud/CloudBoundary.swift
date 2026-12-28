@@ -49,7 +49,8 @@ enum CloudBoundary {
     @MainActor static var privatePictures: () async -> PrivatePictures = { PrivatePictures() }
     /// Step 6 — the SHA-256 of every file in a Private entry (documents and pictures): an attached PDF that is one of
     /// them is refused. Registered by the store; read only when a request carries a document.
-    @MainActor static var privateFiles: () async -> Set<String> = { [] }
+    /// ★ Review fix R3-4 — with the entry each file belongs to (sha → entry id), so the stop names it.
+    @MainActor static var privateFiles: () async -> [String: String] = { [:] }
     /// Part K — an entry's title by id, for the user's own screen (a stop names the entry; the line under an answer lists
     /// what was left out). Registered by the store.
     @MainActor static var entryTitle: (String) -> String? = { _ in nil }
@@ -230,7 +231,11 @@ enum CloudBoundary {
         guard f.entryCount > 0 else { return nil }
         let own = draft.ownWords
         typealias Part = (text: String, place: Hit.Place, index: Int?, sha: String?)
-        var parts: [Part] = [(draft.system, .system, nil, nil)]
+        // ★ Review fix R3-4 — the system prompt is not scanned: it is AirPad's own fixed text (ClaudeChat.opening, or a
+        // small-model prompt on a plain question) plus the standing voice the user typed in Settings — never library material
+        // (every request puts that in its messages; a small model's library packet never reaches the seal: routeChanged).
+        // A match there could only be the user's own typing, and it left a stop with no way on.
+        var parts: [Part] = []
         let last = draft.messages.count - 1
         for (i, m) in draft.messages.enumerated() {
             guard let s = m.scanned else { continue }
@@ -270,7 +275,8 @@ enum CloudBoundary {
         }
         for p in all {
             if let n = p.pic.nodeID, privateIDs.contains(n) { return hit(.pictureEntry, p, owner: n) }
-            if let n = p.pic.nodeID, !listed.contains(n) { return hit(.listing, p, owner: nil) }
+            // ★ Review fix R3-4 — the entry the picture came from is named (it isn't one the request reads).
+            if let n = p.pic.nodeID, !listed.contains(n) { return hit(.listing, p, owner: n) }
         }
         for p in all {
             if let o = index.shaOwner[p.pic.sourceHash] ?? index.shaOwner[p.pic.sentHash] { return hit(.pictureByte, p, owner: o) }
@@ -309,8 +315,9 @@ enum CloudBoundary {
         let pictures = draft.allPictures
         if !pictures.isEmpty {
             let index = await privatePictures()
-            if let hit = pictureHit(draft, privateIDs: Set(marks.map(\.id)), names: f.names, index: index) {
+            if var hit = pictureHit(draft, privateIDs: Set(marks.map(\.id)), names: f.names, index: index) {
                 refusals += 1
+                if hit.entryTitle == nil, let id = hit.entryID { hit.entryTitle = entryTitle(id) }   // R3-4: a .listing owner
                 throw CloudBoundaryError.privatePicture(hit)
             }
             // A Private entry's picture that isn't on this device yet can't be compared: an attached picture waits.
@@ -322,10 +329,13 @@ enum CloudBoundary {
         // Step 6 — the fifth check: an attached file whose bytes are a Private entry's file.
         if !draft.allDocuments.isEmpty {
             let files = await privateFiles()
-            if let d = draft.allDocuments.first(where: { files.contains($0.sha256) }) {
+            if let d = draft.allDocuments.first(where: { files[$0.sha256] != nil }) {
                 refusals += 1
                 let at = draft.messages.firstIndex { $0.documents.contains { $0.sha256 == d.sha256 } }
-                throw CloudBoundaryError.privateFile(Hit(rule: .fileByte, place: .file, messageIndex: at, fileSHA: d.sha256))
+                let owner = files[d.sha256]   // R3-4 — the stop names the entry the file belongs to
+                throw CloudBoundaryError.privateFile(Hit(rule: .fileByte, place: .file, entryID: owner,
+                                                         entryTitle: owner.flatMap { f.names[$0] ?? entryTitle($0) },
+                                                         messageIndex: at, fileSHA: d.sha256))
             }
         }
         return SealedCloudRequest(draft: draft, checkedPrivateEntries: marks.count)

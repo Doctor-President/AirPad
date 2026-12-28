@@ -687,29 +687,30 @@ final class CorpusStore {
             return out
         }
         CloudBoundary.privatePictures = { [weak self] in await self?.privatePictureIndex() ?? CloudBoundary.PrivatePictures() }
-        CloudBoundary.privateFiles = { [weak self] in await self?.privateFileHashes() ?? [] }
+        CloudBoundary.privateFiles = { [weak self] in await self?.privateFileOwners() ?? [:] }
         CloudBoundary.entryTitle = { [weak self] id in self?.nodes.first(where: { $0.id == id })?.title }   // Part K, on screen only
     }
 
     /// Librarian rebuild step 6 — the SHA-256 of every file in a Private entry (documents, the legacy file field, and its
     /// pictures), cached per file (`PrivatePictureHashCache`).
-    func privateFileHashes() async -> Set<String> {
-        var urls: [URL] = []
+    /// ★ Review fix R3-4 — every Private entry's file by its SHA-256, with the entry it belongs to.
+    func privateFileOwners() async -> [String: String] {
+        var urls: [(url: URL, owner: String)] = []
         for n in nodes where n.isPrivate {
             for item in n.items {
-                if let u = await itemFileURL(for: item, nodeID: n.id) { urls.append(u) }
+                if let u = await itemFileURL(for: item, nodeID: n.id) { urls.append((u, n.id)) }
                 for d in item.documentItems ?? [] {
                     for rel in [d.filePath, "items/" + d.filePath] {
                         if let u = await service.resolveItemPath(nodeID: n.id, relativePath: rel), FileManager.default.fileExists(atPath: u.path) {
-                            urls.append(u); break
+                            urls.append((u, n.id)); break
                         }
                     }
                 }
             }
-            urls += await pictureFileURLs(for: n)
+            urls += await pictureFileURLs(for: n).map { ($0, n.id) }
         }
         let list = urls
-        return await Task.detached(priority: .userInitiated) { PrivatePictureHashCache.shared.index(list).sha }.value
+        return await Task.detached(priority: .userInitiated) { PrivatePictureHashCache.shared.index(list).shaOwner }.value
     }
 
     /// Brief Z R1 — the CORPUS ROOM: what `.corpus` scope reads everywhere (Map,

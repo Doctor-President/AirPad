@@ -4118,6 +4118,10 @@ extension ChatSession {
         static let openLabel = "Open the entry"
         /// "Nothing was sent: an earlier answer in this chat matched “Lantern quay ledger”, an entry marked Private."
         var headline: String {
+            // ★ Review fix R3-4 — a picture from an entry the question doesn't read (not a Private match): named too (draft).
+            if hit.rule == .listing, let t = hit.entryTitle, !t.isEmpty {
+                return "Nothing was sent: \(whereText) is from \u{201C}\(t)\u{201D}, an entry this question doesn't read."
+            }
             let whose = (hit.entryTitle?.isEmpty == false) ? "\u{201C}\(hit.entryTitle!)\u{201D}, an entry marked Private" : "an entry marked Private"
             return "Nothing was sent: \(whereText) matched \(whose)."
         }

@@ -239,7 +239,7 @@ extension CloudKeysSelfTest {
                                maxTokens: 50, typedQuestion: "When does the boat leave?", readEntries: [])
         draft.documents = [doc]
         CloudBoundary.privateEntries = { [] }
-        CloudBoundary.privateFiles = { [] }
+        CloudBoundary.privateFiles = { [:] }
         if let sealed = try? await CloudBoundary.seal(draft) {
             let body = AnthropicClient.body(sealed)
             let last = (body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]]
@@ -256,7 +256,7 @@ extension CloudKeysSelfTest {
         do { _ = try await CloudBoundary.seal(draft) } catch { if case .privateContent? = error as? CloudBoundaryError { refusedText = true } }
         t.row("files: a PDF carrying a Private entry's words is refused", refusedText)
         CloudBoundary.privateEntries = { [] }
-        CloudBoundary.privateFiles = { [doc.sha256] }
+        CloudBoundary.privateFiles = { [doc.sha256: "synthetic-private-doc"] }
         var refusedFile = false
         do { _ = try await CloudBoundary.seal(draft) } catch { refusedFile = (error as? CloudBoundaryError)?.isPrivateFile == true }
         t.row("files: a PDF that IS a Private entry's file is refused (control: same bytes)", refusedFile)

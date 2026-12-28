@@ -66,7 +66,7 @@ enum ChatRemembersSelfTest {
         var withAttached = T(role: "user", content: "Q1", typed: ["Q1"]); withAttached.pictures = [attached]
         t.row("A · a carried attached picture whose bytes are a Private entry's picture is refused",
               await refused(draft([withAttached, T(role: "assistant", content: "a picture")])))
-        CloudBoundary.privateFiles = { ["f00d"] }
+        CloudBoundary.privateFiles = { ["f00d": "synthetic-private-file"] }
         let doc = ModelDocument(name: "x.pdf", kind: .pdf, data: Data([3]), text: "plain", pageCount: 1, sha256: "f00d")
         var withDoc = T(role: "user", content: "Q1", typed: ["Q1"]); withDoc.documents = [doc]
         t.row("A · a carried file that is a Private entry's file is refused", await refused(draft([withDoc, T(role: "assistant", content: "a file")])))
@@ -1064,7 +1064,7 @@ extension ChatRemembersSelfTest {
         CloudBoundary.entryTitle = { $0 == privID ? title : nil }
         CloudBoundary.privatePictures = { CloudBoundary.PrivatePictures(sha: [shared], looks: [look], unreadable: 0,
                                                                          shaOwner: [shared: privID], lookOwner: [look: privID]) }
-        CloudBoundary.privateFiles = { [] }
+        CloudBoundary.privateFiles = { [:] }
         let f = CloudBoundary.fingerprints([mark])
         let privateWords = " " + CloudBoundary.normalized(privateText) + " "
         /// A row's detail may say the rule and the place; never the title or the words (checked).
@@ -1344,6 +1344,44 @@ extension ChatRemembersSelfTest {
         t.row("R3-3 · a Private stop is current only for its own question on Claude; after a newer question it isn't shown and Continue does nothing but clear it",
               current && stale && nothingWritten, "current \(current) · stale \(stale) · nothing written \(nothingWritten)")
         ChatReading.shared.removeChat(st.id)
+
+        // R3-4 — every stop names its entry: a file (the owner per hash), a picture from an entry the request doesn't read
+        // (that entry), and the system prompt is never a dead end (it isn't scanned: AirPad's text and the user's own typing).
+        do {
+            let saved4 = (entries: CloudBoundary.privateEntries, files: CloudBoundary.privateFiles, title: CloudBoundary.entryTitle,
+                          consent: CloudBoundary.hasConsent(.anthropic))
+            defer {
+                CloudBoundary.privateEntries = saved4.entries; CloudBoundary.privateFiles = saved4.files; CloudBoundary.entryTitle = saved4.title
+                if !saved4.consent { CloudBoundary.withdrawConsent(.anthropic) }
+            }
+            CloudBoundary.recordConsent(.anthropic)
+            let pid = "r3-private-quay-deeds"
+            let words = "The ferry keeper counts eleven lamps along the quay before the fog bell rings at dusk."
+            CloudBoundary.privateEntries = { [CloudBoundary.PrivateMark(id: pid, title: "Synthetic quay deeds ledger", fileNames: [], text: words)] }
+            CloudBoundary.privateFiles = { ["r3-sha-deeds": pid] }
+            CloudBoundary.entryTitle = { $0 == pid ? "Synthetic quay deeds ledger" : ($0 == "r3-public-sketch" ? "Synthetic harbour sketch" : nil) }
+            func draft4(system: String = "s") -> CloudDraft {
+                CloudDraft(model: "claude-sonnet-5-5", system: system, messages: [.init(role: "user", content: "Question: What is in it?", typed: ["What is in it?"])],
+                           maxTokens: 10, typedQuestion: "What is in it?", readEntries: [])
+            }
+            func stopOf(_ d: CloudDraft) async -> CloudBoundary.Hit? {
+                do { _ = try await CloudBoundary.seal(d); return nil } catch { return (error as? CloudBoundaryError)?.hit }
+            }
+            var withFile = draft4()
+            withFile.documents = [ModelDocument(name: "r3-deeds.pdf", kind: .pdf, data: Data([1, 2, 3]), text: "", pageCount: 1, sha256: "r3-sha-deeds")]
+            let fileHit = await stopOf(withFile)
+            var withPic = draft4()
+            withPic.pictures = [ModelPicture(origin: .entry, nodeID: "r3-public-sketch", label: "Synthetic harbour sketch", mediaType: "image/jpeg",
+                                             data: Data([9, 9]), width: 1, height: 1, sourceHash: "r3-src", sentHash: "r3-sent", dHash: nil)]
+            let picHit = await stopOf(withPic)
+            let systemHit = await stopOf(draft4(system: "You are the Librarian. The user has told you how they'd like you to sound — follow it: counts eleven lamps along the quay before the fog"))
+            t.row("R3-4 · a stop on a Private entry's file names that entry; one on a picture from an entry the request doesn't read names that entry",
+                  fileHit?.entryID == pid && fileHit?.entryTitle == "Synthetic quay deeds ledger"
+                    && picHit?.rule == .listing && picHit?.entryID == "r3-public-sketch" && picHit?.entryTitle == "Synthetic harbour sketch",
+                  "file \(fileHit?.entryTitle ?? "unnamed") · picture \(picHit?.entryTitle ?? "unnamed")")
+            t.row("R3-4 · the system prompt (AirPad's text + the user's own standing voice) is never a dead-end stop",
+                  systemHit == nil, systemHit.map { "stopped: \($0.line)" } ?? "sealed")
+        }
     }
 }
 

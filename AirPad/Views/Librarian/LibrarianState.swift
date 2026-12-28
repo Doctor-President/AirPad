@@ -1941,7 +1941,11 @@ final class LibrarianState {
         #if DEBUG
         rankOn = !debugHeldRankOff   // R2-3's row: the mention test through the real turn
         #endif
-        if !named, dominant == nil, surveyOnly == nil, !held.isEmpty {
+        // s66 — an entry the chat doesn't hold that dominates the search on the follow-up's words (a word both share) doesn't
+        // take the follow-up away from what the chat holds: the mention test still runs (fix 17); a dominant HELD entry is
+        // read as before.
+        let dominantHeld = dominant.map { held.contains($0) } ?? false
+        if !named, !dominantHeld, surveyOnly == nil, !held.isEmpty {
             if rankOn, let top = decisionRanking.first, held.contains(top.nodeID), top.top >= CorpusStore.minRelevanceScore {
                 heldTargets = Array(decisionRanking.map(\.nodeID).filter { held.contains($0) }.prefix(2))
                 heldTrigger = "rank"

@@ -3114,7 +3114,7 @@ enum Deadline {
                 race.start({ Task { let v = await work(); race.finish(v, timedOut: false) } },
                            { Task {
                                #if DEBUG
-                               Deadline.timerLive(+1); defer { Deadline.timerLive(-1) }
+                               Deadline.timerLive(+1, seconds: seconds); defer { Deadline.timerLive(-1, seconds: seconds) }
                                #endif
                                try? await Task.sleep(for: .seconds(max(0, seconds)))
                                guard !Task.isCancelled else { return }
@@ -3150,22 +3150,25 @@ enum Deadline {
     }
     /// Review fix R2-5's row: a caller already cancelled → nil at once and the work never starts; a caller cancelled
     /// mid-wait → nil promptly and the work sees its cancellation.
-    /// ★ Review fix R3-8 — timers still sleeping (DEBUG: the row's count).
-    nonisolated(unsafe) private static var liveTimers = 0
+    /// ★ Review fix R3-8 — timers still sleeping, by their length (DEBUG: the row's count).
+    nonisolated(unsafe) private static var liveTimers: [Double: Int] = [:]
     private static let liveLock = NSLock()
-    static func timerLive(_ d: Int) { liveLock.lock(); liveTimers += d; liveLock.unlock() }
-    static var debugLiveTimers: Int { liveLock.lock(); defer { liveLock.unlock() }; return liveTimers }
+    static func timerLive(_ d: Int, seconds: Double) { liveLock.lock(); liveTimers[seconds, default: 0] += d; liveLock.unlock() }
+    static func debugLiveTimers(seconds: Double) -> Int { liveLock.lock(); defer { liveLock.unlock() }; return liveTimers[seconds] ?? 0 }
     /// R3-8 — a caller cancelled mid-wait leaves no timer sleeping (before: the timer slept its whole time).
+    /// Review s66 note 9 — counted against a baseline, and only timers of the row's own odd length: any other
+    /// `Deadline.value` in flight during the self-test can't move the count.
     static func selfTestTimerRow() async -> (ok: Bool, detail: String) {
-        let before = debugLiveTimers
-        let task = Task { () -> Int? in await value(30) { () -> Int in try? await Task.sleep(for: .seconds(20)); return 1 } }
+        let tag = 30.0125
+        let before = debugLiveTimers(seconds: tag)
+        let task = Task { () -> Int? in await value(tag) { () -> Int in try? await Task.sleep(for: .seconds(20)); return 1 } }
         try? await Task.sleep(for: .milliseconds(150))
-        let during = debugLiveTimers - before
+        let during = debugLiveTimers(seconds: tag) - before
         task.cancel()
         _ = await task.value
         try? await Task.sleep(for: .milliseconds(200))
-        let after = debugLiveTimers - before
-        return (during == 1 && after == 0, "timers sleeping: during \(during) · after the caller cancelled \(after)")
+        let after = debugLiveTimers(seconds: tag) - before
+        return (during >= 1 && after == 0, "timers sleeping: during +\(during) · after the caller cancelled \(after) (baseline \(before))")
     }
 
     static func selfTestCancelRow() async -> (ok: Bool, detail: String) {

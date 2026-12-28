@@ -188,17 +188,26 @@ enum ChatCopies {
         if any { await chats.save() }
     }
 
-    /// Ruling 10's two choices. "Remove those answers": exactly the exchanges the Claude history would leave out for this
-    /// entry go from the saved chat (review s67 7: its record has the entry in front of the model, or it has no record and
-    /// sits at or after the entry's first read — worked out BEFORE anything is deleted or stripped), with their questions;
-    /// the entry leaves the record, so the rest of the chat is carried again. Where it was first read is kept (a
-    /// `firstread:` tombstone) so an exchange with no record arriving later is still judged by it.
+    /// Ruling 10's two choices. "Remove those answers" (review s67 11: what the label says): the exchanges that read the
+    /// entry or whose answer cites it go from the saved chat, with their questions; the entry leaves the record. The other
+    /// exchanges it was in front of stay on screen and stay out of what is sent, by the rule "Keep the chat as it is" uses
+    /// (their record has it, or no record at or after its first read). Where it was first read — worked out BEFORE anything
+    /// is deleted or stripped — is kept as a `firstread:` tombstone, so that rule still works once the reader is gone.
     static func choose(_ session: ChatSession, entry: String, remove: Bool) {
         ChatReading.shared.setNotice(chat: session.id, entry: entry, state: remove ? "removed" : "kept")
         guard remove, let r = ChatReading.shared.record(session.id) else { return }
         let msgs = session.messages
-        let drop = ChatSession.claudePrivateExchanges(msgs, record: r, privateIDs: [entry], ledger: CloudLedger.shared)
-        if let first = msgs.firstIndex(where: { drop.contains($0.id) }) {
+        let leftOut = ChatSession.claudePrivateExchanges(msgs, record: r, privateIDs: [entry], ledger: CloudLedger.shared)
+        var drop = Set<UUID>()
+        for (i, m) in msgs.enumerated() where m.role == .user {
+            let readIt = r.question(m.id).map { q in (q.reads + (q.toolReads ?? [])).contains { $0.id == entry } } ?? false
+            var j = i + 1
+            var answers: [UUID] = []
+            while j < msgs.count, msgs[j].role != .user { answers.append(msgs[j].id); j += 1 }
+            let cites = msgs[(i + 1)..<j].contains { a in a.role == .assistant && (a.citations ?? []).contains { $0.nodeID == entry } }
+            if readIt || cites { drop.insert(m.id); drop.formUnion(answers) }
+        }
+        if let first = msgs.firstIndex(where: { leftOut.contains($0.id) }) {
             // The last QUESTION kept before it (an activity row or a declined answer isn't in the history the rule reads).
             let anchor = msgs[..<first].last(where: { $0.role == .user }).map(\.id.uuidString) ?? ChatSession.firstReadStart
             ChatReading.shared.drop(chat: session.id, key: ChatSession.firstReadPrefix + entry + ":" + anchor)

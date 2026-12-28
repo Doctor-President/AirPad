@@ -400,11 +400,12 @@ extension ChatRemembersSelfTest {
         ChatCopies.sweep(chat2, store: store)
         ChatCopies.choose(chat2, entry: b.id, remove: true)
         let carry2 = await chat2.claudeCarry(deletedIDs: ChatCopies.deleted, onDevice: Set(store.nodes.map(\.id)))
-        // Review s67 7 — Remove takes exactly what the history would leave out: the exchange that read b and the France one
-        // (b was in front of Claude there); the exchange before b was read stays, and the chat is carried again.
-        t.row("E · \"Remove those answers\": the exchanges b was in front of leave the saved chat; the one before stays and is carried again (review s67 7)",
-              !chat2.messages.contains { $0.text.contains(b.title) } && !chat2.messages.contains { $0.text == "What is the capital of France?" }
-                && carry2.turns.contains { $0.content.contains("How do tides work?") } && carry2.dropped == 0,
+        // Review s67 11 — Remove deletes the exchange that read b; the France one (b was in front of Claude there) stays on
+        // screen and out of what is sent; the exchange before b was read is carried.
+        t.row("E · \"Remove those answers\": the exchange that read b leaves the saved chat; the later one stays on screen, not sent; the one before is carried (review s67 11)",
+              !chat2.messages.contains { $0.text.contains(b.title) } && chat2.messages.contains { $0.text == "What is the capital of France?" }
+                && carry2.turns.contains { $0.content.contains("How do tides work?") } && !carry2.turns.contains { $0.content.contains("capital of France") }
+                && carry2.dropped == 2,
               "dropped \(carry2.dropped) · turns \(carry2.turns.count)")
         store.nodes[k].isPrivate = false; store.registerCloudBoundary()
         // E4 — deleted (a tombstone): the copy is cut, the exchange is not dropped, the notice says deleted.
@@ -823,8 +824,11 @@ extension ChatRemembersSelfTest {
                 let h7 = ChatSession.claudeHistory(s7.messages, record: r7, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger)
                 let q9 = M(role: .user, text: "From an older phone: and the ledger?"), a9 = claudeAnswer("OLD-DEVICE-PROBE")
                 let h9 = ChatSession.claudeHistory(s7.messages + [q9, a9], record: r7, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger)
-                t.row("review s67 7 · \"Remove those answers\" on an older-build chat: Q1–A3 (read it, or no record after it) leave the saved chat; Q0 stays and is carried; a later no-record exchange is still judged by the tombstone",
-                      left == [q0.id, a0.id] && h7.turns.flatMap(\.sourceIDs) == [q0.id, a0.id] && h7.dropped == 0
+                // Review s67 11 — Remove deletes what the label says (the exchange that read it); A2 / A3 stay on screen and,
+                // by the tombstone, out of what is sent.
+                t.row("review s67 7/11 · \"Remove those answers\" on an older-build chat: Q1/A1 (read it) leave the saved chat; A2/A3 stay on screen but aren't sent; Q0 is carried; a later no-record exchange is judged by the tombstone",
+                      left == [q0.id, a0.id, q2.id, a2.id, q3.id, a3.id] && h7.turns.flatMap(\.sourceIDs) == [q0.id, a0.id] && h7.dropped == 4
+                        && !h7.turns.contains { $0.content.contains("PARAPHRASE-PROBE") }
                         && !h9.turns.contains { $0.content.contains("OLD-DEVICE-PROBE") }
                         && (r7?.dropped ?? []).contains { $0.hasPrefix(ChatSession.firstReadPrefix + "e-ferry:") },
                       "left \(left.count) · carried \(h7.turns.count) · dropped \(h7.dropped) · later no-record sent \(h9.turns.contains { $0.content.contains("OLD-DEVICE-PROBE") })")

@@ -99,9 +99,12 @@ struct CloudAnswerFooter: View {
         let nf = NumberFormatter(); nf.numberStyle = .decimal
         func n(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
         let tokensIn = info.usage.inputTokens + info.usage.cacheReadTokens + info.usage.cacheWriteTokens
-        // Chat remembers (Part B) — what came from the chat's cache, from the reply's own figures (draft wording, T's).
-        var s = info.usage.cacheReadTokens > 0
-            ? "\(n(info.usage.cacheReadTokens)) from this chat (cached) · \(n(tokensIn - info.usage.cacheReadTokens)) new in · \(n(info.usage.outputTokens)) out tokens"
+        // Chat remembers (Part B) — what came from the cache, from the reply's own figures (draft wording, T's). Walk fix c — not
+        // "from this chat": on a chat's first message what is cached is the fixed opening (tools and instructions) that every
+        // Claude chat shares; and a request under the model's cacheable minimum never reads as cached.
+        let cached = info.usage.cacheReadTokens > 0 && tokensIn >= ClaudePrices.minCacheable(info.model)
+        var s = cached
+            ? "\(n(info.usage.cacheReadTokens)) cached · \(n(tokensIn - info.usage.cacheReadTokens)) new in · \(n(info.usage.outputTokens)) out tokens"
             : "\(n(tokensIn)) in · \(n(info.usage.outputTokens)) out tokens"
         // Fix-up 1 (A5) — Anthropic's searches are charged per search (1¢ each); the count shows and the fee is in "about".
         if let w = info.usage.webSearches, w > 0 { s += " · \(w) \(w == 1 ? "search" : "searches")" }

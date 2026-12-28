@@ -146,12 +146,12 @@ struct CostEstimate: Equatable, Sendable {
         e.upToUSD = u - plain * (1 + Self.textError) + cached * (1 + Self.textError)
         return e
     }
-    /// "6,500 from this chat (cached) · 1,120 new" (nil when nothing is cached).
+    /// "6,500 cached · 1,120 new" (nil when nothing is cached). Walk fix c — was "… from this chat (cached) …".
     var cacheLine: String? {
-        guard cachedTokens > 0 else { return nil }
+        guard cachedTokens > 0, inputTokens >= ClaudePrices.minCacheable(model) else { return nil }
         let nf = NumberFormatter(); nf.numberStyle = .decimal
         func n(_ v: Int) -> String { nf.string(from: NSNumber(value: v)) ?? "\(v)" }
-        return "\(n(cachedTokens)) from this chat (cached) · \(n(max(0, inputTokens - cachedTokens))) new"
+        return "\(n(cachedTokens)) cached · \(n(max(0, inputTokens - cachedTokens))) new"
     }
 
     /// "less than 1¢", "3¢", "$1.20".

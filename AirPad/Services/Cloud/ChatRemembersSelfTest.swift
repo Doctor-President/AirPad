@@ -458,7 +458,32 @@ extension ChatRemembersSelfTest {
         let line = answers.last.flatMap { CloudLedger.shared.answer($0.id) }.map {
             CloudAnswerFooter.costLine($0, chat: (0, 0, 0), today: CloudSpend.today())
         } ?? ""
-        t.row("B · the cost line says what came from the chat's cache", line.contains("from this chat (cached)"), String(line.prefix(80)))
+        t.row("B · the cost line says what came from the cache (walk fix c: \"N cached · M new in\", never \"from this chat\")",
+              line.contains(" cached · ") && line.contains(" new in · ") && !line.contains("from this chat"), String(line.prefix(80)))
+        // ★ Walk fix c — the first message of a new chat: the stand-in reads the fixed opening other chats wrote (Anthropic's
+        // rules: tools + instructions are one shared prefix), so its line says "cached" but not "from this chat"; and a request
+        // under the model's minimum is never shown or priced as cached, on the card or under the answer.
+        do {
+            let m = "claude-sonnet-5-5", minimum = ClaudePrices.minCacheable(m)
+            let first = answers.first.flatMap { CloudLedger.shared.answer($0.id) }
+            let firstLine = first.map { CloudAnswerFooter.costLine($0, chat: (0, 0, 0), today: CloudSpend.today()) } ?? ""
+            t.info("walk fix c · first message of the chat: \(first.map { "\($0.usage.cacheReadTokens)r/\($0.usage.cacheWriteTokens)w/\($0.usage.inputTokens)i" } ?? "-") · \"\(String(firstLine.prefix(60)))\"")
+            let short = AnthropicClient.Usage(inputTokens: 100, outputTokens: 50, cacheReadTokens: minimum - 200, cacheWriteTokens: 50)
+            let plain = AnthropicClient.Usage(inputTokens: 100 + minimum - 200 + 50, outputTokens: 50)
+            let long = AnthropicClient.Usage(inputTokens: 100, outputTokens: 50, cacheReadTokens: minimum * 4, cacheWriteTokens: 50)
+            let shortInfo = CloudAnswerInfo(model: m, usage: short, estimateUSD: ClaudePrices.estimate(short, model: m), priceTableDate: "",
+                                            readEntries: [], historyTurns: 0, droppedHistoryTurns: 0)
+            let shortLine = CloudAnswerFooter.costLine(shortInfo, chat: (0, 0, 0), today: CloudSpend.today())
+            let card = CostEstimate.of(system: String(repeating: "word ", count: (minimum - 120) * 7 / 10), messages: ["q"], pictures: [], model: m,
+                                       typicalAnswer: 300, maxTokens: 1_000).withCache(carriedTokens: minimum - 150, warm: true)
+            let price = ClaudePrices.estimate(short, model: m), plainPrice = ClaudePrices.estimate(plain, model: m)
+            let longPrice = ClaudePrices.estimate(long, model: m)
+            let longPlain = ClaudePrices.estimate(.init(inputTokens: 150 + minimum * 4, outputTokens: 50), model: m)
+            t.row("walk fix c · a request under the model's minimum (\(minimum) tokens) is never cached: the price is plain input, the line and the card show no \"cached\"",
+                  price != nil && price == plainPrice && !shortLine.contains("cached") && card.cachedTokens == 0 && card.cacheLine == nil
+                    && (longPrice ?? 1) < (longPlain ?? 0) && !firstLine.contains("from this chat"),
+                  "short \(price.map { String(format: "%.6f", $0) } ?? "nil") vs plain \(plainPrice.map { String(format: "%.6f", $0) } ?? "nil") · line cached \(shortLine.contains("cached")) · card \(card.cachedTokens)")
+        }
 
         // A second device: no device ledger, only the synced sidecar (saved and read back).
         await ChatReading.shared.saveNow()

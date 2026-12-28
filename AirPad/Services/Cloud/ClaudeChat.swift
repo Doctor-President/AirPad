@@ -87,6 +87,7 @@ enum ClaudeChat {
         var picturesNotShown = 0    // pictures in the entries read that weren't sent
         var files: [String] = []    // attached files' names
         var libraryOff = false
+        var withoutLibrary = false  // review s66 fix 6: library on, this question asked with "Ask without them"
         var webOff = false          // the chat lists the web tools but the Web search switch is off now
         var noWebKey = false        // a search key isn't saved
         var lookedAcrossLibrary: String? = nil   // F4: "nothing in the last 60 days, so I looked across the library"
@@ -114,9 +115,10 @@ enum ClaudeChat {
         // Part L — the library is on and nothing from it came with this message: say so, in words that neither push Claude
         // to search nor discourage it (draft wording, T's). Library off keeps its own line below.
         let libraryMaterial = f.entriesWhole + f.entriesLines + f.passages > 0
-        if !f.libraryOff, !libraryMaterial { parts.append(libraryOnNothingSentLine) }
+        // Review s66 fix 6 — "Ask without them" keeps the sentence it had before Part L (no invitation to search).
+        if !f.libraryOff, !f.withoutLibrary, !libraryMaterial { parts.append(libraryOnNothingSentLine) }
         if !carries.isEmpty { parts.append("This message carries " + carries.joined(separator: ", ") + ".") }
-        else if f.libraryOff { parts.append("This message carries nothing new from the library.") }
+        else if f.libraryOff || f.withoutLibrary { parts.append("This message carries nothing new from the library.") }
         if f.rereadEntries > 0 { parts.append(f.rereadEntries == 1 ? "One entry changed since the chat read it; the copy here replaces the earlier one." : "\(f.rereadEntries) entries changed since the chat read them; the copies here replace the earlier ones.") }
         if f.picturesNotShown > 0 { parts.append("The entries read hold \(f.picturesNotShown) more picture\(f.picturesNotShown == 1 ? "" : "s") you were not shown; don't describe them.") }
         if let l = f.lookedAcrossLibrary { parts.append(l) }

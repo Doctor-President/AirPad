@@ -1167,6 +1167,7 @@ final class LibrarianState {
         guard libOn, !askWithoutLibrary else {
             // Part C — library off: nothing new is read; the chat keeps what it holds. Claude is told in the turn line.
             t.facts.pictures = t.pictures
+            t.facts.withoutLibrary = libOn && askWithoutLibrary   // review s66 fix 6
             Self.logGeneralTurn(query: query, scope: selectedScope, tool: "claude-library-off", retry: false, store: store)
             let reached = libOn ? false : await questionReachesLibrary(query: query, store: store, held: carry.heldAny)
             await chat.sendClaudeChat(t)

@@ -1498,6 +1498,13 @@ extension ChatRemembersSelfTest {
             ChatReading.shared.removeChat(c5.id)
             ModelRouter.chosenRoute = savedRoute5
         }
+
+        // s66 fix 6 — "Ask without them" (library on) keeps the pre-Part-L sentence: no invitation to search.
+        var f6 = ClaudeChat.TurnFacts(); f6.withoutLibrary = true
+        let l6 = ClaudeChat.turnLine(f6), plain6 = ClaudeChat.turnLine(ClaudeChat.TurnFacts())
+        t.row("s66-6 · an \"Ask without them\" turn line says it carries nothing new, without the search-if-needed line; a plain turn keeps it",
+              l6.contains("carries nothing new from the library") && !l6.contains(ClaudeChat.libraryOnNothingSentLine)
+                && plain6.contains(ClaudeChat.libraryOnNothingSentLine), l6)
     }
 }
 

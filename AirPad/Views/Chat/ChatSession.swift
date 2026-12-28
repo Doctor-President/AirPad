@@ -715,6 +715,7 @@ final class ChatSession {
                 var draft = CloudDraft(model: cloudModel, system: systemPrompt,
                                        messages: CloudDraft.alternating(cloudTurns + [.init(role: "user", content: modelText, typed: [displayText])]),
                                        maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: cloudReads)
+                draft.chatTyped = priorTurns.filter { $0.role == .user }.map(\.text)   // Part K (K5a) — his typing in this chat
                 draft.pictures = pictures   // vision — checked by `seal` (the fourth check), sent as image blocks
                 draft.documents = documents // step 6 — attached PDFs, checked by `seal` (text + the fifth check), sent whole
                 var sealed: SealedCloudRequest
@@ -758,6 +759,7 @@ final class ChatSession {
                                               messages: CloudDraft.alternating(cloudTurns + [.init(role: "user", content: displayText, typed: [displayText])]),
                                               maxTokens: maxTokens ?? 4_096, typedQuestion: displayText, readEntries: [])
                         bare.pictures = sentPictures
+                        bare.chatTyped = draft.chatTyped
                         do { sealed = try await CloudBoundary.seal(bare) }
                         catch let e as CloudBoundaryError where e.hit != nil { throw await Self.stopped(e, draft: bare) }   // Part K (K3)
                         estimate = CostEstimate.of(sealed, typicalAnswer: CostEstimate.typicalAnswer(library: false))
@@ -2186,6 +2188,7 @@ final class ChatSession {
             // one, a carried packet's entry, a carried entry picture) is left out, the rebuilt request is checked again, and
             // the rest goes; the answer says so under it. Anything the user attached or pointed at stops and asks (K3).
             let carriedReads = carry.readEntries
+            let chatTyped = priorTurns.filter { $0.role == .user }.map(\.text)
             func makeDraft(_ w: PrivateWork, listed: [CloudReadEntry]? = nil) -> CloudDraft {
                 var rd = listed ?? carriedReads
                 for r in w.packetReads where !rd.contains(where: { $0.nodeID == r.nodeID }) { rd.append(r) }
@@ -2195,6 +2198,7 @@ final class ChatSession {
                 d.documents = t.documents
                 d.tools = .chat(web: t.web)
                 d.carries = true
+                d.chatTyped = chatTyped   // K5a — his typing in this chat, carried or not
                 return d
             }
             var work = PrivateWork(carry: carry.turns, material: t.material, facts: t.facts, question: t.displayText, pictures: t.pictures,

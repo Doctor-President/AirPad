@@ -753,3 +753,61 @@ enum ComputedFacts {
         return out
     }
 }
+
+
+/// Part K — words too common to say anything about an entry: R2-3's ~300 frequent English words of four letters or more
+/// (and their stems), and the question and filler words `LibrarianState.contentWords` drops. Shared by the held-entry
+/// mention test (R2-3) and the Private check's title rule (K5).
+enum CommonWords {
+    static let frequent: Set<String> = {
+        let list = """
+        about above across act actually add after again against age ago agree air all almost alone along already also although always
+        among amount another answer anyone anything appear area around away back bad base became because become been before began
+        begin behind being believe below best better between big both bring brought build business call came can cannot car care
+        carry case cause certain change child children city clear close cold come common company complete could country course
+        cover cross current cut dark data day days deal different does done door down draw during each early easy either else end
+        enough even ever every example eye face fact fall family far fast father feel feet few field figure fill final find fine
+        fire first five food foot form found four free friend from front full game gave general get girl give given goes going good
+        government great green ground group grow hand happen hard have head hear heard heart help here high himself hold home hope
+        hour hours house however human idea important inside instead interest into issue just keep kept kind knew know known land
+        large last late later lead learn least leave left less letter level life light like line list little live long look lot
+        love low made main make many matter maybe mean might mind minute minutes miss money month months more morning most mother
+        move much must name near need never next nice night none north nothing notice number often once only open order other
+        others outside over own page paper part party past people perhaps person picture piece place plan play point possible power
+        present pretty probably problem program public pull put question quick quite rather reach read ready real really reason
+        remember rest right road room round rule same saw school second seem seen sense service set several shall short should
+        show side simple since sing size small social some someone something sometimes soon sort sound south speak special stand
+        start state still stop story street strong study such sure system table take taken talk tell than that their them then
+        there these they thing things think those though thought three through time times today together told took toward town
+        tree true turn under until upon used using usual very voice wait walk wall want watch water ways weather week weeks well
+        went were west what when where whether which while white whole whose why wide will with within without woman women word
+        words work world would write year years young your
+        """
+        var out = Set<String>()
+        for w in list.split(whereSeparator: \.isWhitespace).map(String.init) where w.count >= 4 { out.insert(w); out.insert(ComputedFacts.stem(w)) }
+        return out
+    }()
+    static let filler: Set<String> = ["what", "whats", "when", "where", "which", "while", "whom", "whose", "that", "this", "these", "those",
+            "there", "their", "they", "them", "then", "than", "with", "from", "into", "onto", "about", "over", "under", "after",
+            "before", "again", "also", "just", "only", "very", "much", "many", "more", "most", "some", "such", "each", "every",
+            "does", "doing", "done", "have", "having", "been", "being", "were", "will", "would", "could", "should", "might",
+            "shall", "must", "your", "yours", "mine", "ours", "here", "tell", "give", "show", "explain", "describe", "summarize",
+            "summarise", "please", "thanks", "thank", "know", "think", "else", "other", "anything", "something", "everything",
+            "nothing", "thing", "things", "said", "says", "say", "write", "wrote", "written", "note", "notes", "entry", "entries",
+            "part", "detail", "details", "point", "points", "kind", "sort", "like", "really", "actually", "still", "even",
+            "make", "made", "take", "took", "come", "came", "goes", "going", "want", "need", "mean", "means", "meant", "well"]
+
+    /// Is this word one that says something (K5): four letters or more, not a filler word, not among the frequent words or
+    /// their stems, and not a frequent word plus "-ly" ("weekly", "monthly"). A word with fewer than four letters, or no
+    /// letters (a number), says nothing on its own.
+    static func isUncommon(_ raw: String) -> Bool {
+        let w = raw.lowercased()
+        guard w.filter(\.isLetter).count >= 4 else { return false }
+        if filler.contains(w) || frequent.contains(w) || frequent.contains(ComputedFacts.stem(w)) { return false }
+        if w.hasSuffix("ly"), w.count > 5 {
+            let base = String(w.dropLast(2))
+            if frequent.contains(base) || frequent.contains(ComputedFacts.stem(base)) { return false }
+        }
+        return true
+    }
+}

@@ -89,7 +89,12 @@ enum CloudBoundary {
             // A short title ("Notes", "Meeting notes") is too common to guard on its own: it would block ordinary requests
             // (fresh-eyes review). Titles of 3+ words or 16+ characters are guarded; every title's words still count
             // toward the six-word text runs, and layer 1 keeps private entries out in the first place.
-            if t.count >= 16 || t.split(separator: " ").count >= 3 { f.titles.append((normalized(t), m.id)) }
+            // ★ Part K (K5) — and in material a title must also hold at least one word that says something (not a filler or
+            // frequent English word: `CommonWords.isUncommon`): "Notes for the week" or "My weekly notes" in an answer is
+            // ordinary English, not that entry. Search words keep their own, wider title rule (review fix 3, unchanged).
+            if (t.count >= 16 || t.split(separator: " ").count >= 3), words(t).contains(where: CommonWords.isUncommon) {
+                f.titles.append((normalized(t), m.id))
+            }
             let tw = words(t)
             if tw.count >= 2 || (tw.count == 1 && tw[0].filter(\.isLetter).count >= 6) { f.searchTitles.append((tw.joined(separator: " "), m.id)) }
             for n in m.fileNames where n.count >= 6 { f.fileNames.append((n.lowercased(), m.id)) }
@@ -524,8 +529,12 @@ struct CloudDraft: Sendable {
         }
         return out
     }
-    /// Everything the user typed in this request (their own words: a mark in them is theirs to send).
-    var ownWords: [String] { messages.flatMap(\.typed) + [typedQuestion].compactMap { $0 } }
+    /// ★ Part K (K5a) — everything the user typed in this chat, sent in this request or not (an exchange left out with
+    /// "Continue without it", one left out for a Private read): his words are his wherever they appear, so an earlier
+    /// answer that echoes them is exempt as his typing is (the same marks and floors as the rest of `ownWords`).
+    var chatTyped: [String] = []
+    /// Everything the user typed in this request and in this chat (their own words: a mark in them is theirs to send).
+    var ownWords: [String] { messages.flatMap(\.typed) + [typedQuestion].compactMap { $0 } + chatTyped }
     /// Every picture in the request: this turn's and every carried message's.
     var allPictures: [ModelPicture] { messages.flatMap(\.pictures) + pictures }
     /// Every attached file in the request.

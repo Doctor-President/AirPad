@@ -1033,3 +1033,253 @@ extension ChatRemembersSelfTest {
     }
 }
 #endif
+
+#if DEBUG
+/// ★ Part K — the Private check never leaves a dead end (part `privatestop` of `-CloudKeysSelfTest`; synthetic entries only).
+/// Pure rows on `CloudBoundary.seal` / `ChatSession.sealDropping`; turn rows through `ChatSession.sendClaudeChat` with the
+/// canned-reply seam (`debugCannedClaudeReply`: nothing leaves the device, the sealed request is kept for the row to read).
+/// Rows print the rule and the place only — never the synthetic entry's title or words (they are synthetic, but the
+/// rows follow the rule the app does).
+extension ChatRemembersSelfTest {
+    static func privateStop(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        typealias T = CloudDraft.Turn
+        typealias M = ChatSession.Message
+        let saved = (entries: CloudBoundary.privateEntries, pictures: CloudBoundary.privatePictures, files: CloudBoundary.privateFiles,
+                     title: CloudBoundary.entryTitle, consent: CloudBoundary.hasConsent(.anthropic))
+        defer {
+            CloudBoundary.privateEntries = saved.entries; CloudBoundary.privatePictures = saved.pictures
+            CloudBoundary.privateFiles = saved.files; CloudBoundary.entryTitle = saved.title
+            if !saved.consent { CloudBoundary.withdrawConsent(.anthropic) }
+            ChatSession.debugCannedClaudeReply = nil; ChatSession.debugSentDrafts = []
+        }
+        CloudBoundary.recordConsent(.anthropic)
+        let privID = "9E1F0C55-AAAA-BBBB-CCCC-0000000000A1"
+        let title = "Lantern quay ledger"
+        let privateText = "The ferry keeper counts eleven lamps along the quay before the fog bell rings at dusk."
+        let mark = CloudBoundary.PrivateMark(id: privID, title: title, fileNames: ["lantern-quay.pdf"], text: privateText)
+        let shared = "5a1d0000shared0picture0bytes"
+        let look: UInt64 = 0x0F0F_F0F0_0F0F_F0F0
+        CloudBoundary.privateEntries = { [mark] }
+        CloudBoundary.entryTitle = { $0 == privID ? title : nil }
+        CloudBoundary.privatePictures = { CloudBoundary.PrivatePictures(sha: [shared], looks: [look], unreadable: 0,
+                                                                         shaOwner: [shared: privID], lookOwner: [look: privID]) }
+        CloudBoundary.privateFiles = { [] }
+        let f = CloudBoundary.fingerprints([mark])
+        let privateWords = " " + CloudBoundary.normalized(privateText) + " "
+        /// A row's detail may say the rule and the place; never the title or the words (checked).
+        func clean(_ s: String) -> Bool {
+            let l = s.lowercased()
+            return !l.contains(title.lowercased()) && !l.contains("eleven lamps") && !l.contains(privID.lowercased()) && !l.contains(privID.prefix(8).lowercased())
+        }
+
+        let pubID = "pub-harbour-sketchbook"
+        let pubBlock = "[1] Harbour sketchbook · authored by you · 2026-01-02 — read in full\nTide tables and gull counts for the harbour mouth."
+        let pubMaterial = "ENTRIES READ IN FULL (the complete text of your most relevant entries — answer from these):\n" + pubBlock
+        func pic(_ origin: ModelPicture.Origin, node: String?, source: String, sent: String, dHash: UInt64? = nil) -> ModelPicture {
+            ModelPicture(origin: origin, nodeID: node, label: origin == .attached ? "Attached picture" : "Harbour sketchbook", mediaType: "image/jpeg",
+                         data: Data([7, 7, 7]), width: 1, height: 1, sourceHash: source, sentHash: sent, dHash: dHash)
+        }
+        func draft(_ carry: [T] = [], material: String = pubMaterial, pictures: [ModelPicture] = [], chatTyped: [String] = []) -> CloudDraft {
+            var d = CloudDraft(model: "claude-sonnet-5-5", system: "You are the Librarian.",
+                               messages: CloudDraft.alternating(carry + [T(role: "user", content: material + "\n\nQuestion: What does it show?",
+                                                                            typed: ["What does it show?"])]),
+                               maxTokens: 10, typedQuestion: "What does it show?", readEntries: [CloudReadEntry(nodeID: pubID, title: "Harbour sketchbook")])
+            d.pictures = pictures
+            d.chatTyped = chatTyped
+            return d
+        }
+        func sealError(_ d: CloudDraft) async -> CloudBoundaryError? {
+            do { _ = try await CloudBoundary.seal(d); return nil } catch { return error as? CloudBoundaryError }
+        }
+
+        // K1 — the cause, reproduced: Private entries are hidden from the search, but the picture check matches by
+        // fingerprint, whoever's entry the picture came from. A public entry the search picked, whose picture has the same
+        // bytes as a Private entry's picture (or looks the same: a re-encoded or resized copy), is caught as "a picture
+        // that belongs to an entry marked Private" — and before Part K the whole request stopped, with only Retry.
+        let e1 = await sealError(draft(pictures: [pic(.entry, node: pubID, source: shared, sent: "sent-pub-1")]))
+        let e1clean = await sealError(draft())
+        t.row("K1 · cause: a search pick's picture with the same bytes as a Private entry's picture is caught by fingerprint (the pick itself is public; its text passes)",
+              e1?.isPrivatePicture == true && e1?.hit?.rule == .pictureByte && e1?.hit?.entryID == privID && e1clean == nil,
+              e1?.hit?.line ?? "not caught")
+        let e1b = await sealError(draft(pictures: [pic(.entry, node: pubID, source: "other-bytes", sent: "sent-pub-2", dHash: look ^ 0b1)]))
+        t.row("K1 · cause: the same picture re-encoded or resized (another file, the same look) is caught by its look, owner the Private entry",
+              e1b?.hit?.rule == .pictureLook && e1b?.hit?.entryID == privID, e1b?.hit?.line ?? "not caught")
+        var carriedPic = T(role: "user", content: "Question: Earlier?", typed: ["Earlier?"], sourceIDs: [UUID()])
+        carriedPic.pictures = [pic(.entry, node: pubID, source: shared, sent: "sent-pub-3")]
+        let e1c = await sealError(draft([carriedPic, T(role: "assistant", content: "A harbour.")], material: ""))
+        t.row("K1 · cause: the same picture carried from earlier in the chat is caught the same way, on every later request (placed in its message)",
+              e1c?.hit?.rule == .pictureByte && e1c?.hit?.messageIndex == 0, e1c?.hit?.line ?? "not caught")
+
+        // K2 — pure: sealDropping leaves out a pick's block, a carried packet's entry, a tool's result.
+        let privBlock = "[2] Pier notes · authored by you · 2026-01-01 — read in full\n" + privateText
+        let twoBlocks = "ENTRIES READ IN FULL (the complete text of your most relevant entries — answer from these):\n" + pubBlock + "\n\n———\n\n" + privBlock
+        let w0 = ChatSession.PrivateWork(carry: [], material: twoBlocks, facts: ClaudeChat.TurnFacts(), question: "What do they say?", pictures: [],
+                                         citations: [.init(index: 1, nodeID: pubID, title: "Harbour sketchbook", snippet: ""),
+                                                     .init(index: 2, nodeID: "pub-pier", title: "Pier notes", snippet: "")],
+                                         packetReads: [CloudReadEntry(nodeID: pubID, title: "Harbour sketchbook"), CloudReadEntry(nodeID: "pub-pier", title: "Pier notes")],
+                                         reads: [.init(id: pubID, whole: true, n: 1, at: 0), .init(id: "pub-pier", whole: true, n: 2, at: 0)])
+        func make(_ w: ChatSession.PrivateWork) -> CloudDraft {
+            CloudDraft(model: "claude-sonnet-5-5", system: "s", messages: CloudDraft.alternating(w.carry + [w.lastTurn]), maxTokens: 10,
+                       typedQuestion: w.question, readEntries: w.packetReads)
+        }
+        let r2 = try? await ChatSession.sealDropping(w0, make: make)
+        t.row("K2 · a first-pass pick whose text repeats a Private entry's words: that entry's block is left out, the other stays, the request goes",
+              r2 != nil && r2!.work.material.contains("Tide tables") && !r2!.work.material.contains("eleven lamps")
+                && r2!.work.packetReads.map(\.nodeID) == [pubID] && r2!.leftOut.first?.place == .thisTurn && r2!.leftOut.first?.entryID == privID,
+              r2.map { $0.leftOut.map(\.line).joined(separator: " | ") } ?? "stopped")
+        let carriedPacket = T(role: "user", content: twoBlocks + "\n\n(Today is Monday, January 5, 2026. This message carries 2 entries read in full.)\n\nQuestion: Earlier?",
+                              typed: ["Earlier?"], sourceIDs: [UUID()])
+        var wc = ChatSession.PrivateWork(carry: [carriedPacket, T(role: "assistant", content: "Tides.", sourceIDs: [UUID()])], material: "",
+                                         facts: ClaudeChat.TurnFacts(), question: "And now?", pictures: [], citations: [], packetReads: [], reads: [])
+        wc.facts.entriesWhole = 0
+        let rc = try? await ChatSession.sealDropping(wc, make: make)
+        t.row("K2 · a carried packet holding a Private entry's words: that entry is cut from it (by number), the rest of the chat goes",
+              rc != nil && rc!.work.carry[0].content.contains("Tide tables") && !rc!.work.carry[0].content.contains("eleven lamps")
+                && rc!.leftOut.first?.place == .carried, rc.map { $0.leftOut.map(\.line).joined(separator: " | ") } ?? "stopped")
+        var results: [[String: Any]] = [["type": "tool_result", "tool_use_id": "t1", "content": "[3] Pier notes\n" + privateText],
+                                        ["type": "tool_result", "tool_use_id": "t2", "content": "[4] Garden diary\nTomatoes want staking."]]
+        let toolHits = await ClaudeLoopState.leaveOutPrivateResults(&results, ownWords: [])
+        t.row("K2 · a tool's result holding a Private entry's words is replaced by a line saying so; the other result goes",
+              toolHits.count == 1 && toolHits[0].place == .toolResult && (results[0]["content"] as? String) == ClaudeLoopState.leftOutResultText
+                && (results[1]["content"] as? String)?.contains("Tomatoes") == true, toolHits.map(\.line).joined(separator: " | "))
+
+        // K5 — fewer false stops, by rule.
+        let echoTyped = "Remind me: the ferry keeper counts eleven lamps along the quay, right?"
+        let echo = T(role: "assistant", content: "Yes: the ferry keeper counts eleven lamps along the quay.")
+        let carriedEcho = await sealError(draft([T(role: "user", content: echoTyped, typed: [echoTyped]), echo], material: ""))
+        let leftOutEcho = await sealError(draft([T(role: "user", content: "Next?", typed: ["Next?"]), echo], material: "", chatTyped: [echoTyped]))
+        let notHis = await sealError(draft([T(role: "user", content: "Next?", typed: ["Next?"]), echo], material: ""))
+        t.row("K5a · an answer echoing his own earlier typing passes — carried, or left out of the request (his typing in this chat); words he never typed still stop",
+              carriedEcho == nil && leftOutEcho == nil && notHis?.hit?.place == .answer,
+              "carried \(carriedEcho?.hit?.line ?? "passes") · left out \(leftOutEcho?.hit?.line ?? "passes") · control \(notHis?.hit?.line ?? "passes")")
+        let common = [CloudBoundary.PrivateMark(id: "9E1F0C55-0000-0000-0000-0000000000B1", title: "Weekly notes", fileNames: [], text: ""),
+                      CloudBoundary.PrivateMark(id: "9E1F0C55-0000-0000-0000-0000000000B2", title: "Notes for the week", fileNames: [], text: ""),
+                      CloudBoundary.PrivateMark(id: "9E1F0C55-0000-0000-0000-0000000000B3", title: "My weekly notes", fileNames: [], text: "")]
+        let fc = CloudBoundary.fingerprints(common)
+        let commonHit = CloudBoundary.findPrivate(in: ["Here are your notes for the week: my weekly notes, and the weekly notes from May."], exempt: nil, fingerprints: fc)
+        CloudBoundary.privateEntries = { common }
+        var searchKept = false
+        if case .failure = await CloudBoundary.checkOutbound(name: AgentTools.webSearch, arguments: ["query": "notes for the week template"], ownWords: []) { searchKept = true }
+        CloudBoundary.privateEntries = { [mark] }
+        t.row("K5b · a common title (\"Weekly notes\", \"Notes for the week\", \"My weekly notes\") in an answer doesn't stop; the search-words title rule (fix 3) still keeps it from a search",
+              commonHit == nil && searchKept, "material \(commonHit ?? "passes") · search kept \(searchKept)")
+        // The true match still stops: an answer by one of his own models that had read the Private entry, in a chat moved
+        // to Claude, quoting its distinctive title or six words of it.
+        func ownModel(_ text: String) -> M {
+            var a = M(role: .assistant, text: text)
+            a.provenance = ChatProvenance(route: .host, model: "qwen3.5:9b", name: "Qwen 3.5 9B", library: true)
+            return a
+        }
+        let q0 = M(role: .user, text: "What's in my notes this week?")
+        let noLedger = CloudLedgerSnapshot(packets: [:], answerReads: [:])
+        func historyDraft(_ a: M) -> CloudDraft {
+            let h = ChatSession.claudeHistory([q0, a], record: nil, privateIDs: [], deletedIDs: [], ledger: noLedger)
+            return draft(h.turns, material: "", chatTyped: [q0.text])
+        }
+        let byTitle = await sealError(historyDraft(ownModel("Your Lantern quay ledger has three new lines.")))
+        let byWords = await sealError(historyDraft(ownModel("It says the keeper counts eleven lamps along the quay.")))
+        t.row("K5 · control: his own model's answer quoting a distinctive Private title, or six words of it, still stops (in an earlier answer)",
+              byTitle?.hit?.rule == .title && byTitle?.hit?.place == .answer && byWords?.hit?.rule == .words && byWords?.hit?.place == .answer,
+              "title \(byTitle?.hit?.line ?? "passed") · words \(byWords?.hit?.line ?? "passed")")
+        _ = f
+
+        // Turn rows: the real Claude turn (sendClaudeChat), with the canned reply — nothing leaves the device.
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        guard case .anthropic = ModelRouter.active else {
+            t.row("privatestop · the Claude route is ready for the turn rows (run with -DebugAnthropicKey)", false); return
+        }
+        ChatSession.debugCannedClaudeReply = "Here is the answer."
+        ChatSession.debugSentDrafts = []
+        func turn(_ q: String) -> ChatSession.ClaudeTurn { ChatSession.ClaudeTurn(displayText: q, opening: "You are the Librarian.", web: false) }
+
+        // K2 — a search pick's picture that is a Private entry's picture: the request goes without it, the text stays, the
+        // note is recorded with the question.
+        let chat2 = ChatSession()
+        var t2 = turn("What does the harbour sketchbook show?")
+        t2.material = pubMaterial
+        t2.citations = [.init(index: 1, nodeID: pubID, title: "Harbour sketchbook", snippet: "")]
+        t2.packetReads = [CloudReadEntry(nodeID: pubID, title: "Harbour sketchbook")]
+        t2.reads = [.init(id: pubID, whole: true, n: 1, at: 0)]
+        t2.pictures = [pic(.entry, node: pubID, source: shared, sent: "sent-pub-4")]
+        t2.facts.entriesWhole = 1; t2.facts.pictures = t2.pictures
+        let before2 = ChatSession.debugSentDrafts.count
+        await chat2.sendClaudeChat(t2)
+        let d2 = ChatSession.debugSentDrafts.count > before2 ? ChatSession.debugSentDrafts.last : nil
+        let q2 = chat2.messages.first { $0.role == .user }
+        let rec2 = q2.flatMap { ChatReading.shared.record(chat2.id)?.question($0.id) }
+        let a2 = chat2.messages.last { $0.role == .assistant }
+        t.row("K2 · a search pick's picture that is a Private entry's picture: sent without it (the entry's text kept), the note recorded under the answer",
+              d2 != nil && d2!.allPictures.isEmpty && d2!.messages.last?.content.contains("Tide tables") == true && rec2?.leftOut == [privID]
+                && a2 != nil && ChatReading.shared.question(answering: a2!.id, chat: chat2.id)?.leftOut?.count == 1
+                && chat2.lastError == nil && chat2.privateStop == nil
+                && PrivateLeftOutLine.line(items: 1, entries: 1) == "Left out 1 item from an entry marked Private",
+              d2 == nil ? "nothing sent: \(chat2.privateStop?.hit.line ?? chat2.lastError ?? "-")" : "pictures \(d2!.allPictures.count) · left out \(rec2?.leftOut?.count ?? 0)")
+
+        // K3 — a picture he attached that is a Private entry's picture: the stop names the entry, offers both ways on, no Retry.
+        let chat3 = ChatSession()
+        chat3.resendHandler = { [weak chat3] q in await chat3?.sendClaudeChat(turn(q)) }   // as the Librarian: the attachment was taken once
+        var t3 = turn("What is in this picture?")
+        t3.pictures = [pic(.attached, node: nil, source: shared, sent: "sent-att-1")]
+        t3.facts.pictures = t3.pictures
+        let before3 = ChatSession.debugSentDrafts.count
+        await chat3.sendClaudeChat(t3)
+        let stop3 = chat3.privateStop
+        let sent3 = ChatSession.debugSentDrafts.count > before3
+        t.row("K3 · an attached picture that is a Private entry's picture stops: the entry named (on screen), \"Continue without it\" and \"Open the entry\", no Retry",
+              !sent3 && stop3?.hit.entryID == privID && stop3?.headline.contains(title) == true && stop3?.canContinue == true
+                && stop3?.entryID == privID && stop3?.wayOn == .resend,
+              (stop3.map { "\($0.hit.line) · way on \($0.wayOn == .resend ? "ask again without it" : "other")" } ?? "no stop") + (sent3 ? " · SENT" : ""))
+        await chat3.continueWithoutPrivate()
+        let d3 = ChatSession.debugSentDrafts.count > before3 ? ChatSession.debugSentDrafts.last : nil
+        t.row("K3 · \"Continue without it\" asks again without the attached picture, and it goes",
+              d3 != nil && d3!.allPictures.isEmpty && chat3.privateStop == nil && chat3.messages.filter { $0.role == .user }.count == 1,
+              d3 == nil ? "nothing sent: \(chat3.privateStop?.hit.line ?? chat3.lastError ?? "-")" : "sent, pictures \(d3!.allPictures.count)")
+
+        // K4 — fault 2: a chat (made on fix-up 2's build: no sidecar record) whose earlier answer, by his own model, quotes six
+        // words of a Private entry. The next send stops once, naming the entry; "Continue without it" leaves that exchange
+        // out from then on (it stays on screen, marked) and the send goes; the next one goes too.
+        let chat4 = ChatSession()
+        let q41 = M(role: .user, text: "What did the ferry log say?")
+        let a41 = ownModel("It says the keeper counts eleven lamps along the quay before dusk.")
+        let q42 = M(role: .user, text: "Thanks. And the weather tomorrow?")
+        var a42 = M(role: .assistant, text: "Sunny, light wind.")
+        a42.provenance = ChatProvenance(route: .server, model: ChatProvenance.cloudTag("claude-sonnet-5-5"), name: "Claude Sonnet 5.5")
+        chat4.replaceMessagesForCopies([q41, a41, q42, a42])
+        chat4.resendHandler = { [weak chat4] q in await chat4?.sendClaudeChat(turn(q)) }
+        let noRecord = ChatReading.shared.record(chat4.id) == nil
+        let before4 = ChatSession.debugSentDrafts.count
+        await chat4.sendClaudeChat(turn("What should I pack for the trip?"))
+        let stop4 = chat4.privateStop
+        let sent4 = ChatSession.debugSentDrafts.count > before4
+        let excluded: [UUID] = { if case .exclude(let ids)? = stop4?.wayOn { return ids } else { return [] } }()
+        let matched4 = stop4?.hit.matched ?? ""
+        t.row("K4 · a chat stuck on fix-up 2's build: the send stops once, naming the entry and the six words (on screen); the way on leaves that exchange out",
+              noRecord && !sent4 && stop4?.hit.place == .answer && stop4?.hit.entryID == privID && stop4?.headline.contains(title) == true
+                && matched4.split(separator: " ").count == 6 && privateWords.contains(" " + matched4 + " ")
+                && Set(excluded) == [q41.id, a41.id] && stop4?.detail?.contains(matched4) == true,
+              (stop4?.hit.line ?? "no stop") + " · leaves out \(excluded.count) messages" + (sent4 ? " · SENT" : ""))
+        await chat4.continueWithoutPrivate()
+        let d4 = ChatSession.debugSentDrafts.count > before4 ? ChatSession.debugSentDrafts.last : nil
+        let text4 = d4.map { $0.messages.map(\.content).joined(separator: "\n") } ?? ""
+        let before4b = ChatSession.debugSentDrafts.count
+        await chat4.sendClaudeChat(turn("And a packing list for two days?"))
+        let d4b = ChatSession.debugSentDrafts.count > before4b ? ChatSession.debugSentDrafts.last : nil
+        t.row("K4 · \"Continue without it\": the send goes without that exchange (on screen it stays, marked \"Not sent to Claude…\"), and so does the next",
+              d4 != nil && !text4.contains("eleven lamps") && !text4.contains(q41.text) && text4.contains("Sunny")
+                && chat4.messages.contains { $0.id == a41.id } && chat4.isNotSentToClaude(a41.id) && chat4.privateStop == nil && d4b != nil,
+              d4 == nil ? "nothing sent: \(chat4.privateStop?.hit.line ?? chat4.lastError ?? "-")" : "sent · next \(d4b != nil ? "sent" : "stopped")")
+
+        // K6 — the log: one line per stop and per thing left out, with the rule and where; never words, the entry or its id.
+        let lines = PrivateCheckLog.recent
+        let stopped = lines.filter { $0.contains("stopped") }, leftOutLines = lines.filter { $0.contains("left out") }
+        let described = [String(describing: CloudBoundaryError.privateContent(stop4?.hit ?? .init(rule: .words, place: .answer))),
+                         WalkAway.describe(SealStopped(error: .privatePicture(stop3?.hit ?? .init(rule: .pictureByte, place: .picture)), wayOn: .resend))]
+        t.row("K6 · every stop and every left-out item logs one line with the rule and where, and no words, entry or id (the error's description too)",
+              !stopped.isEmpty && !leftOutLines.isEmpty && lines.allSatisfy { $0.contains("rule=") && $0.contains("where=") && clean($0) }
+                && described.allSatisfy(clean),
+              "\(stopped.count) stopped · \(leftOutLines.count) left out · e.g. \(stopped.last.map { String($0.dropFirst(9)) } ?? "-")")
+        for c in [chat2, chat3, chat4] { ChatReading.shared.removeChat(c.id) }
+    }
+}
+#endif

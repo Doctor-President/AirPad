@@ -2076,6 +2076,10 @@ final class ChatSession {
     #if DEBUG
     /// Self-test seam (review fix 6): runs while the cost card "waits" (after the choice, before the re-check).
     static var debugWhileCardWaited: (@MainActor () async -> Void)? = nil
+    /// Self-test seam (Part K): when set, a Claude chat turn sends nothing — the sealed request is kept here and this text is
+    /// the answer (the rows read exactly what would have gone, with no network).
+    static var debugCannedClaudeReply: String? = nil
+    static var debugSentDrafts: [CloudDraft] = []
     #endif
     /// When each chat's last Claude request went (the cache lasts 5 minutes from it, refreshed by each use).
     static var claudeCacheAt: [UUID: Date] = [:]
@@ -2375,6 +2379,9 @@ final class ChatSession {
             while finalAnswer == nil {
                 step += 1
                 beginAnswerStream(candidates: candidates(st))
+                #if DEBUG
+                if let canned = Self.debugCannedClaudeReply { Self.debugSentDrafts.append(st.sealed.draft); finalAnswer = canned; break }
+                #endif
                 if let recipe = WalkAway.claudeRecipe(st.sealed) {
                     walkAway.offerStep(recipe, next: Self.claudeContinuation(st.handedOver(shown: st.activities.count), executor: executor,
                                                                              messageID: streamingMessageID, library: library))

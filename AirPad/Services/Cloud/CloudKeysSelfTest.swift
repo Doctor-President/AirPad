@@ -13,6 +13,7 @@ import Foundation
 ///            40-character runs of their text. Positive control: the same scan over LOCAL packets with private
 ///            entries showing must find them.
 /// Parts: `-CloudOnly pure,net,canary` (default all). `review`: the s65 review fixes (rows named "fix N · …").
+/// `privatestop`: Part K — the Private check never leaves a dead end (rows "K1 · …" to "K6 · …", synthetic entries).
 @MainActor
 enum CloudKeysSelfTest {
     final class Rec {
@@ -47,6 +48,7 @@ enum CloudKeysSelfTest {
         if wants("copies") { await ChatRemembersSelfTest.copies(store: store, t: t) }       // chat remembers, Part E
         if wants("carry") { await ChatRemembersSelfTest.carry(store: store, t: t) }         // chat remembers, Part F
         if wants("review") { await ChatRemembersSelfTest.review(store: store, t: t); store.registerCloudBoundary() }   // review fixes (s65)
+        if wants("privatestop") { await ChatRemembersSelfTest.privateStop(store: store, t: t); store.registerCloudBoundary() }   // Part K
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
         return (["[CloudKeysSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")

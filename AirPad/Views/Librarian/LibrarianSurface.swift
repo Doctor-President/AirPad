@@ -330,6 +330,10 @@ struct LibrarianSurface: View {
         // G5 / Part H — a request for the chats (All chats, or one chat): handled once, also when the panel mounts.
         .onAppear { handleChatPanelRequest() }
         .onChange(of: router.chatPanelRequest) { _, _ in handleChatPanelRequest() }
+        // ★ Walk fix f — a chat that opens (an Ask sent from the search's composer, the resume button, a callout question) ends
+        // the search: the panel shows the transcript only when the search text is empty, so the old results drew where the
+        // chat should be (and came back on ‹). Typing a search while a chat shows is unchanged (no change of this flag).
+        .onChange(of: isViewingActiveChat) { _, inChat in if inChat, !router.librarian.searchText.isEmpty { router.librarian.searchText = "" } }
         // Review s66 closing fix 5 — on the surface itself (the pill mounts only with the composer's second row): when the
         // pill moves to a chat that has messages, the next chat's switch goes back to on.
         .onChange(of: pillShowsChatWithMessages) { _, withMessages in if withMessages { router.librarian.resetNextChat() } }
@@ -1533,13 +1537,15 @@ struct LibrarianSurface: View {
     private func searchResultsView(librarian: LibrarianState) -> some View {
         // ws-librarian-perf Part 1 — resolve IDs via an O(1) dictionary built once,
         // not `store.nodes.first(where:)` per row (was O(rows × nodes)).
+        // Walk fix f — an entry marked Private (while Private entries are hidden) leaves the results the moment it is marked:
+        // the results were computed before, so every row is resolved against the entries showing NOW.
         let byID: [String: Node] = Dictionary(
-            store.nodes.map { ($0.id, $0) },
+            store.hidingPrivate(store.nodes).map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let matches = librarian.searchMatches
-        let imageMatches = librarian.searchImageMatches
-        let related = librarian.searchRelated
+        let matches = librarian.searchMatches.filter { byID[$0.id] != nil }
+        let imageMatches = librarian.searchImageMatches.filter { byID[$0.nodeID] != nil }
+        let related = librarian.searchRelated.filter { byID[$0.nodeID] != nil }
         // Breathing room below the search field, matching `librarianHome`'s
         // top inset. The home VStack carries `.padding(.vertical, 16)`, so its
         // tiles sit 16pt below the pane top; the results VStack had none, so the

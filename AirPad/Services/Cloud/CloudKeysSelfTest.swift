@@ -55,6 +55,7 @@ enum CloudKeysSelfTest {
         if wants("asidecard") { await ChatRemembersSelfTest.setAsideCard(store: store, t: t) }   // s67 Part C fix
         if wants("searchcards") { await ChatRemembersSelfTest.searchCards(store: store, t: t); store.registerCloudBoundary() }   // s68 Part E
         if wants("firstpass") { await FirstPassSelfTest.run(store: store, t: t) }   // Part L (L4): Claude's first pass, measured
+        if wants("chatboundary") { await ChatBoundarySelfTest.run(store: store, t: t); store.registerCloudBoundary() }   // amend 12-28e
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
         return (["[CloudKeysSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")

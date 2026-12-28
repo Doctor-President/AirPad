@@ -493,6 +493,10 @@ def text_of(content):
     return "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
 
 
+# A message that asks Claude to look in the library ("look in my library …", "check my library for …").
+LIBRARY_CUE = r"(?:look in|check|search) my library"
+
+
 def tool_turn_impl(self, body, model, msgs):
     """A request with tools. Returns True when it answered (else the plain answer runs)."""
     tools = body["tools"]
@@ -508,7 +512,7 @@ def tool_turn_impl(self, body, model, msgs):
     lastc = last.get("content")
     continuing = last.get("role") == "assistant"          # pause_turn continuation
     has_results = last.get("role") == "user" and isinstance(lastc, list) and any(b.get("type") == "tool_result" for b in lastc)
-    library = any(t.get("name") == "search_library" for t in tools) and "look in my library" in q
+    library = any(t.get("name") == "search_library" for t in tools) and re.search(LIBRARY_CUE, q) is not None   # Part L: "check my library for …" too
     if not continuing and not has_results and not library and not any(c in q for c in SEARCH_CUES + ("forever",)):
         return False
     tc = (body.get("tool_choice") or {}).get("type")
@@ -627,7 +631,7 @@ def tool_turn_impl(self, body, model, msgs):
             tid = f"toolu_standin_lib_{int(time.time() * 1000)}"
             text_block("I'll look in your library.")
             start({"type": "tool_use", "id": tid, "name": "search_library", "input": {}})
-            words = re.sub(r"(?i)look in my library( for)?", "", question.split("Question:")[-1]).strip(" ?.") or question[:40]
+            words = re.sub("(?i)" + LIBRARY_CUE + "( for)?", "", question.split("Question:")[-1]).strip(" ?.") or question[:40]
             ev("content_block_delta", {"type": "content_block_delta", "index": idx[0], "delta": {"type": "input_json_delta", "partial_json": json.dumps({"query": words[:60]})}})
             stop()
             stop_reason = "tool_use"

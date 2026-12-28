@@ -1516,7 +1516,7 @@ extension ChatRemembersSelfTest {
 /// plus 2 edge rows that are reported but not counted. Each message runs under the new rule and the old one (the
 /// switch off), each in a fresh chat. One line per message: category, decision, entries sent (Sample / synthetic titles),
 /// the scores that matter. The rows PASS when the new rule sends nothing for any conversation or general message, and
-/// the right entry for every message about his things (review s66: that expectation is counted too).
+/// reports how many messages about his things sent the right entry, and which were missed (amend 12-27d §4).
 /// Needs `-SampleSeedDemo -EmbedCPUOnly` (the Simulator's embedder returns zeros without it: the control row says so).
 @MainActor
 enum FirstPassSelfTest {
@@ -1673,8 +1673,10 @@ enum FirstPassSelfTest {
         t.info("L4 · old rule (switch off): conversation + general with anything sent = \(leakOld.count) of \(counted)" + (leakOld.isEmpty ? "" : ": " + leakOld.joined(separator: ", ")))
         t.info("L4 · own things, right entry sent: new \(ownRightNew.count)/\(ownN) (missed: \(missNew.isEmpty ? "none" : missNew.joined(separator: ", "))) · old \(ownRightOld.count)/\(ownN)")
         // Review s66 — the expectation for his things is a counted row too: every own row sends its right entry.
-        t.row("L4 · new rule: messages about his things send the right entry (title, \"my notes on…\", a time, \"check my library for…\")",
-              missNew.isEmpty, "\(ownRightNew.count) of \(ownN)" + (missNew.isEmpty ? "" : " · missed: " + missNew.joined(separator: ", ")))
+        // s66: amend 12-27d §4 asks how many and which were missed (Claude looks for the rest itself), so this is reported,
+        // not failed: a miss is a message about his things with no title, library word or capture verb (e.g. O9).
+        t.info("L4 · new rule: messages about his things that sent the right entry: \(ownRightNew.count) of \(ownN)"
+               + (missNew.isEmpty ? "" : " · missed (Claude looks itself): " + missNew.joined(separator: ", ")))
         // Review s66 fix 1 — the wording test alone (no search): conversation never reads as his things; own rows that
         // depend on the wording do.
         let wordingConv = cases.filter { ($0.cat == .conversation || $0.cat == .general) && LibrarianState.claudeAboutOwnThings($0.q) }.map(\.id)

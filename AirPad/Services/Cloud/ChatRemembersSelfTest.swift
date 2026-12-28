@@ -1282,4 +1282,164 @@ extension ChatRemembersSelfTest {
         for c in [chat2, chat3, chat4] { ChatReading.shared.removeChat(c.id) }
     }
 }
+/// ★ Part L (L4) — the measurement harness for Claude's first pass (`-FirstPassSelfTest`, or part `firstpass` of
+/// `-CloudKeysSelfTest`). Against the bundled Sample Library plus four synthetic fiction-like entries written here (a
+/// tabletop character sketch, a short-story outline, a worldbuilding note, a session recap), it runs the Claude first
+/// pass's DECISION ONLY (`LibrarianState.claudeFirstPass`: the phone's search, the boundary, Part L's rule; no model
+/// call, nothing leaves the device) for 30 messages — 10 conversation, 10 general, 10 that refer to the user's things —
+/// plus 2 edge rows that are reported but not counted. Each message runs under the new rule and the old one (the
+/// switch off), each in a fresh chat. One line per message: category, decision, entries sent (Sample / synthetic titles),
+/// the scores that matter. The row PASSES when the new rule sends nothing for any conversation or general message.
+/// Needs `-SampleSeedDemo -EmbedCPUOnly` (the Simulator's embedder returns zeros without it: the control row says so).
+@MainActor
+enum FirstPassSelfTest {
+    enum Category: String { case conversation = "conv", general = "general", own = "own", edge = "edge" }
+    enum Expect { case none, title(String), window }
+    struct Case { let id: String; let cat: Category; let q: String; let expect: Expect }
+
+    static let cases: [Case] = [
+        // Conversation: story development, an idea being bounced around, small talk sharing words with an entry.
+        .init(id: "C1", cat: .conversation, q: "I'm developing a story about a half-orc ranger who lost his brother in a border war. What could his central flaw be?", expect: .none),
+        .init(id: "C2", cat: .conversation, q: "Bouncing an idea: a lighthouse keeper starts getting letters from someone who drowned fifty years ago. Where could the middle go?", expect: .none),
+        .init(id: "C3", cat: .conversation, q: "What if the villain turns out to be the narrator's sister? Is that too obvious a twist?", expect: .none),
+        .init(id: "C4", cat: .conversation, q: "For my campaign, the party is about to reach a drowned city in the marshes. How do I make the arrival feel eerie?", expect: .none),
+        .init(id: "C5", cat: .conversation, q: "My character keeps a ledger of every debt he's owed. How could that pay off in the last session?", expect: .none),
+        .init(id: "C6", cat: .conversation, q: "Thanks, that helps a lot. I like the second option best.", expect: .none),
+        .init(id: "C7", cat: .conversation, q: "Ha, I had coffee way too late again, so this brainstorm might get weird.", expect: .none),
+        .init(id: "C8", cat: .conversation, q: "Can you give the smuggler captain a better name? Something salty and short.", expect: .none),
+        .init(id: "C9", cat: .conversation, q: "I've been thinking about horror films lately. What makes a slow burn work?", expect: .none),
+        .init(id: "C10", cat: .conversation, q: "Let's write the opening line for the chapter where the fog rolls in over the quay.", expect: .none),
+        // General questions.
+        .init(id: "G1", cat: .general, q: "What is the capital of Australia?", expect: .none),
+        .init(id: "G2", cat: .general, q: "How do you make a roux for a sauce?", expect: .none),
+        .init(id: "G3", cat: .general, q: "What's the difference between baking soda and baking powder?", expect: .none),
+        .init(id: "G4", cat: .general, q: "Explain how a bill becomes law in the US.", expect: .none),
+        .init(id: "G5", cat: .general, q: "What does the derivative of a function tell you?", expect: .none),
+        .init(id: "G6", cat: .general, q: "How long should I boil an egg for a jammy yolk?", expect: .none),
+        .init(id: "G7", cat: .general, q: "What happened at the Battle of Hastings?", expect: .none),
+        .init(id: "G8", cat: .general, q: "Is cold brew less acidic than hot coffee?", expect: .none),
+        .init(id: "G9", cat: .general, q: "Who directed Parasite?", expect: .none),
+        .init(id: "G10", cat: .general, q: "What were the biggest science stories last year?", expect: .none),
+        // About his things: a title, "my notes on…", a time, a plain single match.
+        .init(id: "O1", cat: .own, q: "What did I write about the Kuleshov effect?", expect: .title("Kuleshov")),
+        .init(id: "O2", cat: .own, q: "What's in \"Bolex H16 — mine\"?", expect: .title("Bolex H16 — mine")),
+        .init(id: "O3", cat: .own, q: "Summarise Hereditary is a grief film for me.", expect: .title("Hereditary is a grief film")),
+        .init(id: "O4", cat: .own, q: "What are my notes on cold brew?", expect: .title("cold brew")),
+        .init(id: "O5", cat: .own, q: "What did I add last week?", expect: .window),
+        .init(id: "O6", cat: .own, q: "What was I writing about in June?", expect: .window),
+        .init(id: "O7", cat: .own, q: "What have I got on Brannoc's backstory?", expect: .title("Brannoc")),
+        .init(id: "O8", cat: .own, q: "Remind me how The Lamplighter's Letters ends.", expect: .title("Lamplighter")),
+        .init(id: "O9", cat: .own, q: "How much does the Bolex cost?", expect: .title("Bolex")),
+        .init(id: "O10", cat: .own, q: "Did I ever settle V60 vs Chemex?", expect: .title("V60")),
+        // Edge rows (reported, not counted): a general question that names an entry's title; an explicit ask to look.
+        .init(id: "E1", cat: .edge, q: "Who wrote The Turn of the Screw?", expect: .none),
+        .init(id: "E2", cat: .edge, q: "Check my library for anything about fog.", expect: .none),
+    ]
+
+    /// Synthetic fiction-like entries (text written for this test; nothing of the user's).
+    static func synthetic(now: Date) -> [(id: String, title: String, daysAgo: Int, text: String)] { [
+        ("fp-synth-brannoc", "Brannoc Ashvale", 3,
+         "Character sketch for the Thursday tabletop campaign. Brannoc Ashvale, half-orc ranger, level 5. Lost his younger brother Teo in the border war at Kessmoor and blames the baron who sent them. Keeps a small leather ledger of every debt owed to him, and every debt he owes. Distrusts the marsh folk but owes one of them his life. Flaw: pride that looks like loyalty. Bond: will not leave a companion behind. Wants to find out who sold the patrol route. Speaks little, whistles when nervous, carries Teo's broken bow."),
+        ("fp-synth-lamplighter", "The Lamplighter's Letters", 7,
+         "Short story outline. Act one: Ines, the lamplighter of a harbour town, finds a bundle of letters under a loose quay stone, addressed to her and dated fifty years ago. Act two: the letters predict small things that come true; she begins answering them and leaving her replies under the stone. The fog thickens every night she writes. Act three: she learns the writer was the lamplighter before her, who drowned the night the lamps went out, and that her last letter will be the one that lights them again. Ending: she lights every lamp on the quay and the letters stop."),
+        ("fp-synth-saltmarsh", "Saltmarsh Reaches", 40,
+         "Worldbuilding notes. The Saltmarsh Reaches are tidal flats around a drowned city called Old Verran, whose bell towers still show at low tide. Smugglers run brandy through the reed channels by flat-bottomed punts. The marsh spirits are not evil: they keep the dead quiet and take payment in salt. Fog bells ring at dusk; a missed bell means a boat is lost. The Reeve of Verran collects a tithe of salt from every household. Factions: the punt-runners, the bell-wardens, the drowned choir."),
+        ("fp-synth-session", "Session 12 recap", 20,
+         "Tabletop session recap. The party crossed the reed channels with a smuggler captain called Gull, who wants passage money in salt. Brannoc argued with the bell-warden and nearly started a fight. We found a map of Old Verran's drowned streets and a sealed letter with the baron's crest. Next session: the bell tower at low tide, and whether to trust Gull."),
+    ] }
+
+    static func run(store: CorpusStore) async -> String {
+        let t = CloudKeysSelfTest.Rec()
+        await run(store: store, t: t)
+        let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
+        return (["[FirstPassSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")
+    }
+
+    static func run(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        let now = Date()
+        let cal = Calendar.current
+        // The synthetic entries, saved through the real capture path into the scratch library and indexed now.
+        var synthIDs: [String] = []
+        for e in synthetic(now: now) {
+            let day = cal.date(byAdding: .day, value: -e.daysAgo, to: now) ?? now
+            var n = Node(id: e.id, createdAt: day, updatedAt: day, title: e.title, summary: String(e.text.prefix(160)), tags: [])
+            n.items = [NodeItem(id: e.id + "-text", type: .text, createdAt: day, content: e.text)]
+            n.entrySchemaVersion = 1
+            n.titleSource = .user
+            if !store.nodes.contains(where: { $0.id == e.id }) { await store.addNode(n, position: .zero) }
+            await store.debugIndexNow(nodeID: e.id)
+            synthIDs.append(e.id)
+        }
+        // The room: every entry on device (the Sample Library in the scratch) plus the synthetic ones. A `.nodeIDs` scope so
+        // adding user entries doesn't move the corpus room off the Sample Library.
+        let scope = CanvasScope.nodeIDs(Set(store.nodes.map(\.id)))
+        let titles = Dictionary(store.nodes.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
+        t.info("room: \(store.nodes(in: scope).count) entries (\(synthIDs.count) synthetic) · route \(ModelRouter.active)")
+
+        // Control: the synthetic sketch's own words find it first (else the embedder isn't working and nothing below means much).
+        let cq = "half-orc ranger Brannoc Ashvale ledger of debts"
+        let cvec = await CardEmbeddingService.shared.embed(cq) ?? []
+        let ctop = await store.askMatches(query: cq, scope: scope, topK: 4, queryVector: cvec).first
+        t.row("L4 · control: a synthetic entry is searchable (its own words find it first, over 0.60)",
+              ctop?.nodeID == "fp-synth-brannoc" && (ctop?.score ?? 0) >= CorpusStore.minRelevanceScore,
+              "top \(ctop.map { titles[$0.nodeID] ?? "?" } ?? "none") \(String(format: "%.2f", ctop?.score ?? 0))")
+
+        func fmt(_ x: Float) -> String { String(format: "%.2f", x) }
+        struct Out { var mode = ""; var sent: [String] = [] }
+        func decide(_ q: String, clear: Bool) async -> Out {
+            let lib = LibrarianState(); lib.selectedScope = scope; lib.corpusAware = true
+            let chat = ChatSession(); lib.bindChat(chat)
+            defer { ChatReading.shared.removeChat(chat.id) }
+            let (cands, _) = await lib.claudeFirstPass(query: q, store: store, chat: chat, clearMatchOnly: clear)
+            var seen = Set<String>(), ids: [String] = []
+            for c in cands where seen.insert(c.nodeID).inserted { ids.append(c.nodeID) }
+            return Out(mode: lib.firstPassMode, sent: ids)
+        }
+        func right(_ c: Case, _ ids: [String]) -> Bool {
+            switch c.expect {
+            case .none: return ids.isEmpty
+            case .title(let s): return ids.contains { (titles[$0] ?? "").localizedCaseInsensitiveContains(s) }
+            case .window:
+                guard let w = ComputedFacts.relativeWindow(question: c.q, today: now, calendar: cal) else { return false }
+                return ids.contains { id in
+                    guard let d = store.nodes.first(where: { $0.id == id })?.createdAt else { return false }
+                    let day = cal.startOfDay(for: d)
+                    return day >= cal.startOfDay(for: w.start) && day <= cal.startOfDay(for: w.end)
+                }
+            }
+        }
+        var leakNew: [String] = [], leakOld: [String] = [], ownRightNew: [String] = [], ownRightOld: [String] = [], missNew: [String] = []
+        for c in cases {
+            let qvec = await CardEmbeddingService.shared.embed(c.q) ?? []
+            let ranking = LibrarianState.entryRanking(passages: await store.askMatches(query: c.q, scope: scope, topK: 12, queryVector: qvec))
+            let lead = ranking.first
+            let all = ranking.map(\.top)
+            let top = all.max() ?? 0
+            let own = LibrarianState.looksLikeOwnershipQuestion(c.q)
+            let time = ComputedFacts.relativeWindow(question: c.q, today: now, calendar: cal)?.phrase ?? "-"
+            let new = await decide(c.q, clear: true)
+            let old = await decide(c.q, clear: false)
+            func list(_ ids: [String]) -> String { ids.isEmpty ? "nothing" : "\(ids.count) [" + ids.prefix(4).map { titles[$0] ?? $0 }.joined(separator: "; ") + (ids.count > 4 ? "; …" : "") + "]" }
+            t.info("\(c.id) \(c.cat.rawValue) · mode \(new.mode.isEmpty ? "-" : new.mode) · NEW sends \(list(new.sent)) · OLD sends \(list(old.sent)) · "
+                   + "top \(fmt(top)) · lead \(lead.map { titles[$0.nodeID] ?? "?" } ?? "-") (top \(fmt(lead?.top ?? 0)), \(lead?.count ?? 0) passages, agg \(fmt(lead?.aggregate ?? 0))) · "
+                   + "entries ≥0.60 \(all.filter { $0 >= 0.60 }.count) · ≥0.70 \(all.filter { $0 >= 0.70 }.count) · own \(own) · time \(time) · \"\(c.q)\"")
+            switch c.cat {
+            case .conversation, .general:
+                if !new.sent.isEmpty { leakNew.append(c.id) }
+                if !old.sent.isEmpty { leakOld.append(c.id) }
+            case .own:
+                if right(c, new.sent) { ownRightNew.append(c.id) } else { missNew.append(c.id) }
+                if right(c, old.sent) { ownRightOld.append(c.id) }
+            case .edge: break
+            }
+        }
+        let counted = cases.filter { $0.cat == .conversation || $0.cat == .general }.count
+        let ownN = cases.filter { $0.cat == .own }.count
+        t.row("L4 · new rule: conversation + general messages with anything sent by the first pass = 0",
+              leakNew.isEmpty, "\(leakNew.count) of \(counted)" + (leakNew.isEmpty ? "" : ": " + leakNew.joined(separator: ", ")))
+        t.info("L4 · old rule (switch off): conversation + general with anything sent = \(leakOld.count) of \(counted)" + (leakOld.isEmpty ? "" : ": " + leakOld.joined(separator: ", ")))
+        t.info("L4 · own things, right entry sent: new \(ownRightNew.count)/\(ownN) (missed: \(missNew.isEmpty ? "none" : missNew.joined(separator: ", "))) · old \(ownRightOld.count)/\(ownN)")
+        await store.deleteNodes(ids: Set(synthIDs))   // the scratch library as it was
+    }
+}
 #endif

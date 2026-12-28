@@ -1383,6 +1383,10 @@ final class CorpusStore {
             if ProcessInfo.processInfo.arguments.contains("-CloudKeysSelfTest") {
                 Task { @MainActor in SelfTestOut.log("CloudKeysSelfTest", await CloudKeysSelfTest.run(store: self)) }
             }
+            // Part L (L4) — Claude's first pass, decision only, on 30 messages (with -SampleSeedDemo -EmbedCPUOnly).
+            if ProcessInfo.processInfo.arguments.contains("-FirstPassSelfTest") {
+                Task { @MainActor in SelfTestOut.log("FirstPassSelfTest", await FirstPassSelfTest.run(store: self)) }
+            }
             // Vision — measured capability, the picture path, the Host / server / cloud routes, canary pictures.
             if ProcessInfo.processInfo.arguments.contains("-VisionSelfTest") {
                 Task { @MainActor in SelfTestOut.log("VisionSelfTest", await VisionSelfTest.run(store: self)) }
@@ -5239,6 +5243,17 @@ final class CorpusStore {
     /// absent). Actor-safe and never blocks a save: the embed hop can suspend
     /// for the lazy model load, so the card is re-read before writing to avoid
     /// clobbering a concurrent refresh.
+    #if DEBUG
+    /// Part L (L4) — a self-test's synthetic entry, searchable now: its passages embedded and its card built + embedded
+    /// (the save path only schedules both).
+    func debugIndexNow(nodeID: String) async {
+        guard let node = nodes.first(where: { $0.id == nodeID }) else { return }
+        await blockEmbedding.rebuild(node: node)
+        await refreshCard(forNodeID: nodeID)
+        await embedCardIfNeeded(forNodeID: nodeID)
+    }
+    #endif
+
     func embedCardIfNeeded(forNodeID nodeID: String) async {
         guard let current = await card(forNodeID: nodeID),
               current.embeddingVersion < CardEmbeddingService.currentEmbeddingVersion else { return }

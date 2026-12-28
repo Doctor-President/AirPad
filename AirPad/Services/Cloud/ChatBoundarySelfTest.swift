@@ -205,6 +205,8 @@ enum ChatBoundarySelfTest {
                   "new in A \(newInA.count) · answer \(aAnswer?.text.count ?? 0) chars · waiting \(waitingA)")
         }
         if c == .returnToB, r == .claude {   // only Claude's called-back copy is said (it was likely billed); his server's is free
+            // (Needs the stand-in slower than the 0.5 s bounce wait — run_boundary.sh's --delay 0.15 — or the copy finishes
+            // before it is called back: then it is "not used" and no line is due.)
             t.row("\(tag): it is his case — the copy was called back on return and the line under the answer says so, in A",
                   aAnswer?.walkAwayNote?.contains("called back when you returned") == true, aAnswer?.walkAwayNote ?? "no line")
         }

@@ -882,6 +882,9 @@ extension ChatRemembersSelfTest {
         // cancelled too.
         let dc = await Deadline.selfTestCancelRow()
         t.row("R2-5 · a caller already cancelled gets nil at once and no work starts; cancelled mid-wait, the work sees it", dc.ok, dc.detail)
+        // R3-8 — and its timer is cancelled too (nothing left sleeping).
+        let dtm = await Deadline.selfTestTimerRow()
+        t.row("R3-8 · a caller cancelled mid-wait leaves no Deadline timer sleeping", dtm.ok, dtm.detail)
 
         // ---- MARK: pure rows end; the rows below run a real Claude turn through the Librarian on the stand-in ----
         CloudBoundary.privateEntries = saved.entries

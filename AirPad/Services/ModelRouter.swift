@@ -3094,7 +3094,10 @@ enum Deadline {
             if c == nil { pending = .some(value) }
             let w = worker, tm = timer
             lock.unlock()
-            if timedOut { w?.cancel() } else { tm?.cancel() }
+            // ★ Review fix R3-8 — the timer is always cancelled (the work won, or the caller cancelled: no sleeping timer is
+            // left behind); the work when the timer or the caller won.
+            tm?.cancel()
+            if timedOut { w?.cancel() }
             c?.resume(returning: value)
         }
     }
@@ -3109,7 +3112,14 @@ enum Deadline {
             await withCheckedContinuation { (c: CheckedContinuation<T?, Never>) in
                 race.set(c)
                 race.start({ Task { let v = await work(); race.finish(v, timedOut: false) } },
-                           { Task { try? await Task.sleep(for: .seconds(max(0, seconds))); race.finish(nil, timedOut: true) } })
+                           { Task {
+                               #if DEBUG
+                               Deadline.timerLive(+1); defer { Deadline.timerLive(-1) }
+                               #endif
+                               try? await Task.sleep(for: .seconds(max(0, seconds)))
+                               guard !Task.isCancelled else { return }
+                               race.finish(nil, timedOut: true)
+                           } })
             }
         } onCancel: {
             race.finish(nil, timedOut: true)
@@ -3140,6 +3150,24 @@ enum Deadline {
     }
     /// Review fix R2-5's row: a caller already cancelled → nil at once and the work never starts; a caller cancelled
     /// mid-wait → nil promptly and the work sees its cancellation.
+    /// ★ Review fix R3-8 — timers still sleeping (DEBUG: the row's count).
+    nonisolated(unsafe) private static var liveTimers = 0
+    private static let liveLock = NSLock()
+    static func timerLive(_ d: Int) { liveLock.lock(); liveTimers += d; liveLock.unlock() }
+    static var debugLiveTimers: Int { liveLock.lock(); defer { liveLock.unlock() }; return liveTimers }
+    /// R3-8 — a caller cancelled mid-wait leaves no timer sleeping (before: the timer slept its whole time).
+    static func selfTestTimerRow() async -> (ok: Bool, detail: String) {
+        let before = debugLiveTimers
+        let task = Task { () -> Int? in await value(30) { () -> Int in try? await Task.sleep(for: .seconds(20)); return 1 } }
+        try? await Task.sleep(for: .milliseconds(150))
+        let during = debugLiveTimers - before
+        task.cancel()
+        _ = await task.value
+        try? await Task.sleep(for: .milliseconds(200))
+        let after = debugLiveTimers - before
+        return (during == 1 && after == 0, "timers sleeping: during \(during) · after the caller cancelled \(after)")
+    }
+
     static func selfTestCancelRow() async -> (ok: Bool, detail: String) {
         final class Flags: @unchecked Sendable {
             let lock = NSLock(); var started = false; var sawCancel = false

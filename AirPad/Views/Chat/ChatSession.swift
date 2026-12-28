@@ -4236,6 +4236,16 @@ extension ChatSession {
                     c.content = PacketCut.remove([n], from: turn.content)
                     if c.content != turn.content, !holds(c) { cut = c; cutNumber = n; break }
                 }
+                if cut == nil, turn.content.hasPrefix(heldAgainHeading) {
+                    // ★ Review s67 9 — the held block, where no one entry's block clears it: the whole block leaves this request
+                    // (an empty turn is dropped when the request is built), and its source questions are NOT marked "as typed"
+                    // (the block is built again next time, and checked again).
+                    var c = turn
+                    c.content = ""
+                    w.carry[k] = c
+                    changed = true
+                    continue
+                }
                 if cut == nil {
                     // Not one entry's block: that question goes as typed (its pictures and files are checked on their own).
                     var c = turn

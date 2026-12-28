@@ -843,6 +843,31 @@ extension ChatRemembersSelfTest {
                         && qb?.toolReads?.map(\.id) == ["e-ferry"] && qa?.cut == [3] && qb?.cut == [3],
                       "inFront \(qa?.inFront ?? []) / \(qb?.inFront ?? []) · tool \(qa?.toolReads?.map(\.id) ?? []) · cut \(qa?.cut ?? [])")
             }
+            // ★ Review s67 9 — the held block where no one entry's block clears the match (two held entries repeat it): the whole
+            // block leaves this request, the request goes, and no source question is marked "as typed".
+            do {
+                let saved9 = CloudBoundary.privateEntries
+                defer { CloudBoundary.privateEntries = saved9 }
+                CloudBoundary.privateEntries = { [mark] }
+                let twoDup = ["e-tide": ChatSession.HeldText(title: "Tide table", text: "HELD-PROBE high water at six"),
+                              "e-dup": ChatSession.HeldText(title: "Harbour copy", text: "A copy: " + mark.text),
+                              "e-dup2": ChatSession.HeldText(title: "Harbour copy two", text: "Again: " + mark.text)]
+                var r9 = rec
+                r9.questions[1].reads += [.init(id: "e-dup", whole: true, n: 3, at: 0), .init(id: "e-dup2", whole: true, n: 4, at: 0)]
+                let hd = ChatSession.claudeHistory(chatP, record: r9, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger, heldTexts: twoDup)
+                let w = ChatSession.PrivateWork(carry: hd.turns, material: "", facts: ClaudeChat.TurnFacts(), question: "And the tides tomorrow?",
+                                                pictures: [], citations: [], packetReads: [], reads: [])
+                func mk(_ w: ChatSession.PrivateWork) -> CloudDraft {
+                    CloudDraft(model: "claude-sonnet-5-5", system: "s", messages: CloudDraft.alternating(w.carry + [w.lastTurn]), maxTokens: 10,
+                               typedQuestion: w.question, readEntries: w.packetReads)
+                }
+                let res = try? await ChatSession.sealDropping(w, make: mk)
+                let sent = res.map { mk($0.work).messages.map(\.content).joined(separator: "\n") } ?? ""
+                t.row("review s67 9 · a held block no single entry cut clears: the whole block leaves this request, the request goes, nothing is marked as typed",
+                      res != nil && !sent.contains(ChatSession.heldAgainHeading) && !sent.contains("eleven lamps") && res?.work.carriedCuts.isEmpty == true
+                        && res?.leftOut.count == 1,
+                      res.map { "left out \($0.leftOut.count) · cuts \($0.work.carriedCuts.count) · block sent \(sent.contains(ChatSession.heldAgainHeading))" } ?? "stopped")
+            }
             // A chat begun on his own model (which carried the entry), then moved to Claude.
             let l1 = M(role: .user, text: "What's in my ferry ledger?", modelText: "Some of your notes were retrieved for you:\n[1] Ferry ledger · authored by you\nPRIVATE-PROBE the ferry keeper owes nine crowns\n\nQuestion: What's in my ferry ledger?")
             let la1 = localAnswer("The keeper owes nine crowns.")

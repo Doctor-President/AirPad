@@ -18,7 +18,9 @@ enum ChatBoundarySelfTest {
     enum Case: String { case returnToB = "ask in A, leave, return with B open", launcher = "return to the launcher",
                         deleted = "return with A deleted", leaveFromB = "ask in A, start B, leave from B" }
 
-    static func run(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+    /// `entryOnly` — part `chatentry`: only review s69's rows (the entry points, the offers, one turn at a time, the
+    /// continuation, the small models' history) and the control.
+    static func run(store: CorpusStore, t: CloudKeysSelfTest.Rec, entryOnly: Bool = false) async {
         let d = UserDefaults.standard
         let saved = (route: ModelRouter.chosenRoute, card: d.object(forKey: "PlanCardAuto"), stub: d.string(forKey: "StubAnswerModels"),
                      slow: d.object(forKey: "StubAnswerDelayMS"), endpoint: d.string(forKey: "DebugEndpointURL"),
@@ -28,6 +30,7 @@ enum ChatBoundarySelfTest {
             d.set(saved.card, forKey: "PlanCardAuto"); d.set(saved.stub, forKey: "StubAnswerModels"); d.set(saved.slow, forKey: "StubAnswerDelayMS")
             d.set(saved.endpoint, forKey: "DebugEndpointURL"); d.set(saved.model, forKey: "DebugEndpointModel"); d.set(saved.onDevice, forKey: "StubOnDeviceModel")
             ChatSession.debugMidTurn = nil
+            d.removeObject(forKey: "ChatEntryOldPaths")
         }
         d.set("send", forKey: "PlanCardAuto")
         var routes: [Route] = []
@@ -35,13 +38,24 @@ enum ChatBoundarySelfTest {
         if serverURL != nil { routes.append(.server) } else { t.info("chat boundary: server rows need -BoundaryServerURL (fake_server.py)") }
         if HostPairing.load() != nil { routes.append(.mac) } else { t.info("chat boundary: Mac rows need -FakeHostPairing YES") }
         routes.append(.apple)
-        for r in routes {
-            for c in [Case.returnToB, .launcher, .deleted, .leaveFromB] { await runCase(r, c, store: store, t: t) }
+        if !entryOnly {
+            for r in routes {
+                for c in [Case.returnToB, .launcher, .deleted, .leaveFromB] { await runCase(r, c, store: store, t: t) }
+            }
+            await guardRows(t)
+            await repairRows(t)
+            if routes.contains(.claude) { for o in ["A", "B", "C", "C-old", "D"] { await privateOrder(o, store: store, t: t) } }
+            if routes.contains(.server), routes.contains(.claude) { await privateCanary(store: store, t: t) }
         }
-        await guardRows(t)
-        await repairRows(t)
-        if routes.contains(.claude) { for o in ["A", "B", "C", "C-old", "D"] { await privateOrder(o, store: store, t: t) } }
-        if routes.contains(.server), routes.contains(.claude) { await privateCanary(store: store, t: t) }
+        // ★ Review s69.
+        if routes.contains(.claude) {
+            await entryControl(store: store, t: t)
+            for e in [Entry.sample, .web, .read] { await entryCase(e, store: store, t: t) }
+            await offerRows(store: store, t: t)
+            await oneTurnAtATime(store: store, t: t)
+        }
+        await continuationRow(store: store, t: t)
+        if routes.contains(.server) { await smallModelHistoryRow(store: store, t: t) }
         t.info("chat boundary: \(ChatBoundary.refusedCount) message(s) refused by the guard in this run")
     }
 
@@ -497,6 +511,259 @@ enum ChatBoundarySelfTest {
               "server read it \(serverRead) · \(bodies.count) Claude requests · \(leaks) leaks · stopped \(chat.privateStop != nil)")
         if let a = chats.chats.first(where: { $0.messages.contains { $0.text.contains("QZSERVER") } }) { chats.delete(id: a.id) }
         chats.delete(id: bID)
+    }
+    // MARK: - ★ Review s69 — every way a turn starts is bound to its chat
+
+    enum Entry: String { case sample = "the Sample's tap-to-send", web = "\"Search the web instead\"", read = "\"Read it in full\"" }
+
+    /// Two chats on one session (as the app's `AppRouter.chat`): B with its own exchange, then A with one; A is open.
+    static func twoChats(store: CorpusStore) async -> (chats: ChatStore, chat: ChatSession, lib: LibrarianState, aID: UUID, bID: UUID,
+                                                         aBefore: Set<UUID>, bOwn: [UUID], bChat: Chat)? {
+        let chats = ChatStore(); await chats.loadIfNeeded()
+        let chat = ChatSession(); chat.store = chats
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+        lib.installResendHandler(chat: chat, store: store)
+        lib.bindChat(chat)
+        chat.startNew()
+        await ask("QZBRAVO what is a neap tide, in two lines?", chat: chat, lib: lib, store: store)
+        let bID = chat.id, bOwn = chat.messages.map(\.id)
+        chat.startNew()
+        await ask("QZALPHA tell me about spring tides in a few lines.", chat: chat, lib: lib, store: store)
+        let aID = chat.id
+        guard let bChat = chats.chats.first(where: { $0.id == bID }), aID != bID, !bOwn.isEmpty else { return nil }
+        return (chats, chat, lib, aID, bID, Set(chat.messages.map(\.id)), bOwn, bChat)
+    }
+
+    /// Start `e` in A the way the surface does; B is opened at the answer's first words (outside the turn).
+    static func startEntry(_ e: Entry, chat: ChatSession, lib: LibrarianState, store: CorpusStore) {
+        switch e {
+        case .sample: lib.startAsk("QZALPHA what do the sample entries say about tides?", store: store, chat: chat)
+        case .web:
+            lib.pendingWebSearchOffer = "QZALPHA latest news about spring tides"
+            lib.startWebSearchOffer(store: store, chat: chat)
+        case .read:
+            let n = store.nodes.first { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 }
+            lib.pendingReadInFullOffer = .init(query: "QZALPHA tell me about spring tides in a few lines.", nodeID: n?.id ?? "", title: n?.title ?? "")
+            lib.startReadInFullOffer(store: store, chat: chat)
+        }
+    }
+
+    /// The control: the Sample's tap-to-send as at ec82e054 (a bare `Task`, no binding): the answer lands in B.
+    static func entryControl(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.claude)
+        guard let s = await twoChats(store: store) else { t.row("s69 control: set up (two chats)", false); return }
+        var switched = false
+        ChatSession.debugMidTurn = { await outside { s.chat.load(s.bChat); switched = true } }
+        UserDefaults.standard.set(true, forKey: "ChatEntryOldPaths")
+        startEntry(.sample, chat: s.chat, lib: s.lib, store: store)
+        // The old path takes no part in the session's turn bookkeeping: wait for the answer itself.
+        let t0 = Date()
+        while Date().timeIntervalSince(t0) < 60 {
+            try? await Task.sleep(for: .milliseconds(200))
+            if switched, !s.chat.isStreaming, s.chat.messages.map(\.id) != s.bOwn { break }
+        }
+        try? await Task.sleep(for: .milliseconds(800))
+        UserDefaults.standard.removeObject(forKey: "ChatEntryOldPaths")
+        ChatSession.debugMidTurn = nil
+        let onB = s.chat.id == s.bID ? s.chat.messages : []
+        let savedB = s.chats.chats.first { $0.id == s.bID }?.messages ?? []
+        let landed = onB.map(\.id) != s.bOwn && onB.contains { $0.role == .assistant && !s.bOwn.contains($0.id) }
+        t.row("s69 control · \(Entry.sample.rawValue) as at ec82e054 (a bare Task): A's answer lands in B (on screen, saved) — the entry rows below fail there",
+              switched && landed && savedB.map(\.id) != s.bOwn, "switched \(switched) · on B's screen +\(onB.count - s.bOwn.count) · B saved \(savedB.count) vs \(s.bOwn.count)")
+        for id in [s.aID, s.bID, s.chat.id] { s.chats.delete(id: id) }
+        s.chat.startNew()
+    }
+
+    static func entryCase(_ e: Entry, store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.claude)
+        let tag = "s69 entry · \(e.rawValue)"
+        guard let s = await twoChats(store: store) else { t.row("\(tag): set up (two chats)", false); return }
+        let chat = s.chat, lib = s.lib
+        let unboundBefore = ChatSession.debugUnboundStarts
+        var switched = false, bScreenDuring: [UUID] = [], shownInB = false, offerInB = false
+        ChatSession.debugMidTurn = {
+            await outside {
+                chat.load(s.bChat)
+                switched = true
+                bScreenDuring = chat.messages.map(\.id)
+                shownInB = chat.isStreaming || chat.pendingUser != nil
+                offerInB = lib.pendingWebSearchOffer != nil || lib.pendingReadInFullOffer != nil
+            }
+        }
+        startEntry(e, chat: chat, lib: lib, store: store)
+        await settle(chat)
+        ChatSession.debugMidTurn = nil
+        guard switched else { t.row("\(tag): B was opened mid-turn", false, chat.lastError ?? "the turn never reached its answer"); return }
+        try? await Task.sleep(for: .milliseconds(500))
+        let savedA = s.chats.chats.first { $0.id == s.aID }
+        let newInA = (savedA?.messages ?? []).filter { !s.aBefore.contains($0.id) }
+        let aAnswer = newInA.last { $0.role == .assistant && !$0.text.isEmpty }
+        t.row("\(tag): started in A, B opened before the answer landed — the answer is in A (saved), its row shows an answer is waiting; it started through startTurn",
+              newInA.contains { $0.role == .user && $0.text.contains("QZALPHA") } && aAnswer != nil && ChatAnswerWaiting.shared.has(s.aID)
+                && ChatSession.debugUnboundStarts == unboundBefore,
+              "new in A \(newInA.count) · answer \(aAnswer?.text.count ?? 0) chars · unbound starts \(ChatSession.debugUnboundStarts - unboundBefore)")
+        let screen = chat.messages
+        t.row("\(tag): B's screen shows nothing of A (during and after), and no offer of A's shows in B",
+              bScreenDuring == s.bOwn && !shownInB && !offerInB && chat.id == s.bID && !screen.contains { $0.text.contains("QZALPHA") }
+                && lib.pendingWebSearchOffer == nil && lib.pendingReadInFullOffer == nil,
+              "during \(bScreenDuring.count)/\(s.bOwn.count) · writing shown \(shownInB) · offer \(offerInB) · now \(screen.count)")
+        t.row("\(tag): B's saved file holds only B's messages", s.chats.chats.first { $0.id == s.bID }?.messages.map(\.id) == s.bOwn)
+        let m = mark()
+        await ask("QZBRAVO and one more line on it?", chat: chat, lib: lib, store: store)
+        let reqs = requests(since: m).filter { !$0.contains("Give this conversation a short title") }
+        let aWords = [aAnswer?.text].compactMap { $0 }.filter { $0.count > 20 && !chat.messages.map(\.text).contains($0) }
+        let enc = { (x: String) in String(decoding: (try? JSONSerialization.data(withJSONObject: [x])) ?? Data(), as: UTF8.self).dropFirst(2).dropLast(2) }
+        t.row("\(tag): B's next request carries nothing of A (bytes as sent)",
+              !reqs.isEmpty && !reqs.contains { b in b.contains("QZALPHA") || aWords.contains { b.contains(enc($0)) } },
+              "\(reqs.count) request(s)")
+        for id in [s.aID, s.bID] { s.chats.delete(id: id) }
+        chat.startNew()
+    }
+
+    /// The offers belong to the chat whose answer they are under.
+    static func offerRows(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.claude)
+        typealias M = ChatSession.Message
+        let chats = ChatStore(); await chats.loadIfNeeded()
+        let chat = ChatSession(); chat.store = chats
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+        lib.installResendHandler(chat: chat, store: store); lib.bindChat(chat)
+        let aID = UUID(), bID = UUID(), now = Date()
+        let aMsgs = [M(role: .user, text: "QZALPHA what changed this week?"), M(role: .assistant, text: "QZALPHA nothing in the library covers it.")]
+        let bMsgs = [M(role: .user, text: "QZBRAVO what is a neap tide?"), M(role: .assistant, text: "QZBRAVO a small tide.")]
+        chats.upsert(Chat(id: aID, title: "QZALPHA", createdAt: now, updatedAt: now, messages: aMsgs))
+        chats.upsert(Chat(id: bID, title: "QZBRAVO", createdAt: now, updatedAt: now, messages: bMsgs))
+        guard let a = chats.chats.first(where: { $0.id == aID }), let b = chats.chats.first(where: { $0.id == bID }) else { t.row("s69 offers: set up", false); return }
+        chat.load(a)
+        let n = store.nodes.first { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 }
+        lib.pendingWebSearchOffer = "QZALPHA latest news this week"
+        lib.pendingReadInFullOffer = .init(query: "QZALPHA what changed this week?", nodeID: n?.id ?? "", title: n?.title ?? "")
+        let shownInA = lib.pendingWebSearchOffer != nil && lib.pendingReadInFullOffer != nil
+        chat.load(b)
+        let hiddenInB = lib.pendingWebSearchOffer == nil && lib.pendingReadInFullOffer == nil
+        // A turn of A's still running while B is open (parked) makes its offer: stamped with A, not shown in B.
+        ChatTurnScope.$current.withValue(ChatTurnScope(session: ObjectIdentifier(chat), chat: aID)) {
+            lib.pendingWebSearchOffer = "QZALPHA latest news, from the parked turn"
+        }
+        let parkedHidden = lib.pendingWebSearchOffer == nil
+        let bodies = AnthropicClient.debugBodies.count
+        lib.startWebSearchOffer(store: store, chat: chat)
+        lib.startReadInFullOffer(store: store, chat: chat)
+        await lib.acceptReadInFullOffer(store: store, chat: chat)   // a caller that reaches the accept itself: still refused
+        try? await Task.sleep(for: .milliseconds(800))
+        let nothingInB = !chat.isTurnBusy && chat.messages.map(\.id) == bMsgs.map(\.id) && AnthropicClient.debugBodies.count == bodies
+        chat.load(a)
+        let backInA = lib.pendingWebSearchOffer == "QZALPHA latest news, from the parked turn" && lib.pendingReadInFullOffer != nil
+        t.row("s69 offers · an offer made in A (and one a turn of A's makes while B is open) doesn't show in B; tapped there it does nothing (no re-ask, no turn removed, nothing sent); back in A it shows again",
+              shownInA && hiddenInB && parkedHidden && nothingInB && backInA,
+              "A \(shownInA) · hidden in B \(hiddenInB) · parked hidden \(parkedHidden) · nothing in B \(nothingInB) · back in A \(backInA)")
+        lib.pendingWebSearchOffer = nil; lib.pendingReadInFullOffer = nil
+        for id in [aID, bID] { chats.delete(id: id) }
+        chat.startNew()
+    }
+
+    /// Finding 2 — a question asked in B while A's answer is still written waits for it (one turn at a time on the session),
+    /// then both answers are whole, each in its own chat.
+    static func oneTurnAtATime(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.claude)
+        guard let s = await twoChats(store: store) else { t.row("s69 one turn at a time: set up", false); return }
+        let chat = s.chat, lib = s.lib
+        let q2 = "QZBRAVO and a second line on it?"
+        var waited = false, sentWhileWaiting = true
+        ChatSession.debugMidTurn = {
+            await outside { chat.load(s.bChat) }
+            let before = AnthropicClient.debugBodies.count
+            await outside { lib.startAsk(q2, store: store, chat: chat) }
+            try? await Task.sleep(for: .milliseconds(700))   // A's turn is held here: B's question must not go meanwhile
+            await outside {
+                waited = chat.runningTurnChat == s.aID && chat.pendingUser == q2
+                sentWhileWaiting = AnthropicClient.debugBodies.count != before
+            }
+        }
+        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
+        let t0 = Date()
+        while Date().timeIntervalSince(t0) < 90 {
+            await settle(chat)
+            if chat.messages.contains(where: { $0.role == .user && $0.text == q2 }), chat.runningTurnChat == nil, !chat.isStreaming { break }
+        }
+        ChatSession.debugMidTurn = nil
+        try? await Task.sleep(for: .milliseconds(500))
+        func whole(_ m: ChatSession.Message?) -> Bool {
+            guard let x = m?.text else { return false }
+            return x.components(separatedBy: "Stand-in answer from").count == 2 && x.hasSuffix("(stand-in).")
+        }
+        let aNew = (s.chats.chats.first { $0.id == s.aID }?.messages ?? []).filter { !s.aBefore.contains($0.id) }
+        let bNow = chat.messages
+        let bTail = Array(bNow.dropFirst(s.bOwn.count))
+        t.row("s69 one turn at a time · a question asked in B while A's answer is written waits (nothing sent) until A's ends; then each answer is whole, in its own chat",
+              waited && !sentWhileWaiting && chat.id == s.bID && Array(bNow.prefix(s.bOwn.count)).map(\.id) == s.bOwn
+                && bTail.first?.text == q2 && whole(bTail.last { $0.role == .assistant })
+                && whole(aNew.last { $0.role == .assistant }) && !bNow.contains { $0.text.contains("QZALPHA") }
+                && !aNew.contains { $0.text.contains("QZBRAVO") },
+              "waited \(waited) · sent while waiting \(sentWhileWaiting) · B +\(bTail.count) · A +\(aNew.count)")
+        for id in [s.aID, s.bID] { s.chats.delete(id: id) }
+        chat.startNew()
+    }
+
+    /// Finding 4 — a continuation whose chat is left mid-stream saves its whole text (Apple's model, the stub).
+    static func continuationRow(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.apple)
+        typealias M = ChatSession.Message
+        let chats = ChatStore(); await chats.loadIfNeeded()
+        let chat = ChatSession(); chat.store = chats
+        let aID = UUID(), bID = UUID(), now = Date()
+        var partial = M(role: .assistant, text: "QZCONT Tides rise and"); partial.isPartial = true
+        chats.upsert(Chat(id: aID, title: "QZCONT", createdAt: now, updatedAt: now, messages: [M(role: .user, text: "QZCONT tell me about tides"), partial]))
+        chats.upsert(Chat(id: bID, title: "QZBRAVO", createdAt: now, updatedAt: now,
+                          messages: [M(role: .user, text: "QZBRAVO what is a neap tide?"), M(role: .assistant, text: "QZBRAVO a small tide.")]))
+        guard let a = chats.chats.first(where: { $0.id == aID }), let b = chats.chats.first(where: { $0.id == bID }) else { t.row("s69 continuation: set up", false); return }
+        chat.load(a)
+        var switched = false
+        ChatSession.debugMidTurn = { await outside { chat.load(b); switched = true } }
+        Task { await chat.continuePartial() }   // as the row's Continue button
+        await settle(chat)
+        ChatSession.debugMidTurn = nil
+        try? await Task.sleep(for: .milliseconds(500))
+        let last = chats.chats.first { $0.id == aID }?.messages.last
+        let text = last?.text ?? ""
+        t.row("s69 continuation · Continue in A, B opened mid-stream: A's answer is saved whole (its first words too, not only what came after the switch), finished; B holds nothing of it",
+              switched && text.hasPrefix("QZCONT Tides rise and") && text.contains("QZSTUB") && text.trimmingCharacters(in: .whitespaces).hasSuffix("(stub).") && last?.isPartial == nil
+                && chat.id == bID && !chat.messages.contains { $0.text.contains("QZCONT") },
+              "switched \(switched) · saved \(text.count) chars · first words kept \(text.contains("QZSTUB"))")
+        for id in [aID, bID] { chats.delete(id: id) }
+        chat.startNew()
+    }
+
+    /// Finding 6 — a mixed chat (a Claude answer with a mark no source stands behind, then a question to his server): the
+    /// server's request carries the answer as it did before s68 (no `[#n]`); Claude's own carry keeps the mark.
+    static func smallModelHistoryRow(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.server)
+        typealias M = ChatSession.Message
+        let chats = ChatStore(); await chats.loadIfNeeded()
+        let chat = ChatSession(); chat.store = chats
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = false
+        lib.installResendHandler(chat: chat, store: store); lib.bindChat(chat)
+        let id = UUID(), now = Date()
+        var claude = M(role: .assistant, text: "QZMIX a neap tide is a small one [#4] and comes twice a month.")
+        claude.provenance = ChatProvenance(route: .server, model: ChatProvenance.cloudTag("claude-sonnet-5-5"), name: "Claude Sonnet 5.5")
+        let msgs = [M(role: .user, text: "QZMIX what is a neap tide?"), claude]
+        chats.upsert(Chat(id: id, title: "QZMIX", createdAt: now, updatedAt: now, messages: msgs))
+        guard let c = chats.chats.first(where: { $0.id == id }) else { t.row("s69 small-model history: set up", false); return }
+        chat.load(c)
+        let m = mark()
+        await ask("QZMIX and in one line?", chat: chat, lib: lib, store: store)
+        let reqs = requests(since: m).filter { !$0.contains("Give this conversation a short title") }
+        let carried = reqs.contains { $0.contains("QZMIX a neap tide is a small one and comes twice a month.") }
+        let marked = reqs.contains { $0.contains("[#") }
+        let claudeCarry = ChatSession.claudeHistory(msgs, record: nil, privateIDs: [], deletedIDs: [], ledger: CloudLedger.shared, chat: id)
+        // Claude's carry is its own derivation (`carriedAnswer`, untouched): a plain mark goes back as [n] only when the chat
+        // numbers that entry, else it is left out there too.
+        let claudeKeeps = claudeCarry.turns.contains { $0.role == "assistant" && $0.content == ChatSession.carriedAnswer(claude, marks: nil) }
+        t.row("s69 small-model history · a Claude answer with a mark no source stands behind, then his server: the server's request has no [#n] (the answer as before s68); Claude's own carry is its own derivation, unchanged",
+              !reqs.isEmpty && carried && !marked && claudeKeeps,
+              "\(reqs.count) request(s) · answer carried as before \(carried) · [#n] in request \(marked) · Claude's carry unchanged \(claudeKeeps)")
+        chats.delete(id: id)
+        chat.startNew()
     }
 }
 #endif

@@ -714,6 +714,11 @@ final class LibrarianState {
     /// LibrarianState owns retrieval + prompt construction; the composed turn is
     /// handed to the dumb `ChatSession` streaming lane (which owns the transcript).
     func groundedSend(query rawQuery: String, store: CorpusStore, chat: ChatSession) async {
+        // ★ Review s69 (finding 1) — a Librarian turn always runs bound to the chat it is asked in (`startTurn` binds it; a
+        // caller that didn't is bound here).
+        await chat.ensureBound("Ask") { await self.groundedSendBound(query: rawQuery, store: store, chat: chat) }
+    }
+    private func groundedSendBound(query rawQuery: String, store: CorpusStore, chat: ChatSession) async {
         // Librarian rebuild step 1 — the pill is saved with the chat: a chat that has a General / Library choice turns the
         // setting to it; a new chat takes the setting (the last choice) as its own.
         bindChat(chat)
@@ -1568,11 +1573,15 @@ final class LibrarianState {
         // 1 · a title quoted or typed whole: what he named (amend 12-28h).
         let pinned = Self.pinnedNodeIDs(question: query, nodes: room)
         if !pinned.isEmpty {
-            let named = pinned.filter(privIDs.contains)   // = claudeNamedPrivate
+            let unsent = pinned.filter(privIDs.contains)
             #if DEBUG
-            if d.bool(forKey: "PrivateNamedOff") { return .init(unsent: named) }   // control: the code before amend 12-28h
+            if d.bool(forKey: "PrivateNamedOff") { return .init(unsent: unsent) }   // control: the code before amend 12-28h
             #endif
-            return .init(unsent: named, named: named)
+            // ★ Review s69 (finding 3) — named = the pin's entries whose WHOLE title his message holds (as words, or quoted
+            // whole); the pin's looser steps (a quoted word that only starts a title, a one-word title of 8+ letters) still
+            // pick what is read, but don't count as naming. = claudeNamedPrivate.
+            let named = Set(Self.pinnedNodeIDs(question: query, nodes: room, strict: true))
+            return .init(unsent: unsent, named: unsent.filter(named.contains))
         }
         return .init(unsent: await claudeFirstPassPrivateUnpinned(query: query, store: store, priv: priv, room: room, sends: sends))
     }
@@ -1580,7 +1589,8 @@ final class LibrarianState {
     /// ★ Amend 12-28h — "named": the Private entries the first pass's pin finds for his message (a title typed whole as
     /// words, or quoted), over the room with the Private entries showing. Ids only, on the phone.
     static func claudeNamedPrivate(question: String, room: [Node], privateIDs: Set<String>) -> [String] {
-        pinnedNodeIDs(question: question, nodes: room).filter(privateIDs.contains)
+        let strict = Set(pinnedNodeIDs(question: question, nodes: room, strict: true))
+        return pinnedNodeIDs(question: question, nodes: room).filter { privateIDs.contains($0) && strict.contains($0) }
     }
 
     /// The shadow's steps 2–5 (no pin fired): the Private entries the subject lookup, a title match, a named time or the
@@ -1967,6 +1977,30 @@ final class LibrarianState {
         return true
     }
 
+    /// ★ Review s69 (finding 1) — THE way the app starts a Librarian turn: the Ask bar, the Sample's tap-to-send, and the two
+    /// offers all start here, through `ChatSession.startTurn` (bound to the chat on screen when tapped: if that chat is left
+    /// while the turn runs it goes on in its own chat; a turn in another chat waits for it; Stop reaches it).
+    func startAsk(_ question: String, store: CorpusStore, chat: ChatSession) {
+        chat.showPendingQuestion(question)   // sweep 1 · 1.2 — the question shows at once (a Library turn reads first)
+        start(chat) { await self.groundedSend(query: question, store: store, chat: chat); chat.endPendingQuestion(question) }
+    }
+    /// "Search the web instead" — taken only in the chat whose answer it is under.
+    func startWebSearchOffer(store: CorpusStore, chat: ChatSession) {
+        guard webSearchOffer(in: chat) != nil else { return }
+        start(chat) { await self.acceptWebSearchOffer(store: store, chat: chat) }
+    }
+    /// "Read it in full" — taken only in the chat whose answer it is under.
+    func startReadInFullOffer(store: CorpusStore, chat: ChatSession) {
+        guard readInFullOffer(in: chat) != nil else { return }
+        start(chat) { await self.acceptReadInFullOffer(store: store, chat: chat) }
+    }
+    private func start(_ chat: ChatSession, _ work: @escaping @MainActor () async -> Void) {
+        #if DEBUG
+        if ChatSession.debugOldEntryPaths { Task { await work() }; return }   // the control: the bare Task of ec82e054
+        #endif
+        chat.startTurn(work)
+    }
+
     /// Brief AI5 — the user tapped "Search the web instead" under an empty Library
     /// answer. Clear the offer, flip to General (the AH4 chip morph animates on the
     /// surface off the `corpusAware` change), and re-send the SAME question — which now
@@ -1974,7 +2008,11 @@ final class LibrarianState {
     /// no-key notice appears. Re-sending is exactly `groundedSend`, so nothing about the
     /// tool/nudge/refusal-guard logic is duplicated here.
     func acceptWebSearchOffer(store: CorpusStore, chat: ChatSession) async {
-        guard let query = pendingWebSearchOffer else { return }
+        await chat.ensureBound("Search the web instead") { await self.acceptWebSearchOfferBound(store: store, chat: chat) }
+    }
+    private func acceptWebSearchOfferBound(store: CorpusStore, chat: ChatSession) async {
+        // ★ Review s69 (finding 1) — only the offer made in this chat (an offer from another chat never acts here).
+        guard let query = webSearchOffer(in: chat) else { ChatBoundary.log("an offer from another chat was not taken here"); return }
         pendingWebSearchOffer = nil
         skipLibraryOnce = true   // Part C — this one question goes to the web; the chat's library switch doesn't move
         chat.showPendingQuestion(query)   // sweep 1 · 1.2
@@ -1987,7 +2025,11 @@ final class LibrarianState {
     /// re-send the SAME question. Re-sending is exactly `groundedSend`, so routing/delivery/receipt
     /// all flow through the one path — this just changes which entry gets read in full.
     func acceptReadInFullOffer(store: CorpusStore, chat: ChatSession) async {
-        guard let offer = pendingReadInFullOffer else { return }
+        await chat.ensureBound("Read it in full") { await self.acceptReadInFullOfferBound(store: store, chat: chat) }
+    }
+    private func acceptReadInFullOfferBound(store: CorpusStore, chat: ChatSession) async {
+        // ★ Review s69 (finding 1) — only the offer made in this chat (it never re-asks in, or removes a turn of, another).
+        guard let offer = readInFullOffer(in: chat) else { ChatBoundary.log("an offer from another chat was not taken here"); return }
         pendingReadInFullOffer = nil
         forcedReadNodeID = offer.nodeID
         // Brief BU1 — this is a RE-ASK of the SAME question, so it REPLACES that turn's answer
@@ -3496,7 +3538,9 @@ final class LibrarianState {
     /// in the question (the unquoted "my entry called X" case; short titles guarded
     /// to avoid over-pinning), else (3) a node title beginning with a quoted phrase.
     /// Empty for the common no-named-entry question. Order follows `store.nodes`.
-    private static func pinnedNodeIDs(question: String, nodes: [Node]) -> [String] {
+    /// `strict` (review s69, finding 3 — amend 12-28h's "named"): only a title quoted whole or standing whole as words in
+    /// the question, a one-word title only when written as a name; never step (3) or the 8-letter one-word rule.
+    private static func pinnedNodeIDs(question: String, nodes: [Node], strict: Bool = false) -> [String] {
         let q = question.lowercased()
         let quoted = extractQuotedPhrases(question)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -3521,12 +3565,12 @@ final class LibrarianState {
             if let f = core.first, f.isUppercase, core.count >= 3 { names.insert(core.lowercased()) }
         }
         let contained = all.filter { n in
-            (n.t.split(separator: " ").count >= 2 || n.t.count >= 8 || names.contains(n.t))
+            (n.t.split(separator: " ").count >= 2 || (!strict && n.t.count >= 8) || names.contains(n.t))
                 && q.range(of: "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: n.t) + "(?![\\p{L}\\p{N}])",
                            options: .regularExpression) != nil
         }.map(\.id)
         if !contained.isEmpty { return contained }
-        if !quoted.isEmpty {
+        if !quoted.isEmpty, !strict {
             let prefixed = all.filter { n in quoted.contains { n.t.hasPrefix($0) } }.map(\.id)
             if !prefixed.isEmpty { return prefixed }
         }
@@ -4137,7 +4181,19 @@ final class LibrarianState {
     /// a citation). Tapping flips to General and re-sends (AI4 applies). Set after the
     /// empty-library answer commits; cleared on the next send, an accept, or a manual
     /// mode flip. Observable so the surface shows/hides the offer bar.
-    var pendingWebSearchOffer: String? = nil
+    var pendingWebSearchOffer: String? {
+        get { boundChat.flatMap { webSearchOffer(in: $0) } ?? (webOfferSlot?.chat == nil ? webOfferSlot?.query : nil) }
+        set { webOfferSlot = newValue.map { (query: $0, chat: boundChat?.id) } }
+    }
+    /// ★ Review s69 (finding 1) — an offer belongs to the chat whose answer it is under: stamped with that chat when it is
+    /// set (inside a turn, the turn's own chat, even one that was left), shown and taken only there. Kept for its chat (back
+    /// in it, it shows again) until the next send, an accept, or a switch flip clears it. Nil chat: set before any chat
+    /// was bound (a self-test, the gallery).
+    private var webOfferSlot: (query: String, chat: UUID?)? = nil
+    func webSearchOffer(in chat: ChatSession) -> String? {
+        guard let s = webOfferSlot, s.chat == nil || s.chat == chat.id else { return nil }
+        return s.query
+    }
 
     /// Brief BS3 — a SURVEY turn where ONE entry clearly leads parks a "Read *Title* in full?" offer
     /// here; the surface renders it under the answer, and tapping re-asks the SAME question with that
@@ -4145,7 +4201,16 @@ final class LibrarianState {
     /// the trick. Set only when the lead is strong (see `surveyLeadOffer`); cleared on the next send
     /// or an accept. Never model text / never a citation.
     struct ReadInFullOffer: Equatable { let query: String; let nodeID: String; let title: String }
-    var pendingReadInFullOffer: ReadInFullOffer? = nil
+    var pendingReadInFullOffer: ReadInFullOffer? {
+        get { boundChat.flatMap { readInFullOffer(in: $0) } ?? (readOfferSlot?.chat == nil ? readOfferSlot?.offer : nil) }
+        set { readOfferSlot = newValue.map { (offer: $0, chat: boundChat?.id) } }
+    }
+    /// ★ Review s69 (finding 1) — as `webOfferSlot`: the chat the offer was made in.
+    private var readOfferSlot: (offer: ReadInFullOffer, chat: UUID?)? = nil
+    func readInFullOffer(in chat: ChatSession) -> ReadInFullOffer? {
+        guard let s = readOfferSlot, s.chat == nil || s.chat == chat.id else { return nil }
+        return s.offer
+    }
 
     // Brief BS3 note — a "Use {larger model}" ACTION is deliberately NOT wired: `ModelRouter.active`
     // already selects Host (32K) over FM/Ollama (4K) whenever a Host is paired, so a PARTIAL read

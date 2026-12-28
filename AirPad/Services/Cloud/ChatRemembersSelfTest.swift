@@ -2943,6 +2943,45 @@ extension ChatRemembersSelfTest {
                 && PrivateLeftOutLine.shown(recS)?.entries.contains(target.id) == true,
               "\(bS.count) request(s) · tool result \(searched) · line \(PrivateLeftOutLine.shown(recS)?.text ?? "none")")
 
+        // ── ★ review s69 (finding 3): "named" = the WHOLE title in his message (as words, or quoted whole) ──
+        do {
+            func synth(_ id: String, _ title: String) -> Node { Node(id: id, createdAt: Date(), updatedAt: Date(), title: title, summary: "", tags: []) }
+            let tripA = synth("s69-trip-a", "Trip to Lisbon in spring"), tripB = synth("s69-trip-b", "Trip notes"), bday = synth("s69-bday", "Birthday")
+            let synthRoom = room + [tripA, tripB, bday]
+            let pIDs: Set<String> = [tripA.id, tripB.id, bday.id]
+            let quotedWord = LibrarianState.claudeNamedPrivate(question: "what does \"trip\" mean?", room: synthRoom, privateIDs: pIDs)
+            let oneWord = LibrarianState.claudeNamedPrivate(question: "ideas for a birthday party", room: synthRoom, privateIDs: pIDs)
+            let whole = LibrarianState.claudeNamedPrivate(question: "What did I write in trip notes?", room: synthRoom, privateIDs: pIDs)
+            let quotedWhole = LibrarianState.claudeNamedPrivate(question: "Read me \"Birthday\"", room: synthRoom, privateIDs: pIDs)
+            t.row("a28h · s69 named table: a quoted word that only starts titles (\"trip\") names none; a one-word title met as a plain word (\"birthday\") names none; a title typed whole (\"trip notes\") or quoted whole (\"Birthday\") names it",
+                  quotedWord.isEmpty && oneWord.isEmpty && whole == [tripB.id] && quotedWhole == [bday.id],
+                  "trip \(quotedWord.count) · birthday \(oneWord.count) · trip notes \(whole.count) · quoted Birthday \(quotedWhole.count)")
+        }
+        do {
+            // The same, end to end on Claude: two Sample entries renamed "Trip…" and one "Birthday", all Private.
+            let spare = store.nodes.indices.filter { sample.contains(store.nodes[$0].id) && !store.nodes[$0].isMeta && !store.nodes[$0].isPrivate
+                && ![target.id, card.id, brew.id].contains(store.nodes[$0].id) }.prefix(3)
+            if spare.count == 3 {
+                let idx = Array(spare), originals = idx.map { store.nodes[$0].title }
+                let renamed = ["Trip to Lisbon in spring", "Trip notes", "Birthday"]
+                for (i, k) in idx.enumerated() { store.nodes[k].title = renamed[i]; store.nodes[k].isPrivate = true }
+                store.registerCloudBoundary()
+                let told2 = ClaudeChat.privateNamedSentence(2)
+                func toldAny(_ b: [[String: Any]]) -> Bool { b.contains { allText($0).contains(told) || allText($0).contains(told2) || allText($0).contains("marked Private") } }
+                let (bT, _, qT) = await ask("what does \"trip\" mean?")
+                let (bD, _, qD) = await ask("ideas for a birthday party")
+                for (i, k) in idx.enumerated() { store.nodes[k].title = originals[i]; store.nodes[k].isPrivate = false }
+                store.registerCloudBoundary()
+                let trips = Set([store.nodes[idx[0]].id, store.nodes[idx[1]].id])
+                t.row("a28h · s69 · `what does \"trip\" mean?` with Private \"Trip…\" entries: no sentence in any request; the pin still picks them (the line lists them)",
+                      !bT.isEmpty && !toldAny(bT) && trips.isSubset(of: Set(PrivateLeftOutLine.shown(qT)?.entries ?? [])),
+                      "\(bT.count) request(s) · line \(PrivateLeftOutLine.shown(qT)?.text ?? "none")")
+                t.row("a28h · s69 · \"ideas for a birthday party\" with a Private \"Birthday\": no sentence in any request; the pin still picks it (the line lists it)",
+                      !bD.isEmpty && !toldAny(bD) && (PrivateLeftOutLine.shown(qD)?.entries ?? []).contains(store.nodes[idx[2]].id),
+                      "\(bD.count) request(s) · line \(PrivateLeftOutLine.shown(qD)?.text ?? "none")")
+            } else { t.row("a28h · s69 · three spare Sample entries", false) }
+        }
+
         // ── the count: two named Private entries → the plural sentence ──
         let two = ClaudeChat.turnLine({ var f = ClaudeChat.TurnFacts(); f.privateNamed = 2; return f }())
         let none = ClaudeChat.turnLine(ClaudeChat.TurnFacts())

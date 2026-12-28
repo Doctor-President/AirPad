@@ -485,6 +485,15 @@ extension ChatRemembersSelfTest {
                   "short \(price.map { String(format: "%.6f", $0) } ?? "nil") vs plain \(plainPrice.map { String(format: "%.6f", $0) } ?? "nil") · line cached \(shortLine.contains("cached")) · card \(card.cachedTokens)")
         }
 
+        // ★ Walk fix d — a follow-up answered from what the chat holds: "What it read" says so, and no general-knowledge line.
+        let quiet = answers.dropFirst().compactMap { a in CloudLedger.shared.answer(a.id).map { (a, $0) } }.filter { $0.1.readEntries.isEmpty }
+        t.row("walk fix d · a follow-up that read nothing new says \"nothing new · the entry this chat holds\", without the general-knowledge line",
+              !quiet.isEmpty && quiet.allSatisfy { ($0.1.heldEntries ?? 0) >= 1 && $0.0.generalKnowledge != true
+                && CloudAnswerFooter.nothingReadLine(held: $0.1.heldEntries ?? 0).contains("nothing new") }
+                && CloudAnswerFooter.nothingReadLine(held: 0) == "What it read: no entries, only this chat.",
+              quiet.map { "held \($0.1.heldEntries.map(String.init) ?? "nil") gk \($0.0.generalKnowledge == true)" }.joined(separator: " · ")
+                + " · \"\(quiet.first.map { CloudAnswerFooter.nothingReadLine(held: $0.1.heldEntries ?? 0) } ?? "-")\"")
+
         // A second device: no device ledger, only the synced sidecar (saved and read back).
         await ChatReading.shared.saveNow()
         CloudLedger.shared.debugReset()

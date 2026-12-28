@@ -162,10 +162,17 @@ struct CloudAnswerFooter: View {
         #endif
     }
 
+    /// Walk fix d — nothing new read: a chat that holds entries answered from them (draft wording, T's).
+    static func nothingReadLine(held: Int) -> String {
+        held == 0 ? "What it read: no entries, only this chat."
+            : held == 1 ? "What it read: nothing new · the entry this chat holds"
+            : "What it read: nothing new · the \(held) entries this chat holds"
+    }
+
     @ViewBuilder private func readList(_ info: CloudAnswerInfo) -> some View {
         let open = context.expandedCloudReads.contains(message.id) || Self.stillsExpand
         if info.readEntries.isEmpty {
-            Text("What it read: no entries, only this chat.")
+            Text(Self.nothingReadLine(held: info.heldEntries ?? 0))
                 .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(ChatTypography.secondaryText)
                 .accessibilityIdentifier("cloud.whatItRead")
         } else {

@@ -315,4 +315,6 @@ struct CloudAnswerInfo: Codable, Hashable, Sendable {
     var readInFull: [String]? = nil
     /// Fix-up 2 (B) — `estimateUSD` used the nearest older model's price (≈). Nil on answers saved before.
     var estimateApprox: Bool? = nil
+    /// Walk fix d — entries the chat already held that this request carried (its earlier reading). Nil on answers saved before.
+    var heldEntries: Int? = nil
 }

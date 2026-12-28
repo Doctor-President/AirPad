@@ -19,7 +19,8 @@ import XCTest
 final class ChatRemembersWalkUI: XCTestCase {
     private static let dir: URL = {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let d = root.appendingPathComponent("build/runs/s66/walk")
+        // s67 — WALK_DIR (TEST_RUNNER_WALK_DIR) picks the run folder; s66's stays the default.
+        let d = ProcessInfo.processInfo.environment["WALK_DIR"].map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent("build/runs/s66/walk")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()

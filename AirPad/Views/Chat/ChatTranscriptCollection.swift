@@ -152,6 +152,7 @@ extension ChatTranscriptCollection {
             }
             layout.estimate = { [weak self] item in self?.estimates[item] ?? 80 }
             cv.onLayout = { [weak self] in self?.reportGeometry() }
+            cv.planWaiting = { [weak self] in self?.session?.pendingPlan != nil }   // walk fix e
         }
 
         // MARK: Data
@@ -409,6 +410,8 @@ final class ChatTranscriptCollectionView: UICollectionView {
 
     /// The ↓ arrow's animation is running (the end isn't re-snapped under it).
     var animatingToEnd = false
+    /// Walk fix e — a plan card waits in the answer's place (its Send / See the list / Cancel must stay in view).
+    var planWaiting: () -> Bool = { false }
 
     #if DEBUG
     static func trace(_ s: String) { print(String(format: "[OpenTrace] %.3f %@", CACurrentMediaTime(), s)) }
@@ -442,6 +445,12 @@ final class ChatTranscriptCollectionView: UICollectionView {
             let offset = contentOffset.y
             if layout.followsEnd, !layout.streaming {
                 contentOffset = CGPoint(x: 0, y: end)   // at the end: the end
+            } else if lastHeight > 0, planWaiting(), !isTracking, !isDecelerating {
+                // ★ Walk fix e — a waiting plan card is the last row and nothing streams yet: whenever the view's height
+                // changes (the half position, peek and back, the keyboard) the rows' end, the card's Send / See the list /
+                // Cancel, sits at the bottom, above the bars under the transcript (live-31 kept the TOP edge, which hid the
+                // buttons behind the holding bar at half, and left the view scrolled past the card after peek).
+                contentOffset = CGPoint(x: 0, y: end)
             } else if lastHeight > 0, layout.streaming || layout.questionPending || layout.naturalHeight < offset + lastHeight {
                 // live-31 — while an answer streams, or with the runway showing at the bottom: the TOP edge stays put
                 // (nothing on screen moves); the runway keeps this offset reachable at the new height.

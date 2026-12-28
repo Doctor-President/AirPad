@@ -280,6 +280,14 @@ struct ChatMessageRow: View {
                     }
                     .padding(.top, 1)
                 }
+                // Walk fix g5 — an app-written line under the answer (the library-off notice when Claude answered).
+                if let note = message.appNote {
+                    Text(note)
+                        .font(appFont.font(size: 13, relativeTo: .footnote))
+                        .foregroundStyle(ChatTypography.secondaryText)
+                        .padding(.top, 1)
+                        .accessibilityIdentifier("chat.appNote")
+                }
                 // Walk-away — what happened around leaving the app (asked again on return; Apple's model needs AirPad open).
                 if let note = message.walkAwayNote {
                     Text(note)
@@ -442,7 +450,7 @@ struct ChatMessageRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isExpanded ? "Hide sources" : "Show \(sources.count) sources")
+                .accessibilityLabel(isExpanded ? "Hide sources" : "Show \(sources.count) \(sources.count == 1 ? "source" : "sources")")   // walk fix g2
 
                 if isExpanded {
                     VStack(alignment: .leading, spacing: 8) {

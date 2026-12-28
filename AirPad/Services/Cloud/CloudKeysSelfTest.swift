@@ -442,6 +442,13 @@ enum CloudKeysSelfTest {
               cancelled.chat.lastPlan?.card.headline ?? "no card")
         t.row("plan card: the cancelled turn reads \"Not sent\", and no cost is recorded", last?.role == .assistant && last?.stopped == .notSent && last?.text.isEmpty == true
               && CloudSpend.today() == spendBefore, "\(last?.stopped?.rawValue ?? "none")")
+        // Walk fix g3 — the cancelled question read nothing: the chat holds nothing from it, so marking that entry Private
+        // later brings no ruling-10 notice ("This chat read an entry…").
+        let cq = cancelled.chat.messages.last(where: { $0.role == .user }).flatMap { ChatReading.shared.record(cancelled.chat.id)?.question($0.id) }
+        let held = ChatReading.shared.holding(cancelled.chat.id) { _ in true }
+        t.row("walk fix g3 · a question cancelled on the card holds nothing and can't bring a ruling-10 notice",
+              (cq?.reads ?? []).isEmpty && held.entries.isEmpty && ChatReading.shared.heldWhole(cancelled.chat.id).isEmpty,
+              "reads \(cq?.reads.count ?? -1) · holding \(held.entries.count)")
         // Always + Send → card offered, sent; the card lists the entries that went.
         d.set("send", forKey: "PlanCardAuto")
         let sentTurn = await ask("Summarise \"\(title)\" in three lines.")   // a new question: a repeat would send the same bytes

@@ -553,10 +553,13 @@ extension ChatRemembersSelfTest {
         AnthropicClient.debugBodies = []
         await lib.groundedSend(query: "What did I write in \"\(entry.title)\"?", store: store, chat: chat3)
         let b3 = bodies().first
-        t.row("C · library off: nothing new is read, the turn line says access is off, and the app's notice follows",
+        // Walk fix g5 — Claude answered, so the notice is a line under its answer, not a second answer.
+        let last3 = chat3.messages.last
+        t.row("C · library off: nothing new is read, the turn line says access is off, and the app's notice follows (walk fix g5: as a line under Claude's answer)",
               b3.map { !has($0, probe) && (userTexts($0).last ?? "").contains("Library access is off") } == true
-                && chat3.messages.last?.text == ChatSession.libraryOffNoticeText,
-              chat3.messages.last?.text.prefix(60).description ?? "-")
+                && last3?.provenance?.isCloud == true && last3?.appNote == ChatSession.libraryOffLineUnderClaude
+                && !chat3.messages.contains { $0.text == ChatSession.libraryOffNoticeText },
+              "last \(last3?.provenance?.caption ?? "-") · note \(last3?.appNote?.prefix(40).description ?? "none")")
     }
 }
 #endif
@@ -1237,6 +1240,12 @@ extension ChatRemembersSelfTest {
               r2 != nil && r2!.work.material.contains("Tide tables") && !r2!.work.material.contains("eleven lamps")
                 && r2!.work.packetReads.map(\.nodeID) == [pubID] && r2!.leftOut.first?.place == .thisTurn && r2!.leftOut.first?.entryID == privID,
               r2.map { $0.leftOut.map(\.line).joined(separator: " | ") } ?? "stopped")
+        // Walk fix g1 — the receipt under that answer agrees with "What it read": 2 read in full before, 1 after the left-out.
+        let rr2 = ChatSession.receiptAfterLeftOut(.init(readInFull: 2, skimmed: 0, partial: false, readTitles: ["Harbour sketchbook", "Pier notes"]),
+                                                  before: w0.reads, after: r2?.work.reads ?? [], kept: r2?.work.packetReads ?? [])
+        t.row("walk fix g1 · the receipt counts what went: \"Read 2 entries in full\" becomes 1 (\"Harbour sketchbook\") when the check leaves one out, matching What it read",
+              rr2?.readInFull == 1 && rr2?.readTitles == ["Harbour sketchbook"] && (r2?.work.packetReads.count ?? 0) == 1,
+              "readInFull \(rr2?.readInFull ?? -1) · titles \(rr2?.readTitles ?? []) · what it read \(r2?.work.packetReads.count ?? -1)")
         let carriedPacket = T(role: "user", content: twoBlocks + "\n\n(Today is Monday, January 5, 2026. This message carries 2 entries read in full.)\n\nQuestion: Earlier?",
                               typed: ["Earlier?"], sourceIDs: [UUID()])
         var wc = ChatSession.PrivateWork(carry: [carriedPacket, T(role: "assistant", content: "Tides.", sourceIDs: [UUID()])], material: "",

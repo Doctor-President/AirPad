@@ -131,6 +131,8 @@ final class ChatSession {
         /// Walk-away — what happened to this answer around leaving the app (asked again on return; Apple's model
         /// stopped when AirPad was left). Nil everywhere else (legacy decodes nil).
         var walkAwayNote: String?
+        /// Walk fix g5 — an app-written line under this answer (the library-off notice when Claude answered). Nil elsewhere.
+        var appNote: String?
         /// Librarian rebuild step 1 (option (b)) — told before the answer: what this turn changed about what's in play
         /// ("No longer reading *X* …", "Read *X* because your words matched it"). Nil on other answers.
         var scopeNote: String?
@@ -952,6 +954,7 @@ final class ChatSession {
                 kept.provenance = Self.answerProvenance(web: false, library: packetTurn)
                 kept.stopped = stop
                 messages.append(kept)
+                if stop == .notSent { ChatReading.shared.forgetUnsent(chat: id, question: userID) }   // walk fix g3
             }
         } catch {
             // ★ BUG 36 — do NOT discard the partial. A mid-stream drop (the app
@@ -975,6 +978,7 @@ final class ChatSession {
                 kept.provenance = Self.answerProvenance(web: false, library: packetTurn)
                 kept.stopped = stop
                 messages.append(kept)
+                if stop == .notSent { ChatReading.shared.forgetUnsent(chat: id, question: userID) }   // walk fix g3
             } else if !partial.isEmpty {
                 // Carry the requestID so foreground / relaunch can fetch the FULL answer. Keep the
                 // read receipt so a resumed partial still shows what it read (BN5).
@@ -1473,6 +1477,20 @@ final class ChatSession {
             out.pendingToolReads = tr.filter { out.heldWhole[$0.id] == nil && !removed($0.id) }
         }
         return out
+    }
+
+    /// ★ Walk fix g1 — the line under the answer ("Read 2 entries in full") counts what went: an entry the Private check left
+    /// out of this question's reading leaves the receipt too, so it agrees with "What it read".
+    nonisolated static func receiptAfterLeftOut(_ rr: Message.ReadReceipt?, before: [ChatReadingRecord.Read], after: [ChatReadingRecord.Read],
+                                                kept: [CloudReadEntry]) -> Message.ReadReceipt? {
+        guard let rr else { return nil }
+        let keptIDs = Set(after.map(\.id))
+        let goneWhole = Set(before.filter { $0.whole && !keptIDs.contains($0.id) }.map(\.id)).count
+        let goneSkim = Set(before.filter { !$0.whole && !keptIDs.contains($0.id) }.map(\.id)).count
+        guard goneWhole + goneSkim > 0 else { return rr }
+        let titles = Set(kept.map(\.title))
+        return Message.ReadReceipt(readInFull: max(0, rr.readInFull - goneWhole), skimmed: max(0, rr.skimmed - goneSkim), partial: rr.partial,
+                                   readTitles: rr.readTitles?.filter { titles.contains($0) }, partialModel: rr.partialModel)
     }
 
     /// ★ Walk fix b (ruling 10, "Keep the chat as it is") — the ids of every message in an exchange that carries an entry now
@@ -2261,6 +2279,7 @@ final class ChatSession {
                 // ★ Review fix R3-6 — a carried packet's cut is kept: later requests carry it cut, silently.
                 for c in w.carriedCuts { ChatReading.shared.noteCarriedCut(chat: id, question: c.question, number: c.number) }
                 t.material = w.material; t.facts = w.facts; t.pictures = w.pictures; t.citations = w.citations
+                t.readReceipt = Self.receiptAfterLeftOut(t.readReceipt, before: t.reads, after: w.reads, kept: w.packetReads)   // walk fix g1
                 t.packetReads = w.packetReads; t.reads = w.reads
                 carry.turns = w.carry
                 lastCarry = carry
@@ -2540,6 +2559,7 @@ final class ChatSession {
                 kept.provenance = Self.answerProvenance(web: false, library: libraryTurn || !st.libraryCitations.isEmpty)   // s66 fix 4
                 kept.stopped = stop
                 messages.append(kept)
+                if stop == .notSent { ChatReading.shared.forgetUnsent(chat: id, question: userID) }   // walk fix g3
             }
         } catch {
             settleAnswer()
@@ -2556,6 +2576,7 @@ final class ChatSession {
                                                         library: libraryTurn || !(state?.libraryCitations.isEmpty ?? true))   // s66 fix 4
                 kept.stopped = stop
                 messages.append(kept)
+                if stop == .notSent { ChatReading.shared.forgetUnsent(chat: id, question: userID) }   // walk fix g3
             } else if !partial.isEmpty {
                 var kept = Message(id: streamingMessageID, role: .assistant, text: partial, isPartial: true)
                 kept.provenance = Self.answerProvenance(web: false, library: libraryTurn || !(state?.libraryCitations.isEmpty ?? true))   // s66 fix 4
@@ -2750,9 +2771,18 @@ final class ChatSession {
         flush()
     }
     func appendLibraryOffNotice() {
+        // Walk fix g5 — when Claude has just answered, the notice is a line under its answer, not a second answer.
+        if let i = messages.indices.last, messages[i].role == .assistant, messages[i].provenance?.isCloud == true,
+           !messages[i].text.isEmpty {
+            messages[i].appNote = Self.libraryOffLineUnderClaude
+            flush()
+            return
+        }
         messages.append(Message.appNotice(Self.libraryOffNoticeText))
         flush()
     }
+    /// Walk fix g5 — the library-off notice as a line under Claude's answer (draft wording, T's).
+    static let libraryOffLineUnderClaude = "Library access is off for this chat, so Claude didn't look in your library. Turn it on to let it look."
 
     func appendLibraryNotice(userText: String, text: String) {
         let q = userText.trimmingCharacters(in: .whitespacesAndNewlines)

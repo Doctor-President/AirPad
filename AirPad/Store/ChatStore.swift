@@ -121,8 +121,11 @@ final class ChatStore {
         if tombstones.contains(chat.id) { return }
         if let i = chats.firstIndex(where: { $0.id == chat.id }) {
             var updated = chats[i]
+            // Walk fix g4 — the list is ordered by the last message, not the last time a chat was opened: a flush that
+            // changes no message (opening a chat, the copies sweep, a switch) keeps the chat's date and its place.
+            let changed = updated.messages.map(\.id) != chat.messages.map(\.id) || updated.messages.last?.text != chat.messages.last?.text
             updated.messages = chat.messages
-            updated.updatedAt = chat.updatedAt
+            if changed { updated.updatedAt = chat.updatedAt }
             updated.workingSet = chat.workingSet   // BN4 — the working set changes per turn; keep it fresh
             chats[i] = updated
         } else {

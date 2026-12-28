@@ -316,6 +316,12 @@ final class ChatReading {
         }
         return h
     }
+    /// Walk fix g3 — a question cancelled on the plan card sent nothing: it read nothing (no holding, no ruling-10 notice).
+    /// The question stays in the record, emptied, so a second device's older copy doesn't bring its reads back (newer wins).
+    func forgetUnsent(chat: UUID, question: UUID) {
+        guard let q = record(chat)?.question(question), !q.reads.isEmpty || q.pictures != nil || q.files != nil else { return }
+        editQuestion(chat, question) { $0.reads = []; $0.pictures = nil; $0.files = nil }
+    }
     func noteAnswer(chat: UUID, question: UUID, answer: UUID, marks: [Int: Int]) {
         editQuestion(chat, question) { q in
             q.answer = answer.uuidString

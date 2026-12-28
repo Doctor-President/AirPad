@@ -1174,17 +1174,11 @@ final class LibrarianState {
             return
         }
 
-        // The first pass (Part D): AirPad sends what the question plainly needs; Claude can search for more.
-        // Part K — the plus's entry is the user's own pointing (a Private match in it stops and asks, never left out).
+        // The first pass (Part D, narrowed by Part L): AirPad sends an entry by itself only on a clear match; Claude can
+        // search for anything else. Part K — the plus's entry is the user's own pointing (a Private match in it stops and
+        // asks, never left out).
         if let c = entryChosenForNext, c.chatID == chat.id { t.chosenEntry = c.id }
-        var (candidates, _, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
-        #if DEBUG
-        if UserDefaults.standard.bool(forKey: "ClaudeFirstPassOff") { candidates = [] }   // self-test: Claude's tools alone
-        #endif
-        lookupNothingFound = nil   // Claude answers (it can search the library itself); the app's no-match line is for small models
-        candidates = candidates.filter { c in CloudBoundary.admit(store.nodes.first { $0.id == c.nodeID }) }
-        let plainlyNeeded = candidates.contains(where: \.isEntryRead) || Self.looksLikeOwnershipQuestion(query)
-        if !plainlyNeeded { candidates = [] }
+        var (candidates, receipt) = await claudeFirstPass(query: query, store: store, chat: chat)
         // Part D + ruling 1 — entries Claude read with read_entry for the last answer go into this question's message
         // (the tool exchange itself isn't kept), so the chat holds them from here on.
         var toolCarried: [NumberedCandidate] = []
@@ -1268,6 +1262,53 @@ final class LibrarianState {
         await chat.sendClaudeChat(t)
         if t.facts.noWebKey { chat.appendAppNoticeLine(Self.claudeNoKeyLine) }
     }
+    /// Part L — the switch: on (the default), Claude's first pass sends only on a clear match; off, it sends as before
+    /// Part L (any whole read, or ownership wording). A fix-up can turn it off with `librarian.claudeClearMatchOnly` = NO.
+    nonisolated static let claudeClearMatchOnlyKey = "librarian.claudeClearMatchOnly"
+    nonisolated static var claudeClearMatchOnly: Bool {
+        let d = UserDefaults.standard
+        return d.object(forKey: claudeClearMatchOnlyKey) == nil ? true : d.bool(forKey: claudeClearMatchOnlyKey)
+    }
+
+    /// ★ Part L (T 12-27: "Yes") — on Claude, AirPad sends an entry by itself only on a clear match, for every message:
+    /// the message names it (a pin, a title match, a subject lookup, the plus's entry), names a time (the dated path), or
+    /// the chat already holds it (read(held), sent again only when it changed); or the message is about the user's own
+    /// things (the ownership wording), and then the search's picks go as ruled (a leading entry whole, or the survey).
+    /// "One entry plainly leads" (dominance), a range table and the loose survey never go by themselves. Small models
+    /// keep today's sorter (they can't look for themselves). With the switch off: the rule before Part L.
+    static func claudeFirstPassSends(mode: String, query: String, clearMatchOnly: Bool, anyWholeRead: Bool) -> Bool {
+        let own = looksLikeOwnershipQuestion(query)
+        guard clearMatchOnly else { return anyWholeRead || own }
+        switch mode {
+        case "read(pin)", "read(title)", "read(subject)", "read(dated)", "read(held)": return true
+        default: return own
+        }
+    }
+
+    /// The first pass on Claude: the phone's search (`corpusCandidates`), what the boundary admits, then Part L's rule.
+    /// Nothing sent → nothing the search set for the turn speaks for it (the "looked across" line, the read-in-full offer).
+    func claudeFirstPass(query: String, store: CorpusStore, chat: ChatSession,
+                         clearMatchOnly: Bool = LibrarianState.claudeClearMatchOnly) async
+        -> (candidates: [NumberedCandidate], receipt: ChatSession.Message.ReadReceipt?) {
+        var (candidates, _, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "ClaudeFirstPassOff") { candidates = [] }   // self-test: Claude's tools alone
+        #endif
+        lookupNothingFound = nil   // Claude answers (it can search the library itself); the app's no-match line is for small models
+        candidates = candidates.filter { c in CloudBoundary.admit(store.nodes.first { $0.id == c.nodeID }) }
+        if !Self.claudeFirstPassSends(mode: firstPassMode, query: query, clearMatchOnly: clearMatchOnly,
+                                      anyWholeRead: candidates.contains(where: \.isEntryRead)) {
+            candidates = []
+        }
+        if candidates.isEmpty, clearMatchOnly {
+            turnLookedAcross = nil
+            pendingReadInFullOffer = nil
+        }
+        LibRec.set("claudeFirstPass", .row([("mode", .label(firstPassMode.isEmpty ? "none" : firstPassMode)),
+                                            ("clearMatchOnly", .bool(clearMatchOnly)), ("sent", .int(Set(candidates.map(\.nodeID)).count))]))
+        return (candidates, receipt)
+    }
+
     /// T 12-27 (a) — under an answer that wanted the web when no search key is saved (draft wording, T's).
     static let claudeNoKeyLine = "Claude can't search the web until you add a search key in Settings › Web search."
 
@@ -1703,6 +1744,7 @@ final class LibrarianState {
         turnScopeNote = nil
         turnRange = nil
         turnReadAll = nil
+        firstPassMode = ""
 
         // S2 — retrieval query = current question + the previous USER turn in this chat (first turn:
         // bare question), so a follow-up keeps its subject — S3: only when it IS a follow-up (`retrievalQuery`).
@@ -1744,7 +1786,7 @@ final class LibrarianState {
                     LibRec.set("decision", .token("none(subject)"))
                     NSLog("[LibrarianRouting] turn=%d mode=none(subject) subject=\"%@\" room=%@", chat.messages.filter { $0.role == .user }.count + 1,
                           subject, lookupRoomName(store: store))
-                    return ([], true, nil)
+                    firstPassMode = "none(subject)"; return ([], true, nil)
                 }
             } else if let members = Self.collectionSurveyMembers(query, store: store, roomNodes: roomNodes) {
                 surveyOnly = members
@@ -1799,7 +1841,7 @@ final class LibrarianState {
             Self.logRouting(turnIndex: turnIndex, query: retrievalQuery, mode: "read(subject)",
                             candidates: candidates, receipt: receipt, budget: budget,
                             scope: selectedScope, store: store)
-            return (candidates, empty, empty ? nil : receipt)
+            firstPassMode = "read(subject)"; return (candidates, empty, empty ? nil : receipt)
         }
 
         // ★ Librarian rebuild step 3 (design 1.5 + open points 1 and 6) — A TIME NAMED IN THE QUESTION CHOOSES THE ENTRIES.
@@ -1815,7 +1857,7 @@ final class LibrarianState {
                 Self.logRouting(turnIndex: turnIndex, query: query, mode: "read(dated)", candidates: dated.candidates,
                                 receipt: dated.receipt, budget: budget, scope: selectedScope, store: store)
                 LibRec.set("decision", .token("dated"))
-                return (dated.candidates, dated.candidates.isEmpty, dated.receipt)
+                firstPassMode = "read(dated)"; return (dated.candidates, dated.candidates.isEmpty, dated.receipt)
             }
         }
 
@@ -1894,7 +1936,7 @@ final class LibrarianState {
             Self.logRouting(turnIndex: turnIndex, query: retrievalQuery, mode: "read(held)",
                             candidates: candidates, receipt: receipt, budget: budget,
                             scope: selectedScope, store: store)
-            return (candidates, empty, empty ? nil : receipt)
+            firstPassMode = "read(held)"; return (candidates, empty, empty ? nil : receipt)
         }
         // Brief CI §2.6 — a RANGE question reads its range TABLE. "Which of my lab values are out of range?"
         // shares one title token with "Annual – Lab Tests" (title match needs 2) and the terse table embeds
@@ -1920,7 +1962,7 @@ final class LibrarianState {
                                 receipt: .init(readInFull: 0, skimmed: 0, partial: false), budget: budget,
                                 scope: selectedScope, store: store)
                 LibRec.set("decision", .token("empty(bar)"))
-                return ([], true, nil)
+                firstPassMode = "empty(bar)"; return ([], true, nil)
             }
         }
         if named || dominant != nil || rangeTarget != nil {
@@ -1979,7 +2021,7 @@ final class LibrarianState {
             Self.logRouting(turnIndex: turnIndex, query: retrievalQuery, mode: mode,
                             candidates: candidates, receipt: receipt, budget: budget,
                             scope: selectedScope, store: store)
-            return (candidates, empty, empty ? nil : receipt)
+            firstPassMode = mode; return (candidates, empty, empty ? nil : receipt)
         }
 
         // ── SURVEY (today's path) ─────────────────────────────────────────────────────────────────
@@ -2046,7 +2088,7 @@ final class LibrarianState {
                                    ("ownFirst", .bool(Self.looksLikeOwnershipQuestion(query))),
                                    ("readOffer", .bool(pendingReadInFullOffer != nil))]))
         let receipt: ChatSession.Message.ReadReceipt? = empty ? nil : Self.surveyReceipt(candidates: candidates)
-        return (candidates, empty, receipt)
+        firstPassMode = empty ? "empty" : "survey"; return (candidates, empty, receipt)
     }
 
     // MARK: - Brief BN2/BN3 — entry ranking, the read/survey router, and the read-in-full packet
@@ -3569,6 +3611,10 @@ final class LibrarianState {
     /// "No longer reading *X* …" (it let go) / "Read *X* because your words matched it" (an entry the user didn't name).
     /// Set by `corpusCandidates`; saved on the answer (`Message.scopeNote`).
     var turnScopeNote: String?
+    /// Part L — which way `corpusCandidates` decided this turn ("read(pin)", "read(title)", "read(subject)", "read(dated)",
+    /// "read(held)", "read(dominance)", "read(range)", "survey", "empty", "empty(bar)", "none(subject)"). Claude's first
+    /// pass sends by it (`claudeFirstPass`).
+    @ObservationIgnored private(set) var firstPassMode = ""
     /// Librarian rebuild step 3 — the dated path's span for this turn (nil on every other path): what the facts line and
     /// the plan card say ("23 entries · June 2026").
     struct DatedRange: Equatable { let label: String; let start: Date; let end: Date; let total: Int; let whole: Int; let listed: Int; let widened: Bool }

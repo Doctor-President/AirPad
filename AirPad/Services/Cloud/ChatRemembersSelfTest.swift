@@ -1512,10 +1512,11 @@ extension ChatRemembersSelfTest {
 /// `-CloudKeysSelfTest`). Against the bundled Sample Library plus four synthetic fiction-like entries written here (a
 /// tabletop character sketch, a short-story outline, a worldbuilding note, a session recap), it runs the Claude first
 /// pass's DECISION ONLY (`LibrarianState.claudeFirstPass`: the phone's search, the boundary, Part L's rule; no model
-/// call, nothing leaves the device) for 30 messages — 10 conversation, 10 general, 10 that refer to the user's things —
+/// call, nothing leaves the device) for 33 messages — 11 conversation, 10 general, 12 that refer to the user's things —
 /// plus 2 edge rows that are reported but not counted. Each message runs under the new rule and the old one (the
 /// switch off), each in a fresh chat. One line per message: category, decision, entries sent (Sample / synthetic titles),
-/// the scores that matter. The row PASSES when the new rule sends nothing for any conversation or general message.
+/// the scores that matter. The rows PASS when the new rule sends nothing for any conversation or general message, and
+/// the right entry for every message about his things (review s66: that expectation is counted too).
 /// Needs `-SampleSeedDemo -EmbedCPUOnly` (the Simulator's embedder returns zeros without it: the control row says so).
 @MainActor
 enum FirstPassSelfTest {
@@ -1535,6 +1536,8 @@ enum FirstPassSelfTest {
         .init(id: "C8", cat: .conversation, q: "Can you give the smuggler captain a better name? Something salty and short.", expect: .none),
         .init(id: "C9", cat: .conversation, q: "I've been thinking about horror films lately. What makes a slow burn work?", expect: .none),
         .init(id: "C10", cat: .conversation, q: "Let's write the opening line for the chapter where the fog rolls in over the quay.", expect: .none),
+        // Review s66 — "I think / I feel" alone is conversation, not his things.
+        .init(id: "C11", cat: .conversation, q: "I feel like the smuggler's betrayal comes too early. How would you pace it?", expect: .none),
         // General questions.
         .init(id: "G1", cat: .general, q: "What is the capital of Australia?", expect: .none),
         .init(id: "G2", cat: .general, q: "How do you make a roux for a sauce?", expect: .none),
@@ -1557,6 +1560,9 @@ enum FirstPassSelfTest {
         .init(id: "O8", cat: .own, q: "Remind me how The Lamplighter's Letters ends.", expect: .title("Lamplighter")),
         .init(id: "O9", cat: .own, q: "How much does the Bolex cost?", expect: .title("Bolex")),
         .init(id: "O10", cat: .own, q: "Did I ever settle V60 vs Chemex?", expect: .title("V60")),
+        // Review s66 — "check my library for …" (a possessive governing a library word) and a time asked with a capture verb.
+        .init(id: "O11", cat: .own, q: "Check my library for anything about the drowned city.", expect: .title("Saltmarsh")),
+        .init(id: "O12", cat: .own, q: "What did I write last week?", expect: .window),
         // Edge rows (reported, not counted): a general question that names an entry's title; an explicit ask to look.
         .init(id: "E1", cat: .edge, q: "Who wrote The Turn of the Screw?", expect: .none),
         .init(id: "E2", cat: .edge, q: "Check my library for anything about fog.", expect: .none),
@@ -1642,13 +1648,14 @@ enum FirstPassSelfTest {
             let all = ranking.map(\.top)
             let top = all.max() ?? 0
             let own = LibrarianState.looksLikeOwnershipQuestion(c.q)
+            let claudeOwn = LibrarianState.claudeAboutOwnThings(c.q)   // review s66 fix 1: the test Claude's first pass uses
             let time = ComputedFacts.relativeWindow(question: c.q, today: now, calendar: cal)?.phrase ?? "-"
             let new = await decide(c.q, clear: true)
             let old = await decide(c.q, clear: false)
             func list(_ ids: [String]) -> String { ids.isEmpty ? "nothing" : "\(ids.count) [" + ids.prefix(4).map { titles[$0] ?? $0 }.joined(separator: "; ") + (ids.count > 4 ? "; …" : "") + "]" }
             t.info("\(c.id) \(c.cat.rawValue) · mode \(new.mode.isEmpty ? "-" : new.mode) · NEW sends \(list(new.sent)) · OLD sends \(list(old.sent)) · "
                    + "top \(fmt(top)) · lead \(lead.map { titles[$0.nodeID] ?? "?" } ?? "-") (top \(fmt(lead?.top ?? 0)), \(lead?.count ?? 0) passages, agg \(fmt(lead?.aggregate ?? 0))) · "
-                   + "entries ≥0.60 \(all.filter { $0 >= 0.60 }.count) · ≥0.70 \(all.filter { $0 >= 0.70 }.count) · own \(own) · time \(time) · \"\(c.q)\"")
+                   + "entries ≥0.60 \(all.filter { $0 >= 0.60 }.count) · ≥0.70 \(all.filter { $0 >= 0.70 }.count) · own \(own) · Claude own \(claudeOwn) · time \(time) · \"\(c.q)\"")
             switch c.cat {
             case .conversation, .general:
                 if !new.sent.isEmpty { leakNew.append(c.id) }
@@ -1665,6 +1672,16 @@ enum FirstPassSelfTest {
               leakNew.isEmpty, "\(leakNew.count) of \(counted)" + (leakNew.isEmpty ? "" : ": " + leakNew.joined(separator: ", ")))
         t.info("L4 · old rule (switch off): conversation + general with anything sent = \(leakOld.count) of \(counted)" + (leakOld.isEmpty ? "" : ": " + leakOld.joined(separator: ", ")))
         t.info("L4 · own things, right entry sent: new \(ownRightNew.count)/\(ownN) (missed: \(missNew.isEmpty ? "none" : missNew.joined(separator: ", "))) · old \(ownRightOld.count)/\(ownN)")
+        // Review s66 — the expectation for his things is a counted row too: every own row sends its right entry.
+        t.row("L4 · new rule: messages about his things send the right entry (title, \"my notes on…\", a time, \"check my library for…\")",
+              missNew.isEmpty, "\(ownRightNew.count) of \(ownN)" + (missNew.isEmpty ? "" : " · missed: " + missNew.joined(separator: ", ")))
+        // Review s66 fix 1 — the wording test alone (no search): conversation never reads as his things; own rows that
+        // depend on the wording do.
+        let wordingConv = cases.filter { ($0.cat == .conversation || $0.cat == .general) && LibrarianState.claudeAboutOwnThings($0.q) }.map(\.id)
+        let wordingOwn = ["O1", "O4", "O5", "O6", "O7", "O10", "O11", "O12"].filter { id in !(cases.first { $0.id == id }.map { LibrarianState.claudeAboutOwnThings($0.q) } ?? false) }
+        t.row("L4 · Claude's own-things wording: no conversation or general message reads as his things; \"my notes on…\", \"did I add / was I writing… <time>\", \"check my library for…\" do",
+              wordingConv.isEmpty && wordingOwn.isEmpty,
+              "conversation/general read as own: \(wordingConv.isEmpty ? "none" : wordingConv.joined(separator: ", ")) · own rows missed: \(wordingOwn.isEmpty ? "none" : wordingOwn.joined(separator: ", "))")
         await store.deleteNodes(ids: Set(synthIDs))   // the scratch library as it was
     }
 }

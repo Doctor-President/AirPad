@@ -949,6 +949,27 @@ extension AppearanceTuning {
             let peekOK = peek.rest == .dim && peek.active == .none && peek.color == .white
             return searchOK && peekOK && g.peek.variant == .clear && g.search.variant == .clear
         }
+        // s68 — the dark Librarian's calm layers (T 12-28): dark only; the pre-s68 values are no layer at all; the render
+        // variants bracket what ships (stronger = more colour through, fainter = less); Release renders `new`.
+        let calm = (LibrarianDarkCalm.shipped, LibrarianDarkCalm.stronger, LibrarianDarkCalm.new, LibrarianDarkCalm.fainter)
+        row("s68-dark-calm: shipped-is-no-layer, stronger<new<fainter, new-is-0.40/0.45", calm.0.isOff && !calm.2.isOff
+            && calm.1.desaturate < calm.2.desaturate && calm.2.desaturate < calm.3.desaturate
+            && calm.1.wash < calm.2.wash && calm.2.wash < calm.3.wash
+            && close(calm.2.desaturate, 0.4) && close(calm.2.wash, 0.45),
+            "\(calm)")
+        #if DEBUG
+        let calmD = UserDefaults(suiteName: "s68-dark-calm-selftest")!
+        calmD.removePersistentDomain(forName: "s68-dark-calm-selftest")
+        let calmDefault = LibrarianDarkCalm.debugResolve(calmD)
+        calmD.set("shipped", forKey: "LibrarianDarkLook"); let calmOld = LibrarianDarkCalm.debugResolve(calmD)
+        calmD.set("fainter", forKey: "LibrarianDarkLook"); calmD.set(0.25, forKey: "LibrarianDarkWash")
+        let calmOver = LibrarianDarkCalm.debugResolve(calmD)
+        calmD.removePersistentDomain(forName: "s68-dark-calm-selftest")
+        row("s68-dark-calm-debug-arg: default-new, shipped-restores-88ce6e63, overrides-apply", calmDefault == .new
+            && calmOld == .shipped && calmOver == LibrarianDarkCalm(desaturate: LibrarianDarkCalm.fainter.desaturate, wash: 0.25)
+            && (["LibrarianDarkLook", "LibrarianDarkDesaturate", "LibrarianDarkWash"].contains { UserDefaults.standard.object(forKey: $0) != nil }
+                || LibrarianDarkCalm.current == .new))
+        #endif
         row("shipped-search-shimmers-cyan-only-while-answering, peek-dim-rim",
             shimmersOnlyAnswering(.shippedLight) && shimmersOnlyAnswering(.shippedDark))
         if var legacyGlass = (try? JSONSerialization.jsonObject(with: (try? JSONEncoder().encode(

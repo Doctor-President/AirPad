@@ -31,28 +31,44 @@ enum AppleWebGrounding {
     /// The answered turns so far (a declined turn and its question never count), the last three.
     /// Librarian rebuild step 5 (web map (c)) — Library turns never count: their question and answer are full of the
     /// user's entries' words, which leaked into a later General search query ("And the price?" after a Library answer).
-    @MainActor static func priorTurns(_ chat: ChatSession) -> [(question: String, answer: String)] { priorTurns(chat.messages) }
+    @MainActor static func priorTurns(_ chat: ChatSession) -> [(question: String, answer: String)] {
+        Array(admittedTurns(chat.messages, libraryQuestions: sidecarLibraryQuestions(chat)).suffix(3))
+    }
     /// ★ Review fix R2-2 — the questions of every answered turn `priorTurns` admits (never a Library turn: its typed words,
     /// a Private title among them, never feed a web search), oldest first, not only the last three: the thread the chat's
     /// subject is read from (`AppleWebQuery.chatSubject`). The question being asked has no answer yet, so it isn't here.
-    @MainActor static func webQuestions(_ chat: ChatSession) -> [String] { admittedTurns(chat.messages).map(\.question) }
+    @MainActor static func webQuestions(_ chat: ChatSession) -> [String] {
+        admittedTurns(chat.messages, libraryQuestions: sidecarLibraryQuestions(chat)).map(\.question)
+    }
+    /// ★ Review s66 fix 4 — the questions whose sidecar record says they read the library (entries the first pass sent,
+    /// or entries Claude read with its tools): a library turn even when its answer carries no mark (stopped, partial, or
+    /// written from what the chat holds).
+    @MainActor static func sidecarLibraryQuestions(_ chat: ChatSession) -> Set<UUID> {
+        Set((ChatReading.shared.record(chat.id)?.questions ?? []).compactMap { q in
+            (!q.reads.isEmpty || !(q.toolReads ?? []).isEmpty) ? UUID(uuidString: q.id) : nil
+        })
+    }
     static func priorTurns(_ messages: [ChatSession.Message]) -> [(question: String, answer: String)] {
         Array(admittedTurns(messages).suffix(3))
     }
-    static func admittedTurns(_ messages: [ChatSession.Message]) -> [(question: String, answer: String)] {
+    static func admittedTurns(_ messages: [ChatSession.Message],
+                              libraryQuestions: Set<UUID> = []) -> [(question: String, answer: String)] {
         var out: [(String, String)] = []
         var pending: String?
         var pendingPacket = false
+        var pendingRead = false
         for m in messages {
             switch m.role {
-            case .user: pending = m.text; pendingPacket = m.modelText != nil
+            case .user: pending = m.text; pendingPacket = m.modelText != nil; pendingRead = libraryQuestions.contains(m.id)
             case .assistant:
                 // ★ Review fix R3-1 — a library turn is one that sent library material. A small model's `modelText` is its
                 // packet; a Claude question keeps its `modelText` on EVERY question (the exact message, carried byte for
                 // byte), so on Claude the answer's own marks say it: the material or citations (`provenance.library`), the
                 // read receipt. A Claude answer with no provenance (it failed first) still counts by `modelText`.
                 let claude = m.provenance?.isCloud == true
+                // Review s66 fix 4 — on Claude, also the sidecar: the question read entries (sent, or by Claude's tools).
                 let library = (pendingPacket && !claude) || m.readReceipt != nil || m.provenance?.library == true
+                    || (claude && pendingRead)
                 if let q = pending, m.declined != true, !m.text.isEmpty, !library { out.append((q, m.text)) }
                 pending = nil
             case .activity: break

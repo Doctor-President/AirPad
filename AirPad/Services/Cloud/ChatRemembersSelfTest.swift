@@ -1461,6 +1461,22 @@ extension ChatRemembersSelfTest {
             t.row("R3-7 · a sticky set-aside question that goes as typed stays in the sticky set-aside list",
                   c7.setAside.contains(qa) && c7.turns.first?.content == mq.text, "set aside \(c7.setAside.count)")
         }
+
+        // s66 fix 4 — a Claude turn whose sidecar question read entries (sent, or by Claude's tools) is a library turn even
+        // when its answer carries no mark (a kept partial after a tool read). Before: admitted, so its words fed a web search.
+        do {
+            let q4 = M(role: .user, text: "What's in the pier ledger?",
+                       modelText: "(Today is Sunday, December 27, 2026. " + ClaudeChat.libraryOnNothingSentLine + ")\n\nQuestion: What's in the pier ledger?")
+            var a4 = M(role: .assistant, text: "The ledger lists", isPartial: true); a4.provenance = cloud
+            let without = AppleWebGrounding.admittedTurns([q1, a1, q4, a4]).map(\.question)
+            let with = AppleWebGrounding.admittedTurns([q1, a1, q4, a4], libraryQuestions: [q4.id]).map(\.question)
+            let side = ChatSession()
+            ChatReading.shared.noteToolReads(chat: side.id, question: q4.id, reads: [.init(id: "s66-pier", whole: true, n: 1, at: 0)])
+            let found = AppleWebGrounding.sidecarLibraryQuestions(side)
+            ChatReading.shared.removeChat(side.id)
+            t.row("s66-4 · a Claude turn whose question read entries by tool (sidecar) is a library turn though its kept partial has no mark",
+                  without == [q1.text, q4.text] && with == [q1.text] && found == [q4.id], "admitted \(with) · sidecar \(found.count)")
+        }
     }
 }
 

@@ -2504,7 +2504,7 @@ final class ChatSession {
                 #endif
             } else if let stop = stopRequest {
                 var kept = Message(id: streamingMessageID, role: .assistant, text: "", readReceipt: stop == .notSent ? nil : t.readReceipt)
-                kept.provenance = Self.answerProvenance(web: false, library: libraryTurn)
+                kept.provenance = Self.answerProvenance(web: false, library: libraryTurn || !st.libraryCitations.isEmpty)   // s66 fix 4
                 kept.stopped = stop
                 messages.append(kept)
             }
@@ -2519,12 +2519,13 @@ final class ChatSession {
                 var kept = Message(id: streamingMessageID, role: .assistant, text: partial,
                                    citations: partial.isEmpty || r.citations.isEmpty ? nil : r.citations,
                                    readReceipt: stop == .notSent ? nil : t.readReceipt)
-                kept.provenance = Self.answerProvenance(web: !(state?.links.isEmpty ?? true), library: libraryTurn)
+                kept.provenance = Self.answerProvenance(web: !(state?.links.isEmpty ?? true),
+                                                        library: libraryTurn || !(state?.libraryCitations.isEmpty ?? true))   // s66 fix 4
                 kept.stopped = stop
                 messages.append(kept)
             } else if !partial.isEmpty {
                 var kept = Message(id: streamingMessageID, role: .assistant, text: partial, isPartial: true)
-                kept.provenance = Self.answerProvenance(web: false, library: libraryTurn)
+                kept.provenance = Self.answerProvenance(web: false, library: libraryTurn || !(state?.libraryCitations.isEmpty ?? true))   // s66 fix 4
                 messages.append(kept)
             } else {
                 surface(error)

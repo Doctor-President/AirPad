@@ -3676,12 +3676,20 @@ final class LibrarianState {
     /// Part H fix (s66) — the launcher's pill speaks for the NEXT chat: the launcher's Ask always starts a new chat (ruling
     /// 1), so the pill there shows and flips this, not the last chat's switch (it showed the old chat's "off", a flip landed
     /// on the old chat, and the new chat still started on). A new chat takes it as it starts (`applyNextChatLibrary`).
+    /// Review s66 closing fixes 4, 5 — it is the ONE thing the pill shows whenever the next Ask starts a chat (the launcher,
+    /// with or without a chat; an empty chat in view), so emptying or deleting the live chat never changes what the pill
+    /// shows. It goes back to on only when the pill moves to a chat that has messages (the chat it started got its first
+    /// message, or he opened an existing chat: `resetNextChat`), never by itself, and only his tap turns it off.
     var nextChatLibraryOn = true
-    /// The chat just started from the launcher takes the switch the launcher showed; the launcher's pill goes back to on.
+    /// The chat the next Ask starts (or the empty chat it lands in) takes the switch the pill showed. The reset to on waits
+    /// for the chat's first message (a failed send leaves the pill as he set it).
     func applyNextChatLibrary(to chat: ChatSession) {
         bindChat(chat)
-        if !nextChatLibraryOn { corpusAware = false }
-        nextChatLibraryOn = true
+        if corpusAware != nextChatLibraryOn { corpusAware = nextChatLibraryOn }   // the value the pill showed: his tap, or on
+    }
+    /// The pill moved to a chat that has messages: the next chat's switch goes back to on.
+    func resetNextChat() {
+        if !nextChatLibraryOn { nextChatLibraryOn = true }
     }
     /// Librarian rebuild step 6 — "An entry from your library" (the plus): the next question reads that entry in full,
     /// whatever its words; it is then simply held by the chat like anything else it read (Part C: no entry state, nothing

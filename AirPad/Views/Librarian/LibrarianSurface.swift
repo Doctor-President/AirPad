@@ -330,6 +330,9 @@ struct LibrarianSurface: View {
         // G5 / Part H — a request for the chats (All chats, or one chat): handled once, also when the panel mounts.
         .onAppear { handleChatPanelRequest() }
         .onChange(of: router.chatPanelRequest) { _, _ in handleChatPanelRequest() }
+        // Review s66 closing fix 5 — on the surface itself (the pill mounts only with the composer's second row): when the
+        // pill moves to a chat that has messages, the next chat's switch goes back to on.
+        .onChange(of: pillShowsChatWithMessages) { _, withMessages in if withMessages { router.librarian.resetNextChat() } }
         // Mac batch D3 — the column stays mounted while the place changes: its scope follows the place.
         .onChange(of: hostScope) { _, scope in
             guard isMacColumn else { return }
@@ -1447,14 +1450,24 @@ struct LibrarianSurface: View {
 
     /// Part H (T's ruling 1, both platforms) — asking from the launcher (not in a chat: the home, All chats, search
     /// results) always starts a NEW chat; the one that was live stays in the recent chats / All chats.
+    /// Review s66 closing fix 4 — the rule no longer depends on whether the live chat has messages: whenever the pill speaks
+    /// for the next chat, the Ask starts one (a fresh chat when the live one has messages; an empty chat is used as it is)
+    /// and that chat takes the switch the pill showed.
     private func startNewChatIfFromLauncher() {
         guard askStartsNewChat else { return }
-        router.chat.startNew()
+        if !router.chat.messages.isEmpty { router.chat.startNew() }
         router.librarian.applyNextChatLibrary(to: router.chat)   // s66 — the switch the launcher's pill showed
     }
 
-    /// The next Ask starts a new chat (the launcher, with a chat that has messages) — the pill then speaks for that chat.
-    private var askStartsNewChat: Bool { !isViewingActiveChat && !router.chat.messages.isEmpty }
+    /// The next Ask starts a chat — the launcher (with or without a chat: deleting the live chat changes nothing here), or
+    /// an empty chat in view that isn't mid-turn — so the pill shows and flips the next chat's switch
+    /// (`LibrarianState.nextChatLibraryOn`). Mid-way through a chat's first turn it shows that chat's own switch.
+    private var askStartsNewChat: Bool {
+        !isViewingActiveChat || (router.chat.messages.isEmpty && !router.chat.isTurnBusy)
+    }
+    /// Closing fix 5 — the pill shows a chat that has messages (its first message landed, or he opened an existing chat):
+    /// the next chat's switch goes back to on (`LibrarianState.resetNextChat`).
+    private var pillShowsChatWithMessages: Bool { isViewingActiveChat && !router.chat.messages.isEmpty }
 
     private func sendIsEnabled(librarian: LibrarianState) -> Bool {
         // STATE 2 — no free-text provider on this device (gated behind a connected model).

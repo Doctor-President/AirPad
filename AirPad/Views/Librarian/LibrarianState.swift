@@ -1345,7 +1345,8 @@ final class LibrarianState {
     /// The first pass on Claude: the phone's search (`corpusCandidates`), what the boundary admits, then Part L's rule.
     /// Nothing sent → nothing the search set for the turn speaks for it (the "looked across" line, the read-in-full offer).
     func claudeFirstPass(query: String, store: CorpusStore, chat: ChatSession,
-                         clearMatchOnly: Bool = LibrarianState.claudeClearMatchOnly) async
+                         clearMatchOnly: Bool = LibrarianState.claudeClearMatchOnly,
+                         clearPicksOnly: Bool = LibrarianState.claudeClearPicksOnly) async
         -> (candidates: [NumberedCandidate], receipt: ChatSession.Message.ReadReceipt?) {
         var (candidates, _, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
         #if DEBUG
@@ -1356,7 +1357,14 @@ final class LibrarianState {
         // Review s66 fix 8 — the entry that leads is one the chat holds whole (the turn re-sends it only if it changed).
         let held = Set(ChatReading.shared.heldWhole(chat.id))
         let leadIsHeld = candidates.first(where: \.isEntryRead).map { held.contains($0.nodeID) } ?? false
-        if !Self.claudeFirstPassSends(mode: firstPassMode, query: query, clearMatchOnly: clearMatchOnly,
+        let picks = clearMatchOnly && clearPicksOnly
+        var rule = "ruled"
+        if picks, !held.isEmpty, firstPassNamedIDs.isEmpty, firstPassMode != "read(subject)", Self.claudePointsBackToHeld(query) {
+            // ★ Walk fix a (1) — a follow-up about what the chat holds ("Which of those did I write first?") sends nothing new:
+            // those entries are in the chat already; one that changed since goes again (ruling 1, the turn's filter).
+            candidates = candidates.filter { $0.isEntryRead && held.contains($0.nodeID) }
+            rule = "heldFollowUp"
+        } else if !Self.claudeFirstPassSends(mode: firstPassMode, query: query, clearMatchOnly: clearMatchOnly,
                                       anyWholeRead: candidates.contains(where: \.isEntryRead), leadIsHeld: leadIsHeld) {
             candidates = []
         } else if Self.claudeSendsHeldLeadOnly(mode: firstPassMode, query: query, clearMatchOnly: clearMatchOnly, leadIsHeld: leadIsHeld),
@@ -1365,6 +1373,20 @@ final class LibrarianState {
             // turn re-sends it only if it changed, ruling 1), never the dominance packet's neighbours (their passages and
             // summary lines would otherwise go, and `wholeUnderLine` could make them whole entries the chat then keeps).
             candidates = candidates.filter { $0.isEntryRead && $0.nodeID == lead.nodeID }
+        } else if picks, !["read(dated)", "read(subject)", "read(held)"].contains(firstPassMode) {
+            // ★ Walk fix a (2) — when the first pass sends (his own things, a pin or title), only CLEAR picks go: the named
+            // entries, an entry whose best passage on this message's words reaches the named bar (0.70), or one whose title
+            // shares a distinctive word with the message. The loose survey's other picks (summary lines, passages under the
+            // bar, picks carried from an earlier message) stay home: Claude can look for them itself.
+            let words = Self.claudeDistinctiveWords(query)
+            var clear = Set<String>()
+            for id in Set(candidates.map(\.nodeID)) {
+                if firstPassNamedIDs.contains(id) || (firstPassTopPassage[id] ?? 0) >= Self.claudeClearPickBar { clear.insert(id); continue }
+                if !words.isEmpty, let title = store.nodes.first(where: { $0.id == id })?.title,
+                   !Self.claudeDistinctiveWords(title).isDisjoint(with: words) { clear.insert(id) }
+            }
+            candidates = candidates.filter { clear.contains($0.nodeID) }
+            rule = "clearPicks"
         }
         if candidates.isEmpty, clearMatchOnly {
             turnLookedAcross = nil
@@ -1373,9 +1395,60 @@ final class LibrarianState {
             carriedCandidates = []     // review s66 fix 3 — picks not sent never come back in a later survey
         }
         LibRec.set("claudeFirstPass", .row([("mode", .label(firstPassMode.isEmpty ? "none" : firstPassMode)),
-                                            ("clearMatchOnly", .bool(clearMatchOnly)), ("sent", .int(Set(candidates.map(\.nodeID)).count))]))
+                                            ("clearMatchOnly", .bool(clearMatchOnly)), ("rule", .label(rule)),
+                                            ("sent", .int(Set(candidates.map(\.nodeID)).count))]))
         return (candidates, receipt)
     }
+
+    /// Walk fix a — the switch for the clear-picks rule (on by default; `librarian.claudeClearPicksOnly` = NO turns it off and
+    /// Claude's first pass sends the search's picks as it did at d09e7a36). Only read when `claudeClearMatchOnly` is on.
+    nonisolated static let claudeClearPicksOnlyKey = "librarian.claudeClearPicksOnly"
+    nonisolated static var claudeClearPicksOnly: Bool {
+        let d = UserDefaults.standard
+        return d.object(forKey: claudeClearPicksOnlyKey) == nil ? true : d.bool(forKey: claudeClearPicksOnlyKey)
+    }
+    /// Walk fix a — a passage this strong is a clear pick on its own (the bar non-named passages already clear on a named turn).
+    nonisolated static let claudeClearPickBar: Float = 0.70
+
+    /// Walk fix a (1) — does the message point back at what the chat holds? "those / these / them / both / either", "the
+    /// first / second / last / other one", or the working-set follow-up wording ("tell me more", "…from this?").
+    nonisolated static func claudePointsBackToHeld(_ query: String) -> Bool {
+        let q = query.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let patterns = [#"\b(?:those|these|them|both|either)\b"#,
+                        #"\bthe\s+(?:first|second|third|fourth|fifth|last|other|latter|former|earlier|later|older|newer|previous)\s+(?:one|two|three|entry|note)s?\b"#]
+        return patterns.contains { q.range(of: $0, options: .regularExpression) != nil } || looksLikeWorkingSetFollowUp(query)
+    }
+
+    /// Walk fix a (2) — the words of a message or a title that can name something: lowercased, a possessive "'s" dropped,
+    /// 4+ letters, not a stop word, an everyday title word (`commonTitleWords`) or a word about the library itself (notes,
+    /// library, entries…), lightly stemmed as the title match does. "What have I got on Brannoc's backstory?" → {brannoc,
+    /// backstory}; "Which of those did I write first?" → {}.
+    nonisolated static func claudeDistinctiveWords(_ s: String) -> Set<String> {
+        let t = s.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: #"'s\b"#, with: "", options: .regularExpression)
+        var out = Set<String>()
+        for w in t.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        where w.count >= 4 && !claudeNonNamingWords.contains(w) && !commonTitleWords.contains(w) {
+            let stem = stemToken(w)
+            if !claudeNonNamingWords.contains(stem) && !commonTitleWords.contains(stem) { out.insert(stem) }
+        }
+        return out
+    }
+    private nonisolated static let claudeNonNamingWords: Set<String> = [
+        // function and question words
+        "about", "what", "whats", "which", "when", "where", "while", "with", "within", "without", "would", "could", "should",
+        "this", "that", "these", "those", "them", "they", "their", "there", "here", "your", "yours", "mine", "from", "into",
+        "onto", "have", "been", "were", "will", "than", "then", "such", "even", "both", "either", "neither", "other", "another",
+        "does", "doing", "anything", "something", "everything", "nothing", "anyone", "someone", "else", "maybe", "actually",
+        "please", "some", "every", "each", "same", "whether", "because", "since", "until", "through", "thing", "things",
+        "second", "third", "fourth", "latest", "recent", "earlier", "later", "older", "newer", "previous", "ones",
+        // asking verbs
+        "check", "remind", "summarise", "summarize", "summary", "explain", "show", "give", "find", "tell", "says", "said",
+        "think", "remember", "compare", "list", "read", "reading", "wrote", "write", "writing", "saved", "save", "added",
+        // the library itself
+        "note", "notes", "noted", "entry", "entries", "library", "journal", "journals", "capture", "captures", "captured",
+        "archive", "bookmark", "bookmarks", "clipping", "clippings", "document", "documents", "page", "pages", "article",
+        "articles", "file", "files", "folder", "collection"]
 
     /// T 12-27 (a) — under an answer that wanted the web when no search key is saved (draft wording, T's).
     static let claudeNoKeyLine = "Claude can't search the web until you add a search key in Settings › Web search."
@@ -1813,6 +1886,8 @@ final class LibrarianState {
         turnRange = nil
         turnReadAll = nil
         firstPassMode = ""
+        firstPassNamedIDs = []
+        firstPassTopPassage = [:]
 
         // S2 — retrieval query = current question + the previous USER turn in this chat (first turn:
         // bare question), so a follow-up keeps its subject — S3: only when it IS a follow-up (`retrievalQuery`).
@@ -1871,6 +1946,7 @@ final class LibrarianState {
         // the tangential card survey, hold non-named passages to the higher 0.70 bar.
         let namedIDs = pinning ? pinnedIDs : titleMatchedIDs
         let named = !namedIDs.isEmpty
+        firstPassNamedIDs = Set(namedIDs)
 
         let turnIndex = chat.messages.filter { $0.role == .user }.count + 1
         let carriedAll = (carriedChatID == chat.id) ? carriedCandidates : []
@@ -1953,6 +2029,7 @@ final class LibrarianState {
         } else {
             decisionRanking = ranking
         }
+        firstPassTopPassage = Dictionary(decisionRanking.map { ($0.nodeID, $0.top) }, uniquingKeysWith: max)
         // live-29 (1) — a survey of the found entries / a named collection is a survey: no single entry takes it over.
         let dominant = surveyOnly != nil ? nil : Self.dominantReadEntry(ranking: decisionRanking, store: store)   // nil → no single dominator
         if LibRec.isOn {
@@ -2330,7 +2407,7 @@ final class LibrarianState {
         return "\(question)\n\(prev)"
     }
 
-    static func looksLikeWorkingSetFollowUp(_ query: String) -> Bool {
+    nonisolated static func looksLikeWorkingSetFollowUp(_ query: String) -> Bool {
         let q = query.lowercased()
         let phrases = ["that document", "this document", "that entry", "this entry", "the entry",
                        "that article", "this article", "the article", "that note", "this note", "the note",
@@ -3110,7 +3187,7 @@ final class LibrarianState {
 
     /// Everyday words that appear in titles and questions alike ("keep coming back", "first time", "good way") — they
     /// can't be the two shared words that make a title match.
-    static let commonTitleWords: Set<String> = [
+    nonisolated static let commonTitleWords: Set<String> = [
         "keep", "kept", "coming", "come", "came", "back", "going", "goe", "way", "time", "still", "again", "first", "last",
         "new", "old", "good", "bad", "little", "long", "big", "small", "make", "made", "take", "took", "thing", "lot", "really",
         "just", "like", "one", "two", "day", "year", "week", "today", "now", "then", "never", "always", "ever", "around", "out",
@@ -3144,7 +3221,7 @@ final class LibrarianState {
     /// Conservative plural stem: `…ies`→`…y` (studies→study), else a trailing `s` dropped unless it's
     /// a double-s (tests→test, results→result; business→business). Not a real stemmer — just enough
     /// to make singular/plural title↔question tokens agree.
-    private static func stemToken(_ w: String) -> String {
+    private nonisolated static func stemToken(_ w: String) -> String {
         if w.count > 4, w.hasSuffix("ies") { return String(w.dropLast(3)) + "y" }
         if w.count > 3, w.hasSuffix("s"), !w.hasSuffix("ss") { return String(w.dropLast()) }
         return w
@@ -3727,6 +3804,10 @@ final class LibrarianState {
     /// "read(held)", "read(dominance)", "read(range)", "survey", "empty", "empty(bar)", "none(subject)"). Claude's first
     /// pass sends by it (`claudeFirstPass`).
     @ObservationIgnored private(set) var firstPassMode = ""
+    /// Walk fix a — what this turn's search named (a pin, the plus's entry, a title match) and each entry's best passage on
+    /// the current question's words. Recorded by `corpusCandidates` on every route; only Claude's first pass reads them.
+    @ObservationIgnored private(set) var firstPassNamedIDs: Set<String> = []
+    @ObservationIgnored private(set) var firstPassTopPassage: [String: Float] = [:]
     /// Librarian rebuild step 3 — the dated path's span for this turn (nil on every other path): what the facts line and
     /// the plan card say ("23 entries · June 2026").
     struct DatedRange: Equatable { let label: String; let start: Date; let end: Date; let total: Int; let whole: Int; let listed: Int; let widened: Bool }

@@ -1590,6 +1590,9 @@ enum FirstPassSelfTest {
         // Review s66 — "check my library for …" (a possessive governing a library word) and a time asked with a capture verb.
         .init(id: "O11", cat: .own, q: "Check my library for anything about the drowned city.", expect: .title("Saltmarsh")),
         .init(id: "O12", cat: .own, q: "What did I write last week?", expect: .window),
+        // Walk fix a — the s66 walk's messages about his things (the "those" follow-up runs below, in a chat that holds entries).
+        .init(id: "W2", cat: .own, q: "Check my library for anything about cold brew", expect: .title("cold brew")),
+        .init(id: "W3", cat: .own, q: "What did I say in my note Hereditary is a grief film?", expect: .title("Hereditary is a grief film")),
         // Edge rows (reported, not counted): a general question that names an entry's title; an explicit ask to look.
         .init(id: "E1", cat: .edge, q: "Who wrote The Turn of the Screw?", expect: .none),
         .init(id: "E2", cat: .edge, q: "Check my library for anything about fog.", expect: .none),
@@ -1650,15 +1653,21 @@ enum FirstPassSelfTest {
               "top \(ctop.map { titles[$0.nodeID] ?? "?" } ?? "none") \(String(format: "%.2f", ctop?.score ?? 0))")
 
         func fmt(_ x: Float) -> String { String(format: "%.2f", x) }
-        struct Out { var mode = ""; var sent: [String] = [] }
-        func decide(_ q: String, clear: Bool) async -> Out {
+        struct Out { var mode = ""; var sent: [String] = []; var top: [String: Float] = [:] }
+        /// `picks` — walk fix a's clear-picks rule (off = the rule at d09e7a36, "PREV"). `held` — entries the chat holds whole.
+        func decide(_ q: String, clear: Bool, picks: Bool = true, held: [String] = []) async -> Out {
             let lib = LibrarianState(); lib.selectedScope = scope; lib.corpusAware = true
             let chat = ChatSession(); lib.bindChat(chat)
             defer { ChatReading.shared.removeChat(chat.id) }
-            let (cands, _) = await lib.claudeFirstPass(query: q, store: store, chat: chat, clearMatchOnly: clear)
+            if !held.isEmpty {
+                ChatReading.shared.noteQuestion(chat: chat.id, question: UUID(), reads: held.enumerated().map { i, id in
+                    .init(id: id, whole: true, n: i + 1, at: now.timeIntervalSince1970, mod: store.nodes.first { $0.id == id }?.updatedAt.timeIntervalSince1970)
+                }, pictures: [], files: [])
+            }
+            let (cands, _) = await lib.claudeFirstPass(query: q, store: store, chat: chat, clearMatchOnly: clear, clearPicksOnly: picks)
             var seen = Set<String>(), ids: [String] = []
             for c in cands where seen.insert(c.nodeID).inserted { ids.append(c.nodeID) }
-            return Out(mode: lib.firstPassMode, sent: ids)
+            return Out(mode: lib.firstPassMode, sent: ids, top: lib.firstPassTopPassage)
         }
         func right(_ c: Case, _ ids: [String]) -> Bool {
             switch c.expect {
@@ -1674,6 +1683,10 @@ enum FirstPassSelfTest {
             }
         }
         var leakNew: [String] = [], leakOld: [String] = [], ownRightNew: [String] = [], ownRightOld: [String] = [], missNew: [String] = []
+        var leakPrev: [String] = [], ownRightPrev: [String] = [], missPrev: [String] = []
+        // Walk fix a — the hub entry the walk met under almost every message, counted under each rule.
+        let hubID = titles.first { $0.value == "what I actually do all day" }?.key
+        var hubNew = 0, hubPrev = 0, hubOld = 0, sentNew = 0, sentPrev = 0
         for c in cases {
             let qvec = await CardEmbeddingService.shared.embed(c.q) ?? []
             let ranking = LibrarianState.entryRanking(passages: await store.askMatches(query: c.q, scope: scope, topK: 12, queryVector: qvec))
@@ -1684,17 +1697,28 @@ enum FirstPassSelfTest {
             let claudeOwn = LibrarianState.claudeAboutOwnThings(c.q)   // review s66 fix 1: the test Claude's first pass uses
             let time = ComputedFacts.relativeWindow(question: c.q, today: now, calendar: cal)?.phrase ?? "-"
             let new = await decide(c.q, clear: true)
+            let prev = await decide(c.q, clear: true, picks: false)
             let old = await decide(c.q, clear: false)
             func list(_ ids: [String]) -> String { ids.isEmpty ? "nothing" : "\(ids.count) [" + ids.prefix(4).map { titles[$0] ?? $0 }.joined(separator: "; ") + (ids.count > 4 ? "; …" : "") + "]" }
-            t.info("\(c.id) \(c.cat.rawValue) · mode \(new.mode.isEmpty ? "-" : new.mode) · NEW sends \(list(new.sent)) · OLD sends \(list(old.sent)) · "
+            if let hubID { hubNew += new.sent.contains(hubID) ? 1 : 0; hubPrev += prev.sent.contains(hubID) ? 1 : 0; hubOld += old.sent.contains(hubID) ? 1 : 0 }
+            if c.cat == .own { sentNew += new.sent.count; sentPrev += prev.sent.count }
+            // Walk fix a — every entry PREV sent, with its best passage on this message: kept (NEW) or dropped.
+            if !prev.sent.isEmpty {
+                func s(_ id: String) -> String { "\(titles[id] ?? id) \(prev.top[id].map(fmt) ?? "–")" }
+                t.info("\(c.id) · walk fix a · NEW keeps \(new.sent.count) [\(new.sent.map(s).joined(separator: "; "))] · drops \(prev.sent.filter { !new.sent.contains($0) }.count) ["
+                       + prev.sent.filter { !new.sent.contains($0) }.map(s).joined(separator: "; ") + "]")
+            }
+            t.info("\(c.id) \(c.cat.rawValue) · mode \(new.mode.isEmpty ? "-" : new.mode) · NEW sends \(list(new.sent)) · PREV sends \(list(prev.sent)) · OLD sends \(list(old.sent)) · "
                    + "top \(fmt(top)) · lead \(lead.map { titles[$0.nodeID] ?? "?" } ?? "-") (top \(fmt(lead?.top ?? 0)), \(lead?.count ?? 0) passages, agg \(fmt(lead?.aggregate ?? 0))) · "
                    + "entries ≥0.60 \(all.filter { $0 >= 0.60 }.count) · ≥0.70 \(all.filter { $0 >= 0.70 }.count) · own \(own) · Claude own \(claudeOwn) · time \(time) · \"\(c.q)\"")
             switch c.cat {
             case .conversation, .general:
                 if !new.sent.isEmpty { leakNew.append(c.id) }
+                if !prev.sent.isEmpty { leakPrev.append(c.id) }
                 if !old.sent.isEmpty { leakOld.append(c.id) }
             case .own:
                 if right(c, new.sent) { ownRightNew.append(c.id) } else { missNew.append(c.id) }
+                if right(c, prev.sent) { ownRightPrev.append(c.id) } else { missPrev.append(c.id) }
                 if right(c, old.sent) { ownRightOld.append(c.id) }
             case .edge: break
             }
@@ -1704,6 +1728,32 @@ enum FirstPassSelfTest {
         t.row("L4 · new rule: conversation + general messages with anything sent by the first pass = 0",
               leakNew.isEmpty, "\(leakNew.count) of \(counted)" + (leakNew.isEmpty ? "" : ": " + leakNew.joined(separator: ", ")))
         t.info("L4 · old rule (switch off): conversation + general with anything sent = \(leakOld.count) of \(counted)" + (leakOld.isEmpty ? "" : ": " + leakOld.joined(separator: ", ")))
+        t.info("walk fix a · PREV (d09e7a36's rule, clear picks off): conversation + general with anything sent = \(leakPrev.count) of \(counted) · own right \(ownRightPrev.count)/\(ownN) (missed: \(missPrev.isEmpty ? "none" : missPrev.joined(separator: ", ")))")
+        t.info("walk fix a · entries sent over the own rows: NEW \(sentNew) · PREV \(sentPrev) · \"what I actually do all day\" sent on NEW \(hubNew) · PREV \(hubPrev) · OLD \(hubOld) of \(cases.count) messages")
+        t.row("walk fix a · clear picks: \"what I actually do all day\" is never sent (no message here is about it)", hubID != nil && hubNew == 0, "NEW \(hubNew) · PREV \(hubPrev)")
+        // Walk fix a (1) — the walk's follow-up about entries the chat holds: nothing new goes (a held entry goes again only if it
+        // changed, which the turn decides; here none changed). The chat holds the four synthetic entries and a Sample note.
+        do {
+            let w1 = "Which of those did I write first?"
+            let heldSet = synthIDs + (titles.first { $0.value == "Hereditary is a grief film" }.map { [$0.key] } ?? [])
+            let n1 = await decide(w1, clear: true, held: heldSet)
+            let p1 = await decide(w1, clear: true, picks: false, held: heldSet)
+            let newOf = { (o: Out) in o.sent.filter { !heldSet.contains($0) } }
+            t.info("W1 own · \"\(w1)\" in a chat holding \(heldSet.count) · mode \(n1.mode) · NEW sends \(n1.sent.count) (not held: \(newOf(n1).count)) · PREV sends \(p1.sent.count) (not held: \(newOf(p1).count) [\(newOf(p1).prefix(6).map { titles[$0] ?? $0 }.joined(separator: "; "))])")
+            t.row("walk fix a (1) · a follow-up about what the chat holds (\"Which of those…\") sends nothing new", newOf(n1).isEmpty,
+                  "NEW not held \(newOf(n1).count) · PREV not held \(newOf(p1).count)")
+            // Control: the same chat, a message that names a new entry still sends it (the rule doesn't silence the chat).
+            let n1b = await decide("What are my notes on cold brew?", clear: true, held: heldSet)
+            t.row("walk fix a (1) · control: in that chat, \"What are my notes on cold brew?\" still sends the cold brew note",
+                  n1b.sent.contains { (titles[$0] ?? "").localizedCaseInsensitiveContains("cold brew") }, "sent \(n1b.sent.map { titles[$0] ?? $0 })")
+            t.row("walk fix a (1) · the pointer test: \"those / the second one / both\" point back; \"What are my notes on cold brew?\" doesn't",
+                  LibrarianState.claudePointsBackToHeld(w1) && LibrarianState.claudePointsBackToHeld("What did the second one say about salt?")
+                    && LibrarianState.claudePointsBackToHeld("Compare both for me") && !LibrarianState.claudePointsBackToHeld("What are my notes on cold brew?"))
+            t.row("walk fix a (2) · distinctive words: \"Brannoc's backstory\" → brannoc, backstory; \"Which of those did I write first?\" → none",
+                  LibrarianState.claudeDistinctiveWords("What have I got on Brannoc's backstory?") == ["brannoc", "backstory"]
+                    && LibrarianState.claudeDistinctiveWords(w1).isEmpty,
+                  "\(LibrarianState.claudeDistinctiveWords("What have I got on Brannoc's backstory?").sorted())")
+        }
         t.info("L4 · own things, right entry sent: new \(ownRightNew.count)/\(ownN) (missed: \(missNew.isEmpty ? "none" : missNew.joined(separator: ", "))) · old \(ownRightOld.count)/\(ownN)")
         // Review s66 — the expectation for his things is a counted row too: every own row sends its right entry.
         // s66: amend 12-27d §4 asks how many and which were missed (Claude looks for the rest itself), so this is reported,

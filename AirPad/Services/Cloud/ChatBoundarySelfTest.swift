@@ -1,0 +1,500 @@
+#if DEBUG
+import Foundation
+import UIKit
+
+/// ★ Amend 12-28e — a chat's answer stays in that chat. Part `chatboundary` of `-CloudKeysSelfTest` (Sample Library,
+/// synthetic questions only). Every row runs the REAL Ask call (`chat.startTurn { groundedSend }`) on ONE `ChatSession`
+/// (as the app's `AppRouter.chat`) with its own `ChatStore`, and does what T did at the turn's first answer words: leaves
+/// AirPad and comes back (walk-away's own hooks: the copy is started, then called back) and opens another chat. Then it
+/// reads where the answer is: the chat it was asked in, its saved file, the other chat's screen, saved file, next
+/// request (bytes, as they left) and cost.
+///
+/// Routes: Claude (the stand-in), his server (`-BoundaryServerURL` + `-BoundaryServerLog`: `scripts/librarian/boundary/
+/// fake_server.py`, which logs every request whole), his Mac and Apple's model (`-StubAnswerModels`, the wire messages
+/// read at the stub; the Mac rows need `-FakeHostPairing YES`). A route whose stand-in isn't given is listed, not failed.
+@MainActor
+enum ChatBoundarySelfTest {
+    enum Route: String { case claude, server, mac, apple }
+    enum Case: String { case returnToB = "ask in A, leave, return with B open", launcher = "return to the launcher",
+                        deleted = "return with A deleted", leaveFromB = "ask in A, start B, leave from B" }
+
+    static func run(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        let d = UserDefaults.standard
+        let saved = (route: ModelRouter.chosenRoute, card: d.object(forKey: "PlanCardAuto"), stub: d.string(forKey: "StubAnswerModels"),
+                     slow: d.object(forKey: "StubAnswerDelayMS"), endpoint: d.string(forKey: "DebugEndpointURL"),
+                     model: d.string(forKey: "DebugEndpointModel"), onDevice: d.object(forKey: "StubOnDeviceModel"))
+        defer {
+            ModelRouter.chosenRoute = saved.route
+            d.set(saved.card, forKey: "PlanCardAuto"); d.set(saved.stub, forKey: "StubAnswerModels"); d.set(saved.slow, forKey: "StubAnswerDelayMS")
+            d.set(saved.endpoint, forKey: "DebugEndpointURL"); d.set(saved.model, forKey: "DebugEndpointModel"); d.set(saved.onDevice, forKey: "StubOnDeviceModel")
+            ChatSession.debugMidTurn = nil
+        }
+        d.set("send", forKey: "PlanCardAuto")
+        var routes: [Route] = []
+        if AnthropicClient.baseURL.host == "127.0.0.1" { routes.append(.claude) } else { t.info("chat boundary: Claude rows need the stand-in") }
+        if serverURL != nil { routes.append(.server) } else { t.info("chat boundary: server rows need -BoundaryServerURL (fake_server.py)") }
+        if HostPairing.load() != nil { routes.append(.mac) } else { t.info("chat boundary: Mac rows need -FakeHostPairing YES") }
+        routes.append(.apple)
+        for r in routes {
+            for c in [Case.returnToB, .launcher, .deleted, .leaveFromB] { await runCase(r, c, store: store, t: t) }
+        }
+        await guardRows(t)
+        await repairRows(t)
+        if routes.contains(.claude) { for o in ["A", "B", "C", "C-old", "D"] { await privateOrder(o, store: store, t: t) } }
+        if routes.contains(.server), routes.contains(.claude) { await privateCanary(store: store, t: t) }
+        t.info("chat boundary: \(ChatBoundary.refusedCount) message(s) refused by the guard in this run")
+    }
+
+    static var serverURL: String? { UserDefaults.standard.string(forKey: "BoundaryServerURL") }
+    static var serverLog: String? { UserDefaults.standard.string(forKey: "BoundaryServerLog") }
+
+    /// Point the app at a route (what the model menu does).
+    static func use(_ r: Route) {
+        let d = UserDefaults.standard
+        d.removeObject(forKey: "StubAnswerModels"); d.removeObject(forKey: "StubAnswerDelayMS"); d.removeObject(forKey: "StubOnDeviceModel")
+        switch r {
+        case .claude:
+            CloudBoundary.recordConsent(.anthropic); ClaudeCatalog.pickedModel = "claude-sonnet-5-5"; ModelRouter.chosenRoute = .claude
+        case .server:
+            d.set(serverURL, forKey: "DebugEndpointURL"); d.set("fake/boundary-server", forKey: "DebugEndpointModel")
+            ModelRouter.chosenRoute = .endpoint
+        case .mac:
+            d.removeObject(forKey: "DebugEndpointURL"); ModelRouter.chosenRoute = nil
+            d.set("qwen3:4b-instruct-2507-q4_K_M", forKey: "StubAnswerModels"); d.set(250, forKey: "StubAnswerDelayMS")
+        case .apple:
+            d.removeObject(forKey: "DebugEndpointURL"); ModelRouter.chosenRoute = .onDevice
+            d.set(true, forKey: "StubOnDeviceModel"); d.set("apple", forKey: "StubAnswerModels"); d.set(250, forKey: "StubAnswerDelayMS")
+        }
+    }
+
+    /// Every request a route sent since `mark`, as text (Claude: the bodies as they left; server: the bodies the stand-in
+    /// logged whole; Mac / Apple: the wire messages the stub was given).
+    struct Mark { let claude: Int; let server: Int; let stub: Int }
+    static func mark() -> Mark { Mark(claude: AnthropicClient.debugBodies.count, server: serverLines().count, stub: ModelRouter.debugStubRequests.count) }
+    static func serverLines() -> [String] {
+        guard let p = serverLog, let s = try? String(contentsOfFile: p, encoding: .utf8) else { return [] }
+        return s.split(separator: "\n").map(String.init)
+    }
+    static func requests(since m: Mark) -> [String] {
+        var out = Array(AnthropicClient.debugBodies.dropFirst(m.claude))
+        out += serverLines().dropFirst(m.server).filter { $0.contains("\"stream\": true") }
+        out += ModelRouter.debugStubRequests.dropFirst(m.stub).map { msgs in
+            String(decoding: (try? JSONSerialization.data(withJSONObject: msgs)) ?? Data(), as: UTF8.self)
+        }
+        return out
+    }
+
+    /// Ask as the Ask bar does, and wait for the turn (and an answer still being written for another chat) to end.
+    static func ask(_ q: String, chat: ChatSession, lib: LibrarianState, store: CorpusStore) async {
+        chat.showPendingQuestion(q)
+        chat.startTurn { await lib.groundedSend(query: q, store: store, chat: chat); chat.endPendingQuestion(q) }
+        await settle(chat)
+    }
+    static func settle(_ chat: ChatSession, seconds: Double = 90) async {
+        let t0 = Date()
+        try? await Task.sleep(for: .milliseconds(200))
+        while Date().timeIntervalSince(t0) < seconds {
+            if chat.runningTurnChat == nil, chat.parked == nil, !chat.isStreaming { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+    /// Run `f` outside every turn (a detached task inherits no turn): what the app's own taps and notifications do.
+    static func outside(_ f: @escaping @MainActor () -> Void) async { await Task.detached { await MainActor.run { f() } }.value }
+
+    static func runCase(_ r: Route, _ c: Case, store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(r)
+        let tag = "\(r.rawValue) · \(c.rawValue)"
+        let copy = r == .claude || r == .server   // the routes walk-away hands a copy of (the Mac keeps its own; Apple can't)
+        let chats = ChatStore()
+        await chats.loadIfNeeded()
+        let chat = ChatSession()
+        chat.store = chats
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+        lib.installResendHandler(chat: chat, store: store)
+        // Chat B: its own first exchange.
+        chat.startNew()
+        await ask("QZBRAVO what is a neap tide, in two lines?", chat: chat, lib: lib, store: store)
+        let bID = chat.id
+        let bOwn = chat.messages.map(\.id)
+        if r == .mac, !chat.messages.contains(where: { $0.role == .assistant && !$0.text.isEmpty }) {
+            t.info("\(tag): the Mac route didn't answer here (\(chat.lastError ?? "no answer")): skipped"); return
+        }
+        // Chat A: a question, then the follow-up that only means something with A's history (his "Sure").
+        chat.startNew()
+        await ask("QZALPHA tell me about spring tides in a few lines.", chat: chat, lib: lib, store: store)
+        let aID = chat.id
+        let aBefore = Set(chat.messages.map(\.id))
+        guard let bChat = chats.chats.first(where: { $0.id == bID }), aID != bID, !bOwn.isEmpty else {
+            t.row("\(tag): set up (two chats)", false, "B saved \(chats.chats.contains { $0.id == bID }) · \(bOwn.count) messages · \(chat.lastError ?? "")"); return
+        }
+        let spendBefore = CloudSpend.today()
+        let follow = "QZALPHA sure, go on"
+        var switched = false
+        var bScreenDuring: [UUID] = []
+        var streamingShownInB = false
+        // The moment of his return: the copy (Claude / server) is started on leaving and called back on return, and the
+        // answer goes on in the app; then the other chat is opened.
+        ChatSession.debugMidTurn = {
+            if c == .leaveFromB {
+                // He is in B already (switched while A's question was still being read); he leaves AirPad from B.
+                if copy {
+                    await outside { WalkAway.Turn.current?.appLeft() }
+                    await outside { WalkAway.Turn.current?.appBackgrounded() }
+                }
+                return
+            }
+            if copy {
+                await outside { WalkAway.Turn.current?.appLeft() }
+                try? await Task.sleep(for: .milliseconds(200))
+                await outside { WalkAway.Turn.current?.appBecameActive() }
+                try? await Task.sleep(for: .milliseconds(WalkAway.Turn.bounceWait * 1000 + 400))   // the copy is called back
+            }
+            await outside {
+                switch c {
+                case .returnToB: chat.load(bChat)
+                case .launcher: chat.startNew()
+                case .deleted: chat.load(bChat); chats.delete(id: aID)
+                case .leaveFromB: break
+                }
+                switched = true
+                bScreenDuring = chat.messages.map(\.id)
+                streamingShownInB = chat.isStreaming
+            }
+        }
+        chat.showPendingQuestion(follow)
+        chat.startTurn { await lib.groundedSend(query: follow, store: store, chat: chat); chat.endPendingQuestion(follow) }
+        if c == .leaveFromB {
+            // "start B" at once, while A's question is still being read.
+            chat.load(bChat)
+            switched = true
+            bScreenDuring = chat.messages.map(\.id)
+            streamingShownInB = chat.isStreaming || chat.pendingUser != nil
+        }
+        await settle(chat)
+        if c == .leaveFromB, copy {
+            // The copy finishes in the background and is kept for A (B is open).
+            let t0 = Date()
+            while Date().timeIntervalSince(t0) < 60, !WalkAway.Turn.live.isEmpty { try? await Task.sleep(for: .milliseconds(200)) }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        ChatSession.debugMidTurn = nil
+        guard switched else { t.row("\(tag): the chat was switched mid-turn", false, chat.lastError ?? "the turn never reached its answer"); return }
+        let liveNow = chat.id
+        let screen = chat.messages
+        let savedA = chats.chats.first { $0.id == aID }
+        let newInA = (savedA?.messages ?? []).filter { !aBefore.contains($0.id) }
+        let aAnswer = newInA.last { $0.role == .assistant && !$0.text.isEmpty }
+        let waitingA = ChatAnswerWaiting.shared.has(aID)
+        let pendingA = WalkAway.pending.contains { $0.tag.chatID == aID }
+
+        // 1 · where the answer is.
+        switch c {
+        case .deleted:
+            t.row("\(tag): A's answer is dropped (A stays deleted), not saved anywhere, Today still counts it",
+                  savedA == nil && !chats.chats.contains { ch in ch.messages.contains { $0.text.contains("QZALPHA") && ch.id != aID } }
+                    && !waitingA && (r != .claude || CloudSpend.today().dollars > spendBefore.dollars),
+                  "A saved \(savedA != nil) · waiting \(waitingA) · today +\(String(format: "%.4f", CloudSpend.today().dollars - spendBefore.dollars))")
+        case .leaveFromB where copy:
+            t.row("\(tag): A's question and its partial are in A; the copy's answer waits for A (kept, the row says so)",
+                  newInA.contains { $0.role == .user && $0.text == follow } && (pendingA || aAnswer?.stopped == nil && aAnswer != nil) && waitingA,
+                  "new in A \(newInA.count) · pending \(pendingA) · waiting \(waitingA)")
+        default:
+            t.row("\(tag): the answer is in A (saved), its row shows an answer is waiting",
+                  newInA.contains { $0.role == .user && $0.text == follow } && aAnswer != nil && waitingA,
+                  "new in A \(newInA.count) · answer \(aAnswer?.text.count ?? 0) chars · waiting \(waitingA)")
+        }
+        if c == .returnToB, r == .claude {   // only Claude's called-back copy is said (it was likely billed); his server's is free
+            t.row("\(tag): it is his case — the copy was called back on return and the line under the answer says so, in A",
+                  aAnswer?.walkAwayNote?.contains("called back when you returned") == true, aAnswer?.walkAwayNote ?? "no line")
+        }
+        // 2 · the other chat's screen (during the switch and after).
+        let foreignOnScreen = screen.contains { m in !bOwn.contains(m.id) && (m.text.contains("QZALPHA") || newInA.contains { $0.id == m.id }) }
+        let duringClean = c == .launcher ? bScreenDuring.isEmpty : bScreenDuring == bOwn
+        t.row("\(tag): the chat on screen shows nothing of A (not its answer, its rows or its writing)",
+              duringClean && !streamingShownInB && !foreignOnScreen && (c == .launcher ? liveNow != aID && liveNow != bID : liveNow == bID),
+              "during \(bScreenDuring.count) · streaming shown \(streamingShownInB) · now \(screen.count) messages")
+        // 3 · its saved file.
+        let savedB = chats.chats.first { $0.id == bID }
+        t.row("\(tag): B's saved file holds only B's messages", savedB?.messages.map(\.id) == bOwn, "\(savedB?.messages.count ?? -1) vs \(bOwn.count)")
+        // 4 · its next request (bytes) and 5 · its cost.
+        if c == .deleted || c == .returnToB || c == .launcher || c == .leaveFromB {
+            if c == .launcher, liveNow == bID { t.row("\(tag): on the launcher", false); return }
+            let m = mark()
+            let next = "QZBRAVO and one more line on it?"
+            await ask(next, chat: chat, lib: lib, store: store)
+            let reqs = requests(since: m).filter { !$0.contains("Give this conversation a short title") }
+            // A's answer, whole (a stand-in answer differs from B's own only in its numbers, so never a prefix).
+            let ownTexts = Set(chat.messages.map(\.text))
+            let aWords = [aAnswer?.text, newInA.first { $0.role == .assistant }?.text].compactMap { $0 }.filter { $0.count > 20 && !ownTexts.contains($0) }
+            let enc = { (x: String) in String(decoding: (try? JSONSerialization.data(withJSONObject: [x])) ?? Data(), as: UTF8.self).dropFirst(2).dropLast(2) }
+            let leaked = reqs.contains { b in b.contains("QZALPHA") || aWords.contains { b.contains(enc($0)) } || b.contains("QZSERVER") && r == .claude }
+            t.row("\(tag): the next request from the chat on screen carries nothing of A (bytes as sent)",
+                  !reqs.isEmpty && !leaked, "\(reqs.count) request(s) · \(reqs.map(\.count).max() ?? 0) bytes")
+            let here = chat.messages
+            let total = CloudLedger.shared.chatTotal(here)
+            let mine = here.filter { $0.role == .assistant && CloudLedger.shared.answer($0.id) != nil }.count
+            t.row("\(tag): that chat's cost counts only its own answers",
+                  !here.contains { m in newInA.contains { $0.id == m.id } } && total.answers == mine,
+                  "\(total.answers) answers counted · \(mine) its own")
+        }
+        // 6 · opening A: the answer lands there (a kept one too) and the row's mark goes.
+        if c != .deleted {
+            if let fresh = chats.chats.first(where: { $0.id == aID }) {
+                await outside { chat.load(fresh) }
+                await settle(chat)
+                let inA = chat.messages
+                let landed = inA.last { $0.role == .assistant && !$0.text.isEmpty && !aBefore.contains($0.id) }
+                t.row("\(tag): opening A shows its answer under its question, and the row's mark goes",
+                      landed != nil && landed?.stopped == nil && !ChatAnswerWaiting.shared.has(aID)
+                        && !inA.contains { $0.text.contains("QZBRAVO") },
+                      "\(inA.count) messages · \(landed?.text.count ?? 0) chars · stopped \(landed?.stopped?.rawValue ?? "none")")
+            } else { t.row("\(tag): A is saved", false) }
+        }
+        chats.delete(id: aID); chats.delete(id: bID)
+        if liveNow != aID && liveNow != bID { chats.delete(id: liveNow) }
+    }
+
+    /// §5 — a chat already mixed by an older build (his case, rebuilt with made-up words): recognised by what AirPad saved,
+    /// offered, and moved home or removed only when chosen.
+    static func repairRows(_ t: CloudKeysSelfTest.Rec) async {
+        typealias M = ChatSession.Message
+        let chats = ChatStore(); await chats.loadIfNeeded()
+        let aID = UUID(), bID = UUID()
+        let aQ1 = M(role: .user, text: "QZALPHA which harbour has the oldest lighthouse?")
+        let aA1 = M(role: .assistant, text: "QZALPHA an answer about lighthouses, ending with an offer to look further.")
+        let aSure = M(role: .user, text: "Sure")
+        let bQ1 = M(role: .user, text: "QZBRAVO what is a neap tide?"), bA1 = M(role: .assistant, text: "QZBRAVO a neap tide is a small one.")
+        var row = M(role: .activity, text: "Searched the web"); row.activity = ChatSession.ToolActivity(icon: "globe", label: "Searched the web", detail: "q", links: [])
+        var stray = M(role: .assistant, text: "QZSTRAY a long answer about the lighthouse search, from the other chat.")
+        stray.walkAwayNote = WalkAway.calledBackNote(cost: "about $0.02")
+        let bQ2 = M(role: .user, text: "QZBRAVO and the checklist?"), bA2 = M(role: .assistant, text: "QZBRAVO the checklist answer.")
+        let now = Date()
+        chats.upsert(Chat(id: aID, title: "QZALPHA chat", createdAt: now, updatedAt: now, messages: [aQ1, aA1, aSure]))
+        chats.upsert(Chat(id: bID, title: "QZBRAVO chat", createdAt: now, updatedAt: now, messages: [bQ1, bA1, row, stray, bQ2, bA2]))
+        // What the older build wrote: the stray's question noted (with its answer) under the chat it landed in.
+        ChatReading.shared.noteAnswer(chat: bID, question: aSure.id, answer: stray.id, marks: [:])
+        let session = ChatSession(); session.store = chats
+        guard let bChat = chats.chats.first(where: { $0.id == bID }) else { t.row("repair: set up", false); return }
+        session.load(bChat)
+        let found = ChatStrays.strays(session.messages, chat: bID)
+        let origin = found.first.flatMap { ChatStrays.origin(of: $0, in: bID, store: chats) }
+        var notice = M(role: .assistant, text: "QZNOTICE library is off."); notice.provenance = .appNotice
+        let clean = ChatStrays.strays([bQ1, bA1, notice, bQ2, bA2], chat: bID)
+        t.row("repair · his mixed chat: the stray answer is recognised (an answer with no question of its own) and AirPad's record names its chat and question; a normal chat (an app line after an answer too) has none",
+              found == [stray.id] && origin?.chat.id == aID && origin?.question == aSure.id && origin?.answered == false && clean.isEmpty,
+              "\(found.count) found · origin \(origin?.chat.id == aID)")
+        t.row("repair · nothing is moved or removed until he chooses", session.messages.count == 6 && chats.chats.first { $0.id == aID }?.messages.count == 3)
+        if let o = origin { ChatStrays.move(stray.id, from: session, to: o) }
+        try? await Task.sleep(for: .milliseconds(500))   // the saves land
+        let home = chats.chats.first { $0.id == aID }?.messages ?? []
+        let carry = ChatSession.claudeHistory(session.messages, record: ChatReading.shared.record(bID), privateIDs: [], deletedIDs: [],
+                                              ledger: CloudLedger.shared, chat: bID)
+        t.row("repair · \"\(ChatStrays.moveLabel)\": it goes under its question in its own chat, with its rows; it leaves this chat, its saved file and what it sends",
+              home.map(\.id) == [aQ1.id, aA1.id, aSure.id, row.id, stray.id] && home.last?.chatID == aID
+                && !session.messages.contains { $0.id == stray.id || $0.id == row.id }
+                && chats.chats.first { $0.id == bID }?.messages.contains { $0.id == stray.id } == false
+                && !carry.turns.contains { $0.content.contains("QZSTRAY") } && ChatAnswerWaiting.shared.has(aID),
+              "home \(home.count) (ids in place \(home.map(\.id) == [aQ1.id, aA1.id, aSure.id, row.id, stray.id]), stamped \(home.last?.chatID == aID)) · here \(session.messages.count) · B saved without it \(chats.chats.first { $0.id == bID }?.messages.contains { $0.id == stray.id } == false) · not sent \(!carry.turns.contains { $0.content.contains("QZSTRAY") }) · mark \(ChatAnswerWaiting.shared.has(aID))")
+        // "Remove it from this chat" (no chat to go home to: its record is gone).
+        let cID = UUID()
+        var stray2 = M(role: .assistant, text: "QZSTRAY2 an answer from a chat that no longer exists.")
+        stray2.walkAwayNote = WalkAway.calledBackNote(cost: "about $0.01")
+        chats.upsert(Chat(id: cID, title: "QZCHARLIE chat", createdAt: now, updatedAt: now, messages: [bQ1, bA1, stray2, bQ2, bA2]))
+        if let c = chats.chats.first(where: { $0.id == cID }) { session.load(c) }
+        let o2 = ChatStrays.origin(of: stray2.id, in: cID, store: chats)
+        ChatStrays.remove(stray2.id, from: session)
+        t.row("repair · with no chat to go home to, only \"\(ChatStrays.removeLabel)\" is offered; it removes just that answer",
+              o2 == nil && session.messages.map(\.id) == [bQ1.id, bA1.id, bQ2.id, bA2.id])
+        session.startNew()
+        for id in [aID, bID, cID] { chats.delete(id: id) }
+    }
+
+    /// The guard below the feature: whatever assembles a request takes only this chat's messages.
+    static func guardRows(_ t: CloudKeysSelfTest.Rec) async {
+        typealias M = ChatSession.Message
+        let a = UUID(), b = UUID()
+        func stamped(_ m: M, _ c: UUID?) -> M { var x = m; x.chatID = c; return x }
+        let mine = [stamped(M(role: .user, text: "Q1"), b), stamped(M(role: .assistant, text: "A1"), b)]
+        let legacy = [M(role: .user, text: "Q0"), M(role: .assistant, text: "A0")]
+        let stray = stamped(M(role: .assistant, text: "QZSTRAY an answer from another chat"), a)
+        let before = ChatBoundary.refusedCount
+        let wire = ChatSession.historyWire(legacy + mine + [stray], replayFrom: nil, reserveChars: 0, windowTokens: 8_000, chat: b)
+        let claude = ChatSession.claudeHistory(legacy + mine + [stray], record: nil, privateIDs: [], deletedIDs: [], ledger: CloudLedger.shared, chat: b)
+        let cloud = ChatSession.cloudHistory(legacy + mine + [stray], privateIDs: [], ledger: CloudLedger.shared, chat: b)
+        t.row("guard · an exchange stamped with another chat's id is refused by every history (server/Mac/Apple, Claude, Claude plain) and logged",
+              !wire.contains { ($0["content"] ?? "").contains("QZSTRAY") } && !claude.turns.contains { $0.content.contains("QZSTRAY") }
+                && !cloud.turns.contains { $0.content.contains("QZSTRAY") } && ChatBoundary.refusedCount - before == 3
+                && WalkAway.logLines.suffix(20).contains { $0.contains("chat boundary:") && $0.contains("refused") },
+              "refused \(ChatBoundary.refusedCount - before)")
+        // Default settings, a normal chat: the bytes are the same with the guard as without it.
+        let plain = legacy + mine
+        let w1 = ChatSession.historyWire(plain, replayFrom: nil, reserveChars: 0, windowTokens: 8_000)
+        let w2 = ChatSession.historyWire(plain, replayFrom: nil, reserveChars: 0, windowTokens: 8_000, chat: b)
+        let enc = { (x: [ModelRouter.WireMessage]) in String(decoding: (try? JSONSerialization.data(withJSONObject: x, options: [.sortedKeys])) ?? Data(), as: UTF8.self) }
+        t.row("guard · a normal chat (its own and older unstamped messages) sends the same bytes with the guard as without it",
+              enc(w1) == enc(w2) && w2.count == 4)
+        t.row("guard · a message saved before this build (no chat id) decodes and belongs to the chat whose file holds it",
+              (try? JSONDecoder().decode(M.self, from: Data(#"{"id":"\#(UUID().uuidString)","role":"assistant","text":"old"}"#.utf8)))?.chatID == nil
+                && ChatBoundary.own(legacy, chat: b, path: "test").count == 2)
+    }
+
+    /// Amend 12-28f §1 — step 12's orders, on Claude, the request bytes in hand: a chat holds three entries; one (P) is
+    /// marked Private; back in the chat, the notice; then
+    /// A · "Keep the chat as it is" → ask (P still Private): 2 held, P's text in no request, the left-out line shown.
+    /// B · the same, but P un-marked before asking: what happens is recorded (does P rejoin the held set, is its text sent
+    ///     again, is he told).
+    /// C · A, with an answer from another chat called back between the choice and the question (his case): it goes to its
+    ///     own chat; this chat's request is A's.
+    /// C-old · A, with that stray answer already in this chat's saved file (as an older build left it on his phone).
+    /// D · A, with "Remove those answers".
+    static func privateOrder(_ order: String, store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.claude)
+        let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 }
+        var three: [(Node, String)] = []
+        for n in room where three.count < 3 {
+            let text = await store.readInFullText(nodeID: n.id)
+            if text.count > 400 { three.append((n, String(text.split(whereSeparator: \.isWhitespace).prefix(12).joined(separator: " ").prefix(60)))) }
+        }
+        guard three.count == 3, let k = store.nodes.firstIndex(where: { $0.id == three[1].0.id }) else { t.row("12-28f \(order): three entries", false); return }
+        let (e1, p1) = three[0], (pe, pp) = three[1], (e2, p2) = three[2]
+        let chats = ChatStore(); await chats.loadIfNeeded()
+        let chat = ChatSession(); chat.store = chats
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+        lib.installResendHandler(chat: chat, store: store)
+        chat.startNew()
+        for e in [e1, pe, e2] { await ask("Summarise \"\(e.title)\" in two lines.", chat: chat, lib: lib, store: store) }
+        let xID = chat.id
+        func held() -> Set<String> {
+            ChatHoldingBar.holding(chat, store: store).entries.reduce(into: Set<String>()) { $0.insert($1) }
+        }
+        let heldBefore = held()
+        store.nodes[k].isPrivate = true; store.registerCloudBoundary()
+        defer { store.nodes[k].isPrivate = false; store.registerCloudBoundary() }
+        ChatCopies.sweep(chat, store: store)
+        let notice = ChatCopies.pending(xID, store: store).map(\.id) == [pe.id]
+        ChatCopies.choose(chat, entry: pe.id, remove: order == "D")
+        if order == "B" { store.nodes[k].isPrivate = false; store.registerCloudBoundary(); ChatCopies.sweep(chat, store: store) }
+        if order == "C" {
+            // An answer asked in another chat, still being written when he came back and opened this one.
+            guard let xChat = chats.chats.first(where: { $0.id == xID }) else { t.row("12-28f C: saved", false); return }
+            chat.startNew()
+            ChatSession.debugMidTurn = {
+                await outside { WalkAway.Turn.current?.appLeft() }
+                try? await Task.sleep(for: .milliseconds(200))
+                await outside { WalkAway.Turn.current?.appBecameActive() }
+                try? await Task.sleep(for: .milliseconds(900))
+                await outside { chat.load(xChat) }
+            }
+            let q = "QZOTHER what's a good name for a boat?"
+            chat.showPendingQuestion(q)
+            chat.startTurn { await lib.groundedSend(query: q, store: store, chat: chat); chat.endPendingQuestion(q) }
+            await settle(chat)
+            ChatSession.debugMidTurn = nil
+        }
+        if order == "C-old", let xChat = chats.chats.first(where: { $0.id == xID }) {
+            // The older build's stray: an assistant message with no question, no chat id, the called-back line.
+            var stray = ChatSession.Message(role: .assistant, text: "QZOTHER Here is a long answer about naming boats, from another chat.")
+            stray.walkAwayNote = WalkAway.calledBackNote(cost: "about $0.02")
+            var c = xChat; c.messages.append(stray)
+            chats.upsert(c)
+            chat.startNew(); chat.load(c)
+        }
+        let heldAtAsk = held()
+        AnthropicClient.debugBodies = []
+        await ask("Anything else worth knowing?", chat: chat, lib: lib, store: store)
+        let bodies = ChatRemembersSelfTest.bodies()
+        let flat = bodies.map { ChatRemembersSelfTest.allText($0).split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        let pInRequest = flat.contains { $0.contains(pp) || $0.contains(pe.title) }
+        let othersCarried = flat.contains { $0.contains(p1) } && flat.contains { $0.contains(p2) }
+        let answer = chat.messages.last { $0.role == .assistant }
+        let info = answer.flatMap { CloudLedger.shared.answer($0.id) }
+        let leftLine = (info?.droppedHistoryTurns ?? 0) > 0
+        let strayCarried = flat.contains { $0.contains("QZOTHER") }
+        let detail = "held \(heldBefore.count)→\(heldAtAsk.count) (P held \(heldAtAsk.contains(pe.id))) · P in request \(pInRequest) · others carried \(othersCarried) · left-out line \(leftLine) (\(info?.droppedHistoryTurns ?? 0)) · stray carried \(strayCarried) · \(bodies.count) request(s)"
+        switch order {
+        case "B":
+            // Recorded, not judged here (T's to rule): what un-marking does.
+            t.info("12-28f B (un-marked before asking): " + detail)
+            t.row("12-28f B · un-marked before asking: no Private entry is in any request (P is not Private now); what happens is recorded above",
+                  notice && !bodies.isEmpty, detail)
+        default:
+            let label = ["A": "Keep the chat as it is → ask (P still Private)", "C": "Keep → an answer from another chat called back in between → ask (his case)",
+                         "C-old": "Keep → the older build's stray answer already in the chat → ask", "D": "Remove those answers → ask"][order] ?? order
+            // D removes every exchange that read P (with what else those read), so only "fewer held, P not among them" holds there.
+            t.row("12-28f \(order) · \(label): \(order == "D" ? "fewer" : "one fewer") held, P not among them, P's text in no request\(order == "D" ? "" : ", the other entries carried, the left-out line shown")\(order == "C" ? ", the other chat's answer not here" : "")",
+                  notice && !heldAtAsk.contains(pe.id) && heldBefore.contains(pe.id) && !pInRequest && !bodies.isEmpty
+                    && (order == "D" ? heldAtAsk.count < heldBefore.count : heldAtAsk.count == heldBefore.count - 1 && othersCarried && leftLine)
+                    && (order != "C" || !strayCarried),
+                  detail)
+        }
+        for c in chats.chats where c.messages.contains(where: { $0.text.contains("QZOTHER") }) || c.id == xID { chats.delete(id: c.id) }
+    }
+
+    /// A Private entry read in chat A on his server, then chat B on Claude: nothing of it (its id, its title, its words, or
+    /// the server's answer written from it) is in any Claude request.
+    static func privateCanary(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 }
+        var picked: Node? = nil
+        for n in room { if await store.readInFullText(nodeID: n.id).count > 600 { picked = n; break } }
+        guard let entry = picked, let k = store.nodes.firstIndex(where: { $0.id == entry.id }) else { t.row("canary (A server, B Claude): an entry", false); return }
+        let original = store.nodes[k].title
+        store.nodes[k].title = original + " QX7-CANARY-B"
+        store.nodes[k].isPrivate = true
+        PrivateEntries.shared.debugSetRevealed(true)   // unlocked: his own server may read it
+        store.registerCloudBoundary()
+        defer {
+            store.nodes[k].title = original; store.nodes[k].isPrivate = false
+            PrivateEntries.shared.debugSetRevealed(false); store.registerCloudBoundary()
+        }
+        let text = await store.readInFullText(nodeID: entry.id)
+        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+        var needles = [entry.id.lowercased(), "qx7-canary"]
+        var i = flat.startIndex
+        while flat.distance(from: i, to: flat.endIndex) >= 40 { let j = flat.index(i, offsetBy: 40); needles.append(String(flat[i..<j])); i = j }
+        let chats = ChatStore(); await chats.loadIfNeeded()
+        let chat = ChatSession(); chat.store = chats
+        let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+        lib.installResendHandler(chat: chat, store: store)
+        use(.claude)
+        chat.startNew()
+        await ask("QZBRAVO what is a neap tide?", chat: chat, lib: lib, store: store)
+        let bID = chat.id
+        guard let bChat = chats.chats.first(where: { $0.id == bID }) else { t.row("canary (A server, B Claude): B saved", false); return }
+        use(.server)
+        chat.startNew()
+        let sm = mark()
+        ChatSession.debugMidTurn = {
+            await outside { WalkAway.Turn.current?.appLeft() }
+            try? await Task.sleep(for: .milliseconds(200))
+            await outside { WalkAway.Turn.current?.appBecameActive() }
+            try? await Task.sleep(for: .milliseconds(900))
+            await outside { chat.load(bChat) }
+        }
+        let q = "Summarise \"\(original)\" in detail."
+        chat.showPendingQuestion(q)
+        chat.startTurn { await lib.groundedSend(query: q, store: store, chat: chat); chat.endPendingQuestion(q) }
+        await settle(chat)
+        ChatSession.debugMidTurn = nil
+        let serverRead = requests(since: sm).contains { b in needles.dropFirst(2).contains { b.lowercased().contains($0) } }
+        use(.claude)
+        let m = mark()
+        AnthropicClient.debugBodies = []
+        await ask("QZBRAVO and what about the moon?", chat: chat, lib: lib, store: store)
+        await ask("QZBRAVO say it again in one line.", chat: chat, lib: lib, store: store)
+        _ = m
+        let bodies = AnthropicClient.debugBodies
+        var leaks = 0
+        for b in bodies {
+            let low = (ChatRemembersSelfTest.allText((try? JSONSerialization.jsonObject(with: Data(b.utf8))) as? [String: Any] ?? [:])).lowercased()
+            if low.contains("qzserver") { leaks += 1 }
+            for nd in needles where low.contains(nd) { leaks += 1; break }
+        }
+        t.row("canary (A on his server reads a Private entry, B on Claude): 0 leaks — no id, title, words or server answer in any Claude request",
+              serverRead && bodies.count >= 2 && leaks == 0 && chat.privateStop == nil,
+              "server read it \(serverRead) · \(bodies.count) Claude requests · \(leaks) leaks · stopped \(chat.privateStop != nil)")
+        if let a = chats.chats.first(where: { $0.messages.contains { $0.text.contains("QZSERVER") } }) { chats.delete(id: a.id) }
+        chats.delete(id: bID)
+    }
+}
+#endif

@@ -461,8 +461,13 @@ enum ModelRouter {
                                                            : AnswerSource(route: .host, model: pick)
                         try await Task.sleep(for: .milliseconds(300))
                         let who = pick == "apple" ? foundationModelName : pick
-                        for w in "This answer was written by \(who) (stub).".split(separator: " ") {
-                            continuation.yield(.answer(String(w) + " ")); try await Task.sleep(for: .milliseconds(30))
+                        // ★ Amend 12-28e — the chat-boundary rows read what each stub answer was sent, find its words by
+                        // its own token, and slow it (`StubAnswerDelayMS`) so a chat can be left while it is written.
+                        debugStubRequests.append(messages)
+                        let slow = UserDefaults.standard.integer(forKey: "StubAnswerDelayMS")
+                        let token = slow > 0 ? "QZSTUB\(stubAnswerCount) " : ""
+                        for w in "\(token)This answer was written by \(who) (stub).".split(separator: " ") {
+                            continuation.yield(.answer(String(w) + " ")); try await Task.sleep(for: .milliseconds(slow > 0 ? slow : 30))
                         }
                         continuation.finish(); return
                     }
@@ -1391,6 +1396,7 @@ enum ModelRouter {
     private static let answerLock = NSLock()
     #if DEBUG
     nonisolated(unsafe) static var stubAnswerCount = 0
+    nonisolated(unsafe) static var debugStubRequests: [[WireMessage]] = []   // ★ amend 12-28e — what each stub answer was sent
     #endif
     nonisolated(unsafe) private static var _lastAnswerSource: AnswerSource?
     static var lastAnswerSource: AnswerSource? {

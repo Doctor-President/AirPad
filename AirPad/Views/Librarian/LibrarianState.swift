@@ -1974,6 +1974,13 @@ final class LibrarianState {
         // s66 — an entry the chat doesn't hold that dominates the search on the follow-up's words (a word both share) doesn't
         // take the follow-up away from what the chat holds: the mention test still runs (fix 17); a dominant HELD entry is
         // read as before.
+        // Review s66 closing finding 3 — this applies on EVERY route, small models included, on purpose: it is fix 17's
+        // intent (a follow-up about what the chat holds reads the held entries again) and `corpusCandidates` is the one
+        // sorter both routes share, so a Claude-only branch would split what "a follow-up" means between them. The cost
+        // on a small model: when the mention test fires, the non-held dominant entry is not read that turn (`rankedPassages`
+        // and `cards` are empty on the held path), so "And what did the plumber's quote say about it?" after the kitchen
+        // budget reads the budget again. A gate run on the final build measures it; on Claude nothing new is sent either
+        // way, and Claude can still look for the quote itself.
         let dominantHeld = dominant.map { held.contains($0) } ?? false
         if !named, !dominantHeld, surveyOnly == nil, !held.isEmpty {
             if rankOn, let top = decisionRanking.first, held.contains(top.nodeID), top.top >= CorpusStore.minRelevanceScore {

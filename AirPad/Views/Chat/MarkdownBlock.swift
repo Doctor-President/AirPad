@@ -459,6 +459,7 @@ struct MarkdownBlockView: View {
         // Piece 1.5 — render the model's [n] citation tokens as serif superscript
         // numerals (a no-op when there are none, so non-citation text is untouched).
         CitationReference.styleInlineMarkers(in: &result, face: face)
+        CitationReference.stylePlainMarks(in: &result, face: face)   // s68 — a Claude mark with no source: plain, no link
         if cache.count > 200 { cache.removeAll(keepingCapacity: true) }
         cache[cacheKey] = result
         return result

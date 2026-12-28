@@ -71,6 +71,26 @@ enum CitationReference {
         }
     }
 
+    /// s68 (T's check, step 5 item 2; DRAFT look, T's) — a citation mark Claude wrote that no source of the answer stands
+    /// behind (its entry was taken out, is gone, or was never read): kept as written, `[#n]` in the saved text, rendered as
+    /// a superscript in the secondary colour with NO link. Never counted as a citation (`citationTokenRegex` doesn't match
+    /// it); a carried answer gives it back to Claude as `[n]` (`ChatSession.carriedAnswer`).
+    static let plainMarkRegex = try! NSRegularExpression(pattern: #"\[#(\d{1,3}(?:, \d{1,3})*)\]"#)
+    static func plainMark(_ numbers: [Int]) -> String { "[#" + numbers.map(String.init).joined(separator: ", ") + "]" }
+    static func stylePlainMarks(in attr: inout AttributedString, face: EntryBodyFont) {
+        while true {
+            let plain = String(attr.characters)
+            let ns = plain as NSString
+            guard let match = plainMarkRegex.firstMatch(in: plain, range: NSRange(location: 0, length: ns.length)),
+                  let range = attr.range(of: ns.substring(with: match.range)) else { break }
+            var sup = AttributedString(ns.substring(with: match.range(at: 1)).replacingOccurrences(of: " ", with: ""))
+            sup.font = ChatTypography.inlineCitationSuperscript(face)
+            sup.baselineOffset = ChatTypography.inlineCitationBaselineOffset
+            sup.foregroundColor = ChatTypography.secondaryText
+            attr.replaceSubrange(range, with: sup)
+        }
+    }
+
     /// SF Symbol for the footer's solid encircled number (`1.circle.fill` …).
     /// Falls back past the filled-number-circle range (1…50) — unlikely at topK 8.
     static func footerSymbolName(_ index: Int) -> String {
@@ -275,10 +295,16 @@ struct CitationNumberer {
     /// The last emitted marker, while only whitespace has followed it (for `[1] [1]` → `[1]`).
     private var lastMarker: String?
 
-    init(candidates: [Citation]?) {
+    /// s68 (T's check, step 5 item 2) — Claude only: a mark with no source behind it is kept as written, as a plain mark
+    /// (`[#n]`: a superscript with no link, `CitationReference.plainMarkRegex`), never silently dropped. Off (the default)
+    /// for every other route: small models' invalid marks are still dropped at first sight (Brief CH ruling 8).
+    private let keepUnplaced: Bool
+
+    init(candidates: [Citation]?, keepUnplaced: Bool = false) {
         var m: [Int: Citation] = [:]
         for c in candidates ?? [] where m[c.index] == nil { m[c.index] = c }
         byIndex = m
+        self.keepUnplaced = keepUnplaced
     }
 
     static func sourceKey(_ c: Citation) -> String { c.nodeID ?? c.url ?? "idx:\(c.index)" }
@@ -370,9 +396,17 @@ struct CitationNumberer {
             let token = ns.substring(with: r)
             switch kind {
             case .bracket:
-                var seen = Set<Int>(), disp: [Int] = []
+                var seen = Set<Int>(), disp: [Int] = [], unplaced: [Int] = []
                 for raw in CitationReference.indices(inToken: token) {
-                    if let d = display(forRaw: raw), seen.insert(d).inserted { disp.append(d) }
+                    if let d = display(forRaw: raw) { if seen.insert(d).inserted { disp.append(d) } }
+                    else if !unplaced.contains(raw) { unplaced.append(raw) }
+                }
+                // s68 — Claude: what it wrote stays on screen; a number with no source is a plain mark.
+                let plain = keepUnplaced && !unplaced.isEmpty ? CitationReference.plainMark(unplaced) : ""
+                if disp.isEmpty, !plain.isEmpty {
+                    out += gap + plain
+                    lastMarker = nil
+                    continue
                 }
                 if disp.isEmpty {
                     // Invalid marker → dropped at first sight, absorbing one space before it.
@@ -381,9 +415,9 @@ struct CitationNumberer {
                     continue
                 }
                 let marker = "[" + disp.map(String.init).joined(separator: ", ") + "]"
-                if marker == lastMarker, gap.allSatisfy(\.isWhitespace) { continue }   // `[1] [1]` → `[1]`
-                out += gap + marker
-                lastMarker = marker
+                if marker == lastMarker, gap.allSatisfy(\.isWhitespace), plain.isEmpty { continue }   // `[1] [1]` → `[1]`
+                out += gap + marker + plain
+                lastMarker = plain.isEmpty ? marker : nil
             case .prose:
                 let nums = Self.numberRegex.matches(in: token, range: NSRange(location: 0, length: (token as NSString).length))
                 let raws = nums.compactMap { Int((token as NSString).substring(with: $0.range).trimmingCharacters(in: CharacterSet(charactersIn: "#"))) }

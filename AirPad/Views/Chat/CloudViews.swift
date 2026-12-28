@@ -169,6 +169,14 @@ struct CloudAnswerFooter: View {
             : "What it read: nothing new · the \(held) entries this chat holds"
     }
 
+    /// ★ s68 (T's check, steps 3–5; DRAFT wording, T's) — the label over what was read for this answer, with the entries the
+    /// chat already held said apart (the "nothing new · the N entries this chat holds" pattern): "What it read (2 entries)",
+    /// or "What it read: 2 new · the 6 entries this chat holds".
+    static func whatItReadLabel(new: Int, held: Int) -> String {
+        guard held > 0 else { return "What it read (\(new) \(new == 1 ? "entry" : "entries"))" }
+        return "What it read: \(new) new · " + (held == 1 ? "the entry this chat holds" : "the \(held) entries this chat holds")
+    }
+
     @ViewBuilder private func readList(_ info: CloudAnswerInfo) -> some View {
         let open = context.expandedCloudReads.contains(message.id) || Self.stillsExpand
         if info.readEntries.isEmpty {
@@ -180,7 +188,7 @@ struct CloudAnswerFooter: View {
                 if open { context.expandedCloudReads.remove(message.id) } else { context.expandedCloudReads.insert(message.id) }
             } label: {
                 HStack(spacing: 4) {
-                    Text("What it read (\(info.readEntries.count) \(info.readEntries.count == 1 ? "entry" : "entries"))")
+                    Text(Self.whatItReadLabel(new: info.readEntries.count, held: info.heldEntries ?? 0))
                         .font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1))
                     Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 9, weight: .semibold))
                 }
@@ -620,9 +628,11 @@ struct ChatHoldingBar: View {
                                                              record: ChatReading.shared.record(session.id), privateIDs: privateIDs,
                                                              ledger: CloudLedger.shared).map(\.uuidString))
         }
+        var claude = false
+        if case .anthropic = ModelRouter.active { claude = true }
         return ChatReading.shared.holding(session.id, keep: { id in
             store.nodes.first(where: { $0.id == id }).map { !$0.isPrivate } ?? false
-        }, leftOut: { leftOut.contains($0) })
+        }, leftOut: { leftOut.contains($0) }, toolReadsCarriedOnly: claude)
     }
 
     static func line(_ h: ChatReading.Holding) -> String {
@@ -695,8 +705,12 @@ struct ChatHoldingList: View {
               let carry = session.lastCarry else { return nil }
         let tokens = Double(carry.turns.reduce(0) { $0 + $1.content.count }) / CostEstimate.charsPerToken
         let usd = tokens * p.input * ClaudePrices.cacheWriteFactor / 1_000_000
-        return "The next question re-reads the rest · about \(ClaudePrices.dollars(usd))"
+        return Self.rereadWords(usd: usd)
     }
+    /// s68 (T's check, step 9 item 4; DRAFT wording, T's) — the figure is the re-read of what the chat holds (its carried
+    /// tokens at the cache-write price), not the whole next question (it read "$0.0082" and the answer cost "$0.02"): the
+    /// words say so.
+    static func rereadWords(usd: Double) -> String { "Re-reading the rest adds about \(ClaudePrices.dollars(usd)) to the next question" }
 
     var body: some View {
         let h = ChatHoldingBar.holding(session, store: store)

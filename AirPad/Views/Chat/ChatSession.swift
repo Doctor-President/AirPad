@@ -355,7 +355,7 @@ final class ChatSession {
             if !reasoning.isEmpty { streamingThinking += reasoning }
             rawAnswer = String(rawAnswer[r.upperBound...])
             didSplitLeakedThinking = true
-            numberer = CitationNumberer(candidates: numbererCandidates)
+            numberer = CitationNumberer(candidates: numbererCandidates, keepUnplaced: numbererKeepsUnplaced)
             if answerFilter != nil { answerFilter = WebAnswerFilter(allowed: filterAllowed) }
             numberer.feed(filtered(rawAnswer))
         } else {
@@ -395,15 +395,18 @@ final class ChatSession {
     /// Brief CH ruling 8 — start a fresh answer stream numbered against `candidates` (the turn's packet
     /// citations, or the web results found so far). Every stream start goes through here.
     @MainActor
-    private func beginAnswerStream(candidates: [Message.Citation]?) {
+    private func beginAnswerStream(candidates: [Message.Citation]?, keepUnplaced: Bool = false) {
         streamingText = ""
         rawAnswer = ""
         numbererCandidates = candidates
-        numberer = CitationNumberer(candidates: candidates)
+        numbererKeepsUnplaced = keepUnplaced
+        numberer = CitationNumberer(candidates: candidates, keepUnplaced: keepUnplaced)
         if answerFilter != nil { answerFilter = WebAnswerFilter(allowed: filterAllowed) }
     }
     @ObservationIgnored private var rawAnswer = ""
     @ObservationIgnored private var numbererCandidates: [Message.Citation]?
+    /// s68 — a Claude turn keeps a mark it can't place as a plain mark (`CitationNumberer.keepUnplaced`).
+    @ObservationIgnored private var numbererKeepsUnplaced = false
     @ObservationIgnored private var numberer = CitationNumberer(candidates: nil)
     /// Per-chat Thinking toggle, OFF by default. The picker sheet's toggle sets it; send() passes
     /// it to the Host — the only path that honors `think`.
@@ -1336,6 +1339,12 @@ final class ChatSession {
         // Claude was sent, built inside the Private boundary. A question answered on any other route (his server, the Mac,
         // Apple's model, a released build) goes to Claude as typed with its answer (as before Part B), never its packet: a
         // small model's packet is built for a local model and may name what Claude must not see. Answers stay material.
+        // ★ s68 — every entry's chat-wide number (the first it was given), for re-pointing a carried answer's marks.
+        var chatNumber: [String: Int] = [:]
+        for m in chat where m.role == .user {
+            guard let q = record?.question(m.id) else { continue }
+            for r in q.reads + (q.toolReads ?? []) { if let n = r.n, chatNumber[r.id] == nil { chatNumber[r.id] = n } }
+        }
         var byClaude = Set<UUID>()
         var askedQ: UUID? = nil
         for m in chat {
@@ -1521,7 +1530,7 @@ final class ChatSession {
                 }
                 lastNumbered = []
                 let marks = lastQuestion?.answer == m.id.uuidString ? lastQuestion?.marks : nil
-                out.turns.append(.init(role: "assistant", content: carriedAnswer(m, marks: marks), sourceIDs: [m.id]))
+                out.turns.append(.init(role: "assistant", content: carriedAnswer(m, marks: marks, chatNumber: chatNumber), sourceIDs: [m.id]))
             }
         }
         // The last question's tool reads wait for the next message (any earlier question's were carried by the one after).
@@ -1530,6 +1539,32 @@ final class ChatSession {
             out.pendingToolReads = tr.filter { out.heldWhole[$0.id] == nil && !removed($0.id) }
         }
         return out
+    }
+
+    /// ★ s68 — what Claude read by tool for this answer that AirPad didn't send new with the question.
+    nonisolated static func newToolReads(_ tool: [CloudReadEntry], turn t: ClaudeTurn) -> [CloudReadEntry] {
+        let sentNew = Set(t.packetReads.map(\.nodeID)).subtracting(t.carriedToolIDs)
+        var seen = Set<String>()
+        return tool.filter { !sentNew.contains($0.nodeID) && seen.insert($0.nodeID).inserted }
+    }
+    /// ★ s68 — "What it read": what was read for this answer, AirPad's new reading then Claude's own (once each).
+    nonisolated static func answerReads(_ t: ClaudeTurn, tool: [CloudReadEntry]) -> [CloudReadEntry] {
+        t.packetReads.filter { !t.carriedToolIDs.contains($0.nodeID) } + newToolReads(tool, turn: t)
+    }
+    /// ★ s68 — the entries the chat already held that this request carried (and this answer didn't read again).
+    nonisolated static func answerHeld(_ t: ClaudeTurn, carried: [CloudReadEntry], tool: [CloudReadEntry]) -> Int {
+        let new = Set(answerReads(t, tool: tool).map(\.nodeID))
+        return Set(carried.map(\.nodeID)).subtracting(new).count
+    }
+    /// ★ s68 (T's check, step 3) — "Read N entries in full" counts what Claude read by tool for the answer too, so it agrees
+    /// with "What it read" (before: six "Read an entry" rows and no count, or a count of AirPad's reading alone).
+    nonisolated static func receiptWithToolReads(_ rr: Message.ReadReceipt?, tool: [CloudReadEntry]) -> Message.ReadReceipt? {
+        guard !tool.isEmpty else { return rr }
+        let titles = tool.map(\.title)
+        guard let rr else { return Message.ReadReceipt(readInFull: tool.count, skimmed: 0, partial: false, readTitles: titles) }
+        let base = rr.readTitles ?? (rr.readInFull == 0 ? [] : nil)
+        return Message.ReadReceipt(readInFull: rr.readInFull + tool.count, skimmed: rr.skimmed, partial: rr.partial,
+                                   readTitles: base.map { $0 + titles }, partialModel: rr.partialModel)
     }
 
     /// ★ Walk fix g1 — the line under the answer ("Read 2 entries in full") counts what went: an entry the Private check left
@@ -1614,23 +1649,48 @@ final class ChatSession {
     /// An answer as a Claude chat carries it: its library marks rewritten from the numbers shown to the material's numbers
     /// (the sidecar keeps the map), its web marks taken out, and the web results behind it listed with it, unnumbered —
     /// so no number in the conversation points at the wrong thing. Deterministic: the same answer gives the same bytes.
-    nonisolated static func carriedAnswer(_ m: Message, marks: [String: Int]?) -> String {
+    /// ★ s68 (T's check, step 5 item 1) — every index of every mark is re-pointed: a mark shown as one bracket for two
+    /// sources (`[1, 2]`) or a range went to Claude with the numbers SHOWN (each answer numbers its own sources 1…k), so a
+    /// later request showed Claude its own earlier answer citing other entries, and it "corrected" numbers that were right.
+    /// A mark with no recorded map (an answer the walk-away copy delivered, or an older build's) is re-pointed through the
+    /// answer's own citation (entry → the chat-wide number, `chatNumber`); one that can't be is left out, never sent wrong.
+    /// A plain mark (`[#n]`, a number Claude wrote with no source) goes back as `[n]` only when n is a number this chat gave
+    /// an entry.
+    nonisolated static func carriedAnswer(_ m: Message, marks: [String: Int]?, chatNumber: [String: Int] = [:]) -> String {
         var text = m.text
         let web = Set((m.citations ?? []).filter { $0.url != nil }.map(\.index))
-        if marks != nil || !web.isEmpty, let re = try? NSRegularExpression(pattern: #"\[(\d+)\]"#) {
-            let ns = text as NSString
+        let byShown = Dictionary((m.citations ?? []).map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
+        let known = Set(chatNumber.values)
+        let ns = text as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        let library = CitationReference.citationTokenRegex.matches(in: text, range: full).map { ($0, false) }
+        let plain = CitationReference.plainMarkRegex.matches(in: text, range: full).map { ($0, true) }
+        let tokens = (library + plain).sorted { $0.0.range.location < $1.0.range.location }
+        var changed = false
+        if !tokens.isEmpty {
             var result = ""
             var last = 0
-            for match in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                result += ns.substring(with: NSRange(location: last, length: match.range.location - last))
-                let k = Int(ns.substring(with: match.range(at: 1))) ?? 0
-                if let raw = marks?[String(k)] { result += "[\(raw)]" }
-                else if web.contains(k) { }   // a web mark: the result is listed below, unnumbered
-                else { result += ns.substring(with: match.range) }
+            for (match, isPlain) in tokens {
+                let token = ns.substring(with: match.range)
+                var raws: [Int] = []
+                if isPlain {
+                    for n in CitationReference.indices(inToken: ns.substring(with: match.range(at: 1))) where known.contains(n) && !raws.contains(n) { raws.append(n) }
+                } else {
+                    for k in CitationReference.indices(inToken: token) {
+                        if web.contains(k) { continue }   // a web mark: the result is listed below, unnumbered
+                        let raw = marks?[String(k)] ?? byShown[k]?.nodeID.flatMap { chatNumber[$0] }
+                        if let raw, !raws.contains(raw) { raws.append(raw) }
+                    }
+                }
+                let rep = raws.isEmpty ? "" : raws.map { "[\($0)]" }.joined()
+                if rep != token { changed = true }
+                result += ns.substring(with: NSRange(location: last, length: match.range.location - last)) + rep
                 last = match.range.location + match.range.length
             }
             result += ns.substring(from: last)
-            text = result.replacingOccurrences(of: #" +([.,;:!?])"#, with: "$1", options: .regularExpression)
+            if marks != nil || !web.isEmpty || changed {
+                text = result.replacingOccurrences(of: #" +([.,;:!?])"#, with: "$1", options: .regularExpression)
+            }
         }
         if let src = m.webSources, !src.isEmpty {
             let lines = src.prefix(carriedHistoryLimit).map { l in
@@ -2241,6 +2301,10 @@ final class ChatSession {
         var onDevice: Set<String> = []                  // review fix R2-1: every entry id in this device's library
         var library: ClaudeLibraryTools? = nil          // Part D — runs search_library / read_entry
         var carryMaterial = true                        // ruling 4: "Continue without them" carries questions as typed
+        /// ★ s68 — the entries Claude read by tool for the LAST answer that this message carries (held, not read anew).
+        var carriedToolIDs: Set<String> = []
+        /// ★ s68 — entries he took out that this message tells Claude about (recorded as in front of it: the Private rule).
+        var takenOutIDs: [String] = []
         /// Part K — the entry the user chose with the plus for this question (pointed at by him: a match in it stops and
         /// asks; anything else AirPad gathered is left out).
         var chosenEntry: String? = nil
@@ -2252,6 +2316,8 @@ final class ChatSession {
     /// Self-test seam (Part K): when set, a Claude chat turn sends nothing — the sealed request is kept here and this text is
     /// the answer (the rows read exactly what would have gone, with no network).
     static var debugCannedClaudeReply: String? = nil
+    /// s68 — the answer streaming now (a self-test records a walk-away copy's step on it).
+    var debugStreamingMessageID: UUID { streamingMessageID }
     static var debugSentDrafts: [CloudDraft] = []
     #endif
     /// When each chat's last Claude request went (the cache lasts 5 minutes from it, refreshed by each use).
@@ -2304,11 +2370,16 @@ final class ChatSession {
         streamingScopeNote = t.scopeNote
         filterAllowed = WebGrounding.urls(in: t.displayText)
         answerFilter = WebAnswerFilter(allowed: filterAllowed)
-        beginAnswerStream(candidates: t.citations)
+        beginAnswerStream(candidates: t.citations, keepUnplaced: true)
         streamingThinking = ""
         streamingMessageID = UUID()
         ModelRouter.lastAnswerSource = nil
-        var libraryTurn = !t.material.isEmpty || t.pictures.contains { $0.origin == .entry }
+        // s68 — a message carrying only what Claude read for the last answer reads nothing new: not a library turn by itself
+        // (review s67 4's rule for held entries; an answer citing them is still the library's, `citesLibrary`).
+        func readsNew(_ t: ClaudeTurn) -> Bool {
+            !t.material.isEmpty && (t.carriedToolIDs.isEmpty || !t.files.isEmpty || t.packetReads.contains { !t.carriedToolIDs.contains($0.nodeID) })
+        }
+        var libraryTurn = readsNew(t) || t.pictures.contains { $0.origin == .entry }
         let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route, path: "Claude chat")
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         #if DEBUG
@@ -2326,12 +2397,17 @@ final class ChatSession {
         // goes with what the chat read (below, after the card and the re-check), never on Cancel or "Continue without them".
         // Until then the re-check builds from the record AS IF it were written (`asidePlanned`), as it did when it was written
         // here, so every request is byte for byte what it was.
-        let asidePlanned: ChatReadingRecord? = {
-            guard var r = ChatReading.shared.record(id), !carry.newlySetAside.isEmpty else { return ChatReading.shared.record(id) }
-            let ids = Self.claudeAsideIDs(r, setAside: carry.setAside)
+        // ★ s68 (review of 7d96697c) — built from the LIVE record when the re-check runs, never a copy taken here: between
+        // here and the re-check the first seal's `adopt` writes the carried cuts (R3-6) and another device's changes may merge
+        // in; the copy missed both, so the rebuild carried a cut packet uncut (rescanned, so nothing leaked, but the request
+        // then depended on the scan cutting it again). Only the planned set-aside is laid over it.
+        let plannedAside = carry.newlySetAside.isEmpty ? nil : carry.setAside
+        func asidePlanned() -> ChatReadingRecord? {
+            guard var r = ChatReading.shared.record(id), let planned = plannedAside else { return ChatReading.shared.record(id) }
+            let ids = Self.claudeAsideIDs(r, setAside: planned)
             r.setAside = ids.isEmpty ? nil : ids
             return r
-        }()
+        }
         var cardChoice: PlanCard.Choice? = nil
         noteOlderVersion(carry)
         if !t.carryMaterial {
@@ -2363,6 +2439,8 @@ final class ChatSession {
         var state: ClaudeLoopState? = nil
         var finalAnswer: String? = nil
         var record = AnthropicClient.TurnRecord()
+        /// s68 — the step's reply is already in the loop's usage (`advance` took it): the catch must not add it again.
+        var recordCounted = false
         var readEntries = carry.readEntries
         for r in t.packetReads where !readEntries.contains(where: { $0.nodeID == r.nodeID }) { readEntries.append(r) }
 
@@ -2375,7 +2453,10 @@ final class ChatSession {
         }
         /// Library candidates first (their chat-wide numbers), then the web results, numbered after them.
         func candidates(_ st: ClaudeLoopState?) -> [Message.Citation] {
-            library + (st?.found ?? [])
+            // s68 (step 5 item 3) — an entry Claude read again by tool for this answer is a source "read in full", not "read
+            // earlier": its read_entry chip wins over the held one of the same number.
+            let fresh = Set((st?.found ?? []).compactMap { $0.nodeID == nil ? nil : $0.index })
+            return library.filter { !fresh.contains($0.index) } + (st?.found ?? [])
         }
 
         do {
@@ -2418,12 +2499,12 @@ final class ChatSession {
                 if let u = messages.firstIndex(where: { $0.id == userID }) { messages[u].modelText = full }
                 ChatReading.shared.noteQuestion(chat: id, question: userID, reads: t.reads, pictures: t.pictures, files: t.files)
                 CloudLedger.shared.notePacket(userID, nodeIDs: t.packetReads.map(\.nodeID))
-                libraryTurn = !t.material.isEmpty || t.pictures.contains { $0.origin == .entry }
+                libraryTurn = readsNew(t) || t.pictures.contains { $0.origin == .entry }
                 library = t.citations + Self.heldInRequest(t.heldCitations, carry: carry, bare: !t.carryMaterial, newMaterial: t.citations)
                 walkAway.candidates = library
                 readEntries = carriedReads
                 for r in t.packetReads where !readEntries.contains(where: { $0.nodeID == r.nodeID }) { readEntries.append(r) }
-                beginAnswerStream(candidates: t.citations)
+                beginAnswerStream(candidates: t.citations, keepUnplaced: true)
             }
             let first = try await Self.sealDropping(work, make: { makeDraft($0) })
             adopt(first.work, first.leftOut)
@@ -2515,7 +2596,7 @@ final class ChatSession {
                         PrivateCheckLog.note(.leftOut, hit)
                         waited.append(hit)
                     }
-                    var fresh = Self.claudeHistory(priorTurns, record: asidePlanned, privateIDs: unionPrivate,
+                    var fresh = Self.claudeHistory(priorTurns, record: asidePlanned(), privateIDs: unionPrivate,
                                                    deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil },
                                                    ceilingTokens: ceiling, heldTexts: t.heldTexts)
                     let bareNow = !t.carryMaterial || choice == .withoutLibrary
@@ -2580,6 +2661,7 @@ final class ChatSession {
                 let carriedQs = carry.turns.flatMap(\.sourceIDs).filter(userIDs.contains)
                 var ids = Set(readEntries.map(\.nodeID)).union(t.reads.map(\.id)).union(t.packetReads.map(\.nodeID))
                 ids.formUnion(t.pictures.compactMap(\.nodeID))
+                ids.formUnion(t.takenOutIDs)   // s68 — the take-out note names it: marked Private later, this exchange is left out
                 ids.formUnion(ChatReading.shared.inFront(chat: id, carrying: carriedQs,
                                                          order: priorTurns.filter { $0.role == .user }.map(\.id)))
                 ChatReading.shared.noteInFront(chat: id, question: userID, ids: ids)
@@ -2595,7 +2677,7 @@ final class ChatSession {
             var step = 0
             while finalAnswer == nil {
                 step += 1
-                beginAnswerStream(candidates: candidates(st))
+                beginAnswerStream(candidates: candidates(st), keepUnplaced: true)
                 #if DEBUG
                 if let canned = Self.debugCannedClaudeReply { Self.debugSentDrafts.append(st.sealed.draft); finalAnswer = canned; break }
                 #endif
@@ -2605,6 +2687,7 @@ final class ChatSession {
                                                                              leftOut: leftOut.filter { $0.rule != .listing }.map { $0.entryID ?? "" }))
                 }
                 record = AnthropicClient.TurnRecord()
+                recordCounted = false
                 var reply: ClaudeReply? = nil
                 Self.claudeCacheAt[id] = Date()
                 for try await ev in AnthropicClient.streamBlocks(st.sealed, record: record) {
@@ -2616,7 +2699,7 @@ final class ChatSession {
                         if toolRunaway.feed(x) { walkAwayEndWhy = walkAwayEndWhy ?? "the loop guard"; stopRequest = stopRequest ?? .tooLong }
                     case .toolStarted(let name, _):
                         prefillNotice = Self.toolStatus(name, [:]) ?? "Looking it up…"
-                        beginAnswerStream(candidates: candidates(st))
+                        beginAnswerStream(candidates: candidates(st), keepUnplaced: true)
                     case .searchResults:
                         break
                     case .reply(let r):
@@ -2639,6 +2722,7 @@ final class ChatSession {
                                                            onStatus: { [weak self] line in self?.prefillNotice = line })
                 st = next
                 state = st
+                recordCounted = true
                 showActivities(st)
                 filterAllowed = st.allowed
                 if answerFilter != nil { answerFilter = WebAnswerFilter(allowed: filterAllowed) }
@@ -2663,7 +2747,7 @@ final class ChatSession {
                 c.nodeID.map { ChatReadingRecord.Read(id: $0, whole: true, n: c.index, at: now, mod: nil) }
             })
             let cands = candidates(st)
-            var n = CitationNumberer(candidates: cands)
+            var n = CitationNumberer(candidates: cands, keepUnplaced: true)
             n.feed(WebAnswerFilter.apply(Self.stripThinkTags(finalAnswer ?? ""), allowed: st.allowed))
             n.settleAll()
             var r = n.result(alwaysInclude: t.alwaysCiteIndices)
@@ -2688,7 +2772,9 @@ final class ChatSession {
                 let general = line != nil && !libraryTurn && st.libraryCitations.isEmpty && !citesLibrary
                 var answer = Message(id: streamingMessageID, role: .assistant, text: text,
                                      citations: r.citations.isEmpty ? nil : r.citations,
-                                     readReceipt: libraryTurn ? t.readReceipt : nil, generalKnowledge: general ? true : nil)
+                                     readReceipt: Self.receiptWithToolReads(libraryTurn ? t.readReceipt : nil,
+                                                                            tool: Self.newToolReads(st.libraryReads, turn: t)),
+                                     generalKnowledge: general ? true : nil)
                 answer.provenance = Self.answerProvenance(web: webUsed, library: libraryTurn || !st.libraryCitations.isEmpty || citesLibrary)
                 if general, line?.dated == true { answer.datedKnowledge = true }
                 if general, line?.unconfirmed == true { answer.searchUnconfirmed = true }
@@ -2716,7 +2802,17 @@ final class ChatSession {
         } catch {
             settleAnswer()
             if let st = state { usage = st.usage; showActivities(st) }
-            usage = usage.adding(record.usage)
+            // ★ s68 — an answer stopped part-way (left the app, stopped, cut short) keeps what Claude read by tool so far with
+            // its question (the walk-away copy replaces it with the whole list if it finishes the answer).
+            if let st = state, !st.libraryCitations.isEmpty {
+                let now = Date().timeIntervalSince1970
+                ChatReading.shared.noteToolReads(chat: id, question: userID, reads: st.libraryCitations.compactMap { c in
+                    c.nodeID.map { ChatReadingRecord.Read(id: $0, whole: true, n: c.index, at: now, mod: nil) }
+                })
+            }
+            // The request cut short (or refused) is counted from its record; one whose reply the loop already took is not
+            // counted twice (s68: an empty final answer threw after `advance`, and its request was added again here).
+            if !recordCounted { usage = usage.adding(record.usage) }
             if stopRequest == nil || !(error is CancellationError) { walkAwayEndWhy = walkAwayEndWhy ?? "error: \(WalkAway.describe(error))" }
             let r = numberer.result()
             let partial = WebAnswerFilter.apply(r.text, allowed: filterAllowed).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2738,6 +2834,16 @@ final class ChatSession {
             }
         }
         if (t.library as? ClaudeLibraryRunner)?.reachedWhileOff == true { appendLibraryOffNotice() }
+        // ★ s68 — an entry he took out, read again because he asked for it back (Claude's read_entry after its offer, or the
+        // plus): the chat holds it again from here (before, the take-out stood forever, so the re-read lasted one answer and
+        // was cut after). AirPad's own first pass matching it does not bring it back (that is T's to rule: listed).
+        do {
+            var readAgain = Set((state?.libraryReads ?? []).map(\.nodeID))
+            if let c = t.chosenEntry, t.reads.contains(where: { $0.id == c && $0.whole }) { readAgain.insert(c) }
+            for e in readAgain where ChatReading.shared.record(id)?.dropped?.contains("entry:" + e) == true {
+                ChatReading.shared.undrop(chat: id, key: "entry:" + e)
+            }
+        }
         // ★ Review s67 5 — and what it read by tool and its answer cites.
         do {
             var ids = Set((state?.libraryReads ?? []).map(\.nodeID))
@@ -2747,14 +2853,26 @@ final class ChatSession {
         if usage.inputTokens + usage.outputTokens > 0 {
             CloudSpend.record(usage, model: answeredBy)
             if let committed = messages.last(where: { $0.role == .assistant && $0.id == streamingMessageID }) {
+                // ★ s68 (review of the cost line) — a step the walk-away copy ran (or delivered) before this write recorded its
+                // own requests on this answer already (`recordBackgroundUsage`, `walkAwayDeliver`); this write ADDS the turn's
+                // own requests to them instead of replacing them, so the line sums every request sent, once each (the
+                // copy's requests are other requests: it sends each step again). The day's spend keeps its own records.
+                let prior = CloudLedger.shared.answer(committed.id)
+                let lineUsage = prior.map { $0.usage.adding(usage) } ?? usage
+                var priorReads = prior?.readEntries ?? []
+                priorReads.removeAll { r in Self.answerReads(t, tool: state?.libraryReads ?? []).contains { $0.nodeID == r.nodeID } }
                 CloudLedger.shared.recordAnswer(committed.id, CloudAnswerInfo(
-                    model: answeredBy, usage: usage, estimateUSD: ClaudePrices.estimate(usage, model: answeredBy),
+                    model: answeredBy, usage: lineUsage, estimateUSD: ClaudePrices.estimate(lineUsage, model: answeredBy),
                     priceTableDate: ClaudePrices.asOf,
                     // Part L (L3) — what AirPad sent, then what Claude asked for that AirPad hadn't sent (once each): the
                     // footer's list; Claude's asks also show as "Read an entry: “title”" rows under it.
-                    readEntries: t.packetReads + (state?.libraryReads ?? []).filter { r in !t.packetReads.contains { $0.nodeID == r.nodeID } },
+                    // ★ s68 (T's check, steps 3–5) — "What it read" is what was read for THIS answer (AirPad's new reading and
+                    // Claude's own reads); the entries the chat already held that the request carried are counted apart
+                    // (`heldEntries`: "· the N entries this chat holds"). Before: the carried tool reads of the last answer
+                    // counted as read for this one (step 4: "What it read (6)" for 2 read and 4 held).
+                    readEntries: Self.answerReads(t, tool: state?.libraryReads ?? []) + priorReads,
                     historyTurns: history.count, droppedHistoryTurns: carry.dropped,
-                    heldEntries: readEntries.filter { r in !t.packetReads.contains { $0.nodeID == r.nodeID } }.count))
+                    heldEntries: Self.answerHeld(t, carried: readEntries, tool: state?.libraryReads ?? [])))
             }
         }
         #if DEBUG
@@ -2799,7 +2917,7 @@ final class ChatSession {
                     guard !text.isEmpty else { return .failed("Claude wrote no answer") }   // review #2
                     let ids = leftOut + next.leftOut.filter { $0.rule != .listing }.map { $0.entryID ?? "" }
                     return .answer(text: text, candidates: library + next.found,
-                                   activities: next.activities, usage: nil, model: next.model, leftOut: ids)
+                                   activities: next.activities, usage: nil, model: next.model, leftOut: ids, reads: next.libraryReads)
                 case .request(let n):
                     guard let r = WalkAway.claudeRecipe(n.sealed) else { return .failed("no key") }
                     return .next(r, claudeContinuation(n, executor: executor, messageID: messageID, library: library, leftOut: leftOut))
@@ -3563,7 +3681,7 @@ final class ChatSession {
     /// A background request's whole answer replaces the kept partial, numbered against the turn's own sources. It is a
     /// fresh answer (the same request sent again), so it replaces the partial whole. Its tokens join the answer's cost.
     func walkAwayDeliver(messageID: UUID, text: String, usage: AnthropicClient.Usage?, model: String, candidates: [Message.Citation]?,
-                         activities: [ToolActivity] = [], leftOut: [String] = []) -> String {
+                         activities: [ToolActivity] = [], leftOut: [String] = [], reads: [CloudReadEntry] = []) -> String {
         guard var i = messages.firstIndex(where: { $0.id == messageID && $0.role == .assistant }) else { return "the answer's turn isn't in this chat" }
         // ★ Review fix R3-2 — what the check left out while away is recorded with the question, as on screen (the line under
         // the answer); the answer is tied to its question so the line finds it.
@@ -3578,7 +3696,7 @@ final class ChatSession {
             messages.insert(Message(role: .activity, text: a.label, activity: a), at: i)
             i += 1
         }
-        var n = CitationNumberer(candidates: candidates ?? [])
+        var n = CitationNumberer(candidates: candidates ?? [], keepUnplaced: messages[i].provenance?.isCloud == true)   // s68
         n.feed(Self.stripThinkTags(text))
         n.settleAll()
         let r = n.result()
@@ -3589,6 +3707,28 @@ final class ChatSession {
         messages[i].citations = r.citations.isEmpty ? nil : r.citations
         messages[i].stopped = nil
         messages[i].isPartial = nil
+        // ★ s68 (T's check, step 3 fault 1/2) — what Claude read by tool for this answer, and the map from the numbers shown to
+        // the chat-wide numbers, recorded as the turn on screen records them: before, an answer finished while away kept
+        // neither, so the next question carried none of what it read (the bar and "What it read" lost it) and its marks
+        // went to Claude as the numbers shown.
+        if messages[i].provenance?.isCloud == true, let q = messages[..<i].last(where: { $0.role == .user }) {   // Claude only
+            let cands = candidates ?? []
+            let now = Date().timeIntervalSince1970
+            ChatReading.shared.noteToolReads(chat: id, question: q.id, reads: reads.compactMap { e in
+                cands.first { $0.nodeID == e.nodeID }.map { ChatReadingRecord.Read(id: e.nodeID, whole: true, n: $0.index, at: now, mod: nil) }
+            })
+            var marks: [Int: Int] = [:]
+            for c in r.citations where c.nodeID != nil {
+                if let raw = cands.first(where: { $0.nodeID == c.nodeID })?.index { marks[c.index] = raw }
+            }
+            ChatReading.shared.noteAnswer(chat: id, question: q.id, answer: messageID, marks: marks)
+            let ids = Set(reads.map(\.nodeID)).union(r.citations.compactMap(\.nodeID))
+            if !ids.isEmpty { ChatReading.shared.noteInFront(chat: id, question: q.id, ids: ids) }
+        }
+        if !reads.isEmpty, var info = CloudLedger.shared.answer(messageID) {
+            for e in reads where !info.readEntries.contains(where: { $0.nodeID == e.nodeID }) { info.readEntries.append(e) }
+            CloudLedger.shared.recordAnswer(messageID, info)
+        }
         if let usage {
             if var info = CloudLedger.shared.answer(messageID) {
                 info.usage = info.usage.adding(usage)   // review #4: the searches too

@@ -1178,17 +1178,56 @@ final class LibrarianState {
         // Review fix 7 — what the chat holds can be cited by its chat-wide number (the chip opens that entry).
         t.heldCitations = carry.numbers.sorted { $0.value < $1.value }.compactMap { id, n in
             guard let node = store.nodes.first(where: { $0.id == id }), CloudBoundary.admit(node) else { return nil }
-            return ChatSession.Message.Citation(index: n, nodeID: id, title: node.title, snippet: "")
+            return ChatSession.Message.Citation(index: n, nodeID: id, title: node.title, snippet: Self.heldSourceLine)   // s68
         }
         runner.held = carry.numbers
         t.facts.missingCarried = carry.missingBytes   // review fix 15
         if let attached { t.pictures = [attached] }
+        // ★ s68 (T's check, step 9) — an entry he took out of this chat: Claude is told once, by title, in the first message
+        // after (carried from then on), that the answers written while it was held stand.
+        let takenOut = Self.takenOutNotes(chat: chat, carry: carry, store: store)
+        t.facts.takenOut = takenOut.map { (n: $0.n, title: $0.title) }
+        t.takenOutIDs = takenOut.map(\.id)
+        // Part D + ruling 1 — entries Claude read with read_entry for the last answer go into this question's message
+        // (the tool exchange itself isn't kept), so the chat holds them from here on.
+        // ★ s68 — on EVERY Claude path (library off, a file attached, too): before, only the library-on path picked them up,
+        // so a library-off or file question right after a read lost them from the chat for good while the bar still counted
+        // them. Carrying them is not reading anything new (they were read for the last answer).
+        var toolCarried: [NumberedCandidate] = []
+        if !carry.pendingToolReads.isEmpty {
+            await CloudBoundary.$building.withValue(true) {
+                for r in carry.pendingToolReads {
+                    guard let n = r.n, let node = store.nodes.first(where: { $0.id == r.id }), CloudBoundary.admit(node), !store.isHidden(node) else { continue }
+                    let text = await store.readInFullText(nodeID: r.id)
+                    guard !text.isEmpty else { continue }
+                    toolCarried.append(NumberedCandidate(number: n, payload: .entry(EntryRead(nodeID: r.id, title: node.title, text: text, score: 1, partial: false)), origin: .carried))
+                }
+            }
+        }
+        t.carriedToolIDs = Set(toolCarried.map(\.nodeID))
+        /// The block of entries read by tool for the last answer, ahead of whatever else the message carries.
+        func toolCarriedBlock() -> String {
+            toolCarried.isEmpty ? "" : "ENTRIES YOU READ WITH read_entry FOR THE LAST ANSWER (kept with the chat):\n"
+                + toolCarried.map { Self.claudeReadBlock($0, store: store) }.joined(separator: "\n\n———\n\n")
+        }
+        /// The early paths (a file, library off): only the carried tool reads, recorded as the main path records them.
+        func carryToolReadsOnly() {
+            guard !toolCarried.isEmpty else { return }
+            let now = Date().timeIntervalSince1970
+            for c in toolCarried {
+                t.reads.append(.init(id: c.nodeID, whole: true, n: c.number, at: now, mod: store.nodes.first { $0.id == c.nodeID }?.updatedAt.timeIntervalSince1970))
+                t.packetReads.append(CloudReadEntry(nodeID: c.nodeID, title: store.nodes.first { $0.id == c.nodeID }?.title ?? ""))
+            }
+            t.citations += Self.heldChips(Self.citationChips(from: toolCarried, store: store))
+            t.facts.entriesWhole += toolCarried.count
+        }
 
         // Step 6 — a question with a file attached is about the file: no first pass. Claude takes a PDF whole.
         if let document = takeAttachedDocument() {
             let whole = document.claudeTakesWhole
             if whole { t.documents = [document]; t.material = document.formText }
             else { t.material = document.turnText(maxChars: documentRoom(cloud: true, query: query)) }
+            if !toolCarried.isEmpty { t.material = toolCarriedBlock() + "\n\n" + t.material; carryToolReadsOnly() }   // s68
             t.files = [(document, whole)]
             t.attachedFile = document.summary
             t.facts.files = [document.name]
@@ -1201,6 +1240,7 @@ final class LibrarianState {
             // Part C — library off: nothing new is read; the chat keeps what it holds. Claude is told in the turn line.
             t.facts.pictures = t.pictures
             t.facts.withoutLibrary = libOn && askWithoutLibrary   // review s66 fix 6
+            if !toolCarried.isEmpty { t.material = toolCarriedBlock(); carryToolReadsOnly() }   // s68 — carried, nothing new read
             Self.logGeneralTurn(query: query, scope: selectedScope, tool: "claude-library-off", retry: false, store: store)
             let reached = libOn ? false : await questionReachesLibrary(query: query, store: store, held: carry.heldAny)
             await chat.sendClaudeChat(t)
@@ -1213,21 +1253,7 @@ final class LibrarianState {
         // asks, never left out).
         if let c = entryChosenForNext, c.chatID == chat.id { t.chosenEntry = c.id }
         var (candidates, receipt) = await claudeFirstPass(query: query, store: store, chat: chat)
-        // Part D + ruling 1 — entries Claude read with read_entry for the last answer go into this question's message
-        // (the tool exchange itself isn't kept), so the chat holds them from here on.
-        var toolCarried: [NumberedCandidate] = []
-        if !carry.pendingToolReads.isEmpty {
-            await CloudBoundary.$building.withValue(true) {
-                for r in carry.pendingToolReads {
-                    guard let n = r.n, let node = store.nodes.first(where: { $0.id == r.id }), CloudBoundary.admit(node), !store.isHidden(node) else { continue }
-                    let text = await store.readInFullText(nodeID: r.id)
-                    guard !text.isEmpty else { continue }
-                    toolCarried.append(NumberedCandidate(number: n, payload: .entry(EntryRead(nodeID: r.id, title: node.title, text: text, score: 1, partial: false)), origin: .carried))
-                }
-            }
-            let ids = Set(toolCarried.map(\.nodeID))
-            candidates = candidates.filter { !ids.contains($0.nodeID) }
-        }
+        if !toolCarried.isEmpty { candidates = candidates.filter { !t.carriedToolIDs.contains($0.nodeID) } }
         // Ruling 1 — what the chat holds whole is not sent again, unless the entry changed since (then it is read again and
         // the newer copy is the one Claude trusts). Ruling 8 — a chat that holds something matching gets no fresh skim.
         var reread = 0
@@ -1248,15 +1274,20 @@ final class LibrarianState {
         let newCandidates = candidates
         candidates = toolCarried + candidates
         if !candidates.isEmpty {
-            receipt = Self.receipt(for: newCandidates.isEmpty ? candidates : newCandidates, store: store, partialModel: receipt?.partialModel)
-            var context = toolCarried.isEmpty ? "" : "ENTRIES YOU READ WITH read_entry FOR THE LAST ANSWER (kept with the chat):\n"
-                + toolCarried.map { Self.claudeReadBlock($0, store: store) }.joined(separator: "\n\n———\n\n")
+            // ★ s68 — "Read N in full" counts what was read for THIS answer: the tool reads carried from the last answer are
+            // what the chat holds, not read again (before: "Read 6 entries in full" for six carried, none new).
+            receipt = newCandidates.isEmpty ? nil : Self.receipt(for: newCandidates, store: store, partialModel: receipt?.partialModel)
+            var context = toolCarriedBlock()
             if !newCandidates.isEmpty { context += (context.isEmpty ? "" : "\n\n") + buildAskContext(candidates: newCandidates, store: store) }
             let facts = computedFacts(query: query, candidates: candidates, store: store, allowance: 4_000)
             t.material = context + (facts.map { "\n\n" + $0 } ?? "")
-            t.citations = Self.citationChips(from: candidates, store: store)
+            // s68 (step 5 item 3) — a carried tool read is held: its source row says so, not "read in full".
+            t.citations = Self.heldChips(Self.citationChips(from: toolCarried, store: store)) + Self.citationChips(from: newCandidates, store: store)
             for c in t.citations { if let id = c.nodeID, runner.held[id] == nil { runner.held[id] = c.index } }   // fix 10
-            t.alwaysCiteIndices = Self.alwaysCiteNumbers(candidates)
+            // s68 (step 5 item 3) — only what was read for THIS answer is a source by rule; an entry the chat already held is a
+            // source only when the answer cites it (before: the carried tool reads were listed as sources of an answer that
+            // never used them).
+            t.alwaysCiteIndices = Self.alwaysCiteNumbers(newCandidates)
             t.readReceipt = receipt
             let now = Date().timeIntervalSince1970
             var seen = Set<String>()
@@ -1295,6 +1326,38 @@ final class LibrarianState {
         chat.prefillNotice = t.material.isEmpty ? nil : (t.readReceipt?.readTitles?.first.map { "Reading \($0)…" } ?? "Reading your library…")
         await chat.sendClaudeChat(t)
         if t.facts.noWebKey { chat.appendLineUnderClaude(Self.claudeNoKeyLine) }   // walk fix h
+    }
+    /// ★ s68 (T's check, step 5 item 3; DRAFT wording, T's) — the line under a source row for an entry the chat already held
+    /// (read for an earlier answer), so a source says how this answer used it. An entry read for this answer says "read in
+    /// full · …" (AirPad's read, or Claude's read_entry).
+    static let heldSourceLine = "read earlier in this chat"
+    static func heldChips(_ cs: [ChatSession.Message.Citation]) -> [ChatSession.Message.Citation] {
+        cs.map { c in c.nodeID.map { ChatSession.Message.Citation(index: c.index, nodeID: $0, title: c.title, snippet: heldSourceLine) } ?? c }
+    }
+    /// ★ s68 (T's check, step 9) — entries he took out of this chat ("Take out" on What this chat holds) that no message the
+    /// request carries has told Claude about yet: their chat-wide number and title. Never one now Private, hidden or deleted
+    /// (the Private rules hold: its title never goes).
+    static func takenOutNotes(chat: ChatSession, carry: ChatSession.ClaudeCarry, store: CorpusStore) -> [(id: String, n: Int?, title: String)] {
+        guard let r = ChatReading.shared.record(chat.id) else { return [] }
+        let dropped = (r.dropped ?? []).compactMap { $0.hasPrefix("entry:") ? String($0.dropFirst(6)) : nil }
+        guard !dropped.isEmpty else { return [] }
+        var number: [String: Int] = [:], order: [String] = []
+        for q in r.questions {
+            for read in q.reads + (q.toolReads ?? []) {
+                if !order.contains(read.id) { order.append(read.id) }
+                if let n = read.n, number[read.id] == nil { number[read.id] = n }
+            }
+        }
+        let told = carry.turns.filter { $0.role == "user" }.map(\.content)
+        var out: [(id: String, n: Int?, title: String)] = []
+        for id in order where dropped.contains(id) && !ChatCopies.deleted.contains(id) {
+            guard let node = store.nodes.first(where: { $0.id == id }), !node.isPrivate, CloudBoundary.admit(node), !store.isHidden(node) else { continue }
+            let title = node.title.isEmpty ? "Untitled entry" : node.title
+            let sentence = ClaudeChat.takenOutSentence(n: number[id], title: title)
+            if told.contains(where: { $0.contains(sentence) }) { continue }
+            out.append((id, number[id], title))
+        }
+        return out
     }
     /// Review s67 1 — when an entry the chat read is Private now (its exchanges are left out), the chat's other held entries
     /// as the library has them, to carry again as held material. Empty otherwise (nothing to read).
@@ -4748,7 +4811,9 @@ extension LibrarianState {
         numbered[id] = n
         let c = LibrarianState.NumberedCandidate(number: n, payload: .entry(.init(nodeID: id, title: node.title, text: text, score: 1, partial: false)), origin: .new)
         let block = LibrarianState.claudeReadBlock(c, store: store)
-        let chip = ChatSession.Message.Citation(index: n, nodeID: id, title: node.title, snippet: String(text.prefix(160)))
+        // s68 (T's check, step 5 item 3) — read whole for this answer: its source row says "read in full", as AirPad's reads do.
+        let chip = ChatSession.Message.Citation(index: n, nodeID: id, title: node.title,
+                                                snippet: "read in full · " + String(MarkdownPlain.label(text).prefix(140)))
         return .init(text: "ENTRIES READ IN FULL:\n" + block, citations: [chip], reads: [CloudReadEntry(nodeID: id, title: node.title)],
                      activity: .init(icon: "doc.text", label: Self.readRow, detail: node.title, links: []))
     }

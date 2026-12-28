@@ -16,7 +16,10 @@ xcrun simctl install $SIM "$APP" || exit 3
 xcrun simctl spawn $SIM log stream --style compact --level debug --predicate "eventMessage CONTAINS \"[$NAME]\"" > "$OUT" 2>&1 &
 LP=$!
 /bin/sleep 3
-xcrun simctl launch $SIM com.doctorpresident.airpad "$@" >/dev/null 2>&1
+# -EmbedCPUOnly always (as scripts/inventory/selftests.py does): without it the Simulator's embedder returns zero vectors,
+# every web passage scores 0 and news questions read as an empty search (s67: AppleWeb 39/44 from a launch without it).
+case " $* " in *" -EmbedCPUOnly "*) EMB=() ;; *) EMB=(-EmbedCPUOnly) ;; esac
+xcrun simctl launch $SIM com.doctorpresident.airpad "$@" "${EMB[@]}" >/dev/null 2>&1
 end=$((SECONDS+TO))
 while [ $SECONDS -lt $end ]; do
   if grep -qE "\[$NAME\].*\b(PASS|FAIL)\b" "$OUT"; then /bin/sleep 3; break; fi

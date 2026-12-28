@@ -234,6 +234,10 @@ extension MapRevealSelfTest {
                           info: (String) -> Void) async {
         func settle(_ s: Double = 0.8) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
         let set = GoodFlowMapSettings.shared
+        // Tuners put away (T 12-28) — the capsule shows only with "Good Flow tuner (testing)" on: on for these rows.
+        let shownBefore = GoodFlowSettings.shared.tunerShown
+        GoodFlowSettings.shared.tunerShown = true
+        defer { GoodFlowSettings.shared.tunerShown = shownBefore }
         set.orbs = .reveal; set.resetDials(); set.tunerOpen = false
         // at the zoom framing, its stills filled (the readout then has something to count)
         v.proofBegin(); v.proofSetCamera(zoom.position, scale: zoom.scale); _ = MapProofHarness.stepToRest(v); v.debugFillStillsNow(); v.proofEnd()

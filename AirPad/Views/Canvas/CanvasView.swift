@@ -968,7 +968,8 @@ struct CanvasView: View {
     @ViewBuilder
     private var goodFlowMapTuner: some View {
         let _ = mapRendererMounted
-        if map.choice == .new, let v = map.metalView {
+        // Tuners put away (T 12-28) — only with "Good Flow tuner (testing)" on.
+        if GoodFlowSettings.shared.tunerShown, map.choice == .new, let v = map.metalView {
             GoodFlowMapTunerOverlay(mapView: v)
         }
     }

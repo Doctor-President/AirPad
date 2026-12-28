@@ -1025,6 +1025,7 @@ struct SettingsView: View {
                 #if DEBUG || DEVSWITCHES
                 if perfRecorderShown && !RunningOnMac.isMac { WalkAwayLogPanel() }   // fix-up 1 (A2) — "Leaving the app (testing)": Copy log
                 if perfRecorderShown { GoodFlowTestingPanel() }     // Good Flow 1 — the look's testing switch (both platforms)
+                if perfRecorderShown { TunersTestingPanel() }       // tuners put away (T 12-28) — the way back to each
                 if perfRecorderShown { BlobLookTestingPanel() }     // blob pilot — the Today blobs: engine A/B, Lab values
                 if perfRecorderShown && !RunningOnMac.isMac { LaunchHandoffTestingPanel() }   // launch hand-off — "Launch (testing)" (iPhone / iPad)
                 if perfRecorderShown { MapRendererTestingPanel() }  // 2d · stage 2 — "Map (testing)": Today | New (both platforms)

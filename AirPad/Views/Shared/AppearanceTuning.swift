@@ -553,6 +553,19 @@ extension AppearanceTuning {
     /// Which tuner section is open (the sheet's accordion), so it reopens where T left it.
     static let openSectionKey = "AppearanceTunerOpenSection"
 
+    /// Tuners put away (T 12-28) — the floating handle shows only with "Appearance tuner (testing)" on (About › Version ×5).
+    /// `isLive` is untouched: the stored values keep applying while the handle is away. DEBUG: `-AppearanceTuner YES` (the
+    /// launch that makes it live there) shows it too, as before.
+    static let handleShownKey = "appearanceTuner.shown"
+    static var handleShown: Bool {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "AppearanceTuner") { return true }
+        #endif
+        return UserDefaults.standard.bool(forKey: handleShownKey)
+    }
+    /// Read once (ContentView mounts the installer from it; the switch installs or hides the window itself).
+    static let handleShownAtLaunch = handleShown
+
     /// A TestFlight build: always live. DEBUG: only with `-AppearanceTuner YES`, so Simulator runs (self-tests,
     /// stills, UI tests) render exactly what ships and can't be contaminated by values left from a tuning session.
     static let isLive: Bool = {

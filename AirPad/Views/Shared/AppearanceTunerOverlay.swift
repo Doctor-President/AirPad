@@ -44,6 +44,20 @@ final class AppearanceTunerWindow: UIWindow {
         installed = w
     }
 
+    /// Tuners put away (T 12-28) — "Appearance tuner (testing)": stored, then the window opens (or shows again) or hides.
+    static func setShown(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: AppearanceTuning.handleShownKey)
+        guard AppearanceTuning.isLive else { return }
+        if let w = installed {
+            w.isHidden = !on
+            if on { AppearanceTuner.shared.hiddenUntilRelaunch = false }
+            return
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard on, let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return }
+        install(on: scene)
+    }
+
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
         touchRects.contains { $0.contains(point) }
     }

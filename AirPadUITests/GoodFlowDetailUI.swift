@@ -28,7 +28,7 @@ final class GoodFlowDetailUI: XCTestCase {
     private func launch(look: Bool, appearance: String? = "light", extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-SampleSeedDemo", "-OpenFirstGradientEntry", "-EmbedCPUOnly", "-StubAuthorModel",
-                               "-hero.theme", look ? "goodFlow" : "today"]
+                               "-hero.theme", look ? "goodFlow" : "today", "-goodflow.tuner.shown", "YES"]   // tuners put away (12-28)
             + (extra.contains("-goodflow.tuner") ? [] : ["-goodflow.tuner", "NO"])
             + (appearance.map { ["-appearance.override", $0] } ?? []) + Self.calloutsSeen + extra
         app.launch()

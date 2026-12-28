@@ -46,7 +46,8 @@ struct ContentView: View {
             #if DEBUG || TESTFLIGHT
             // live-22 (2) — the on-device appearance tuner floats in its own pass-through window, over every view,
             // sheet and the Librarian panel (TestFlight only; in DEBUG only with `-AppearanceTuner YES`).
-            if AppearanceTuning.isLive { AppearanceTunerInstaller().frame(width: 0, height: 0) }
+            // Tuners put away (T 12-28) — mounted only with "Appearance tuner (testing)" on; its values apply either way.
+            if AppearanceTuning.isLive && AppearanceTuning.handleShownAtLaunch { AppearanceTunerInstaller().frame(width: 0, height: 0) }
             #endif
             #if DEBUG || PERFLOG
             // Library presence — `-LaunchClock`: the window, then what the first screen shows until every entry is drawn.

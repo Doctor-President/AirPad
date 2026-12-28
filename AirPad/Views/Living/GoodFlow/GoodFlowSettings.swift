@@ -31,6 +31,9 @@ final class GoodFlowSettings {
         static let glass = "goodflow.glass", bend = "goodflow.edgeBend", live = "goodflow.live", liveScale2 = "goodflow.liveScale2x"
         static let variant = "goodflow.variant", band = "goodflow.scrolledBand", partsFloor = "goodflow.partsFloor"
         static let fitMargin = "goodflow.fitMargin", fitPitch = "goodflow.fitPitch"
+        /// Tuners put away (T 12-28) — the floating "Good Flow" capsules (the entry's and the new Map's) show only with
+        /// this on (About › Version ×5 › "Good Flow tuner (testing)"; launch: `-goodflow.tuner.shown YES`).
+        static let tunerShown = "goodflow.tuner.shown"
     }
     /// The starting values (Good Flow 1 report: where each comes from).
     enum D {
@@ -58,6 +61,8 @@ final class GoodFlowSettings {
     /// The Hero theme in force: the stored choice in testing builds, Today in App Store builds (Good Flow compiles out).
     var heroTheme: HeroTheme { Self.available ? heroThemeStored : .today }
     var tunerOpen: Bool { didSet { d.set(tunerOpen, forKey: K.tuner) } }
+    /// Tuners put away — the floating capsules show (default off). The values they hold apply either way.
+    var tunerShown: Bool { didSet { d.set(tunerShown, forKey: K.tunerShown) } }
     var zoom: Double { didSet { d.set(zoom, forKey: K.zoom) } }
     var posX: Double { didSet { d.set(posX, forKey: K.posX) } }
     var posY: Double { didSet { d.set(posY, forKey: K.posY) } }
@@ -82,6 +87,7 @@ final class GoodFlowSettings {
         heroThemeStored = HeroTheme(rawValue: d.string(forKey: K.heroTheme) ?? "")
             ?? (bool(K.look, false) ? .goodFlow : .today)
         tunerOpen = bool(K.tuner, false)
+        tunerShown = bool(K.tunerShown, false)
         zoom = dbl(K.zoom, D.zoom)
         posX = dbl(K.posX, 0); posY = dbl(K.posY, 0)
         fit = dbl(K.fit, D.fit)

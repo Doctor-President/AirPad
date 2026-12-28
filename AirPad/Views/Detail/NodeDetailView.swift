@@ -911,7 +911,8 @@ struct NodeDetailView: View {
         .overlay(alignment: .bottom) {
             // Shown while the look is on OR its panel is open, so turning the look off from the panel keeps the panel
             // (T compares on and off from it); hidden while the keyboard is up (it would sit over the text).
-            if GoodFlowSettings.available && (HeroResolver.goodFlow || GoodFlowSettings.shared.tunerOpen)
+            // Tuners put away (T 12-28) — only with "Good Flow tuner (testing)" on.
+            if GoodFlowSettings.available && GoodFlowSettings.shared.tunerShown && (HeroResolver.goodFlow || GoodFlowSettings.shared.tunerOpen)
                 && node.coverImageRelativePath == nil && !keyboardVisible {
                 GoodFlowTunerOverlay(node: node, bandSize: CGSize(width: proxy.size.width, height: 200 + topInset))
             }

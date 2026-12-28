@@ -644,6 +644,32 @@ struct GoodFlowTunerPanel: View {
 // MARK: - the testing switch (Settings › About › Version ×5)
 
 #if DEBUG || DEVSWITCHES
+/// Tuners put away (T 12-28: "the tuner overlay … put away, both for this and for good flow") — the floating tuners show
+/// only when switched on here. Off (the default) they show on no screen; their values still apply.
+struct TunersTestingPanel: View {
+    @State private var goodFlow = GoodFlowSettings.shared
+    #if DEBUG || TESTFLIGHT
+    @State private var appearanceShown = AppearanceTuning.handleShown
+    #endif
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            #if DEBUG || TESTFLIGHT
+            if AppearanceTuning.isLive {
+                Toggle("Appearance tuner (testing)", isOn: Binding(get: { appearanceShown },
+                                                                   set: { appearanceShown = $0; AppearanceTunerWindow.setShown($0) }))
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
+                    .accessibilityIdentifier("tunersTesting.appearance")
+            }
+            #endif
+            Toggle("Good Flow tuner (testing)", isOn: Binding(get: { goodFlow.tunerShown }, set: { goodFlow.tunerShown = $0 }))
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(AppearancePalette.ink)
+                .accessibilityIdentifier("tunersTesting.goodFlow")
+            Text("Off: the tuner is put away. The values it holds still apply.")
+                .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
+        }
+    }
+}
+
 /// The Hero theme (Hero theme fix, 2026-12-15): how every entry without a photo is drawn, on every surface (testing builds
 /// only; Today stays the default). The Good Flow dials live in the floating tuner over the entry view.
 struct GoodFlowTestingPanel: View {
@@ -655,7 +681,7 @@ struct GoodFlowTestingPanel: View {
                 ForEach(HeroTheme.allCases, id: \.self) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented).font(.system(size: 12)).accessibilityIdentifier("goodFlowTestingLook")
-            Text("How entries without a photo are drawn everywhere: the entry view, Cards, the Map card, List, Recents and Quick Capture. With Good Flow, open an entry and tap \u{201C}Good Flow\u{201D} at the bottom for the dials.")
+            Text("How entries without a photo are drawn everywhere: the entry view, Cards, the Map card, List, Recents and Quick Capture. With Good Flow and \u{201C}Good Flow tuner (testing)\u{201D} on, open an entry and tap \u{201C}Good Flow\u{201D} at the bottom for the dials.")
                 .font(.system(size: 11)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
         }
         .padding(.top, 8)

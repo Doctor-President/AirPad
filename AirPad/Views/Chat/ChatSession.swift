@@ -587,6 +587,16 @@ final class ChatSession {
         messages.append(userTurn)
         // Cloud keys first cut — every Library question (any route) notes which entries its packet carried, on this device,
         // so a later Claude turn can leave out an exchange that read an entry that is private by then.
+        // ★ Review s67 5 — every other route: this request has in front of the model what it read and everything the earlier
+        // exchanges had (their words and packets ride in its history), conservatively all of them.
+        do {
+            let earlier = messages.filter { $0.role == .user && $0.id != userID }.map(\.id)
+            var ids = ChatReading.shared.inFront(chat: id, carrying: earlier)
+            for q in earlier { ids.formUnion(CloudLedger.shared.packet(q) ?? []) }
+            ids.formUnion((packetReads ?? []).map(\.nodeID))
+            ids.formUnion((citations ?? []).compactMap(\.nodeID))
+            ChatReading.shared.noteInFront(chat: id, question: userID, ids: ids)
+        }
         if packetTurn, let packetReads {
             CloudLedger.shared.notePacket(userID, nodeIDs: packetReads.map(\.nodeID))
             // Part C — what a small model's library question read goes in the sidecar too, so "what the chat holds" is one
@@ -1346,11 +1356,18 @@ final class ChatSession {
             var carriedLater = Set<String>()
             var blocks: [String] = []
             var seen = Set<String>()
+            var sources: [UUID] = []
             for m in chat where m.role == .user && privateLeftOut.contains(m.id) {
-                guard let q = record?.question(m.id) else { continue }
+                // Review s67 5 — "Continue without it" on a match in this block leaves out what that question held; a block
+                // the Private check cut before stays cut (its numbers).
+                guard let q = record?.question(m.id), !droppedKeys.contains(notSentKey(m.id)) else { continue }
+                let cutNumbers = Set(q.cut ?? [])
                 for r in q.reads + (q.toolReads ?? []) where r.whole && !privateIDs.contains(r.id) && !removed(r.id) {
-                    guard let n = r.n, let h = heldTexts[r.id], out.heldWhole[r.id] == nil, seen.insert(r.id).inserted else { continue }
-                    blocks.append("[\(n)] \(h.title.isEmpty ? "Untitled entry" : h.title) · read earlier in this chat\n\(h.text)")
+                    guard let n = r.n, !cutNumbers.contains(n), let h = heldTexts[r.id], out.heldWhole[r.id] == nil,
+                          seen.insert(r.id).inserted else { continue }
+                    if !sources.contains(m.id) { sources.append(m.id) }
+                    // A builder-shaped header ("[n] title · … · …"), so the Private check cuts one entry by its number.
+                    blocks.append("[\(n)] \(h.title.isEmpty ? "Untitled entry" : h.title) · held by this chat · read earlier in full\n\(h.text)")
                     out.heldAny.insert(r.id)
                     out.heldWhole[r.id] = max(out.heldWhole[r.id] ?? 0, r.mod ?? 0)
                     out.maxNumber = max(out.maxNumber, n)
@@ -1361,7 +1378,9 @@ final class ChatSession {
             }
             guard !blocks.isEmpty else { return }
             // Material, nothing typed: the Private check reads all of it.
-            out.turns.append(.init(role: "user", content: heldAgainHeading + "\n" + blocks.joined(separator: "\n\n———\n\n"), typed: [], sourceIDs: []))
+            // Review s67 5 — its source ids are the left-out questions it came from: a Private match in it is cut quietly (the
+            // carried path, AirPad gathered it), and a stop's "Continue without it" can name them.
+            out.turns.append(.init(role: "user", content: heldAgainHeading + "\n" + blocks.joined(separator: "\n\n———\n\n"), typed: [], sourceIDs: sources))
             out.heldAgain = Array(carriedLater)
         }
         for m in chat {
@@ -1524,50 +1543,39 @@ final class ChatSession {
                                    readTitles: rr.readTitles?.filter { titles.contains($0) }, partialModel: rr.partialModel)
     }
 
-    /// ★ Review s67 1 (ruling 10, "Keep the chat as it is"; privacy wins over carrying more) — the ids of every message the
-    /// Claude history leaves out because of an entry now Private, P: from the FIRST exchange whose request read P or carried
-    /// it (its packet read it, Claude read it by tool for it, an answer cites or read it, on any route) onward, every
-    /// question and answer is left out, whichever model answered: on Claude every request after P was read carried P as
-    /// held material, so any later answer may restate it in its own words, with no number and no title, and the Private
-    /// check (Part K: ids, file names, guarded titles, six words in a row) cannot catch a paraphrase. Exchanges before P was
-    /// first read still go; so do exchanges asked after he chose "Keep the chat as it is" (the sidecar's
-    /// `kept:<entry>:<last message id>` marker: P was already out of every request then). The other entries those left-out
-    /// exchanges held are carried again as held material (`claudeHistoryPass`, `heldTexts`), numbers kept.
+    /// ★ Review s67 1, 5 (ruling 10, "Keep the chat as it is"; privacy wins over carrying more) — the ids of every message
+    /// the Claude history leaves out because of an entry now Private, P: an exchange whose record says P was in front of the
+    /// model (read, carried or held, read by tool, cited — `Question.inFront`, on every route and model, synced) is left
+    /// out, question and answers: any answer of it may restate P in its own words, with no number and no title, which the
+    /// Private check (ids, file names, guarded titles, six words in a row) can't see. An exchange with no such record (an
+    /// older build, a gap) is left out when it sits at or after the first exchange that read P (conservative). So new
+    /// exchanges after "Keep the chat as it is" go (P was in front of none of them); an exchange his own model answered
+    /// with P showing, one asked while P was public, or one another device asked with P, doesn't. The other entries the
+    /// left-out exchanges held go again as held material (`claudeHistoryPass`, `heldTexts`), numbers kept.
     nonisolated static func claudePrivateExchanges(_ chat: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
                                                    ledger: CloudLedgerReading) -> Set<UUID> {
         guard !privateIDs.isEmpty else { return [] }
-        // The chat's exchanges in order: the question's id and every message id in it.
-        var exchanges: [(q: UUID?, ids: [UUID], touched: Set<String>)] = []
+        // The chat's exchanges in order: every message id, what touched a Private entry, and whether it has a record.
+        var exchanges: [(ids: [UUID], touched: Set<String>, recorded: Bool)] = []
         for m in chat {
-            if m.role == .user || exchanges.isEmpty { exchanges.append((m.role == .user ? m.id : nil, [], [])) }
-            exchanges[exchanges.count - 1].ids.append(m.id)
-            var hit = Set<String>()
+            if m.role == .user || exchanges.isEmpty { exchanges.append(([], [], false)) }
+            let k = exchanges.count - 1
+            exchanges[k].ids.append(m.id)
             if m.role == .user {
                 let q = record?.question(m.id)
-                for r in (q?.reads ?? []) + (q?.toolReads ?? []) where privateIDs.contains(r.id) { hit.insert(r.id) }
-                for id in ledger.packetIDs(m.id) ?? [] where privateIDs.contains(id) { hit.insert(id) }
+                var seen = (q?.reads ?? []).map(\.id) + (q?.toolReads ?? []).map(\.id) + (ledger.packetIDs(m.id) ?? [])
+                if let f = q?.inFront { seen += f; exchanges[k].recorded = true }
+                exchanges[k].touched.formUnion(seen.filter(privateIDs.contains))
             } else if m.role == .assistant {
-                for c in m.citations ?? [] { if let n = c.nodeID, privateIDs.contains(n) { hit.insert(n) } }
-                for id in ledger.answerReadIDs(m.id) where privateIDs.contains(id) { hit.insert(id) }
+                for c in m.citations ?? [] { if let n = c.nodeID, privateIDs.contains(n) { exchanges[k].touched.insert(n) } }
+                for id in ledger.answerReadIDs(m.id) where privateIDs.contains(id) { exchanges[k].touched.insert(id) }
             }
-            exchanges[exchanges.count - 1].touched.formUnion(hit)
         }
-        let kept = (record?.dropped ?? []).filter { $0.hasPrefix(keptMarkerPrefix) }
+        guard let first = exchanges.firstIndex(where: { !$0.touched.isEmpty }) else { return [] }
         var out = Set<UUID>()
-        for p in Set(exchanges.flatMap(\.touched)) {
-            guard let first = exchanges.firstIndex(where: { $0.touched.contains(p) }) else { continue }
-            // After the keep marker (the last message when he chose): those exchanges never carried P.
-            var end = exchanges.count
-            if let marker = kept.first(where: { $0.hasPrefix(keptMarkerPrefix + p + ":") }),
-               let last = UUID(uuidString: String(marker.dropFirst(keptMarkerPrefix.count + p.count + 1))),
-               let at = exchanges.firstIndex(where: { $0.ids.contains(last) }) { end = max(first + 1, at + 1) }
-            for e in exchanges[first..<end] { out.formUnion(e.ids) }
-        }
+        for (i, e) in exchanges.enumerated() where !e.touched.isEmpty || (!e.recorded && i >= first) { out.formUnion(e.ids) }
         return out
     }
-    /// Review s67 1 — "kept:<entry id>:<the chat's last message id when he chose Keep the chat as it is>" in the sidecar's
-    /// dropped list (synced, merged as a union).
-    nonisolated static let keptMarkerPrefix = "kept:"
     /// Review s67 1 — an entry the chat holds, as the library has it now (carried again when its exchange is left out).
     struct HeldText: Sendable { let title: String; let text: String }
     /// Review s67 1 — the heading of the held material carried again for exchanges left out (the model reads it).
@@ -2487,6 +2495,16 @@ final class ChatSession {
                     }
                 }
             }
+            // ★ Review s67 5 — before it goes: what this request puts in front of Claude (its reading, the held material it
+            // carries, and what the exchanges it carries had in front of them), in the chat's reading record.
+            do {
+                let userIDs = Set(priorTurns.filter { $0.role == .user }.map(\.id))
+                let carriedQs = carry.turns.flatMap(\.sourceIDs).filter(userIDs.contains)
+                var ids = Set(readEntries.map(\.nodeID)).union(t.reads.map(\.id)).union(t.packetReads.map(\.nodeID))
+                ids.formUnion(t.pictures.compactMap(\.nodeID))
+                ids.formUnion(ChatReading.shared.inFront(chat: id, carrying: carriedQs))
+                ChatReading.shared.noteInFront(chat: id, question: userID, ids: ids)
+            }
             var st = ClaudeLoopState(sealed: sealedToSend, runner: .ownKey, question: t.displayText)
             st.allowed = filterAllowed
             // Fix 10 — never a number the chat used before (also one in an exchange left out).
@@ -2641,6 +2659,12 @@ final class ChatSession {
             }
         }
         if (t.library as? ClaudeLibraryRunner)?.reachedWhileOff == true { appendLibraryOffNotice() }
+        // ★ Review s67 5 — and what it read by tool and its answer cites.
+        do {
+            var ids = Set((state?.libraryReads ?? []).map(\.nodeID))
+            if let a = messages.last(where: { $0.role == .assistant && $0.id == streamingMessageID }) { ids.formUnion((a.citations ?? []).compactMap(\.nodeID)) }
+            if !ids.isEmpty { ChatReading.shared.noteInFront(chat: id, question: userID, ids: ids) }
+        }
         if usage.inputTokens + usage.outputTokens > 0 {
             CloudSpend.record(usage, model: answeredBy)
             if let committed = messages.last(where: { $0.role == .assistant && $0.id == streamingMessageID }) {
@@ -4129,6 +4153,11 @@ extension ChatSession {
     /// message still holds a Private match on its own.
     nonisolated static func leaveOut(_ hit: CloudBoundary.Hit, messages: [CloudDraft.Turn], from w: inout PrivateWork,
                                      holds: (CloudDraft.Turn) -> Bool) -> Bool {
+        // ★ Review s67 5 — the last message can begin with carried material merged into it (the held block before the new
+        // question): a match there, not in this question's own message, is the carried path's.
+        if hit.place == .thisTurn, !holds(w.lastTurn), let i = hit.messageIndex, i < messages.count, !messages[i].sourceIDs.isEmpty {
+            return leaveOutCarried(ids: Set(messages[i].sourceIDs), from: &w, holds: holds)
+        }
         switch hit.place {
         case .thisTurn:
             guard !w.materialIsFile, !w.material.isEmpty else { return false }
@@ -4153,7 +4182,33 @@ extension ChatSession {
             return true
         case .carried:
             guard let i = hit.messageIndex, i < messages.count, !messages[i].sourceIDs.isEmpty else { return false }
-            let ids = Set(messages[i].sourceIDs)
+            return leaveOutCarried(ids: Set(messages[i].sourceIDs), from: &w, holds: holds)
+        case .picture:
+            guard let h = hit.pictureHash else { return false }
+            if let k = w.pictures.firstIndex(where: { $0.sentHash == h }) {
+                let p = w.pictures[k]
+                // A picture the user attached, or one of the entry he chose: his own act — stop and ask.
+                guard p.origin == .entry, p.nodeID == nil || p.nodeID != w.chosenEntry else { return false }
+                w.pictures.remove(at: k)
+                w.facts.pictures = w.pictures
+                return true
+            }
+            for k in w.carry.indices {
+                guard let j = w.carry[k].pictures.firstIndex(where: { $0.sentHash == h }) else { continue }
+                guard w.carry[k].pictures[j].origin == .entry else { return false }
+                w.carry[k].pictures.remove(at: j)
+                return true
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
+    /// A carried message (by the questions it came from) holding a Private match: one entry's block cut by its number, or
+    /// that question as typed. False when it can't be cut or it holds an attached file's text (the user's).
+    nonisolated static func leaveOutCarried(ids: Set<UUID>, from w: inout PrivateWork, holds: (CloudDraft.Turn) -> Bool) -> Bool {
+        do {
             // ★ Review fix R3-6 — an attached file's text is the user's: never cut to "as typed" without asking.
             guard ids.isDisjoint(with: w.fileQuestions) else { return false }
             var changed = false
@@ -4179,25 +4234,6 @@ extension ChatSession {
                 changed = true
             }
             return changed
-        case .picture:
-            guard let h = hit.pictureHash else { return false }
-            if let k = w.pictures.firstIndex(where: { $0.sentHash == h }) {
-                let p = w.pictures[k]
-                // A picture the user attached, or one of the entry he chose: his own act — stop and ask.
-                guard p.origin == .entry, p.nodeID == nil || p.nodeID != w.chosenEntry else { return false }
-                w.pictures.remove(at: k)
-                w.facts.pictures = w.pictures
-                return true
-            }
-            for k in w.carry.indices {
-                guard let j = w.carry[k].pictures.firstIndex(where: { $0.sentHash == h }) else { continue }
-                guard w.carry[k].pictures[j].origin == .entry else { return false }
-                w.carry[k].pictures.remove(at: j)
-                return true
-            }
-            return false
-        default:
-            return false
         }
     }
 

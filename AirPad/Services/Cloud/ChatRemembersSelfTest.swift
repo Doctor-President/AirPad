@@ -399,9 +399,12 @@ extension ChatRemembersSelfTest {
         ChatCopies.sweep(chat2, store: store)
         ChatCopies.choose(chat2, entry: b.id, remove: true)
         let carry2 = await chat2.claudeCarry(deletedIDs: ChatCopies.deleted, onDevice: Set(store.nodes.map(\.id)))
-        t.row("E · \"Remove those answers\": the exchange that read it goes, the rest of the chat stays and is carried again",
+        // Review s67 5 — the France exchange had b in front of Claude (held): it stays on screen but isn't sent (its answer
+        // could restate b without a mark), as under "Keep the chat as it is".
+        t.row("E · \"Remove those answers\": the exchange that read it goes; the later one stays on screen, and is sent only if b was never in front of it (review s67 5)",
               !chat2.messages.contains { $0.text.contains(b.title) } && chat2.messages.contains { $0.text == "What is the capital of France?" }
-                && carry2.dropped == 0 && !carry2.turns.isEmpty, "dropped \(carry2.dropped) · turns \(carry2.turns.count)")
+                && !carry2.turns.contains { $0.content.contains("capital of France") } && carry2.dropped == 2,
+              "dropped \(carry2.dropped) · turns \(carry2.turns.count)")
         store.nodes[k].isPrivate = false; store.registerCloudBoundary()
         // E4 — deleted (a tombstone): the copy is cut, the exchange is not dropped, the notice says deleted.
         let chat3 = ChatSession()
@@ -731,17 +734,79 @@ extension ChatRemembersSelfTest {
                   "held \(hp.heldWhole.keys.sorted()) · numbers \(hp.numbers) · block \(again != nil)")
             t.row("review s67 1 · exchanges before the entry was first read still go (Q0 / A0 as they were)",
                   Array(hp.turns.prefix(2).flatMap(\.sourceIDs)) == [q0.id, a0.id], hp.turns.prefix(2).map { String($0.content.prefix(20)) }.joined(separator: " | "))
-            // He chose "Keep the chat as it is" after A3: the next exchange never carried the entry, so it goes.
+            // ★ Review s67 5 — each exchange records what its request put in front of the model (`inFront`). After "Keep the
+            // chat as it is" a new Claude exchange had no P in front of it → it goes; the ones with no record before it
+            // (an older build) stay out from the first read of P on.
             let q4 = M(role: .user, text: "And how long does a tide take?")
             let a4 = claudeAnswer("About six hours each way.")
             var recK = rec
-            recK.dropped = [ChatSession.keptMarkerPrefix + "e-ferry:" + a3.id.uuidString]
-            recK.questions.append(R.Question(id: q4.id.uuidString, reads: [], answer: a4.id.uuidString))
+            recK.questions.append(R.Question(id: q4.id.uuidString, reads: [], answer: a4.id.uuidString, inFront: ["e-tide"]))
             let hk = ChatSession.claudeHistory(chatP + [q4, a4], record: recK, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger, heldTexts: held)
             let allK = hk.turns.map(\.content).joined(separator: "\n")
-            t.row("review s67 1 · after \"Keep the chat as it is\" the later exchanges go again; the ones between still don't",
-                  allK.contains(q4.text) && allK.contains(a4.text) && !allK.contains("PARAPHRASE-PROBE") && hk.dropped == 6,
-                  "dropped \(hk.dropped) · q4 \(allK.contains(q4.text))")
+            t.row("review s67 5 · a new Claude exchange after \"Keep the chat as it is\" (P in front of nothing) goes; the older ones with no record stay out from P's first read",
+                  allK.contains(q4.text) && allK.contains(a4.text) && !allK.contains("PARAPHRASE-PROBE") && !allK.contains(q3.text) && hk.dropped == 6
+                    && allK.contains(q0.text),
+                  "dropped \(hk.dropped) · q4 \(allK.contains(q4.text)) · q0 \(allK.contains(q0.text))")
+            // Leak case 1 — after Keep, his own server with Private entries showing read and cited P: recorded → left out.
+            let s5 = M(role: .user, text: "On my server: what's in the ferry ledger?", modelText: "Some of your notes were retrieved for you:\n[1] Ferry ledger\nPRIVATE-PROBE\n\nQuestion: On my server: what's in the ferry ledger?")
+            let sa5 = localAnswer("SERVER-PROBE the keeper's debts, in brief.")
+            let q6 = M(role: .user, text: "Back on Claude: thanks.")
+            let a6 = claudeAnswer("You're welcome.")
+            var rec1 = recK
+            rec1.questions.append(R.Question(id: s5.id.uuidString, reads: [.init(id: "e-ferry", whole: true, n: 1, at: 0)], inFront: ["e-ferry", "e-tide"]))
+            rec1.questions.append(R.Question(id: q6.id.uuidString, reads: [], answer: a6.id.uuidString, inFront: ["e-tide"]))
+            let h1 = ChatSession.claudeHistory(chatP + [q4, a4, s5, sa5, q6, a6], record: rec1, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger, heldTexts: held)
+            let all1 = h1.turns.map(\.content).joined(separator: "\n")
+            t.row("review s67 5 · leak case 1: after Keep, his own server (Private showing) read P → that exchange is left out; the later Claude exchange goes",
+                  !all1.contains("SERVER-PROBE") && !all1.contains("PRIVATE-PROBE") && all1.contains(q4.text) && all1.contains(q6.text),
+                  "server \(all1.contains("SERVER-PROBE")) · q6 \(all1.contains(q6.text)) · dropped \(h1.dropped)")
+            // Leak case 2 — P was un-marked, a Claude exchange carried it (recorded), then P was marked again: left out.
+            let q7 = M(role: .user, text: "While it was public: summarise the ledger.")
+            let a7 = claudeAnswer("PUBLIC-TIME-PROBE: debts, mostly to the keeper.")
+            var rec2 = rec1
+            rec2.questions.append(R.Question(id: q7.id.uuidString, reads: [], answer: a7.id.uuidString, inFront: ["e-ferry", "e-tide"]))
+            let h2b = ChatSession.claudeHistory(chatP + [q4, a4, s5, sa5, q6, a6, q7, a7], record: rec2, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger, heldTexts: held)
+            let all2 = h2b.turns.map(\.content).joined(separator: "\n")
+            t.row("review s67 5 · leak case 2: an exchange asked while P was public (P carried, recorded) is left out when P is marked again",
+                  !all2.contains("PUBLIC-TIME-PROBE") && all2.contains(q6.text), "public-time \(all2.contains("PUBLIC-TIME-PROBE"))")
+            // Leak case 3 — another device asked with P in front (its record, synced) before it saw the Private mark: left out.
+            let q8 = M(role: .user, text: "From the Mac: and the ledger's last line?")
+            let a8 = claudeAnswer("OTHER-DEVICE-PROBE: the keeper is owed nine.")
+            var rec3 = rec1
+            rec3.questions.append(R.Question(id: q8.id.uuidString, reads: [], answer: a8.id.uuidString, inFront: ["e-ferry"]))
+            let h3b = ChatSession.claudeHistory(chatP + [q4, a4, s5, sa5, q6, a6, q8, a8], record: rec3, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger, heldTexts: held)
+            let all3 = h3b.turns.map(\.content).joined(separator: "\n")
+            t.row("review s67 5 · leak case 3: an exchange another device asked with P in front (its synced record) is left out",
+                  !all3.contains("OTHER-DEVICE-PROBE") && all3.contains(q6.text), "other device \(all3.contains("OTHER-DEVICE-PROBE"))")
+            // Old build / a gap: no record, before P's first read → goes; at or after → out.
+            t.row("review s67 5 · no record (older build): before P's first read it goes, at or after it it's left out",
+                  all.contains(q0.text) && !all.contains(q2.text) && !all.contains(q3.text), "q0 \(all.contains(q0.text)) · q2 \(all.contains(q2.text))")
+            // ★ Review s67 5 (Fable 2) — a Private match inside the held block (a public held entry repeating a Private entry's
+            // words): AirPad gathered it, so the check cuts that entry from the block quietly and the request goes.
+            let saved5 = CloudBoundary.privateEntries
+            defer { CloudBoundary.privateEntries = saved5 }
+            CloudBoundary.privateEntries = { [mark] }
+            let dupHeld = ["e-tide": ChatSession.HeldText(title: "Tide table", text: "HELD-PROBE high water at six"),
+                           "e-dup": ChatSession.HeldText(title: "Harbour copy", text: "A copy: " + mark.text)]
+            var recD = rec
+            recD.questions[1].reads.append(.init(id: "e-dup", whole: true, n: 3, at: 0))
+            for withLater in [false, true] {
+                let msgs = withLater ? chatP + [q4, a4] : chatP
+                var r = recD
+                if withLater { r.questions.append(R.Question(id: q4.id.uuidString, reads: [], answer: a4.id.uuidString, inFront: ["e-tide"])) }
+                let hd = ChatSession.claudeHistory(msgs, record: r, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger, heldTexts: dupHeld)
+                let w = ChatSession.PrivateWork(carry: hd.turns, material: "", facts: ClaudeChat.TurnFacts(), question: "And the tides tomorrow?",
+                                                pictures: [], citations: [], packetReads: [], reads: [])
+                func mk(_ w: ChatSession.PrivateWork) -> CloudDraft {
+                    CloudDraft(model: "claude-sonnet-5-5", system: "s", messages: CloudDraft.alternating(w.carry + [w.lastTurn]), maxTokens: 10,
+                               typedQuestion: w.question, readEntries: w.packetReads)
+                }
+                let res = try? await ChatSession.sealDropping(w, make: mk)
+                let block = res?.work.carry.first { $0.content.hasPrefix(ChatSession.heldAgainHeading) }?.content ?? ""
+                t.row("review s67 5 · a Private match in the held block (\(withLater ? "a later exchange after it" : "merged into the new question")): that entry is cut quietly, the other held entry and the request go",
+                      res != nil && !block.contains("eleven lamps") && block.contains("HELD-PROBE") && res?.leftOut.count == 1,
+                      res.map { "left out \($0.leftOut.count) · \($0.leftOut.first?.line ?? "-") · block keeps tide \(block.contains("HELD-PROBE"))" } ?? "stopped")
+            }
             // A chat begun on his own model (which carried the entry), then moved to Claude.
             let l1 = M(role: .user, text: "What's in my ferry ledger?", modelText: "Some of your notes were retrieved for you:\n[1] Ferry ledger · authored by you\nPRIVATE-PROBE the ferry keeper owes nine crowns\n\nQuestion: What's in my ferry ledger?")
             let la1 = localAnswer("The keeper owes nine crowns.")

@@ -54,6 +54,10 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         /// it now goes as typed: kept, so later requests carry it cut without matching again (and the line shows once).
         var cut: [Int]? = nil
         var asTyped: Bool? = nil
+        /// ★ Review s67 5 — every entry this exchange's request put in front of the model, on every route and model: read
+        /// for it, carried or held (the held block too), read by tool, cited by its answer (and, transitively, whatever the
+        /// exchanges it carried had in front of them). Nil: asked on a build that kept no such record.
+        var inFront: [String]? = nil
     }
     struct AsideLine: Codable, Equatable, Sendable {
         var id: String                      // entry id
@@ -333,7 +337,26 @@ final class ChatReading {
     }
     func noteToolReads(chat: UUID, question: UUID, reads: [ChatReadingRecord.Read]) {
         guard !reads.isEmpty else { return }
-        editQuestion(chat, question) { $0.toolReads = reads }
+        editQuestion(chat, question) { q in
+            q.toolReads = reads
+            q.inFront = Array(Set(q.inFront ?? []).union(reads.map(\.id))).sorted()   // review s67 5
+        }
+    }
+    /// ★ Review s67 5 — adds to what this exchange put in front of the model (never removes: a request that went, went).
+    func noteInFront(chat: UUID, question: UUID, ids: Set<String>) {
+        if let q = record(chat)?.question(question), let have = q.inFront, ids.isSubset(of: Set(have)) { return }
+        editQuestion(chat, question) { q in q.inFront = Array(Set(q.inFront ?? []).union(ids)).sorted() }
+    }
+    /// ★ Review s67 5 — what a request carrying these earlier questions had in front of the model through them: each one's
+    /// record, or (no record: an older build) everything it read.
+    func inFront(chat: UUID, carrying questions: [UUID]) -> Set<String> {
+        guard let r = record(chat) else { return [] }
+        var out = Set<String>()
+        for id in questions {
+            guard let q = r.question(id) else { continue }
+            out.formUnion(q.inFront ?? (q.reads + (q.toolReads ?? [])).map(\.id))
+        }
+        return out
     }
     /// Part K (K2) — the items the Private check left out of this question's requests (Private entry ids).
     func noteLeftOut(chat: UUID, question: UUID, entries: [String]) {

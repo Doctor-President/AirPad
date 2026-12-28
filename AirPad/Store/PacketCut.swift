@@ -10,7 +10,7 @@ enum PacketCut {
 
     /// Section headings a packet uses (`LibrarianState.buildAskContext`, Claude's read_entry block, computed facts).
     private static let headings = ["ENTRIES READ IN FULL", "ENTRIES YOU READ WITH read_entry", "ENTRIES ON THIS TOPIC:",
-                                   "PASSAGES:", "COMPUTED FACTS"]
+                                   "PASSAGES:", "COMPUTED FACTS", "ENTRIES THIS CHAT HOLDS"]
 
     /// ★ Review fix 9 (s65) — an entry's block ends only at the packet builder's real block boundary: the next block's
     /// header (`[n] <title> · <ownership> · <date>…`, the first line after the section heading or right after the builder's
@@ -67,6 +67,7 @@ enum PacketCut {
                 .joined(separator: "\n")
         }
         let isBlocks = head.hasPrefix("ENTRIES READ IN FULL") || head.hasPrefix("ENTRIES YOU READ WITH read_entry") || head.hasPrefix("PASSAGES:")
+            || head.hasPrefix("ENTRIES THIS CHAT HOLDS")   // review s67 5 — the held material carried again
         guard isBlocks else { return lines.joined(separator: "\n") }
         let body = Array(lines.dropFirst())
         // The builder's block starts: the first line, or a header right after "", separator, "".
@@ -191,10 +192,6 @@ enum ChatCopies {
     /// saved chat (with their questions), and the entry leaves the record, so the rest of the chat is carried again.
     static func choose(_ session: ChatSession, entry: String, remove: Bool) {
         ChatReading.shared.setNotice(chat: session.id, entry: entry, state: remove ? "removed" : "kept")
-        // Review s67 1 — where he chose to keep the chat: exchanges after this message never carried the entry, so they go.
-        if !remove, let last = session.messages.last?.id {
-            ChatReading.shared.drop(chat: session.id, key: ChatSession.keptMarkerPrefix + entry + ":" + last.uuidString)
-        }
         guard remove, let r = ChatReading.shared.record(session.id) else { return }
         var drop = Set<UUID>()
         let msgs = session.messages

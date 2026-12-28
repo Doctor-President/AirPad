@@ -492,21 +492,22 @@ extension ChatRemembersSelfTest {
             let first = answers.first.flatMap { CloudLedger.shared.answer($0.id) }
             let firstLine = first.map { CloudAnswerFooter.costLine($0, chat: (0, 0, 0), today: CloudSpend.today()) } ?? ""
             t.info("walk fix c · first message of the chat: \(first.map { "\($0.usage.cacheReadTokens)r/\($0.usage.cacheWriteTokens)w/\($0.usage.inputTokens)i" } ?? "-") · \"\(String(firstLine.prefix(60)))\"")
-            let short = AnthropicClient.Usage(inputTokens: 100, outputTokens: 50, cacheReadTokens: minimum - 200, cacheWriteTokens: 50)
-            let plain = AnthropicClient.Usage(inputTokens: 100 + minimum - 200 + 50, outputTokens: 50)
-            let long = AnthropicClient.Usage(inputTokens: 100, outputTokens: 50, cacheReadTokens: minimum * 4, cacheWriteTokens: 50)
-            let shortInfo = CloudAnswerInfo(model: m, usage: short, estimateUSD: ClaudePrices.estimate(short, model: m), priceTableDate: "",
-                                            readEntries: [], historyTurns: 0, droppedHistoryTurns: 0)
-            let shortLine = CloudAnswerFooter.costLine(shortInfo, chat: (0, 0, 0), today: CloudSpend.today())
+            // Review s67 3 — under an answer and in spend the reply's figures are the truth: a model the local table doesn't
+            // know (minimum 4,096 by default) that reports a cached read is priced and shown as cached; the plan card alone
+            // uses the minimum (a request under it is never estimated as cached).
+            let odd = "claude-haiku-4-5"   // the table's minimum here is 4,096: a reported 2,000-token read must still count
+            let reported = AnthropicClient.Usage(inputTokens: 100, outputTokens: 50, cacheReadTokens: 2_000, cacheWriteTokens: 50)
+            let oddInfo = CloudAnswerInfo(model: odd, usage: reported, estimateUSD: ClaudePrices.estimate(reported, model: odd), priceTableDate: "",
+                                          readEntries: [], historyTurns: 0, droppedHistoryTurns: 0)
+            let oddLine = CloudAnswerFooter.costLine(oddInfo, chat: (0, 0, 0), today: CloudSpend.today())
+            let oddPrice = ClaudePrices.estimate(reported, model: odd)
+            let oddPlain = ClaudePrices.estimate(.init(inputTokens: 2_150, outputTokens: 50), model: odd)
             let card = CostEstimate.of(system: String(repeating: "word ", count: (minimum - 120) * 7 / 10), messages: ["q"], pictures: [], model: m,
                                        typicalAnswer: 300, maxTokens: 1_000).withCache(carriedTokens: minimum - 150, warm: true)
-            let price = ClaudePrices.estimate(short, model: m), plainPrice = ClaudePrices.estimate(plain, model: m)
-            let longPrice = ClaudePrices.estimate(long, model: m)
-            let longPlain = ClaudePrices.estimate(.init(inputTokens: 150 + minimum * 4, outputTokens: 50), model: m)
-            t.row("walk fix c · a request under the model's minimum (\(minimum) tokens) is never cached: the price is plain input, the line and the card show no \"cached\"",
-                  price != nil && price == plainPrice && !shortLine.contains("cached") && card.cachedTokens == 0 && card.cacheLine == nil
-                    && (longPrice ?? 1) < (longPlain ?? 0) && !firstLine.contains("from this chat"),
-                  "short \(price.map { String(format: "%.6f", $0) } ?? "nil") vs plain \(plainPrice.map { String(format: "%.6f", $0) } ?? "nil") · line cached \(shortLine.contains("cached")) · card \(card.cachedTokens)")
+            t.row("review s67 3 · under the answer the reply's cache figures are trusted (a model whose table minimum is \(ClaudePrices.minCacheable(odd)) shows and prices a reported 2,000-token read as cached); the card never estimates a request under the minimum as cached",
+                  oddLine.contains("2,000 cached") && oddPrice != nil && oddPlain != nil && oddPrice! < oddPlain!
+                    && card.cachedTokens == 0 && card.cacheLine == nil && !firstLine.contains("from this chat"),
+                  "line \(String(oddLine.prefix(40))) · price \(oddPrice.map { String(format: "%.6f", $0) } ?? "nil") vs plain \(oddPlain.map { String(format: "%.6f", $0) } ?? "nil") · card \(card.cachedTokens)")
         }
 
         // ★ Walk fix d — a follow-up answered from what the chat holds: "What it read" says so, and no general-knowledge line.

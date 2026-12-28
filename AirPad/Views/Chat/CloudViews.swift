@@ -101,8 +101,8 @@ struct CloudAnswerFooter: View {
         let tokensIn = info.usage.inputTokens + info.usage.cacheReadTokens + info.usage.cacheWriteTokens
         // Chat remembers (Part B) — what came from the cache, from the reply's own figures (draft wording, T's). Walk fix c — not
         // "from this chat": on a chat's first message what is cached is the fixed opening (tools and instructions) that every
-        // Claude chat shares; and a request under the model's cacheable minimum never reads as cached.
-        let cached = info.usage.cacheReadTokens > 0 && tokensIn >= ClaudePrices.minCacheable(info.model)
+        // Claude chat shares. Review s67 3 — what the reply reports is shown as reported (no local minimum here).
+        let cached = info.usage.cacheReadTokens > 0
         var s = cached
             ? "\(n(info.usage.cacheReadTokens)) cached · \(n(tokensIn - info.usage.cacheReadTokens)) new in · \(n(info.usage.outputTokens)) out tokens"
             : "\(n(tokensIn)) in · \(n(info.usage.outputTokens)) out tokens"

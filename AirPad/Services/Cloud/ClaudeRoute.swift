@@ -188,9 +188,9 @@ enum ClaudePrices {
     static func estimate(_ u: AnthropicClient.Usage, model: String) -> Double? {
         let tokensIn = u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens
         guard let p = price(for: model, promptTokens: tokensIn) else { return nil }
-        // Walk fix c — a request under the model's cacheable minimum is never cached: priced as plain input whatever it says.
-        let input = tokensIn < minCacheable(model) ? Double(tokensIn)
-            : Double(u.inputTokens) + Double(u.cacheReadTokens) * cacheReadFactor(model) + Double(u.cacheWriteTokens) * cacheWriteFactor
+        // Review s67 3 — the reply's own figures are the truth (the local minimum table can be wrong for a model: an id it
+        // can't parse defaults to 4,096); the minimum applies only to the plan card's estimate.
+        let input = Double(u.inputTokens) + Double(u.cacheReadTokens) * cacheReadFactor(model) + Double(u.cacheWriteTokens) * cacheWriteFactor
         return (input * p.input + Double(u.outputTokens) * p.output) / 1_000_000 + Double(u.webSearches ?? 0) * searchFeeUSD
     }
 

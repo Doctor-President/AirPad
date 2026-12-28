@@ -295,7 +295,11 @@ final class ChatTranscriptEndUI: XCTestCase {
         let best = app.buttons["Best available"].waitForExistence(timeout: 3) || app.staticTexts["Best available"].exists
         note("voice menu opened: \(best)")
         XCTAssertTrue(best, "the voice menu didn't open")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap(); Thread.sleep(forTimeInterval: 1)
+        // Close it with a tap beside it (Part H: in the panel chat the menu opens higher than it did in the Chat view, and
+        // a tap at the screen's centre-top landed on a voice row; the long-press below then landed on the menu, not the bubble).
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["Best available"].waitForNonExistence(timeout: 3), "the voice menu didn't close")
+        Thread.sleep(forTimeInterval: 1)
         // The user bubble's long-press Copy.
         if let q = qs.last { q.press(forDuration: 1.2) }
         let copy = app.buttons["Copy"].waitForExistence(timeout: 3) || app.staticTexts["Copy"].exists

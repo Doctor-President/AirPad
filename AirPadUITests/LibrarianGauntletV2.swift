@@ -406,7 +406,8 @@ final class OffPillarSmoke: XCTestCase {
 
     func testReadAloudTogglesPlayback() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-OpenMap", "-GauntletUI", "YES", "-GauntletSeedChat", "2"]
+        // s66 — the isolated scratch library: the seeded chat is written to the chat store, never the Simulator's own library.
+        app.launchArguments = ["-UITestLibrary", "-UITestLibraryFresh", "-OpenMap", "-GauntletUI", "YES", "-GauntletSeedChat", "2"]
         app.launch()
         let play = app.buttons["Play"].firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 30), "no read-aloud Play button under the seeded answer")
@@ -421,7 +422,8 @@ final class OffPillarSmoke: XCTestCase {
     /// app (`xcrun simctl pbpaste` after the run, against a sentinel planted before it — no cross-app paste prompt).
     func testCopyAnswerToPasteboard() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-OpenMap", "-GauntletUI", "YES", "-GauntletSeedChat", "2"]
+        // s66 — the isolated scratch library: the seeded chat is written to the chat store, never the Simulator's own library.
+        app.launchArguments = ["-UITestLibrary", "-UITestLibraryFresh", "-OpenMap", "-GauntletUI", "YES", "-GauntletSeedChat", "2"]
         app.launch()
         let copies = app.buttons.matching(NSPredicate(format: "label == 'Copy message'"))
         XCTAssertTrue(copies.firstMatch.waitForExistence(timeout: 30), "no Copy under the seeded answers")
@@ -440,7 +442,7 @@ final class OffPillarSmoke: XCTestCase {
             throw XCTSkip("needs CC_HOST_ARGS (a scratch Host)")
         }
         let app = XCUIApplication()
-        app.launchArguments = ["-OpenMap", "-GauntletUI", "YES", "-GauntletTapDir", "app-tmp", "-GauntletSeedChat", "2", "-GauntletSeedPartial", "YES"]
+        app.launchArguments = ["-UITestLibrary", "-UITestLibraryFresh", "-OpenMap", "-GauntletUI", "YES", "-GauntletTapDir", "app-tmp", "-GauntletSeedChat", "2", "-GauntletSeedPartial", "YES"]
             + host.split(separator: " ").map(String.init)
         app.launch()
         let cont = app.buttons["Continue the answer"]

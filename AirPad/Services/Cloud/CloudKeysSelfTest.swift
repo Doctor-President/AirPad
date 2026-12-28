@@ -54,6 +54,7 @@ enum CloudKeysSelfTest {
         if wants("privatestop") { await ChatRemembersSelfTest.privateStop(store: store, t: t); store.registerCloudBoundary() }   // Part K
         if wants("asidecard") { await ChatRemembersSelfTest.setAsideCard(store: store, t: t) }   // s67 Part C fix
         if wants("searchcards") { await ChatRemembersSelfTest.searchCards(store: store, t: t); store.registerCloudBoundary() }   // s68 Part E
+        if wants("s68") { await ChatRemembersSelfTest.s68(store: store, t: t); store.registerCloudBoundary() }   // s68: T's check, steps 3–9
         if wants("firstpass") { await FirstPassSelfTest.run(store: store, t: t) }   // Part L (L4): Claude's first pass, measured
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count

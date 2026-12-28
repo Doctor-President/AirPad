@@ -1367,16 +1367,11 @@ final class LibrarianState {
                          clearMatchOnly: Bool = LibrarianState.claudeClearMatchOnly,
                          clearPicksOnly: Bool = LibrarianState.claudeClearPicksOnly) async
         -> (candidates: [NumberedCandidate], receipt: ChatSession.Message.ReadReceipt?) {
-        var (candidates, _, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
-        // ★ Review s67 2 — the shared sorter read what the chat holds for a message that asks about his own things without
-        // pointing back at the held set ("Check my library for the note on tide tables": fix 17's mention test takes "the
-        // note" for a pointer). On Claude that message gets Part L's own search: run again without the held set. Small
-        // models keep the shared rule.
-        if clearMatchOnly, clearPicksOnly, firstPassMode == "read(held)", Self.claudeAboutOwnThings(query), !Self.claudePointsBackToHeld(query) {
-            claudeSkipHeldOnce = true
-            (candidates, _, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
-            claudeSkipHeldOnce = false
-        }
+        // ★ Review s67 2, 5 — a message about his own things that doesn't point back at the held set ("Check my library for
+        // the note on tide tables": fix 17's mention test takes "the note" for a pointer) gets Part L's own search on
+        // Claude: the sorter runs once without the held set for it (a parameter of this call). Small models keep the rule.
+        var (candidates, _, receipt) = await corpusCandidates(query: query, store: store, chat: chat,
+                                                              claudeOwnThingsSkipsHeld: clearMatchOnly && clearPicksOnly)
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "ClaudeFirstPassOff") { candidates = [] }   // self-test: Claude's tools alone
         #endif
@@ -1454,8 +1449,6 @@ final class LibrarianState {
                         #"\b(?:both|either)\s+of\b"#, #"\bwhich\s+one\b"#]
         return patterns.contains { q.range(of: $0, options: .regularExpression) != nil }
     }
-    /// Review s67 2 — set only while Claude's first pass searches again without the held set.
-    @ObservationIgnored private var claudeSkipHeldOnce = false
     /// Review s67 2 — which rule decided Claude's last first pass ("ruled", "heldFollowUp", "clearPicks"): the self-test reads it.
     @ObservationIgnored private(set) var claudeFirstPassRule = ""
 
@@ -1916,7 +1909,8 @@ final class LibrarianState {
     ///
     /// Mutates the carry state (S2 stable `[n]`) and the chat's working set (BN4). The caller builds
     /// the prompt + chips and sends with the receipt.
-    private func corpusCandidates(query: String, store: CorpusStore, chat: ChatSession) async -> (candidates: [NumberedCandidate], empty: Bool, receipt: ChatSession.Message.ReadReceipt?) {
+    private func corpusCandidates(query: String, store: CorpusStore, chat: ChatSession,
+                                  claudeOwnThingsSkipsHeld: Bool = false) async -> (candidates: [NumberedCandidate], empty: Bool, receipt: ChatSession.Message.ReadReceipt?) {
         // BN3 — the char budget for everything retrieved, DERIVED from the active backend's window.
         // Brief CI §1.4 — minus the COMPUTED FACTS allowance, reserved BEFORE retrieval fills the packet, so
         // packet + facts can never exceed the plan's budget (I4 holds with the facts counted as packet).
@@ -2081,7 +2075,8 @@ final class LibrarianState {
         // with a note, nothing moves the pill. What the chat HOLDS (entries read whole earlier in this chat, on any route;
         // the sidecar) is read again for a question only when the phone's search puts a held entry first for it; then
         // they go together (a small model's room permitting). Replaces the pill's entry carry (F2, F3).
-        let held = claudeSkipHeldOnce ? [] : heldEntries(chat, store: store)   // review s67 2 (Claude's own-things re-run only)
+        let skipHeld = claudeOwnThingsSkipsHeld && Self.claudeAboutOwnThings(query) && !Self.claudePointsBackToHeld(query)
+        let held = skipHeld ? [] : heldEntries(chat, store: store)   // review s67 2, 5 (Claude's first pass only)
         var heldTargets: [String] = []
         var heldTrigger = ""
         var rankOn = true

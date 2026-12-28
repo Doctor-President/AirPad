@@ -375,11 +375,16 @@ enum CloudBoundary {
             let f = fingerprints(await privateEntries())
             // Review fix 3 — the existing rules, then a Private entry's whole title (two words or more, or one long word)
             // contained in the words: these words leave AirPad for a search provider, so a shorter title counts here.
-            if let hit = findPrivate(in: words, exempt: nil, ownWords: ownWords, fingerprints: f)
-                ?? findSearchTitle(in: words, ownWords: ownWords, fingerprints: f) {
+            let rule: Hit.Rule?
+            if let m = matchPrivate(in: words, exempt: nil, ownWords: ownWords, fingerprints: f) { noteMatched(m); rule = m.rule }
+            else if findSearchTitle(in: words, ownWords: ownWords, fingerprints: f) != nil { rule = .title }
+            else { rule = nil }
+            if let rule {
                 outboundRefusals += 1
-                NSLog("[CloudBoundary] DIDN'T SEND a %@: it held %@", name, hit)
-                return .failure(OutboundRefusal(name: name, why: hit))
+                // Part K (K6) — one content-free line: the rule and "search words" (the turn goes on without it).
+                let hit = Hit(rule: rule, place: .search)
+                PrivateCheckLog.note(.leftOut, hit)
+                return .failure(OutboundRefusal(name: name, why: hit.line))
             }
         }
         return .success(CheckedOutbound(name: name, arguments: arguments))
@@ -391,8 +396,8 @@ enum CloudBoundary {
         guard !f.searchTitles.isEmpty else { return nil }
         let flat = " " + words(parts.joined(separator: " ")).joined(separator: " ") + " "
         let own = OwnWords(ownWords)
-        for (t, id) in f.searchTitles where flat.contains(" " + t + " ") && !own.flat.contains(" " + t + " ") {
-            return "the title of a private entry (\(id.prefix(8))…)"
+        for (t, _) in f.searchTitles where flat.contains(" " + t + " ") && !own.flat.contains(" " + t + " ") {
+            return "the title of a private entry"
         }
         return nil
     }

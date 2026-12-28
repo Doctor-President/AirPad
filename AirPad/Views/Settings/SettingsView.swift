@@ -1083,6 +1083,7 @@ struct SettingsView: View {
                 #if DEBUG || TESTFLIGHT
                 text += "\n\n" + ChatScrollTrace.shared.text()   // live-29 (C1) — the chat scroll trace (TestFlight only)
                 text += "\n\n" + RetryTrace.text()   // live-32 (A1) — every ↻ / Retry tap and why it was refused
+                text += "\n\n" + PrivateCheckLog.text()   // Part K (K6) — every Private stop / left-out: rule and where, no words
                 #endif
                 UIPasteboard.general.string = text
                 librarianLogCopied = true

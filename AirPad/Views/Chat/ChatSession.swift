@@ -1320,6 +1320,12 @@ final class ChatSession {
             if m.provenance?.isCloud == true || record?.question(q)?.answer == m.id.uuidString { byClaude.insert(q) }
             askedQ = nil
         }
+        /// A question going as typed. ★ Review fix R3-7 — a sticky set-aside question that goes as typed stays set aside (in
+        /// the sticky list), so it isn't brought back whole when the entry is on this device again.
+        func asTyped(_ m: Message) {
+            out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
+            if aside.contains(m.id) { out.setAsideKept.append(m.id) }
+        }
         for m in chat {
             // ★ Part K (K4) — an exchange the user left out with "Continue without it" (it matched a Private entry) is not
             // sent from then on; it stays on screen, marked. Keyed by message id, so a chat made before the sidecar works.
@@ -1339,7 +1345,7 @@ final class ChatSession {
                 }
                 let ids = q.map { $0.reads.map(\.id) } ?? ledger.packetIDs(m.id)
                 guard var packet = m.modelText else {
-                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
+                    asTyped(m)
                     continue
                 }
                 if let ids, ids.contains(where: privateIDs.contains) {
@@ -1349,7 +1355,7 @@ final class ChatSession {
                     // No record of what it read: the question goes as typed (its packet can't be checked against Private).
                     out.olderVersion += 1
                     out.olderVersionIDs.append(m.id)
-                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
+                    asTyped(m)
                     continue
                 }
                 // ★ Review fix R2-1 — a packet holding an entry this device doesn't have (not in its library, not deleted: a
@@ -1357,28 +1363,28 @@ final class ChatSession {
                 // (another device may have marked it): the question goes as typed (its answer follows, scanned) until the
                 // node arrives. Nothing is cut from the saved chat; no notice.
                 if let onDevice, (ids + (prevQ?.toolReads ?? []).map(\.id)).contains(where: { !onDevice.contains($0) && !removed($0) }) {
-                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
+                    asTyped(m)
                     continue
                 }
                 guard byClaude.contains(m.id) else {
                     // Review fix 2 — another route's packet stays out: the question as typed (its answer follows as material).
-                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
+                    asTyped(m)
                     continue
                 }
                 if let q {
                     // ★ Review fix R3-6 — the Private check cut this packet to "as typed" on an earlier request: kept so.
                     if q.asTyped == true {
-                        out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id])); continue
+                        asTyped(m); continue
                     }
                     // A file whose text was this message's material, taken back: the question goes as typed.
                     if (q.files ?? []).contains(where: { !$0.whole && droppedKeys.contains("file:" + $0.sha) }) {
-                        out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id])); continue
+                        asTyped(m); continue
                     }
                     // ★ Review fix R2-8 — a removed entry with no number (ids adopted from the device ledger) can't be cut by
                     // number: the question goes as typed (its answer follows, scanned) — it never drops the exchange and
                     // everything after by itself (Private still does, above).
                     if q.reads.contains(where: { removed($0.id) && $0.n == nil }) {
-                        out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id])); continue
+                        asTyped(m); continue
                     }
                     var numbers = Set(q.reads.filter { removed($0.id) }.compactMap(\.n))
                     numbers.formUnion((prevQ?.toolReads ?? []).filter { removed($0.id) }.compactMap(\.n))
@@ -1387,7 +1393,7 @@ final class ChatSession {
                 } else if ids.contains(where: deletedIDs.contains) {
                     // An older version's question (the ledger's ids, no numbers): nothing says where to cut, so it goes as
                     // typed (R2-8: never the exchange and everything after by itself).
-                    out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id])); continue
+                    asTyped(m); continue
                 }
                 // Review fix 14 — set aside: one line per entry and the question (its numbers still stand); nothing of it is
                 // held whole any more, so a later question that needs it reads it again.

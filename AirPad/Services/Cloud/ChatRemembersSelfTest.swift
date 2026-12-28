@@ -1442,6 +1442,22 @@ extension ChatRemembersSelfTest {
             do { _ = try await ChatSession.sealDropping(wf, make: make6) } catch { stoppedFile = error is SealStopped }
             t.row("R3-6 · an earlier question's attached text file holding a Private match stops and asks (never cut to as-typed silently)", stoppedFile)
         }
+
+        // R3-7 — a sticky set-aside question that goes as typed (R2-1: its entry isn't on this device yet) stays in the sticky
+        // list. Before: it dropped out, and the sidecar's list was rewritten without it.
+        do {
+            let qa = UUID()
+            let mq = M(id: qa, role: .user, text: "Summarise the oyster notes.",
+                       modelText: "ENTRIES READ IN FULL:\n[1] Oyster notes · authored by you · 2026-01-01 — read in full\noyster beds need cold water\n\n(Today is Monday, January 5, 2026. This message carries 1 entry read in full.)\n\nQuestion: Summarise the oyster notes.")
+            var ma = M(role: .assistant, text: "Cold water [1]."); ma.provenance = cloud
+            var rec7 = ChatReadingRecord(id: UUID().uuidString)
+            rec7.questions = [ChatReadingRecord.Question(id: qa.uuidString, reads: [.init(id: "e-oyster", whole: true, n: 1, at: 0)], answer: ma.id.uuidString)]
+            rec7.setAside = [ChatSession.claudeAsidePrefix + qa.uuidString]
+            let c7 = ChatSession.claudeHistory([mq, ma], record: rec7, privateIDs: [], deletedIDs: [],
+                                               ledger: CloudLedgerSnapshot(packets: [:], answerReads: [:]), onDevice: ["e-other"])
+            t.row("R3-7 · a sticky set-aside question that goes as typed stays in the sticky set-aside list",
+                  c7.setAside.contains(qa) && c7.turns.first?.content == mq.text, "set aside \(c7.setAside.count)")
+        }
     }
 }
 

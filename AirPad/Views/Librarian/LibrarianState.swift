@@ -1276,13 +1276,42 @@ final class LibrarianState {
     /// things (the ownership wording), and then the search's picks go as ruled (a leading entry whole, or the survey).
     /// "One entry plainly leads" (dominance), a range table and the loose survey never go by themselves. Small models
     /// keep today's sorter (they can't look for themselves). With the switch off: the rule before Part L.
-    static func claudeFirstPassSends(mode: String, query: String, clearMatchOnly: Bool, anyWholeRead: Bool) -> Bool {
-        let own = looksLikeOwnershipQuestion(query)
-        guard clearMatchOnly else { return anyWholeRead || own }
+    /// Review s66 fixes 1, 2, 8 — on Claude the "about his own things" test is `claudeAboutOwnThings` (narrower than the
+    /// small models' `looksLikeOwnershipQuestion`: "my character…" is story talk), a time sends only with it ("What did I
+    /// write last week?" yes, "…horror films lately" no), and an entry that leads and that the chat already holds goes on
+    /// (the turn sends it again only when it changed, ruling 1).
+    static func claudeFirstPassSends(mode: String, query: String, clearMatchOnly: Bool, anyWholeRead: Bool,
+                                     leadIsHeld: Bool = false) -> Bool {
+        guard clearMatchOnly else { return anyWholeRead || looksLikeOwnershipQuestion(query) }
         switch mode {
-        case "read(pin)", "read(title)", "read(subject)", "read(dated)", "read(held)": return true
-        default: return own
+        case "read(pin)", "read(title)", "read(subject)", "read(held)": return true
+        case "read(dominance)" where leadIsHeld: return true
+        default: return claudeAboutOwnThings(query)
         }
+    }
+
+    /// ★ Review s66 fix 1 — Claude only: is the message about the user's own things? Whole words, two shapes:
+    ///   (a) a possessive that governs a library word: "my notes / entries / library / journal / captures / saved /
+    ///       list…" (one word may sit between: "my coffee notes", "my own journal"), "my writing / drafts on|about…",
+    ///       or "<library word> / anything of mine";
+    ///   (b) the user asking what they recorded: "did / have / had / was I (ever) write, save, note, add, capture, jot,
+    ///       log, record, settle…", "what / anything / things I've written / saved…", "what have I got on…".
+    /// "My character…", "For my campaign…", "I think…", "I feel…", "Do I write it in first person?" do not count. Small
+    /// models keep `looksLikeOwnershipQuestion` (their bars were measured with it).
+    nonisolated static func claudeAboutOwnThings(_ query: String) -> Bool {
+        let q = query.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let library = "notes?|entr(?:y|ies)|library|journals?|captures?|saved|lists?|archive|bookmarks|clippings"
+        let capture = "write|wrote|written|writing|save|saved|saving|note|noted|noting|add|added|adding|"
+            + "capture|captured|jot|jotted|log|logged|record|recorded|settle|settled|put down"
+        let patterns = [
+            #"\bmy\s+(?:[a-z0-9'-]+\s+)?(?:\#(library))\b"#,
+            #"\bmy\s+(?:own\s+)?(?:writings?|drafts)\s+(?:on|about|of)\b"#,
+            #"\b(?:\#(library)|writings?|anything|something)\s+of\s+mine\b"#,
+            #"\b(?:did|have|had|was|were)\s+i\s+(?:ever\s+|already\s+|actually\s+|just\s+)?(?:\#(capture))\b"#,
+            #"\b(?:what|anything|something|everything|things|stuff)\s+(?:that\s+)?i(?:'ve|\s+have|\s+had)?\s+(?:ever\s+|already\s+)?(?:\#(capture))\b"#,
+            #"\bwhat\s+(?:have\s+i\s+got|do\s+i\s+have)\s+(?:on|about)\b"#,
+        ]
+        return patterns.contains { q.range(of: $0, options: .regularExpression) != nil }
     }
 
     /// The first pass on Claude: the phone's search (`corpusCandidates`), what the boundary admits, then Part L's rule.
@@ -1296,8 +1325,11 @@ final class LibrarianState {
         #endif
         lookupNothingFound = nil   // Claude answers (it can search the library itself); the app's no-match line is for small models
         candidates = candidates.filter { c in CloudBoundary.admit(store.nodes.first { $0.id == c.nodeID }) }
+        // Review s66 fix 8 — the entry that leads is one the chat holds whole (the turn re-sends it only if it changed).
+        let held = Set(ChatReading.shared.heldWhole(chat.id))
+        let leadIsHeld = candidates.first(where: \.isEntryRead).map { held.contains($0.nodeID) } ?? false
         if !Self.claudeFirstPassSends(mode: firstPassMode, query: query, clearMatchOnly: clearMatchOnly,
-                                      anyWholeRead: candidates.contains(where: \.isEntryRead)) {
+                                      anyWholeRead: candidates.contains(where: \.isEntryRead), leadIsHeld: leadIsHeld) {
             candidates = []
         }
         if candidates.isEmpty, clearMatchOnly {

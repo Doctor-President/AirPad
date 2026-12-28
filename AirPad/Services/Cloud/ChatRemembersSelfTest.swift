@@ -2739,9 +2739,12 @@ extension ChatRemembersSelfTest {
         let aC = chatC.messages.last { $0.role == .assistant }
         let shownC = PrivateLeftOutLine.shown(aC.flatMap { ChatReading.shared.question(answering: $0.id, chat: chatC.id) })
         let bC = bodies()
-        t.row("s68i · 13 · control: without the comparison (the code before) the same question shows no line — the line row above fails there; and the comparison changes no byte of the request",
+        // Amend 12-28h — the comparison now also gives Claude its one content-free sentence (he named the entry): the rest
+        // of the request is byte for byte the same.
+        let namedLine = (" " + ClaudeChat.privateNamedSentence(1) + " " + ClaudeChat.privateNamedRule(1)).lowercased()
+        t.row("s68i · 13 · control: without the comparison (the code before) the same question shows no line — the line row above fails there; and the comparison changes no byte of the request beyond amend 12-28h's sentence",
               aC != nil && shownC == nil && !oldLine && bC.count == b1.count
-                && zip(bC, b1).allSatisfy { scanned($0, typed: s68iQuestion) == scanned($1, typed: s68iQuestion) },
+                && zip(bC, b1).allSatisfy { scanned($0, typed: s68iQuestion) == scanned($1, typed: s68iQuestion).replacingOccurrences(of: namedLine, with: "") },
               "line \(shownC?.text ?? "none") · requests \(bC.count) vs \(b1.count)")
 
         // ── 3 · Claude's search_library (the first pass off: Claude looks itself), on the stand-in ──
@@ -2806,6 +2809,145 @@ extension ChatRemembersSelfTest {
         let both = PrivateLeftOutLine.shown(q)
         t.row("s68i · 13 · the line counts each entry once across the check and the comparison",
               both?.items == 2 && both?.entries == ["a", "b"] && both?.text == PrivateLeftOutLine.line(items: 2, entries: 2), both?.text ?? "none")
+    }
+}
+#endif
+
+#if DEBUG
+/// ★ Amend 12-28h (T: "Claude should be told") — part `a28h` of `-CloudKeysSelfTest`, on the stand-in, Sample Library only.
+/// When his message NAMES an entry marked Private (the pin: its title typed whole as words, or quoted), Claude's request
+/// carries AirPad's count sentence and the rule for it; nothing of the entry. When a Private entry would only have been
+/// listed (a question naming no entry, Claude's search_library), Claude is told nothing: the line on screen is all.
+/// Rows: (t) "named" either side of the bar; (a) his step 13; the control (`PrivateNamedOff` = the code before);
+/// (b) a question naming no entry whose only matches are Private; (b2) Claude's own search_library.
+extension ChatRemembersSelfTest {
+    static func a1228h(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("a28h · pointed at the stand-in", false); return }
+        let sample = store.sampleNodeIDs
+        guard !sample.isEmpty, let target = store.nodes.first(where: { sample.contains($0.id) && $0.title == s68iTitle }),
+              let k = store.nodes.firstIndex(where: { $0.id == target.id }),
+              let card = store.nodes.first(where: { sample.contains($0.id) && $0.title == "Joaquin" }),
+              let kc = store.nodes.firstIndex(where: { $0.id == card.id }),
+              let brew = store.nodes.first(where: { sample.contains($0.id) && $0.title.hasPrefix("cold brew isn") }) else {
+            t.row("a28h · the Sample Library holds \"\(s68iTitle)\", \"Joaquin\" and \"cold brew isn't cold coffee\" (needs -SampleSeedDemo)", false); return
+        }
+        let d = UserDefaults.standard
+        let saved = (auto: d.object(forKey: "PlanCardAuto"), off: d.object(forKey: "ClaudeFirstPassOff"))
+        defer {
+            d.set(saved.auto, forKey: "PlanCardAuto"); d.set(saved.off, forKey: "ClaudeFirstPassOff")
+            d.removeObject(forKey: "PrivateNamedOff")
+            store.nodes[k].isPrivate = false; store.nodes[kc].isPrivate = false; store.registerCloudBoundary()
+        }
+        d.set("send", forKey: "PlanCardAuto")
+        d.removeObject(forKey: "ClaudeFirstPassOff")
+        CloudBoundary.recordConsent(.anthropic)
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        let told = ClaudeChat.privateNamedSentence(1), rule = ClaudeChat.privateNamedRule(1)
+        let titleWords = Set(CloudBoundary.words(target.title).filter { $0.count > 2 })
+
+        // ── (t) "named" decided by the pin, either side of the bar (pure: the Sample Library's titles) ──
+        let room = store.nodes.filter { sample.contains($0.id) }
+        let rows: [(q: String, id: String, named: Bool)] = [
+            (s68iQuestion, target.id, true),
+            ("what did i write in joaquin on cooking as commonplace alchemy", target.id, true),
+            ("Joaquin on cooking as commonplace alchemy: what was the point?", target.id, true),
+            ("Read me \u{201C}\(s68iTitle)\u{201D}", target.id, true),
+            ("What did Joaquin say about cooking as commonplace alchemy?", target.id, false),
+            ("Joaquin on cooking as alchemy, what did I make of it?", target.id, false),
+            ("Tell me about \"Joaquin on cooking\"", target.id, false),
+            ("What did I write about commonplace alchemy?", target.id, false),
+            ("What did I say in \(brew.title)?", brew.id, true),
+            ("Is cold brew less acidic than cold coffee?", brew.id, false),
+        ]
+        var tableOK = true
+        for r in rows {
+            let named = LibrarianState.claudeNamedPrivate(question: r.q, room: room, privateIDs: [r.id]) == [r.id]
+            let sim = LibrarianState.debugTitleCoverage(question: r.q, nodeID: r.id, nodes: room)
+            if named != r.named { tableOK = false }
+            t.info("a28h · named table · \"\(r.q)\" → title words covered \(String(format: "%.2f", sim.coverage))"
+                   + " · title match (read(title)) \(sim.titleMatch ? "yes" : "no") · named (pin) \(named ? "YES" : "no")")
+        }
+        t.row("a28h · named = the first pass's pin (title typed whole as words, or quoted); a near-miss title (every word shared, not as its title) falls on the quiet side",
+              tableOK, "\(rows.count) rows as expected: \(tableOK)")
+
+        store.nodes[k].isPrivate = true; store.registerCloudBoundary()
+        let lib = LibrarianState(); lib.selectedScope = .nodeIDs(sample); lib.corpusAware = true
+        func ask(_ q: String) async -> (bodies: [[String: Any]], chat: ChatSession, q: ChatReadingRecord.Question?) {
+            AnthropicClient.debugBodies = []
+            let chat = ChatSession(); lib.bindChat(chat)
+            await lib.groundedSend(query: q, store: store, chat: chat)
+            let a = chat.messages.last { $0.role == .assistant }
+            return (bodies(), chat, a.flatMap { ChatReading.shared.question(answering: $0.id, chat: chat.id) })
+        }
+        /// The last user message of the first request: material, the turn line, then "Question: …".
+        func message(_ b: [[String: Any]]) -> String { b.first.flatMap { userTexts($0).last } ?? "" }
+        func turnLine(_ m: String) -> String {
+            guard let q = m.range(of: "\n\nQuestion: ", options: .backwards), let o = m[..<q.lowerBound].range(of: "(Today is ", options: .backwards) else { return "" }
+            return String(m[o.lowerBound..<q.lowerBound])
+        }
+
+        // ── (a) his step 13: the question names the Private entry ──
+        let (b1, chat1, q1) = await ask(s68iQuestion)
+        let m1 = message(b1), line1 = turnLine(m1)
+        let everyRequest = !b1.isEmpty && b1.allSatisfy { userTexts($0).joined(separator: "\n").contains(told + " " + rule) }
+        let draftWords = Set(CloudBoundary.words(told + " " + rule))
+        let all1 = b1.map(allText).joined(separator: "\n")
+        let titleOutside = all1.components(separatedBy: target.title).count - 1, typed = all1.components(separatedBy: s68iQuestion).count - 1
+        let shown1 = PrivateLeftOutLine.shown(q1)
+        t.row("a28h · (a) his step 13 — \"\(s68iTitle)\" Private, his question names it: the request carries AirPad's sentence and the rule, in the turn line",
+              everyRequest && line1.contains(told + " " + rule),
+              "\(b1.count) request(s) · turn line: \(line1)")
+        t.row("a28h · (a) the sentence and rule carry nothing of the entry: no title word, no id, no date; the title appears only inside his typed question",
+              draftWords.isDisjoint(with: titleWords) && !(told + rule).contains(target.id) && !(told + rule).contains(where: \.isNumber)
+                && titleOutside == typed && !all1.lowercased().contains(target.id.lowercased()),
+              "title \(titleOutside)× = in his typed words \(typed)× · shared title words \(draftWords.intersection(titleWords).sorted())")
+        // The like-named person card may still go (the pin matched it); nothing in the request presents it as the one named.
+        let cardSent = m1.contains("ENTRIES READ IN FULL") && m1.contains(card.title)
+        let rest = m1.replacingOccurrences(of: told + " " + rule, with: " ").replacingOccurrences(of: s68iQuestion, with: " ")
+        let presents = ["named", "asked for", "the entry you", "the one you"].filter { rest.lowercased().contains($0) }
+        t.row("a28h · (a) the like-named person card \"Joaquin\" may still be sent; nothing else in the message calls it the entry named (only AirPad's sentence speaks of a named entry, and says it is left out)",
+              presents.isEmpty, "card sent \(cardSent) · other 'named' wording: \(presents.isEmpty ? "none" : presents.joined(separator: ", "))")
+        let a1 = chat1.messages.last { $0.role == .assistant }
+        t.row("a28h · (a) the instruction reached the stand-in and it answered (only his key shows what Claude does with it); the line shows under the answer",
+              chat1.lastError == nil && !(a1?.text ?? "").isEmpty && shown1?.entries == [target.id],
+              "answer \(a1?.text.count ?? 0) chars · line \(shown1?.text ?? "none")")
+
+        // ── control: the code before (no sentence) — the row (a) test is false there ──
+        d.set(true, forKey: "PrivateNamedOff")
+        let (bC, _, qC) = await ask(s68iQuestion)
+        d.removeObject(forKey: "PrivateNamedOff")
+        let mC = message(bC)
+        t.row("a28h · control: without amend 12-28h (PrivateNamedOff) the same question carries no sentence (row (a) fails there), the line still shows, and the message is otherwise byte-identical",
+              !bC.isEmpty && !mC.contains(told) && PrivateLeftOutLine.shown(qC)?.entries == [target.id]
+                && mC == m1.replacingOccurrences(of: " " + told + " " + rule, with: ""),
+              "sentence \(mC.contains(told)) · rest identical \(mC == m1.replacingOccurrences(of: " " + told + " " + rule, with: ""))")
+
+        // ── (b) a question naming no entry, whose only matches are Private (the entry and the like-named card) ──
+        store.nodes[kc].isPrivate = true; store.registerCloudBoundary()
+        let qB = "What did I write about commonplace alchemy?"
+        let (bB, _, recB) = await ask(qB)
+        let shownB = PrivateLeftOutLine.shown(recB)
+        t.row("a28h · (b) \"\(qB)\" (names no entry; its only matches Private): no such sentence in any request; the line still records it on screen",
+              !bB.isEmpty && !bB.contains { allText($0).contains(told) || allText($0).contains("marked Private") } && !(shownB?.entries ?? []).isEmpty,
+              "\(bB.count) request(s) · line \(shownB?.text ?? "none") · turn line: \(turnLine(message(bB)))")
+        store.nodes[kc].isPrivate = false; store.registerCloudBoundary()
+
+        // ── (b2) Claude's own search_library would have listed it: not told ──
+        let qS = "Check my library for commonplace alchemy"
+        let (bS, _, recS) = await ask(qS)
+        let searched = bS.contains { b in ((b["messages"] as? [[String: Any]]) ?? []).contains { m in
+            ((m["content"] as? [[String: Any]]) ?? []).contains { $0["type"] as? String == "tool_result" } } }
+        t.row("a28h · (b2) \"\(qS)\": search_library ran; no request tells Claude of a Private entry; the line shows",
+              searched && !bS.contains { allText($0).contains(told) || allText($0).contains("marked Private") }
+                && PrivateLeftOutLine.shown(recS)?.entries.contains(target.id) == true,
+              "\(bS.count) request(s) · tool result \(searched) · line \(PrivateLeftOutLine.shown(recS)?.text ?? "none")")
+
+        // ── the count: two named Private entries → the plural sentence ──
+        let two = ClaudeChat.turnLine({ var f = ClaudeChat.TurnFacts(); f.privateNamed = 2; return f }())
+        let none = ClaudeChat.turnLine(ClaudeChat.TurnFacts())
+        t.row("a28h · two named → the count sentence; none named → the turn line exactly as before",
+              two.contains(ClaudeChat.privateNamedSentence(2)) && !none.contains("Private"), two)
     }
 }
 #endif

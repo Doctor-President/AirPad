@@ -16,6 +16,7 @@ import Foundation
 /// `firstpass`: Part L — Claude's first pass measured on 30 messages (also alone as `-FirstPassSelfTest`).
 /// `searchcards`: Part E (s68) — Claude's search_library also searches the card catalog; a Private card never is.
 /// `s68i`: T's check step 13 — a Private entry the selection would have sent or listed shows the left-out line (stand-in).
+/// `a28h`: amend 12-28h — a Private entry his message names: Claude is told a count; one only listed: not told (stand-in).
 /// `privatestop`: Part K — the Private check never leaves a dead end (rows "K1 · …" to "K6 · …", synthetic entries).
 @MainActor
 enum CloudKeysSelfTest {
@@ -57,6 +58,7 @@ enum CloudKeysSelfTest {
         if wants("searchcards") { await ChatRemembersSelfTest.searchCards(store: store, t: t); store.registerCloudBoundary() }   // s68 Part E
         if wants("s68") { await ChatRemembersSelfTest.s68(store: store, t: t); store.registerCloudBoundary() }   // s68: T's check, steps 3–9
         if wants("s68i") { await ChatRemembersSelfTest.s68i(store: store, t: t); store.registerCloudBoundary() }   // s68: T's check, step 13
+        if wants("a28h") { await ChatRemembersSelfTest.a1228h(store: store, t: t); store.registerCloudBoundary() }   // amend 12-28h: Claude told of a named Private entry
         if wants("firstpass") { await FirstPassSelfTest.run(store: store, t: t) }   // Part L (L4): Claude's first pass, measured
         if wants("chatboundary") { await ChatBoundarySelfTest.run(store: store, t: t); store.registerCloudBoundary() }   // amend 12-28e
         if wants("canary") { await canary(store: store, t: t) }

@@ -1259,7 +1259,13 @@ final class LibrarianState {
         if let c = entryChosenForNext, c.chatID == chat.id { t.chosenEntry = c.id }
         var (candidates, receipt) = await claudeFirstPass(query: query, store: store, chat: chat)
         // ★ s68 (T's check, step 13) — what Private kept out of that pass, for the line under the answer (phone only).
-        runner.pendingUnsent = await claudeFirstPassPrivateShadow(query: query, store: store, chosenEntry: t.chosenEntry != nil)
+        let privateShadow = await claudeFirstPassPrivateShadow(query: query, store: store, chosenEntry: t.chosenEntry != nil)
+        runner.pendingUnsent = privateShadow.unsent
+        // ★ Amend 12-28h (T: "Claude should be told") — an entry his question NAMES (its title typed whole or quoted: the
+        // pin, the first pass's clear match by title) that is marked Private: Claude is told a count, in AirPad's words,
+        // and how to answer. Nothing of the entry goes: the count is the shadow's only output into the request. An entry a
+        // search would only have listed is not told (the line on screen is the whole of it).
+        t.facts.privateNamed = privateShadow.named.count
         if !toolCarried.isEmpty { candidates = candidates.filter { !t.carriedToolIDs.contains($0.nodeID) } }
         // Ruling 1 — what the chat holds whole is not sent again, unless the entry changed since (then it is read again and
         // the newer copy is the one Claude trusts). Ruling 8 — a chat that holds something matching gets no fresh skim.
@@ -1539,24 +1545,50 @@ final class LibrarianState {
     /// own-things wording. A follow-up about what the chat holds, the plus's entry, or the held set answering the message
     /// send nothing new, so nothing is compared. Entry ids only; nothing of it reaches the request (the turn is already
     /// built from the real pass) or anything a request later carries (`Question.unsent` is read by the line alone).
+    ///
+    /// ★ Amend 12-28h — `named`: the Private entries his message NAMES, the ones step 1 (the pin: a title typed whole as
+    /// words, or quoted) finds. That is the first pass's clear match by title on Claude (read(pin) always sends); a title
+    /// matched by shared words (read(title)) is a resemblance, not naming (FirstPass G8), and stays on the quiet side with
+    /// the search's picks. `named` is a subset of `unsent`; only its count goes into the request (`TurnFacts.privateNamed`).
+    struct PrivateShadow: Equatable { var unsent: [String] = []; var named: [String] = [] }
     func claudeFirstPassPrivateShadow(query: String, store: CorpusStore, chosenEntry: Bool,
-                                      clearMatchOnly: Bool = LibrarianState.claudeClearMatchOnly) async -> [String] {
+                                      clearMatchOnly: Bool = LibrarianState.claudeClearMatchOnly) async -> PrivateShadow {
         #if DEBUG
         let d = UserDefaults.standard
-        if d.bool(forKey: "PrivateUnsentShadowOff") || d.bool(forKey: "ClaudeFirstPassOff") { return [] }
+        if d.bool(forKey: "PrivateUnsentShadowOff") || d.bool(forKey: "ClaudeFirstPassOff") { return .init() }
         #endif
-        guard !chosenEntry, claudeFirstPassRule != "heldFollowUp", firstPassMode != "read(held)" else { return [] }
+        guard !chosenEntry, claudeFirstPassRule != "heldFollowUp", firstPassMode != "read(held)" else { return .init() }
         let priv = store.privateNodes(in: selectedScope)
-        guard !priv.isEmpty else { return [] }
+        guard !priv.isEmpty else { return .init() }
         let privIDs = Set(priv.map(\.id))
         let room = store.nodes(in: selectedScope).filter { !privIDs.contains($0.id) } + priv
         func sends(_ mode: String) -> Bool {
             Self.claudeFirstPassSends(mode: mode, query: query, clearMatchOnly: clearMatchOnly, anyWholeRead: true)
         }
-        func privateOf(_ ids: [String]) -> [String] { ids.filter(privIDs.contains) }
-        // 1 · a title quoted or typed whole.
+        // 1 · a title quoted or typed whole: what he named (amend 12-28h).
         let pinned = Self.pinnedNodeIDs(question: query, nodes: room)
-        if !pinned.isEmpty { return privateOf(pinned) }
+        if !pinned.isEmpty {
+            let named = pinned.filter(privIDs.contains)   // = claudeNamedPrivate
+            #if DEBUG
+            if d.bool(forKey: "PrivateNamedOff") { return .init(unsent: named) }   // control: the code before amend 12-28h
+            #endif
+            return .init(unsent: named, named: named)
+        }
+        return .init(unsent: await claudeFirstPassPrivateUnpinned(query: query, store: store, priv: priv, room: room, sends: sends))
+    }
+
+    /// ★ Amend 12-28h — "named": the Private entries the first pass's pin finds for his message (a title typed whole as
+    /// words, or quoted), over the room with the Private entries showing. Ids only, on the phone.
+    static func claudeNamedPrivate(question: String, room: [Node], privateIDs: Set<String>) -> [String] {
+        pinnedNodeIDs(question: question, nodes: room).filter(privateIDs.contains)
+    }
+
+    /// The shadow's steps 2–5 (no pin fired): the Private entries the subject lookup, a title match, a named time or the
+    /// search's clear picks would have sent. Listed for the line only; never named (amend 12-28h).
+    private func claudeFirstPassPrivateUnpinned(query: String, store: CorpusStore, priv: [Node], room: [Node],
+                                                sends: (String) -> Bool) async -> [String] {
+        let privIDs = Set(priv.map(\.id))
+        func privateOf(_ ids: [String]) -> [String] { ids.filter(privIDs.contains) }
         // 2 · "What did I write about X": the entries naming X go (≤ 6: read or listed); more → a survey over just them.
         var surveyOnly: Set<String>? = nil
         if Self.isSubjectLookupEnabled {
@@ -3399,6 +3431,23 @@ final class LibrarianState {
                 : $0.coverage != $1.coverage ? $0.coverage > $1.coverage : $0.node.createdAt > $1.node.createdAt
         }.map(\.node.id)
     }
+
+    #if DEBUG
+    /// Amend 12-28h self-test — the title-similarity `titleMatchedEntryIDs` scores for one entry (the IDF-weighted share of
+    /// its title's words the question has, and whether it clears that bar), beside "named" (the pin) in the table.
+    static func debugTitleCoverage(question: String, nodeID: String, nodes: [Node]) -> (coverage: Double, titleMatch: Bool) {
+        let q = contentTokens(question)
+        let titled = nodes.map { ($0.id, contentTokens($0.title)) }
+        var df: [String: Int] = [:]
+        for (_, t) in titled { for w in t { df[w, default: 0] += 1 } }
+        let n = Double(max(titled.count, 1))
+        func idf(_ w: String) -> Double { log((n + 1) / Double((df[w] ?? 0) + 1)) + 1 }
+        guard let t = titled.first(where: { $0.0 == nodeID })?.1, !t.isEmpty else { return (0, false) }
+        let shared = t.intersection(q)
+        let coverage = shared.reduce(0) { $0 + idf($1) } / max(t.reduce(0) { $0 + idf($1) }, 0.0001)
+        return (coverage, t.count >= 2 && shared.subtracting(commonTitleWords).count >= 2 && coverage >= 0.6)
+    }
+    #endif
 
     /// Everyday words that appear in titles and questions alike ("keep coming back", "first time", "good way") — they
     /// can't be the two shared words that make a title match.

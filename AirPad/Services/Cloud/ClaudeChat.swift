@@ -93,6 +93,22 @@ enum ClaudeChat {
         var lookedAcrossLibrary: String? = nil   // F4: "nothing in the last 60 days, so I looked across the library"
         var missingCarried = 0      // review fix 15: pictures / files from earlier in the chat whose bytes aren't on this device
         var takenOut: [(n: Int?, title: String)] = []   // s68: entries he took out since Claude was last told (number, title)
+        var privateNamed = 0        // amend 12-28h: entries his message names (by title) that are marked Private: a count only
+    }
+
+    /// ★ Amend 12-28h (T, step 13: "Claude should be told"; DRAFT wording, T's) — in the turn line when the message names an
+    /// entry (its title typed whole or quoted) that is marked Private and so was left out. A count only: no title, id, date,
+    /// gist or word of the entry (his own typed question is the only trace of its title). Then how to answer. Only in that
+    /// message's turn line: the opening, and every message that names no Private entry, stay byte for byte as they were.
+    static func privateNamedSentence(_ n: Int) -> String {
+        n == 1 ? "One entry the user named in this message was left out because it is marked Private: you can't see it."
+            : "\(n) entries the user named in this message were left out because they are marked Private: you can't see them."
+    }
+    static func privateNamedRule(_ n: Int) -> String {
+        let it = n == 1 ? "the entry they named is" : "the entries they named are"
+        return "Say plainly that \(it) marked Private and you can't see \(n == 1 ? "it" : "them"). You may offer other entries you can see, "
+            + "named as other entries, never as the one they asked for. Don't guess what \(n == 1 ? "it says" : "they say"), don't say "
+            + "\(n == 1 ? "it doesn't" : "they don't") exist, and don't search for a way round \(n == 1 ? "it" : "them")."
     }
 
     /// ★ s68 (T's check, step 9; DRAFT wording, T's) — after "Take out", the first message after it tells Claude which entry
@@ -134,6 +150,7 @@ enum ClaudeChat {
         if let l = f.lookedAcrossLibrary { parts.append(l) }
         if f.missingCarried > 0 { parts.append(missingCarriedLine) }
         if !f.takenOut.isEmpty { parts.append(f.takenOut.map { takenOutSentence(n: $0.n, title: $0.title) }.joined(separator: " ") + " " + takenOutRest) }
+        if f.privateNamed > 0 { parts.append(privateNamedSentence(f.privateNamed) + " " + privateNamedRule(f.privateNamed)) }
         if f.libraryOff { parts.append("Library access is off for this chat: don't offer to look in the library; if the question needs it, say access is off.") }
         if f.webOff { parts.append("Web search is off.") }
         if f.noWebKey { parts.append("Web search isn't set up (no search key is saved): if the question needs the web, say you can't search it here.") }

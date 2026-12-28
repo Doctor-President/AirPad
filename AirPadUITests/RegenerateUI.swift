@@ -25,12 +25,16 @@ final class RegenerateUI: XCTestCase {
         return f.waitForExistence(timeout: 5) ? f : app.textViews.matching(pred).firstMatch
     }
     private func ask(_ app: XCUIApplication, _ q: String, general: Bool = true) {
+        let f = field(app)
         if general {
+            // Librarian step 6 / Part C — the library switch rides the composer's second row, which opens while the Ask
+            // field has focus: focus it first, then turn the chat's library off.
+            _ = f.waitForExistence(timeout: 30); f.tap()
             let lib = app.buttons["Library access on"]
-            if lib.waitForExistence(timeout: 30) { lib.tap() }
-            XCTAssertTrue(app.buttons["Library access off"].waitForExistence(timeout: 5), "could not switch to General")
+            if lib.waitForExistence(timeout: 10) { lib.tap() }
+            XCTAssertTrue(app.buttons["Library access off"].waitForExistence(timeout: 5), "could not turn the chat's library off")
         }
-        let f = field(app); f.tap()
+        f.tap()
         if !app.keyboards.element.waitForExistence(timeout: 3) { Thread.sleep(forTimeInterval: 1); f.tap() }
         f.typeText(q)
         app.buttons["Send"].tap()

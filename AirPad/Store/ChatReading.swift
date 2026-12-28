@@ -357,13 +357,28 @@ final class ChatReading {
         editQuestion(chat, question) { q in q.inFront = Array(Set(q.inFront ?? []).union(ids)).sorted() }
     }
     /// ★ Review s67 5 — what a request carrying these earlier questions had in front of the model through them: each one's
-    /// record, or (no record: an older build) everything it read.
-    func inFront(chat: UUID, carrying questions: [UUID]) -> Set<String> {
+    /// record, or (no record: an older build) everything it read. ★ Review s67 10 — and an unrecorded question at or after
+    /// a `firstread:<entry>` tombstone's anchor (`order`: the chat's questions in order) contributes that entry, Private now
+    /// or not: "Remove those answers" stripped it from the reads, but a copy of the chat on another device may still carry
+    /// those exchanges (and the entry's words) into a request.
+    func inFront(chat: UUID, carrying questions: [UUID], order: [UUID] = []) -> Set<String> {
         guard let r = record(chat) else { return [] }
+        let tombstones: [(entry: String, after: Int)] = (r.dropped ?? []).compactMap { key in
+            guard key.hasPrefix(ChatSession.firstReadPrefix) else { return nil }
+            let rest = key.dropFirst(ChatSession.firstReadPrefix.count)
+            guard let colon = rest.lastIndex(of: ":") else { return nil }
+            let anchor = String(rest[rest.index(after: colon)...])
+            // Questions after this position are at or after the first read (an anchor not found: every question, the safe side).
+            let at = anchor == ChatSession.firstReadStart ? -1 : (UUID(uuidString: anchor).flatMap { order.firstIndex(of: $0) } ?? -1)
+            return (String(rest[..<colon]), at)
+        }
         var out = Set<String>()
         for id in questions {
-            guard let q = r.question(id) else { continue }
-            out.formUnion(q.inFront ?? (q.reads + (q.toolReads ?? [])).map(\.id))
+            let q = r.question(id)
+            if let f = q?.inFront { out.formUnion(f); continue }
+            out.formUnion(((q?.reads ?? []) + (q?.toolReads ?? [])).map(\.id))
+            let pos = order.firstIndex(of: id) ?? Int.max
+            for t in tombstones where pos > t.after { out.insert(t.entry) }
         }
         return out
     }

@@ -829,6 +829,19 @@ extension ChatRemembersSelfTest {
                         && (r7?.dropped ?? []).contains { $0.hasPrefix(ChatSession.firstReadPrefix + "e-ferry:") },
                       "left \(left.count) · carried \(h7.turns.count) · dropped \(h7.dropped) · later no-record sent \(h9.turns.contains { $0.content.contains("OLD-DEVICE-PROBE") })")
             }
+            // ★ Review s67 10 — an unrecorded question at or after a firstread tombstone's anchor counts that entry as in front of
+            // the model when a request carries it (another device may still hold the removed exchanges), Private now or not.
+            do {
+                let s10 = ChatSession()
+                defer { ChatReading.shared.removeChat(s10.id) }
+                ChatReading.shared.noteQuestion(chat: s10.id, question: q0.id, reads: [], pictures: [], files: [])
+                ChatReading.shared.drop(chat: s10.id, key: ChatSession.firstReadPrefix + "e-ferry:" + q0.id.uuidString)
+                let order = [q0.id, q1.id, q2.id]
+                let after = ChatReading.shared.inFront(chat: s10.id, carrying: [q1.id, q2.id], order: order)
+                let before = ChatReading.shared.inFront(chat: s10.id, carrying: [q0.id], order: order)
+                t.row("review s67 10 · carrying unrecorded questions after the entry's first read (tombstone) puts the entry in front of the model; the one before doesn't",
+                      after.contains("e-ferry") && !before.contains("e-ferry"), "after \(after.sorted()) · before \(before.sorted())")
+            }
             // ★ Review s67 8 — two devices: what was in front of the model only grows in a merge (A's later tool read of P is
             // kept although B's older copy of the question changed later and wins).
             do {

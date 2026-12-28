@@ -591,7 +591,7 @@ final class ChatSession {
         // exchanges had (their words and packets ride in its history), conservatively all of them.
         do {
             let earlier = messages.filter { $0.role == .user && $0.id != userID }.map(\.id)
-            var ids = ChatReading.shared.inFront(chat: id, carrying: earlier)
+            var ids = ChatReading.shared.inFront(chat: id, carrying: earlier, order: earlier)
             for q in earlier { ids.formUnion(CloudLedger.shared.packet(q) ?? []) }
             ids.formUnion((packetReads ?? []).map(\.nodeID))
             ids.formUnion((citations ?? []).compactMap(\.nodeID))
@@ -2516,7 +2516,8 @@ final class ChatSession {
                 let carriedQs = carry.turns.flatMap(\.sourceIDs).filter(userIDs.contains)
                 var ids = Set(readEntries.map(\.nodeID)).union(t.reads.map(\.id)).union(t.packetReads.map(\.nodeID))
                 ids.formUnion(t.pictures.compactMap(\.nodeID))
-                ids.formUnion(ChatReading.shared.inFront(chat: id, carrying: carriedQs))
+                ids.formUnion(ChatReading.shared.inFront(chat: id, carrying: carriedQs,
+                                                         order: priorTurns.filter { $0.role == .user }.map(\.id)))
                 ChatReading.shared.noteInFront(chat: id, question: userID, ids: ids)
             }
             var st = ClaudeLoopState(sealed: sealedToSend, runner: .ownKey, question: t.displayText)

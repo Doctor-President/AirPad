@@ -1679,11 +1679,12 @@ final class ChatSession {
     }
     /// Review fix 14 — remembers what the ceiling set aside (sticky, "c:<question id>") and says so once in the chat, with
     /// ruling 6's line, just above the question that needed the room.
-    private func noteClaudeSetAside(_ c: ClaudeCarry, model: String, before userID: UUID) {
-        let others = (ChatReading.shared.record(id)?.setAside ?? []).filter { !$0.hasPrefix(Self.claudeAsidePrefix) }
-        ChatReading.shared.setAside(chat: id, ids: others + c.setAside.map { Self.claudeAsidePrefix + $0.uuidString })
-        let rec = ChatReading.shared.record(id)
-        let entries = c.newlySetAside.reduce(0) { $0 + max(1, rec?.question($1)?.reads.count ?? 1) }
+    /// Part C fix (s67) — called only once the request goes WITH what the chat read (the card's "Bring back…", a plain send,
+    /// or no card), with the carry that is sent: never on Cancel or "Continue without them" (nothing went as one line).
+    /// `newly`: the questions this request set aside for the first time.
+    private func noteClaudeSetAside(_ c: ClaudeCarry, newly: [UUID], model: String, before userID: UUID) {
+        ChatReading.shared.setAside(chat: id, ids: Self.claudeAsideIDs(ChatReading.shared.record(id), setAside: c.setAside))
+        let entries = Self.setAsideEntryCount(newly, record: ChatReading.shared.record(id))
         LibRec.set("setAside", .int(entries))
         let line = SmallModelCarry.setAsideLine(model: ClaudeCatalog.shared.name(for: model), entries: max(1, entries))
         guard !messages.contains(where: { $0.role == .activity && $0.activity?.icon == SmallModelCarry.lineIcon && $0.text.hasPrefix("To fit Claude") || $0.text == line }),
@@ -1691,6 +1692,23 @@ final class ChatSession {
         messages.insert(Message(role: .activity, text: line,
                                 activity: ToolActivity(icon: SmallModelCarry.lineIcon, label: line, detail: nil, links: [])), at: u)
     }
+    /// The sidecar's set-aside list once `setAside` (the carry's Claude set-aside, sticky) is written: the other routes' ids
+    /// kept, the Claude ones replaced.
+    nonisolated static func claudeAsideIDs(_ rec: ChatReadingRecord?, setAside: [UUID]) -> [String] {
+        (rec?.setAside ?? []).filter { !$0.hasPrefix(claudeAsidePrefix) } + setAside.map { claudeAsidePrefix + $0.uuidString }
+    }
+    /// Part C fix (s67) — the entries the line names: UNIQUE entry ids across the newly set-aside questions (a question with no
+    /// record of what it read counts as one, as before); at least 1.
+    nonisolated static func setAsideEntryCount(_ questions: [UUID], record: ChatReadingRecord?) -> Int {
+        var ids = Set<String>()
+        var unknown = 0
+        for q in questions {
+            let reads = record?.question(q)?.reads ?? []
+            if reads.isEmpty { unknown += 1 } else { ids.formUnion(reads.map(\.id)) }
+        }
+        return max(1, ids.count + unknown)
+    }
+
     /// The packets a follow-up replaying from `threadStart` would carry (empty when they wouldn't fit).
     func replayedPackets(from threadStart: UUID, reserveChars: Int, windowTokens: Int) -> [String] {
         Self.historyPlan(messages, replayFrom: threadStart, reserveChars: reserveChars, windowTokens: windowTokens).packets
@@ -1721,6 +1739,8 @@ final class ChatSession {
     enum WebPrefetch: String { case none, search, searchAndFetch }
 
     #if DEBUG
+    /// The s67 Part C rows — a lower Claude ceiling (tokens), so a short Sample Library chat passes it. nil outside them.
+    nonisolated(unsafe) static var debugClaudeCeilingTokens: Int?
     /// `-SearchWriterSelfTest` — a scripted tool-calling server model: `sendWithTools` runs on the server route with it in
     /// place of the network step (each step's messages in, the step's turn out). nil (always, outside the self-test).
     nonisolated(unsafe) static var debugScriptedAgent: (([[String: Any]], Int) -> AgentTurn)?
@@ -2291,11 +2311,28 @@ final class ChatSession {
         var libraryTurn = !t.material.isEmpty || t.pictures.contains { $0.origin == .entry }
         let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route, path: "Claude chat")
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
+        #if DEBUG
+        let ceiling = Self.debugClaudeCeilingTokens ?? Self.claudeCeilingTokens   // the s67 Part C rows
+        #else
+        let ceiling = Self.claudeCeilingTokens
+        #endif
+        let stickyBefore = Set((ChatReading.shared.record(id)?.setAside ?? []).compactMap {
+            $0.hasPrefix(Self.claudeAsidePrefix) ? UUID(uuidString: String($0.dropFirst(Self.claudeAsidePrefix.count))) : nil })
         var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
                                        deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil },
-                                       heldTexts: t.heldTexts)
+                                       ceilingTokens: ceiling, heldTexts: t.heldTexts)
         if !carry.newAsideLines.isEmpty { ChatReading.shared.noteAsideLines(chat: id, carry.newAsideLines) }   // R2-4
-        if !carry.newlySetAside.isEmpty { noteClaudeSetAside(carry, model: cloudModel, before: userID) }
+        // ★ Part C fix (s67) — what the ceiling set aside is remembered (sticky) and said in the chat only when the request
+        // goes with what the chat read (below, after the card and the re-check), never on Cancel or "Continue without them".
+        // Until then the re-check builds from the record AS IF it were written (`asidePlanned`), as it did when it was written
+        // here, so every request is byte for byte what it was.
+        let asidePlanned: ChatReadingRecord? = {
+            guard var r = ChatReading.shared.record(id), !carry.newlySetAside.isEmpty else { return ChatReading.shared.record(id) }
+            let ids = Self.claudeAsideIDs(r, setAside: carry.setAside)
+            r.setAside = ids.isEmpty ? nil : ids
+            return r
+        }()
+        var cardChoice: PlanCard.Choice? = nil
         noteOlderVersion(carry)
         if !t.carryMaterial {
             // Ruling 4, "Continue without them": the questions as typed and the answers; nothing the chat read goes.
@@ -2433,6 +2470,7 @@ final class ChatSession {
                 turnWatchdog?.cancel()
                 walkAway.waitingAtCard = true
                 let choice = await awaitPlan(card)
+                cardChoice = choice
                 walkAway.waitingAtCard = false
                 if choice == .cancel || Task.isCancelled {
                     if stopRequest == nil { stopRequest = .notSent; walkAwayEndWhy = "cancelled on the plan card" }
@@ -2477,9 +2515,9 @@ final class ChatSession {
                         PrivateCheckLog.note(.leftOut, hit)
                         waited.append(hit)
                     }
-                    var fresh = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: unionPrivate,
+                    var fresh = Self.claudeHistory(priorTurns, record: asidePlanned, privateIDs: unionPrivate,
                                                    deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil },
-                                                   heldTexts: t.heldTexts)
+                                                   ceilingTokens: ceiling, heldTexts: t.heldTexts)
                     let bareNow = !t.carryMaterial || choice == .withoutLibrary
                     if bareNow {
                         fresh.turns = fresh.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed, sourceIDs: $0.sourceIDs) : $0 }
@@ -2503,6 +2541,14 @@ final class ChatSession {
                     let again = try await Self.sealDropping(work, make: { makeDraft($0, listed: sealedToSend.draft.readEntries) })   // the scan again, with the marks as they are now
                     adopt(again.work, leftOut + again.leftOut)
                     sealedToSend = again.sealed
+                }
+            }
+            // ★ Part C fix (s67) — the request goes now. With what the chat read ("Bring back…", a plain send, no card): the
+            // set-aside of the carry that is sent becomes sticky and the line says so, once; bare (as typed): neither.
+            do {
+                let newly = carry.setAside.filter { !stickyBefore.contains($0) }
+                if t.carryMaterial, cardChoice != .withoutLibrary, !newly.isEmpty {
+                    noteClaudeSetAside(carry, newly: newly, model: cloudModel, before: userID)
                 }
             }
             ModelRouter.lastAnswerSource = .init(route: .server, model: ChatProvenance.cloudTag(cloudModel))

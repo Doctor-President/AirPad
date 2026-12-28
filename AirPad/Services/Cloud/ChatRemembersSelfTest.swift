@@ -2102,3 +2102,85 @@ enum FirstPassSelfTest {
     }
 }
 #endif
+
+#if DEBUG
+/// s67 Part C fix — the ceiling's set-aside (sticky, and ruling 6's line "To fit Claude, N entries … one line each") is
+/// written only when the request goes WITH what the chat read: through the real Claude turn on the stand-in, coming back to
+/// a chat over a lowered ceiling (`ChatSession.debugClaudeCeilingTokens`) and over the cost line, so ruling 4's card shows.
+extension ChatRemembersSelfTest {
+    static func setAsideCard(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("C · set-aside card: pointed at the stand-in", false); return }
+        let d = UserDefaults.standard
+        let saved = (auto: d.object(forKey: "PlanCardAuto"), mode: d.object(forKey: ClaudeHand.modeKey), line: d.object(forKey: ClaudeHand.costLineKey))
+        defer {
+            d.set(saved.auto, forKey: "PlanCardAuto"); d.set(saved.mode, forKey: ClaudeHand.modeKey); d.set(saved.line, forKey: ClaudeHand.costLineKey)
+            ChatSession.debugClaudeCeilingTokens = nil
+        }
+        CloudBoundary.recordConsent(.anthropic)
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        let room = store.nodes.filter { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 && !store.isHidden($0) }
+        var picked: [Node] = []
+        for n in room where picked.count < 2 { if await store.readInFullText(nodeID: n.id).count > 400 { picked.append(n) } }
+        guard picked.count == 2 else { t.row("C · set-aside card: two Sample Library entries with text", false); return }
+        func lineCount(_ c: ChatSession) -> Int {
+            c.messages.filter { $0.role == .activity && $0.text.hasPrefix("To fit Claude") }.count
+        }
+        func sticky(_ c: ChatSession) -> [String] {
+            (ChatReading.shared.record(c.id)?.setAside ?? []).filter { $0.hasPrefix(ChatSession.claudeAsidePrefix) }
+        }
+        /// Two questions that read an entry each (sent, under the normal ceiling), then the chat left for ten minutes and a
+        /// lowered ceiling: the next question sets both aside, behind ruling 4's card answered with `choice`.
+        func comeBack(_ choice: PlanCard.Choice) async -> (LibrarianState, ChatSession) {
+            ChatSession.debugClaudeCeilingTokens = nil
+            d.set("send", forKey: "PlanCardAuto")
+            d.removeObject(forKey: ClaudeHand.modeKey); d.removeObject(forKey: ClaudeHand.costLineKey)
+            let lib = LibrarianState(); lib.selectedScope = .corpus; lib.corpusAware = true
+            let chat = ChatSession(); lib.bindChat(chat)
+            lib.chooseEntry(picked[0].id, chat: chat)
+            await lib.groundedSend(query: "Give me three takeaways from this.", store: store, chat: chat)
+            lib.chooseEntry(picked[1].id, chat: chat)
+            await lib.groundedSend(query: "And what does this one add?", store: store, chat: chat)
+            ChatSession.claudeCacheAt[chat.id] = Date().addingTimeInterval(-600)
+            ClaudeHand.mode = .aboveLine; ClaudeHand.costLine = 0.0001
+            ChatSession.debugClaudeCeilingTokens = 1
+            d.set(choice.rawValue, forKey: "PlanCardAuto")
+            await lib.groundedSend(query: "Where were we?", store: store, chat: chat)
+            return (lib, chat)
+        }
+        func shape(_ c: ChatSession) -> String {
+            "card \(c.lastPlan.map { "\($0.choice.rawValue), offers without \($0.card.offersWithout)" } ?? "none") · planned aside \(c.lastCarry?.newlySetAside.count ?? -1) · lines \(lineCount(c)) · sticky \(sticky(c).count)"
+        }
+
+        // (a) "Bring back what this chat read" → the line once, the set-aside sticky (a later question keeps it, no 2nd line).
+        let (libA, chatA) = await comeBack(.send)
+        let planned = chatA.lastCarry?.setAside.count ?? 0
+        let firstA = (lineCount(chatA), sticky(chatA))
+        ChatSession.claudeCacheAt[chatA.id] = Date()
+        d.set("send", forKey: "PlanCardAuto")
+        await libA.groundedSend(query: "Thanks. One more thought on that?", store: store, chat: chatA)
+        t.row("C (a) · \"Bring back\" → the set-aside line once, and the set-aside is sticky for later questions",
+              chatA.lastPlan != nil && firstA.0 == 1 && !firstA.1.isEmpty && firstA.1.count == planned
+                && lineCount(chatA) == 1 && sticky(chatA) == firstA.1,
+              shape(chatA) + " · first: lines \(firstA.0), sticky \(firstA.1.count)")
+        // (b) "Continue without them" → the card offered it, the carry planned the set-aside, but no line and nothing sticky.
+        let (_, chatB) = await comeBack(.withoutLibrary)
+        t.row("C (b) · \"Continue without them\" → no set-aside line and nothing sticky",
+              chatB.lastPlan?.card.offersWithout == true && chatB.lastCarry?.newlySetAside.isEmpty == false
+                && lineCount(chatB) == 0 && sticky(chatB).isEmpty, shape(chatB))
+        // (c) Cancel → nothing sent: no line, nothing sticky.
+        let (_, chatC) = await comeBack(.cancel)
+        t.row("C (c) · Cancel on the card → no set-aside line and nothing sticky",
+              chatC.lastPlan?.choice == .cancel && chatC.lastCarry?.newlySetAside.isEmpty == false && lineCount(chatC) == 0 && sticky(chatC).isEmpty,
+              shape(chatC))
+        // (d) The line's count: unique entries across the newly set-aside questions (a question with no record counts one).
+        let q1 = UUID(), q2 = UUID(), q3 = UUID()
+        var rec = ChatReadingRecord(id: UUID().uuidString)
+        rec.questions = [.init(id: q1.uuidString, reads: [.init(id: "e1", whole: true, at: 0), .init(id: "e2", whole: true, at: 0)]),
+                         .init(id: q2.uuidString, reads: [.init(id: "e2", whole: true, at: 1), .init(id: "e1", whole: false, at: 1)])]
+        let n12 = ChatSession.setAsideEntryCount([q1, q2], record: rec), n123 = ChatSession.setAsideEntryCount([q1, q2, q3], record: rec)
+        t.row("C (d) · the line counts unique entries: two questions reading the same two entries → 2 (was 4); + one with no record → 3",
+              n12 == 2 && n123 == 3, "\(n12), \(n123)")
+    }
+}
+#endif

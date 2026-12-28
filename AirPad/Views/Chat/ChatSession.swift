@@ -1220,7 +1220,7 @@ final class ChatSession {
         var heldFiles: [String: String] = [:]   // sha → name
         /// Every entry the conversation's material came from ("What it read"; the picture check's list).
         var readEntries: [CloudReadEntry] = []
-        /// Exchanges left out (an entry since marked Private or deleted: that exchange and everything after it).
+        /// Messages left out (walk fix b: the exchanges that carry an entry since marked Private, question and answers).
         var dropped = 0
         /// Part K (K4) — messages the user left out with "Continue without it" (not sent to Claude from then on).
         var notSent = 0
@@ -1250,8 +1250,9 @@ final class ChatSession {
     /// Chat remembers (Part B, audit 4.2) — the conversation a Claude request carries: every question as it was sent
     /// (its packet, its turn line, its pictures and files, in place), every answer as shown with its marks pointing at the
     /// material's numbers. The same chat gives the same bytes every time, so the front of the request stays cached.
-    /// An exchange whose question read an entry that is Private or deleted now is left out with everything after it (a
-    /// later answer may quote it); Part E adds the notice. The scan in `CloudBoundary.seal` still reads all of it.
+    /// An exchange that carries an entry that is Private now (its packet read it, or its answer cites or read it) is left
+    /// out, question and answers (walk fix b; it was "with everything after it"); a deleted entry is cut from the packets
+    /// by number. Part E adds the notice. The scan in `CloudBoundary.seal` still reads all of it.
     nonisolated static func claudeHistory(_ msgs: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
                                           deletedIDs: Set<String>, ledger: CloudLedgerReading,
                                           onDevice: Set<String>? = nil,
@@ -1326,30 +1327,30 @@ final class ChatSession {
             out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
             if aside.contains(m.id) { out.setAsideKept.append(m.id) }
         }
+        // ★ Walk fix b — the exchanges that carry an entry now Private (its packet read it, Claude read it by tool while
+        // answering, or an answer cites or read it) are left out, question and answers; every other exchange still goes.
+        let privateLeftOut = claudePrivateExchanges(chat, record: record, privateIDs: privateIDs, ledger: ledger)
         for m in chat {
             // ★ Part K (K4) — an exchange the user left out with "Continue without it" (it matched a Private entry) is not
             // sent from then on; it stays on screen, marked. Keyed by message id, so a chat made before the sidecar works.
             if droppedKeys.contains(notSentKey(m.id)) { out.notSent += 1; continue }
             if tainted { out.dropped += 1; continue }
+            if privateLeftOut.contains(m.id) {
+                out.dropped += 1
+                // The next question's message carries what Claude read by tool for this one: it is cut there by number.
+                if m.role == .user { previousQ = record?.question(m.id); lastUser = m; lastQuestion = previousQ }
+                continue
+            }
             if m.role == .user {
                 lastUser = m
                 let q = record?.question(m.id)
                 lastQuestion = q
                 let prevQ = previousQ
                 previousQ = q
-                // ★ Review fix 4 — an entry Claude read with read_entry while answering this question, since marked Private,
-                // leaves this exchange and everything after out: from the synced record, so a second device without this
-                // device's ledger does the same (its text was in the tool exchange; the answer may quote it).
-                if (q?.toolReads ?? []).contains(where: { privateIDs.contains($0.id) }) {
-                    tainted = true; out.dropped += 1; continue
-                }
                 let ids = q.map { $0.reads.map(\.id) } ?? ledger.packetIDs(m.id)
                 guard var packet = m.modelText else {
                     asTyped(m)
                     continue
-                }
-                if let ids, ids.contains(where: privateIDs.contains) {
-                    tainted = true; out.dropped += 1; continue
                 }
                 guard let ids else {
                     // No record of what it read: the question goes as typed (its packet can't be checked against Private).
@@ -1383,11 +1384,13 @@ final class ChatSession {
                     // ★ Review fix R2-8 — a removed entry with no number (ids adopted from the device ledger) can't be cut by
                     // number: the question goes as typed (its answer follows, scanned) — it never drops the exchange and
                     // everything after by itself (Private still does, above).
-                    if q.reads.contains(where: { removed($0.id) && $0.n == nil }) {
+                    if q.reads.contains(where: { removed($0.id) && $0.n == nil })
+                        || (prevQ?.toolReads ?? []).contains(where: { privateIDs.contains($0.id) && $0.n == nil }) {
                         asTyped(m); continue
                     }
                     var numbers = Set(q.reads.filter { removed($0.id) }.compactMap(\.n))
-                    numbers.formUnion((prevQ?.toolReads ?? []).filter { removed($0.id) }.compactMap(\.n))
+                    // Walk fix b — what Claude read by tool for a question now left out (a Private entry) is cut here too.
+                    numbers.formUnion((prevQ?.toolReads ?? []).filter { removed($0.id) || privateIDs.contains($0.id) }.compactMap(\.n))
                     numbers.formUnion(q.cut ?? [])   // ★ Review fix R3-6 — what the Private check cut before, kept cut
                     if !numbers.isEmpty { packet = PacketCut.remove(numbers, from: packet) }
                 } else if ids.contains(where: deletedIDs.contains) {
@@ -1451,8 +1454,7 @@ final class ChatSession {
                 // checked: it goes, with everything after it.
                 if lastUser?.pictures?.contains(where: { $0.origin == .attached }) == true, m.provenance?.isCloud != true,
                    lastUser?.modelText == nil || lastQuestion?.pictures == nil { tainted = true }
-                if (m.citations ?? []).contains(where: { $0.nodeID.map(privateIDs.contains) == true }) { tainted = true }
-                if ledger.answerReadIDs(m.id).contains(where: privateIDs.contains) { tainted = true }
+                // (An answer citing or having read a Private entry: its exchange is in `privateLeftOut`, walk fix b.)
                 if tainted {
                     if let last = out.turns.last, last.role == "user" {
                         out.turns.removeLast(); out.dropped += 1
@@ -1470,6 +1472,35 @@ final class ChatSession {
            !tr.contains(where: { r in privateIDs.contains(r.id) }) {
             out.pendingToolReads = tr.filter { out.heldWhole[$0.id] == nil && !removed($0.id) }
         }
+        return out
+    }
+
+    /// ★ Walk fix b (ruling 10, "Keep the chat as it is") — the ids of every message in an exchange that carries an entry now
+    /// Private: its question's packet read it (or the device ledger says so), Claude read it by tool while answering, or one
+    /// of its answers cites it or read it. Only those exchanges are left out of what goes to Claude (before: that exchange
+    /// and everything after it, which dropped a whole chat). An answer elsewhere that quotes the entry without citing it is
+    /// what the Private check (Part K) catches in everything sent. The holding bar reads the same set.
+    nonisolated static func claudePrivateExchanges(_ chat: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
+                                                   ledger: CloudLedgerReading) -> Set<UUID> {
+        guard !privateIDs.isEmpty else { return [] }
+        var out = Set<UUID>(), exchange: [UUID] = [], leave = false
+        func close() { if leave { out.formUnion(exchange) }; exchange = []; leave = false }
+        for m in chat {
+            if m.role == .user {
+                close()
+                exchange = [m.id]
+                let q = record?.question(m.id)
+                if (q?.toolReads ?? []).contains(where: { privateIDs.contains($0.id) }) { leave = true }
+                if m.modelText != nil, let ids = q.map({ $0.reads.map(\.id) }) ?? ledger.packetIDs(m.id),
+                   ids.contains(where: privateIDs.contains) { leave = true }
+            } else {
+                exchange.append(m.id)
+                guard m.role == .assistant else { continue }
+                if (m.citations ?? []).contains(where: { $0.nodeID.map(privateIDs.contains) == true }) { leave = true }
+                if ledger.answerReadIDs(m.id).contains(where: privateIDs.contains) { leave = true }
+            }
+        }
+        close()
         return out
     }
 

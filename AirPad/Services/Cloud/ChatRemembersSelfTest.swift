@@ -620,8 +620,57 @@ extension ChatRemembersSelfTest {
                           R.Question(id: tq2.id.uuidString, reads: [], answer: ta2.id.uuidString)]
         let h4 = ChatSession.claudeHistory([tq, ta, tq2, ta2], record: rec4, privateIDs: ["e-kelp"], deletedIDs: [], ledger: noLedger)
         let h4c = ChatSession.claudeHistory([tq, ta, tq2, ta2], record: rec4, privateIDs: [], deletedIDs: [], ledger: noLedger)
-        t.row("fix 4 · second device: an entry Claude read by tool, now Private, leaves that exchange and everything after out",
-              h4.turns.isEmpty && h4.dropped >= 4 && h4c.turns.count == 4, "turns \(h4.turns.count) · dropped \(h4.dropped) · control \(h4c.turns.count)")
+        // Walk fix b — that exchange is left out (from the synced record alone), the next one still goes.
+        t.row("fix 4 · second device: an entry Claude read by tool, now Private, leaves that exchange out (walk fix b: not everything after)",
+              h4.turns.map(\.content) == [tq2.text, ta2.text] && h4.dropped == 2 && h4c.turns.count == 4,
+              "turns \(h4.turns.count) · dropped \(h4.dropped) · control \(h4c.turns.count)")
+
+        // ★ Walk fix b — ruling 10's "Keep the chat as it is": only the exchanges that carry the now-Private entry are left out
+        // (its packet read it, Claude read it by tool for it, or an answer cites it); every other exchange and held entry goes,
+        // and what Claude read by tool for a left-out question is cut from the next question's message by its number.
+        do {
+            let pq1 = M(role: .user, text: "What do my harbour notes say?", modelText: claudePacket(1, "Harbour notes", "the harbour silts up every March", q: "What do my harbour notes say?"))
+            let pa1 = claudeAnswer("It silts up every March [1].")
+            let pq2 = M(role: .user, text: "And the ferry ledger?", modelText:
+                "ENTRIES READ IN FULL (the complete text of your most relevant entries — answer from these):\n[2] Ferry ledger · authored by you · 2026-01-02 — read in full\nPRIVATE-PROBE the ferry keeper owes nine crowns\n\n———\n\n[3] Tide table · authored by you · 2026-01-03 — read in full\nhigh water at six\n\n(Today is Monday, January 5, 2026. This message carries 2 entries read in full.)\n\nQuestion: And the ferry ledger?")
+            let pa2 = claudeAnswer("The keeper owes nine crowns [2].", citations: [.init(index: 2, nodeID: "e-ferry", title: "Ferry ledger", snippet: "")])
+            let pq3 = M(role: .user, text: "Look up the gull notes for me")
+            let pa3 = claudeAnswer("The gulls nest on the pier [4].")
+            let pq4 = M(role: .user, text: "And the lamps?", modelText:
+                "ENTRIES YOU READ WITH read_entry FOR THE LAST ANSWER (kept with the chat):\n[4] Gull notes · authored by you · 2026-01-04 — read in full\ngulls nest on the pier\n\n———\n\n[5] Lamp list · authored by you · 2026-01-04 — read in full\nTOOL-PROBE eleven lamps along the quay\n\n(Today is Monday, January 5, 2026. This message carries 2 entries read in full.)\n\nQuestion: And the lamps?")
+            let pa4 = claudeAnswer("Eleven lamps.")
+            let pq5 = M(role: .user, text: "Thanks, what's a good name for a boat?")
+            let pa5 = claudeAnswer("Something salty, like the keeper's [2].", citations: [.init(index: 2, nodeID: "e-ferry", title: "Ferry ledger", snippet: "")])
+            let pq6 = M(role: .user, text: "How do tides work?")
+            let pa6 = claudeAnswer("The moon pulls the sea.")
+            let chatB = [pq1, pa1, pq2, pa2, pq3, pa3, pq4, pa4, pq5, pa5, pq6, pa6]
+            var recB = R(id: UUID().uuidString)
+            recB.questions = [R.Question(id: pq1.id.uuidString, reads: [.init(id: "e-harbour", whole: true, n: 1, at: 0)], answer: pa1.id.uuidString),
+                              R.Question(id: pq2.id.uuidString, reads: [.init(id: "e-ferry", whole: true, n: 2, at: 0), .init(id: "e-tide", whole: true, n: 3, at: 0)], answer: pa2.id.uuidString),
+                              R.Question(id: pq3.id.uuidString, reads: [], answer: pa3.id.uuidString,
+                                         toolReads: [.init(id: "e-gull", whole: true, n: 4, at: 0), .init(id: "e-lamps", whole: true, n: 5, at: 0)]),
+                              R.Question(id: pq4.id.uuidString, reads: [], answer: pa4.id.uuidString),
+                              R.Question(id: pq5.id.uuidString, reads: [], answer: pa5.id.uuidString),
+                              R.Question(id: pq6.id.uuidString, reads: [], answer: pa6.id.uuidString)]
+            // 1) The ferry ledger made Private: its exchange (read it) and the one whose answer cites it go; the rest stays.
+            let hb = ChatSession.claudeHistory(chatB, record: recB, privateIDs: ["e-ferry"], deletedIDs: [], ledger: noLedger)
+            let keptB = hb.turns.flatMap(\.sourceIDs)
+            let wantB = [pq1, pa1, pq3, pa3, pq4, pa4, pq6, pa6].map(\.id)
+            let leftB = ChatSession.claudePrivateExchanges(chatB, record: recB, privateIDs: ["e-ferry"], ledger: noLedger)
+            t.row("walk fix b · \"Keep the chat as it is\": only the exchanges that read or cite the Private entry are left out; the other 8 messages and their held entries go",
+                  keptB == wantB && hb.dropped == 4 && !hb.turns.contains { $0.content.contains("PRIVATE-PROBE") }
+                    && hb.heldWhole["e-harbour"] != nil && hb.heldWhole["e-ferry"] == nil && hb.heldWhole["e-tide"] == nil
+                    && leftB == Set([pq2, pa2, pq5, pa5].map(\.id)),
+                  "kept \(keptB.count) of \(chatB.count) · dropped \(hb.dropped) · held \(hb.heldWhole.keys.sorted())")
+            // 2) An entry Claude read by tool, made Private: that exchange goes, and its block in the next message is cut.
+            let ht = ChatSession.claudeHistory(chatB, record: recB, privateIDs: ["e-lamps"], deletedIDs: [], ledger: noLedger)
+            let next = ht.turns.first { $0.sourceIDs == [pq4.id] }?.content ?? ""
+            t.row("walk fix b · an entry Claude read by tool, now Private: that exchange is left out, its block in the next message becomes \"[5] (taken out of this chat)\"",
+                  !ht.turns.contains { $0.sourceIDs == [pq3.id] || $0.sourceIDs == [pa3.id] } && ht.dropped == 2
+                    && next.contains(PacketCut.line(5)) && !next.contains("TOOL-PROBE") && next.contains("gulls nest on the pier")
+                    && ht.turns.contains { $0.sourceIDs == [pq6.id] },
+                  "dropped \(ht.dropped) · next cut \(next.contains(PacketCut.line(5))) · probe \(next.contains("TOOL-PROBE"))")
+        }
 
         // Fix 5 — a short typing is not cut out of its message before the scan (the 12-character floor, as findPrivate's).
         let packet5 = "ENTRIES READ IN FULL\n[1] Garden · authored by you\nThe ferry keeper counts eleven lamps along the quay\n\nQuestion: a"

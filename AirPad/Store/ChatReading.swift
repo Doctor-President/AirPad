@@ -298,11 +298,12 @@ final class ChatReading {
             a.entries == b.entries && a.files.map(\.sha) == b.files.map(\.sha) && a.pictures.map(\.sent) == b.pictures.map(\.sent)
         }
     }
-    func holding(_ chatID: UUID, keep: (String) -> Bool) -> Holding {
+    /// Walk fix b — `skipQuestion`: questions whose exchange no longer goes to Claude (it carries an entry now Private).
+    func holding(_ chatID: UUID, keep: (String) -> Bool, skipQuestion: (String) -> Bool = { _ in false }) -> Holding {
         guard let r = record(chatID) else { return Holding() }
         let dropped = Set(r.dropped ?? [])
         var h = Holding(), seen = Set<String>()
-        for q in r.questions {
+        for q in r.questions where !skipQuestion(q.id) {
             for read in q.reads + (q.toolReads ?? []) where !dropped.contains("entry:" + read.id) && keep(read.id) {
                 if seen.insert("e" + read.id).inserted { h.entries.append(read.id) }
             }

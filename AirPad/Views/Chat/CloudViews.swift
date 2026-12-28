@@ -598,10 +598,21 @@ struct ChatHoldingBar: View {
     @Environment(\.appBodyFont) private var appFont
     @State private var showList = false
 
-    private var holding: ChatReading.Holding {
-        ChatReading.shared.holding(session.id) { id in
-            store.nodes.first(where: { $0.id == id }).map { !$0.isPrivate } ?? false
+    private var holding: ChatReading.Holding { Self.holding(session, store: store) }
+
+    /// What the chat holds, minus entries now Private, and (walk fix b) on Claude minus what only the exchanges left out
+    /// for carrying a Private entry held: the count is what the next Claude request carries.
+    static func holding(_ session: ChatSession, store: CorpusStore) -> ChatReading.Holding {
+        let privateIDs = Set(store.nodes.lazy.filter(\.isPrivate).map(\.id))
+        var leftOut = Set<String>()
+        if case .anthropic = ModelRouter.active, !privateIDs.isEmpty {
+            leftOut = Set(ChatSession.claudePrivateExchanges(session.messages.filter { $0.role != .activity },
+                                                             record: ChatReading.shared.record(session.id), privateIDs: privateIDs,
+                                                             ledger: CloudLedger.shared).map(\.uuidString))
         }
+        return ChatReading.shared.holding(session.id, keep: { id in
+            store.nodes.first(where: { $0.id == id }).map { !$0.isPrivate } ?? false
+        }, skipQuestion: { leftOut.contains($0) })
     }
 
     static func line(_ h: ChatReading.Holding) -> String {
@@ -678,7 +689,7 @@ struct ChatHoldingList: View {
     }
 
     var body: some View {
-        let h = ChatReading.shared.holding(session.id) { id in store.nodes.first(where: { $0.id == id }).map { !$0.isPrivate } ?? false }
+        let h = ChatHoldingBar.holding(session, store: store)
         NavigationStack {
             List {
                 if !h.entries.isEmpty {

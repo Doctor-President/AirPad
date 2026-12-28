@@ -298,15 +298,18 @@ final class ChatReading {
             a.entries == b.entries && a.files.map(\.sha) == b.files.map(\.sha) && a.pictures.map(\.sent) == b.pictures.map(\.sent)
         }
     }
-    /// Walk fix b — `skipQuestion`: questions whose exchange no longer goes to Claude (it carries an entry now Private).
-    func holding(_ chatID: UUID, keep: (String) -> Bool, skipQuestion: (String) -> Bool = { _ in false }) -> Holding {
+    /// Review s67 1 — `leftOut`: questions whose exchange no longer goes to Claude (from the first that read an entry now
+    /// Private); of those only the entries read whole count (they go again as held material), and their files and pictures don't.
+    func holding(_ chatID: UUID, keep: (String) -> Bool, leftOut: (String) -> Bool = { _ in false }) -> Holding {
         guard let r = record(chatID) else { return Holding() }
         let dropped = Set(r.dropped ?? [])
         var h = Holding(), seen = Set<String>()
-        for q in r.questions where !skipQuestion(q.id) {
-            for read in q.reads + (q.toolReads ?? []) where !dropped.contains("entry:" + read.id) && keep(read.id) {
+        for q in r.questions {
+            let out = leftOut(q.id)
+            for read in q.reads + (q.toolReads ?? []) where !dropped.contains("entry:" + read.id) && keep(read.id) && (!out || read.whole) {
                 if seen.insert("e" + read.id).inserted { h.entries.append(read.id) }
             }
+            if out { continue }
             for f in q.files ?? [] where !dropped.contains("file:" + f.sha) {
                 if seen.insert("f" + f.sha).inserted { h.files.append((f.sha, f.name)) }
             }

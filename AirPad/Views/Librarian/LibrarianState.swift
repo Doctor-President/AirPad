@@ -1141,7 +1141,8 @@ final class LibrarianState {
         t.facts.noWebKey = !web && WebSearchBackend.isEnabled && wantsWeb
         let runner = ClaudeLibraryRunner(store: store, state: self, chat: chat, on: libOn)
         t.library = runner
-        let carry = await chat.claudeCarry(deletedIDs: t.deletedIDs, onDevice: t.onDevice)
+        t.heldTexts = await heldTextsIfNeeded(chat: chat, store: store)   // review s67 1
+        let carry = await chat.claudeCarry(deletedIDs: t.deletedIDs, onDevice: t.onDevice, heldTexts: t.heldTexts)
         // Review fix 7 — what the chat holds can be cited by its chat-wide number (the chip opens that entry).
         t.heldCitations = carry.numbers.sorted { $0.value < $1.value }.compactMap { id, n in
             guard let node = store.nodes.first(where: { $0.id == id }), CloudBoundary.admit(node) else { return nil }
@@ -1263,6 +1264,24 @@ final class LibrarianState {
         await chat.sendClaudeChat(t)
         if t.facts.noWebKey { chat.appendLineUnderClaude(Self.claudeNoKeyLine) }   // walk fix h
     }
+    /// Review s67 1 — when an entry the chat read is Private now (its exchanges are left out), the chat's other held entries
+    /// as the library has them, to carry again as held material. Empty otherwise (nothing to read).
+    func heldTextsIfNeeded(chat: ChatSession, store: CorpusStore) async -> [String: ChatSession.HeldText] {
+        guard let r = ChatReading.shared.record(chat.id) else { return [:] }
+        let reads = r.questions.flatMap { $0.reads + ($0.toolReads ?? []) }
+        let byID = Dictionary(store.nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        guard reads.contains(where: { byID[$0.id]?.isPrivate == true }) else { return [:] }
+        var out: [String: ChatSession.HeldText] = [:]
+        await CloudBoundary.$building.withValue(true) {
+            for id in Set(reads.filter(\.whole).map(\.id)) {
+                guard let node = byID[id], CloudBoundary.admit(node), !store.isHidden(node) else { continue }
+                let text = await store.readInFullText(nodeID: id)
+                if !text.isEmpty { out[id] = .init(title: node.title, text: text) }
+            }
+        }
+        return out
+    }
+
     /// Part L — the switch: on (the default), Claude's first pass sends only on a clear match; off, it sends as before
     /// Part L (any whole read, or ownership wording). A fix-up can turn it off with `librarian.claudeClearMatchOnly` = NO.
     nonisolated static let claudeClearMatchOnlyKey = "librarian.claudeClearMatchOnly"

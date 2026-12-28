@@ -610,8 +610,8 @@ struct ChatHoldingBar: View {
 
     private var holding: ChatReading.Holding { Self.holding(session, store: store) }
 
-    /// What the chat holds, minus entries now Private, and (walk fix b) on Claude minus what only the exchanges left out
-    /// for carrying a Private entry held: the count is what the next Claude request carries.
+    /// What the chat holds, minus entries now Private; on Claude (review s67 1) of the exchanges left out for an entry now
+    /// Private only the entries read whole count (they go again as held material): the count is what the next request carries.
     static func holding(_ session: ChatSession, store: CorpusStore) -> ChatReading.Holding {
         let privateIDs = Set(store.nodes.lazy.filter(\.isPrivate).map(\.id))
         var leftOut = Set<String>()
@@ -622,7 +622,7 @@ struct ChatHoldingBar: View {
         }
         return ChatReading.shared.holding(session.id, keep: { id in
             store.nodes.first(where: { $0.id == id }).map { !$0.isPrivate } ?? false
-        }, skipQuestion: { leftOut.contains($0) })
+        }, leftOut: { leftOut.contains($0) })
     }
 
     static func line(_ h: ChatReading.Holding) -> String {

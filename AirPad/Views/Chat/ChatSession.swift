@@ -1224,8 +1224,10 @@ final class ChatSession {
         var heldFiles: [String: String] = [:]   // sha → name
         /// Every entry the conversation's material came from ("What it read"; the picture check's list).
         var readEntries: [CloudReadEntry] = []
-        /// Messages left out (walk fix b: the exchanges that carry an entry since marked Private, question and answers).
+        /// Messages left out (review s67 1: from the first exchange that read or carried an entry since marked Private).
         var dropped = 0
+        /// Review s67 1 — entries carried again as held material because the exchanges that held them were left out.
+        var heldAgain: [String] = []
         /// Part K (K4) — messages the user left out with "Continue without it" (not sent to Claude from then on).
         var notSent = 0
         /// Questions carried as typed because no record says what they read (asked on an older version of AirPad).
@@ -1254,15 +1256,18 @@ final class ChatSession {
     /// Chat remembers (Part B, audit 4.2) — the conversation a Claude request carries: every question as it was sent
     /// (its packet, its turn line, its pictures and files, in place), every answer as shown with its marks pointing at the
     /// material's numbers. The same chat gives the same bytes every time, so the front of the request stays cached.
-    /// An exchange that carries an entry that is Private now (its packet read it, or its answer cites or read it) is left
-    /// out, question and answers (walk fix b; it was "with everything after it"); a deleted entry is cut from the packets
-    /// by number. Part E adds the notice. The scan in `CloudBoundary.seal` still reads all of it.
+    /// Review s67 1 — from the first exchange that read or carried an entry now Private, every exchange is left out (any
+    /// later answer may paraphrase it: the scan can't catch that), until he chose "Keep the chat as it is"; the other
+    /// entries those exchanges held go again as held material (`heldTexts`), numbers kept. A deleted entry is cut from the
+    /// packets by number. Part E adds the notice. The scan in `CloudBoundary.seal` still reads all of it (the backstop for
+    /// words, not for a paraphrase).
     nonisolated static func claudeHistory(_ msgs: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
                                           deletedIDs: Set<String>, ledger: CloudLedgerReading,
                                           onDevice: Set<String>? = nil,
                                           bytes: (String) -> Data? = { ChatCarryCache.get($0) },
                                           snapshot: (UUID) -> [ChatReadingRecord.AsideLine]? = { _ in nil },
-                                          ceilingTokens: Int = claudeCeilingTokens) -> ClaudeCarry {
+                                          ceilingTokens: Int = claudeCeilingTokens,
+                                          heldTexts: [String: HeldText] = [:]) -> ClaudeCarry {
         // ★ Review fix 14 — the ~150k-token ceiling on what a Claude chat carries. Over it, the oldest reading is set aside:
         // its question's message keeps one line per entry (number, title, summary) and the question, without its pictures
         // and files. What is set aside is sticky (the sidecar's "c:<question id>"), so the cached front stays the same from
@@ -1274,14 +1279,14 @@ final class ChatSession {
         let stored = record?.asideLines ?? [:]
         func lines(_ id: UUID) -> [ChatReadingRecord.AsideLine]? { stored[id.uuidString] ?? snapshot(id) }
         var out = claudeHistoryPass(msgs, record: record, privateIDs: privateIDs, deletedIDs: deletedIDs, ledger: ledger, onDevice: onDevice, bytes: bytes,
-                                    aside: aside, asideLines: lines)
+                                    aside: aside, asideLines: lines, heldTexts: heldTexts)
         func tokens(_ c: ClaudeCarry) -> Int { c.turns.reduce(0) { $0 + $1.content.count } / 4 }
         if tokens(out) > ceilingTokens {
             let floor = ceilingTokens * 11 / 15
             for id in out.packetQuestions where !aside.contains(id) && lines(id) != nil {
                 aside.insert(id)
                 out = claudeHistoryPass(msgs, record: record, privateIDs: privateIDs, deletedIDs: deletedIDs, ledger: ledger, onDevice: onDevice, bytes: bytes,
-                                        aside: aside, asideLines: lines)
+                                        aside: aside, asideLines: lines, heldTexts: heldTexts)
                 if tokens(out) <= floor { break }
             }
         }
@@ -1296,7 +1301,8 @@ final class ChatSession {
 
     nonisolated static func claudeHistoryPass(_ msgs: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
                                               deletedIDs: Set<String>, ledger: CloudLedgerReading, onDevice: Set<String>?, bytes: (String) -> Data?,
-                                              aside: Set<UUID>, asideLines: (UUID) -> [ChatReadingRecord.AsideLine]?) -> ClaudeCarry {
+                                              aside: Set<UUID>, asideLines: (UUID) -> [ChatReadingRecord.AsideLine]?,
+                                              heldTexts: [String: HeldText] = [:]) -> ClaudeCarry {
         var out = ClaudeCarry()
         let chat = withoutDeclined(msgs.filter { $0.role != .activity })
         var tainted = false
@@ -1331,15 +1337,40 @@ final class ChatSession {
             out.turns.append(.init(role: "user", content: m.text, typed: [m.text], sourceIDs: [m.id]))
             if aside.contains(m.id) { out.setAsideKept.append(m.id) }
         }
-        // ★ Walk fix b — the exchanges that carry an entry now Private (its packet read it, Claude read it by tool while
-        // answering, or an answer cites or read it) are left out, question and answers; every other exchange still goes.
+        // ★ Review s67 1 — from the first exchange that read or carried an entry now Private, the exchanges are left out
+        // (until the keep marker); the other entries they held go again, once, as held material where they began.
         let privateLeftOut = claudePrivateExchanges(chat, record: record, privateIDs: privateIDs, ledger: ledger)
+        var heldAgainDone = privateLeftOut.isEmpty
+        func carryHeldAgain() {
+            heldAgainDone = true
+            var carriedLater = Set<String>()
+            var blocks: [String] = []
+            var seen = Set<String>()
+            for m in chat where m.role == .user && privateLeftOut.contains(m.id) {
+                guard let q = record?.question(m.id) else { continue }
+                for r in q.reads + (q.toolReads ?? []) where r.whole && !privateIDs.contains(r.id) && !removed(r.id) {
+                    guard let n = r.n, let h = heldTexts[r.id], out.heldWhole[r.id] == nil, seen.insert(r.id).inserted else { continue }
+                    blocks.append("[\(n)] \(h.title.isEmpty ? "Untitled entry" : h.title) · read earlier in this chat\n\(h.text)")
+                    out.heldAny.insert(r.id)
+                    out.heldWhole[r.id] = max(out.heldWhole[r.id] ?? 0, r.mod ?? 0)
+                    out.maxNumber = max(out.maxNumber, n)
+                    if out.numbers[r.id] == nil { out.numbers[r.id] = n }
+                    if seenRead.insert(r.id).inserted { out.readEntries.append(CloudReadEntry(nodeID: r.id, title: h.title)) }
+                    carriedLater.insert(r.id)
+                }
+            }
+            guard !blocks.isEmpty else { return }
+            // Material, nothing typed: the Private check reads all of it.
+            out.turns.append(.init(role: "user", content: heldAgainHeading + "\n" + blocks.joined(separator: "\n\n———\n\n"), typed: [], sourceIDs: []))
+            out.heldAgain = Array(carriedLater)
+        }
         for m in chat {
             // ★ Part K (K4) — an exchange the user left out with "Continue without it" (it matched a Private entry) is not
             // sent from then on; it stays on screen, marked. Keyed by message id, so a chat made before the sidecar works.
             if droppedKeys.contains(notSentKey(m.id)) { out.notSent += 1; continue }
             if tainted { out.dropped += 1; continue }
             if privateLeftOut.contains(m.id) {
+                if !heldAgainDone { carryHeldAgain() }
                 out.dropped += 1
                 // The next question's message carries what Claude read by tool for this one: it is cut there by number.
                 if m.role == .user { previousQ = record?.question(m.id); lastUser = m; lastQuestion = previousQ }
@@ -1493,34 +1524,54 @@ final class ChatSession {
                                    readTitles: rr.readTitles?.filter { titles.contains($0) }, partialModel: rr.partialModel)
     }
 
-    /// ★ Walk fix b (ruling 10, "Keep the chat as it is") — the ids of every message in an exchange that carries an entry now
-    /// Private: its question's packet read it (or the device ledger says so), Claude read it by tool while answering, or one
-    /// of its answers cites it or read it. Only those exchanges are left out of what goes to Claude (before: that exchange
-    /// and everything after it, which dropped a whole chat). An answer elsewhere that quotes the entry without citing it is
-    /// what the Private check (Part K) catches in everything sent. The holding bar reads the same set.
+    /// ★ Review s67 1 (ruling 10, "Keep the chat as it is"; privacy wins over carrying more) — the ids of every message the
+    /// Claude history leaves out because of an entry now Private, P: from the FIRST exchange whose request read P or carried
+    /// it (its packet read it, Claude read it by tool for it, an answer cites or read it, on any route) onward, every
+    /// question and answer is left out, whichever model answered: on Claude every request after P was read carried P as
+    /// held material, so any later answer may restate it in its own words, with no number and no title, and the Private
+    /// check (Part K: ids, file names, guarded titles, six words in a row) cannot catch a paraphrase. Exchanges before P was
+    /// first read still go; so do exchanges asked after he chose "Keep the chat as it is" (the sidecar's
+    /// `kept:<entry>:<last message id>` marker: P was already out of every request then). The other entries those left-out
+    /// exchanges held are carried again as held material (`claudeHistoryPass`, `heldTexts`), numbers kept.
     nonisolated static func claudePrivateExchanges(_ chat: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
                                                    ledger: CloudLedgerReading) -> Set<UUID> {
         guard !privateIDs.isEmpty else { return [] }
-        var out = Set<UUID>(), exchange: [UUID] = [], leave = false
-        func close() { if leave { out.formUnion(exchange) }; exchange = []; leave = false }
+        // The chat's exchanges in order: the question's id and every message id in it.
+        var exchanges: [(q: UUID?, ids: [UUID], touched: Set<String>)] = []
         for m in chat {
+            if m.role == .user || exchanges.isEmpty { exchanges.append((m.role == .user ? m.id : nil, [], [])) }
+            exchanges[exchanges.count - 1].ids.append(m.id)
+            var hit = Set<String>()
             if m.role == .user {
-                close()
-                exchange = [m.id]
                 let q = record?.question(m.id)
-                if (q?.toolReads ?? []).contains(where: { privateIDs.contains($0.id) }) { leave = true }
-                if m.modelText != nil, let ids = q.map({ $0.reads.map(\.id) }) ?? ledger.packetIDs(m.id),
-                   ids.contains(where: privateIDs.contains) { leave = true }
-            } else {
-                exchange.append(m.id)
-                guard m.role == .assistant else { continue }
-                if (m.citations ?? []).contains(where: { $0.nodeID.map(privateIDs.contains) == true }) { leave = true }
-                if ledger.answerReadIDs(m.id).contains(where: privateIDs.contains) { leave = true }
+                for r in (q?.reads ?? []) + (q?.toolReads ?? []) where privateIDs.contains(r.id) { hit.insert(r.id) }
+                for id in ledger.packetIDs(m.id) ?? [] where privateIDs.contains(id) { hit.insert(id) }
+            } else if m.role == .assistant {
+                for c in m.citations ?? [] { if let n = c.nodeID, privateIDs.contains(n) { hit.insert(n) } }
+                for id in ledger.answerReadIDs(m.id) where privateIDs.contains(id) { hit.insert(id) }
             }
+            exchanges[exchanges.count - 1].touched.formUnion(hit)
         }
-        close()
+        let kept = (record?.dropped ?? []).filter { $0.hasPrefix(keptMarkerPrefix) }
+        var out = Set<UUID>()
+        for p in Set(exchanges.flatMap(\.touched)) {
+            guard let first = exchanges.firstIndex(where: { $0.touched.contains(p) }) else { continue }
+            // After the keep marker (the last message when he chose): those exchanges never carried P.
+            var end = exchanges.count
+            if let marker = kept.first(where: { $0.hasPrefix(keptMarkerPrefix + p + ":") }),
+               let last = UUID(uuidString: String(marker.dropFirst(keptMarkerPrefix.count + p.count + 1))),
+               let at = exchanges.firstIndex(where: { $0.ids.contains(last) }) { end = max(first + 1, at + 1) }
+            for e in exchanges[first..<end] { out.formUnion(e.ids) }
+        }
         return out
     }
+    /// Review s67 1 — "kept:<entry id>:<the chat's last message id when he chose Keep the chat as it is>" in the sidecar's
+    /// dropped list (synced, merged as a union).
+    nonisolated static let keptMarkerPrefix = "kept:"
+    /// Review s67 1 — an entry the chat holds, as the library has it now (carried again when its exchange is left out).
+    struct HeldText: Sendable { let title: String; let text: String }
+    /// Review s67 1 — the heading of the held material carried again for exchanges left out (the model reads it).
+    nonisolated static let heldAgainHeading = "ENTRIES THIS CHAT HOLDS (read earlier in this chat; their numbers stand):"
 
     /// ★ Review fix R2-6 — the held citations an answer may use: only held material THIS request carries (its chat-wide
     /// number still in the carry, after any rebuild), none when the conversation goes bare ("Continue without them", ruling
@@ -2104,6 +2155,8 @@ final class ChatSession {
     /// What the Librarian hands a Claude turn: the question, the chat's opening and tool list, and — when the question
     /// needed something from the library — the material AirPad read for it (numbered after what the chat holds).
     struct ClaudeTurn {
+        /// Review s67 1 — the chat's held entries as the library has them now, when an exchange holding them is left out.
+        var heldTexts: [String: HeldText] = [:]
         var displayText: String
         var opening: String
         var web: Bool                                   // the chat lists the web tools
@@ -2146,10 +2199,10 @@ final class ChatSession {
     /// Chat remembers — what the chat carried into its last Claude request (for "This chat is holding…" and the card).
     private(set) var lastCarry: ClaudeCarry? = nil
 
-    func claudeCarry(deletedIDs: Set<String>, onDevice: Set<String>) async -> ClaudeCarry {
+    func claudeCarry(deletedIDs: Set<String>, onDevice: Set<String>, heldTexts: [String: HeldText] = [:]) async -> ClaudeCarry {
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         let c = Self.claudeHistory(messages, record: ChatReading.shared.record(id), privateIDs: privateIDs, deletedIDs: deletedIDs,
-                                   ledger: CloudLedger.shared, onDevice: onDevice, snapshot: asideSnapshot ?? { _ in nil })
+                                   ledger: CloudLedger.shared, onDevice: onDevice, snapshot: asideSnapshot ?? { _ in nil }, heldTexts: heldTexts)
         noteOlderVersion(c)
         return c
     }
@@ -2199,7 +2252,8 @@ final class ChatSession {
         let walkAway = WalkAway.beginTurn(session: self, messageID: streamingMessageID, route: route, path: "Claude chat")
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
-                                       deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil })
+                                       deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil },
+                                       heldTexts: t.heldTexts)
         if !carry.newAsideLines.isEmpty { ChatReading.shared.noteAsideLines(chat: id, carry.newAsideLines) }   // R2-4
         if !carry.newlySetAside.isEmpty { noteClaudeSetAside(carry, model: cloudModel, before: userID) }
         noteOlderVersion(carry)
@@ -2384,7 +2438,8 @@ final class ChatSession {
                         waited.append(hit)
                     }
                     var fresh = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: unionPrivate,
-                                                   deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil })
+                                                   deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil },
+                                                   heldTexts: t.heldTexts)
                     let bareNow = !t.carryMaterial || choice == .withoutLibrary
                     if bareNow {
                         fresh.turns = fresh.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed, sourceIDs: $0.sourceIDs) : $0 }

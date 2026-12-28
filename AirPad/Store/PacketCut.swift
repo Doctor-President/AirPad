@@ -191,6 +191,10 @@ enum ChatCopies {
     /// saved chat (with their questions), and the entry leaves the record, so the rest of the chat is carried again.
     static func choose(_ session: ChatSession, entry: String, remove: Bool) {
         ChatReading.shared.setNotice(chat: session.id, entry: entry, state: remove ? "removed" : "kept")
+        // Review s67 1 — where he chose to keep the chat: exchanges after this message never carried the entry, so they go.
+        if !remove, let last = session.messages.last?.id {
+            ChatReading.shared.drop(chat: session.id, key: ChatSession.keptMarkerPrefix + entry + ":" + last.uuidString)
+        }
         guard remove, let r = ChatReading.shared.record(session.id) else { return }
         var drop = Set<UUID>()
         let msgs = session.messages

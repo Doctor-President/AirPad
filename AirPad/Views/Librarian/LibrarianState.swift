@@ -1335,6 +1335,8 @@ final class LibrarianState {
         if candidates.isEmpty, clearMatchOnly {
             turnLookedAcross = nil
             pendingReadInFullOffer = nil
+            turnScopeNote = nil        // review s66 fix 7 — no "Read X because your words matched it" for an unsent entry
+            carriedCandidates = []     // review s66 fix 3 — picks not sent never come back in a later survey
         }
         LibRec.set("claudeFirstPass", .row([("mode", .label(firstPassMode.isEmpty ? "none" : firstPassMode)),
                                             ("clearMatchOnly", .bool(clearMatchOnly)), ("sent", .int(Set(candidates.map(\.nodeID)).count))]))

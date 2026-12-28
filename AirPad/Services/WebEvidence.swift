@@ -50,6 +50,11 @@ extension WebEvidence {
         } else {
             #if DEBUG
             if let fixed = debugRewrite { raw = fixed; how = "rewritten (self-test)" }
+            // Part J reproduction (s66, DEBUG only): `-DebugRewriteFollowUp "<words>"` makes the on-device rewrite of a
+            // follow-up return those words (T's phone: a rewrite that drops the chat's subject was accepted).
+            if how.isEmpty, !turns.isEmpty, let forced = UserDefaults.standard.string(forKey: "DebugRewriteFollowUp"), !forced.isEmpty {
+                raw = forced; how = "rewritten on-device (forced)"
+            }
             #endif
             if how.isEmpty {
                 let r = await onDeviceRewrite(turns: turns, latest: question)
@@ -69,9 +74,16 @@ extension WebEvidence {
             let added = AppleWebQuery.addedTerms(r, conversation: conversation)
             if !added.isEmpty { raw = nil; how = "rewrite added \(added.joined(separator: ", "))" }
         }
+        #if DEBUG
+        // Part J reproduction (s66): `-DebugPartJTier1Off YES` restores the pre-Tier-1 search words (before/after runs).
+        let tier1Off = UserDefaults.standard.bool(forKey: "DebugPartJTier1Off")
+        #else
+        let tier1Off = false
+        #endif
         if raw == nil {
             // Part J (Tier 1) — a leaning follow-up with no earlier search still carries what the chat was about.
-            let previous = turns.isEmpty ? nil : (AppleWebGrounding.previousSearchQuery(chat) ?? turns.last.map { strippedQuestion($0.question) })
+            let previous = turns.isEmpty ? nil : (tier1Off ? AppleWebGrounding.previousSearchQuery(chat)
+                                                  : (AppleWebGrounding.previousSearchQuery(chat) ?? turns.last.map { strippedQuestion($0.question) }))
             raw = AppleWebQuery.fallbackQuery(previousQuery: previous, question: strippedQuestion(question))
             how = how.hasPrefix("rewrite ") ? how + " → request words removed" : "request words removed"
         }
@@ -82,7 +94,7 @@ extension WebEvidence {
         // Review fix R2-2 — the subject is the current thread of the chat's WEB turns (`AppleWebGrounding.webQuestions`: the
         // turns `priorTurns` admits, all of them; never a Library turn's typed words).
         let typedEarlier = AppleWebGrounding.webQuestions(chat)
-        if !typedEarlier.isEmpty, AppleWebQuery.needsContext(question) {
+        if !tier1Off, !typedEarlier.isEmpty, AppleWebQuery.needsContext(question) {
             let carried = AppleWebQuery.carrySubject(base, priorQuestions: typedEarlier)
             if carried != base { base = carried; how += " + the chat's subject" }
         }
@@ -111,7 +123,7 @@ extension WebEvidence {
     /// straight to the user's words (no second rewrite on the Host: worst case 5 s instead of ~15 s).
     @MainActor private static func onDeviceRewrite(turns: [(question: String, answer: String)], latest: String) async -> (query: String?, timedOut: Bool) {
         #if DEBUG
-        if AppleWebGrounding.debugRewriteFails { return (nil, false) }
+        if AppleWebGrounding.debugRewriteFails || UserDefaults.standard.bool(forKey: "DebugRewriteFails") { return (nil, false) }
         if UserDefaults.standard.bool(forKey: "StubOnDeviceModel") {
             // Stub: names the earlier topic and writes a STALE year (the year rule must take it out).
             return (turns.contains { $0.question.contains("Lakeview") } ? "Lakeview Observatory telescope status 2024" : nil, false)
@@ -132,7 +144,7 @@ extension WebEvidence {
     /// Where the on-device model is unavailable: one short call to the answering model (the Host's or the server's).
     @MainActor private static func modelRewrite(turns: [(question: String, answer: String)], latest: String) async -> String? {
         #if DEBUG
-        if AppleWebGrounding.debugRewriteFails { return nil }
+        if AppleWebGrounding.debugRewriteFails || UserDefaults.standard.bool(forKey: "DebugRewriteFails") { return nil }
         #endif
         switch ModelRouter.localActive {   // cloud keys first cut — the wording is the user's own model's job, never Claude's
         case .host, .ollama: break

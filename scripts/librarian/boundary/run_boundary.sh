@@ -9,7 +9,7 @@ zmodload zsh/datetime
 UDID=$1; APP=$2; OUT=${3:A}; PARTS=${4-chatboundary}; shift 4 2>/dev/null || shift 3
 H=${0:A:h:h:h:h}
 mkdir -p $OUT/fake; rm -f $OUT/fake/requests.jsonl $OUT/result.txt
-python3 $H/scripts/cloud/standin.py --port 8797 --delay 0.05 --log $OUT/standin.jsonl > $OUT/standin.log 2>&1 & SP=$!
+python3 $H/scripts/cloud/standin.py --port 8797 --delay ${DELAY:-0.15} --log $OUT/standin.jsonl > $OUT/standin.log 2>&1 & SP=$!
 python3 $H/scripts/librarian/boundary/fake_server.py 8798 $OUT/fake 8 30 > $OUT/fake.log 2>&1 & FP=$!
 for i in {1..40}; do curl -s -m 1 http://127.0.0.1:8797/v1/models -H 'x-api-key: sk-ant-standin-ok' >/dev/null && curl -s -m 1 http://127.0.0.1:8798/v1/models >/dev/null && break; sleep 0.5; done
 BID=com.doctorpresident.airpad

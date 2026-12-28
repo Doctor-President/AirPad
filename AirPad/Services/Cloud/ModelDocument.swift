@@ -181,9 +181,13 @@ struct ModelDocument: Sendable, Equatable {
     /// Part I (3) — the nearest line of printed words above a box with no field on its line (the section's heading), or nil.
     static func headingAbove(_ a: PDFAnnotation, page: PDFPage, widgets: [PDFAnnotation]) -> String? {
         let b = a.bounds, box = page.bounds(for: .mediaBox)
+        // s66: read from the first field on this box's line, so the second box in a row gets the whole heading too
+        // ("Rabbits" got "have you kept before?" when the band started 120 pt left of the box itself).
+        let rowMinX = widgets.filter { abs($0.bounds.midY - b.midY) < max(b.height, 8) }.map(\.bounds.minX).min() ?? b.minX
+        let left = max(box.minX, min(b.minX, rowMinX) - 120)
         var y = b.maxY + 1
         while y < min(box.maxY, b.maxY + 170) {
-            let band = CGRect(x: max(box.minX, b.minX - 120), y: y, width: min(box.maxX, b.maxX + 320) - max(box.minX, b.minX - 120), height: 12)
+            let band = CGRect(x: left, y: y, width: min(box.maxX, b.maxX + 320) - left, height: 12)
             y += 12
             if widgets.contains(where: { $0 !== a && $0.bounds.insetBy(dx: 0, dy: 2).intersects(band) }) { continue }
             guard let text = page.selection(for: band)?.string else { continue }

@@ -439,8 +439,10 @@ extension RebuildSelfTest {
               ModelDocument.fieldLabel(a, page: nil))
         let bare = PDFAnnotation(bounds: .zero, forType: .widget, withProperties: nil)
         bare.fieldName = "topmostSubform[0].Page1[0].c1_15[0]"
-        t.row("A4: with no tooltip and no words beside it, the short name (\"c1_15\"), never the full internal name",
-              ModelDocument.fieldLabel(bare, page: nil) == "c1_15", ModelDocument.fieldLabel(bare, page: nil))
+        // s66: Part I (3) made the form tool's numbering ("c1_15", like "Check Box 11") no name, so with nothing beside the
+        // field it is "A field with no label"; the fix-up 2 point of this row, never the full internal name, stands.
+        t.row("A4: with no tooltip and no words beside it, no internal name at all (\"c1_15\" is the tool's numbering)",
+              ModelDocument.fieldLabel(bare, page: nil) == "A field with no label", ModelDocument.fieldLabel(bare, page: nil))
     }
 
     /// Part I (3, T's check 12-27 step 9) — a form built the way common fillable sheets are: generic field names AND generic

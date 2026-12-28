@@ -313,13 +313,23 @@ final class ChatReading {
     }
     /// Review s67 1 — `leftOut`: questions whose exchange no longer goes to Claude (from the first that read an entry now
     /// Private); of those only the entries read whole count (they go again as held material), and their files and pictures don't.
-    func holding(_ chatID: UUID, keep: (String) -> Bool, leftOut: (String) -> Bool = { _ in false }) -> Holding {
+    /// ★ s68 (T's check, step 3 fault 2) — `toolReadsCarriedOnly` (Claude): an entry Claude read by tool counts only while a
+    /// request will carry it: it is the last question's (the next message carries it), or the question after carried it.
+    /// One whose next question didn't (another route answered it) is in no request: not counted ("the bar = what the next
+    /// request carries").
+    func holding(_ chatID: UUID, keep: (String) -> Bool, leftOut: (String) -> Bool = { _ in false },
+                 toolReadsCarriedOnly: Bool = false) -> Holding {
         guard let r = record(chatID) else { return Holding() }
         let dropped = Set(r.dropped ?? [])
         var h = Holding(), seen = Set<String>()
-        for q in r.questions {
+        for (i, q) in r.questions.enumerated() {
             let out = leftOut(q.id)
-            for read in q.reads + (q.toolReads ?? []) where !dropped.contains("entry:" + read.id) && keep(read.id) && (!out || read.whole) {
+            var tool = q.toolReads ?? []
+            if toolReadsCarriedOnly, i + 1 < r.questions.count {
+                let next = Set(r.questions[i + 1].reads.map(\.id))
+                tool = tool.filter { next.contains($0.id) }
+            }
+            for read in q.reads + tool where !dropped.contains("entry:" + read.id) && keep(read.id) && (!out || read.whole) {
                 if seen.insert("e" + read.id).inserted { h.entries.append(read.id) }
             }
             if out { continue }

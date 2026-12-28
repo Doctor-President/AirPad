@@ -281,6 +281,8 @@ extension AnthropicClient {
     #if DEBUG
     /// Every search-turn request body sent this launch (the self-test reads the loop's later steps).
     @MainActor static var debugBodies: [String] = []
+    /// s68 — every complete reply's usage this launch, as the stream reported it (the self-test sums a turn's requests).
+    @MainActor static var debugReplyUsages: [Usage] = []
     #endif
 
     enum BlockEvent: @unchecked Sendable {
@@ -335,6 +337,10 @@ extension AnthropicClient {
                         case .searchResults: continuation.yield(.searchResults)
                         case .none: break
                         case .done:
+                            #if DEBUG
+                            let u = a.reply.usage
+                            await MainActor.run { debugReplyUsages.append(u) }
+                            #endif
                             continuation.yield(.reply(a.reply)); continuation.finish(); return
                         }
                     }

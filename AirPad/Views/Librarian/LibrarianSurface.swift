@@ -2366,6 +2366,7 @@ struct LibrarianSurface: View {
                     .foregroundStyle(AppearancePalette.ink.opacity(0.9))
                     .lineLimit(1)
                 Spacer(minLength: 4)
+                ChatAnswerWaitingMark(chatID: chat.id)   // ★ amend 12-28e — an answer arrived while it wasn't open
                 Text(chat.updatedAt.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)))
                     .font(appFont.font(size: 12, relativeTo: .caption1))
                     .monospacedDigit()
@@ -2907,6 +2908,7 @@ struct LibrarianSurface: View {
                                     .foregroundStyle(AppearancePalette.ink.opacity(0.9))
                                     .lineLimit(1)
                                 Spacer(minLength: 4)
+                                ChatAnswerWaitingMark(chatID: chat.id)   // ★ amend 12-28e
                                 Text(chat.updatedAt.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)))
                                     .font(appFont.font(size: 12))
                                     .monospacedDigit()

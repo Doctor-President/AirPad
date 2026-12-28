@@ -124,6 +124,7 @@ private struct MacChatHistoryRow: View {
                         }
                     }
                     Spacer(minLength: 4)
+                    ChatAnswerWaitingMark(chatID: chat.id)   // ★ amend 12-28e — an answer arrived while it wasn't open
                     Text(chat.updatedAt.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)))
                         .font(appFont.font(size: 12))
                         .monospacedDigit()

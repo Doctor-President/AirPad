@@ -304,6 +304,7 @@
 		7A35344BA88803818AB82661 /* cinzelbold_msdf.png in Resources */ = {isa = PBXBuildFile; fileRef = A041B55F9CB72A7C37989EF0 /* cinzelbold_msdf.png */; };
 		7A36980AB2D45C9454C7C71F /* AirPadPro.storekit in Resources */ = {isa = PBXBuildFile; fileRef = 24E36764357B1A05ECCE72AC /* AirPadPro.storekit */; };
 		7A54DDA985E9378657A1DD3A /* MapKeysSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB005E7003D60ECEA47756D1 /* MapKeysSelfTest.swift */; };
+		7AB504D9D740E74629330E33 /* ChatBoundarySelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61E24CF576D7126744C338C0 /* ChatBoundarySelfTest.swift */; };
 		7B5E835B2655C01AC63A3F3C /* LibrarianPerfGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C2FF3FB474EB570C6F67185 /* LibrarianPerfGate.swift */; };
 		7CE4D30F31BD74E94FB87500 /* SpeechSynthesisService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4496FF91A72DB981ED791A85 /* SpeechSynthesisService.swift */; };
 		7D662BACA7CB206841C5BA3D /* CardSwipeRepro.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8D87927EAE11D669A11A825 /* CardSwipeRepro.swift */; };
@@ -350,6 +351,7 @@
 		8D99DC4617A52B993992A45E /* PlaybackAudioSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC64642A8AD34593133AC155 /* PlaybackAudioSession.swift */; };
 		8D9DC70840AFFFF47A8577FB /* ParityShots.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60D13A13B22F4512A523EB58 /* ParityShots.swift */; };
 		8DF5479C80E72F6CE5DCC035 /* SubstrateLayoutService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7917C14BA2EB5AE11F600CA0 /* SubstrateLayoutService.swift */; };
+		8E98CB63ECB8F56B234737F3 /* ChatStrayRepair.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EBE57C8E2B425299E2B9439 /* ChatStrayRepair.swift */; };
 		8EF1801F270A8006FF445404 /* ModelGroupsUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06DE79D3FC7022DB062F62C3 /* ModelGroupsUI.swift */; };
 		8F858857A22B2EBF7D206FCC /* PlusCaptureOverlap.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB2DFB50C4CBFDAC9D650DE9 /* PlusCaptureOverlap.swift */; };
 		8FAEAF61A466C4180D5B078D /* MLXLLM in Frameworks */ = {isa = PBXBuildFile; platformFilter = ios; productRef = FA212520B86966AE24E20B23 /* MLXLLM */; };
@@ -568,6 +570,7 @@
 		E855B37A6044791983F94EA7 /* ChatScrollTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 598F6B9C98A19CB9790BC2D7 /* ChatScrollTrace.swift */; };
 		E862499ADFEA34CD14EEC082 /* SubstrateInspectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F06786CD0AD508D09A0C5570 /* SubstrateInspectView.swift */; };
 		E8D006CA71DE8D95E381558D /* DisplayImageCacheSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF5C93035AD6BB8259562547 /* DisplayImageCacheSelfTest.swift */; };
+		E8D5B1BCB92A9513202498F0 /* ChatBoundary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A744AA5D91E55A8123F81E0 /* ChatBoundary.swift */; };
 		E948EC96426D4E50EA93D535 /* CloudBoundary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 161758190966C67EDC4363A1 /* CloudBoundary.swift */; };
 		E99562E5610FC634D94D7F84 /* SpeechEngineTesting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31C88155071A46620445C439 /* SpeechEngineTesting.swift */; };
 		E9CFDDDCF539C54F7C483DE8 /* TagSuggestionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C20470AE11E1FAF10AF1071 /* TagSuggestionService.swift */; };
@@ -894,6 +897,7 @@
 		6123D1D38AF585588EBDF3F2 /* CollectionCreationSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionCreationSheet.swift; sourceTree = "<group>"; };
 		613177CF17502A7D0A1B2388 /* LinkGalleryTile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkGalleryTile.swift; sourceTree = "<group>"; };
 		6150CF6FB6E8BBB89B1C5C8F /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		61E24CF576D7126744C338C0 /* ChatBoundarySelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatBoundarySelfTest.swift; sourceTree = "<group>"; };
 		62006856027D99AA9137F761 /* CloudViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudViews.swift; sourceTree = "<group>"; };
 		6289A3CF94BE7BDB6ED29753 /* MapRevealSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapRevealSelfTest.swift; sourceTree = "<group>"; };
 		62E2EC2958AAC24AD281B70D /* NodeGridTileTuning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NodeGridTileTuning.swift; sourceTree = "<group>"; };
@@ -1012,6 +1016,7 @@
 		995F37552165E2C50D1ACBA7 /* IPadRotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadRotation.swift; sourceTree = "<group>"; };
 		99AE7198F824D189DAD581EE /* LeverButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeverButton.swift; sourceTree = "<group>"; };
 		9A1192C01F48D65E220E33D0 /* MapPointerSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapPointerSelfTest.swift; sourceTree = "<group>"; };
+		9A744AA5D91E55A8123F81E0 /* ChatBoundary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatBoundary.swift; sourceTree = "<group>"; };
 		9AA8521DD3D6E9D3A98EF6EB /* TodayCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayCardView.swift; sourceTree = "<group>"; };
 		9C20470AE11E1FAF10AF1071 /* TagSuggestionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagSuggestionService.swift; sourceTree = "<group>"; };
 		9C251DE310E145E9E3E534A4 /* CollectionColorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionColorSheet.swift; sourceTree = "<group>"; };
@@ -1022,6 +1027,7 @@
 		9D21AB3DEE91993C6F039833 /* AirPad.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = AirPad.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9DAEEF9F206E0E4AC282F605 /* ChatTranscriptRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatTranscriptRow.swift; sourceTree = "<group>"; };
 		9E032C1B2689291EB503F150 /* blobs.wgsl */ = {isa = PBXFileReference; path = blobs.wgsl; sourceTree = "<group>"; };
+		9EBE57C8E2B425299E2B9439 /* ChatStrayRepair.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStrayRepair.swift; sourceTree = "<group>"; };
 		9F3E8A865C93E644AEFCF299 /* ComputedFactsSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComputedFactsSelfTest.swift; sourceTree = "<group>"; };
 		9F73B6E69C451D7E42EC38C6 /* LiveVoiceRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoiceRecorder.swift; sourceTree = "<group>"; };
 		9F80DE86F1815E23480D93B5 /* GoodFlow-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "GoodFlow-Bridging-Header.h"; sourceTree = "<group>"; };
@@ -1629,10 +1635,12 @@
 		3CE3C621B79444C7292BABAE /* Chat */ = {
 			isa = PBXGroup;
 			children = (
+				9A744AA5D91E55A8123F81E0 /* ChatBoundary.swift */,
 				C35140138304B4308B90A0F6 /* ChatPinning.swift */,
 				911C0F44FEBAE77AA39BAE9B /* ChatProvenance.swift */,
 				598F6B9C98A19CB9790BC2D7 /* ChatScrollTrace.swift */,
 				0C38EEC0DB9F051F85839CCE /* ChatSession.swift */,
+				9EBE57C8E2B425299E2B9439 /* ChatStrayRepair.swift */,
 				D1771D5B4CE8299489D6EDF3 /* ChatTable.swift */,
 				BDC4C16B56698F279465B01A /* ChatTableSelfTest.swift */,
 				8E377DA84FC9332E02C687FB /* ChatTranscript.swift */,
@@ -2139,6 +2147,7 @@
 			isa = PBXGroup;
 			children = (
 				A3AE0804BEA1A4A8681A9FA9 /* AnthropicClient.swift */,
+				61E24CF576D7126744C338C0 /* ChatBoundarySelfTest.swift */,
 				C1FCB94717790FA39A8592B9 /* ChatRemembersSelfTest.swift */,
 				4B4404FC33DBA9D080C0A76E /* ClaudeChat.swift */,
 				1FE28F10E055F88DF23C911B /* ClaudeRoute.swift */,
@@ -2670,6 +2679,8 @@
 				B0413B9A6B947367B02E462E /* CardTuning.swift in Sources */,
 				17F85DF35043F1C03EB655BD /* CaretMeasure.swift in Sources */,
 				B11CC0100B96616EFF31AF9F /* CatalogCard.swift in Sources */,
+				E8D5B1BCB92A9513202498F0 /* ChatBoundary.swift in Sources */,
+				7AB504D9D740E74629330E33 /* ChatBoundarySelfTest.swift in Sources */,
 				40E9C78B407BED0018A5D607 /* ChatPinning.swift in Sources */,
 				8A76ED065850611081857D3C /* ChatProvenance.swift in Sources */,
 				C007CEFB76EFADD93D32BEE2 /* ChatReading.swift in Sources */,
@@ -2677,6 +2688,7 @@
 				E855B37A6044791983F94EA7 /* ChatScrollTrace.swift in Sources */,
 				EC2D01F833BB64A23B8CEC24 /* ChatSession.swift in Sources */,
 				9394B0EF8F3F438C1397995A /* ChatStore.swift in Sources */,
+				8E98CB63ECB8F56B234737F3 /* ChatStrayRepair.swift in Sources */,
 				BDE1A97926919AFD785F9188 /* ChatTable.swift in Sources */,
 				A4118547F7A788C436020011 /* ChatTableSelfTest.swift in Sources */,
 				915B830CFFFC2611CD365776 /* ChatTranscript.swift in Sources */,

@@ -146,6 +146,11 @@ final class ChatSession {
         /// Librarian rebuild step 5 (web map (c)) — the web results behind this answer (the cited first, at most
         /// `carriedSourceLimit`), so the next question can see them ("what about the second one?"). Nil when none.
         var webSources: [ToolLink]?
+        /// ★ Amend 12-28e — the chat this message was asked or answered in, stamped when a turn adds it
+        /// (`ChatBoundary.stamp`). Every request a chat assembles takes only its own (`ChatBoundary.own`); one stamped with
+        /// another chat's id is refused and logged. Nil on messages saved before this build and on rows the app adds
+        /// outside a turn: those belong to the chat whose file holds them (nothing else can be known of them).
+        var chatID: UUID?
 
         init(id: UUID = UUID(), role: Role, text: String, citations: [Citation]? = nil, readReceipt: ReadReceipt? = nil, activity: ToolActivity? = nil, isPartial: Bool? = nil, requestID: String? = nil, generalKnowledge: Bool? = nil, declined: Bool? = nil, modelText: String? = nil, systemPrompt: String? = nil, threadStart: UUID? = nil) {
             self.declined = declined
@@ -188,7 +193,13 @@ final class ChatSession {
     /// Identity of the current chat. Survives encode/decode so a
     /// resumed conversation upserts onto its own record rather than
     /// creating duplicates. Reset to a fresh UUID on `reset()`.
-    var id: UUID = UUID()
+    /// ★ Amend 12-28e — `liveID` is the chat on screen; `id` is that, except inside a running turn, where it is the chat the
+    /// turn was asked in (`ChatTurnScope`, ChatBoundary.swift): a turn whose chat was left keeps writing to its own chat.
+    var liveID: UUID = UUID()
+    var id: UUID {
+        get { turnChatID ?? liveID }
+        set { liveID = newValue }
+    }
     /// First-message wall-clock. Stable across resumes so the chats
     /// list (step 2) can group by day. Reset on `reset()`.
     var createdAt: Date = Date()
@@ -213,15 +224,36 @@ final class ChatSession {
     /// Permanent transcript. Each completed turn appends one user message
     /// then one assistant message; `streamingText` is the in-flight tail
     /// that hasn't been committed yet.
-    private(set) var messages: [Message] = []
+    private var liveMessages: [Message] = []
+    /// ★ Amend 12-28e — inside a turn whose chat is no longer on screen, its own chat's messages (the parked side); a new
+    /// message a turn adds is stamped with the turn's chat id (`Message.chatID`).
+    private(set) var messages: [Message] {
+        get {
+            guard let t = turnChatID, t != liveID else { return liveMessages }
+            return parked?.chat == t ? parked!.messages : []   // fail closed: never another chat's messages
+        }
+        set {
+            let v = ChatBoundary.stamp(newValue, old: messages, chat: turnChatID)
+            guard let t = turnChatID, t != liveID else { liveMessages = v; return }
+            if parked?.chat == t { parked!.messages = v } else { ChatBoundary.log("a turn's write for a chat neither open nor parked was dropped") }
+        }
+    }
     /// True while a response is streaming in. The view uses this to swap
     /// the send glyph for a streaming indicator and disable input.
-    private(set) var isStreaming: Bool = false
+    private var liveStreaming: Bool = false
+    private(set) var isStreaming: Bool {
+        get { inParkedTurn ? (parked?.isStreaming ?? false) : liveStreaming }
+        set { if inParkedTurn { parked?.isStreaming = newValue } else { liveStreaming = newValue } }
+    }
     /// live-28 (1) — why the in-flight answer is being stopped (a cap, or the user's Stop); nil while it runs freely.
     private(set) var stopRequest: AnswerCap.Stop?
     /// The task running the current turn when it was started with `startTurn` (the Ask bars), so Stop and the turn
     /// limit can cancel it even while the Mac is still reading the packet (no token has arrived to check against).
-    private var turnTask: Task<Void, Never>?
+    private var liveTurnTask: Task<Void, Never>?
+    private var turnTask: Task<Void, Never>? {
+        get { inParkedTurn ? parked?.task : liveTurnTask }
+        set { if inParkedTurn { parked?.task = newValue } else { liveTurnTask = newValue } }
+    }
     /// The turn limit's timer (`AnswerCap.wallClockSeconds`).
     private var turnWatchdog: Task<Void, Never>?
     /// The loop guard for a search turn's answer (its deltas arrive on a `@Sendable` callback, so it lives here).
@@ -233,7 +265,13 @@ final class ChatSession {
         // when the user leaves keeps running, so its request forms and is handed over (round 2, run 2: the app froze in
         // the first step and nothing was handed over). Given back when the turn's work returns (or iOS ends it).
         let prep = WalkAway.holdForTurn()
-        turnTask = Task { await work(); WalkAway.release(prep) }
+        // ★ Amend 12-28e — the turn is bound to the chat it was asked in (`bound`): if that chat is left while it runs, it
+        // goes on writing to its own chat, never to the one opened; a turn in another chat waits for it.
+        // The chat is taken NOW (the question was asked here), so a chat opened before the task starts can't take it.
+        let chat = liveID
+        let claimed = turnChatID == nil && runningTurnChat == nil
+        if claimed { runningTurnChat = chat }
+        turnTask = Task { await self.bound(chat: chat, claimed: claimed) { await work() }; WalkAway.release(prep) }
     }
 
     /// Librarian rebuild step 4 — the plan card waiting for the user (nil when none). The transcript shows it in the
@@ -246,6 +284,8 @@ final class ChatSession {
     /// Show `card` and wait for Send / Read them all / Cancel. A Stop (or the turn ending) while it waits = Cancel.
     private func awaitPlan(_ card: PlanCard) async -> PlanCard.Choice {
         if let auto = PlanCard.autoChoice { lastPlan = (card, auto); return auto }
+        // ★ Amend 12-28e — a turn whose chat was left never shows its card in the chat on screen: nothing is sent.
+        if inParkedTurn { ChatBoundary.log("a card for a chat that was left: cancelled, nothing sent"); lastPlan = (card, .cancel); return .cancel }
         let choice: PlanCard.Choice = await withTaskCancellationHandler {
             await withCheckedContinuation { c in
                 planContinuation = c
@@ -324,7 +364,11 @@ final class ChatSession {
     /// foreground (fetching the full answer to replace a dropped partial). Distinct
     /// from `isStreaming` (a new turn): the view shows a quiet "Resuming…" state on the
     /// partial bubble and disables input, without mounting a fresh streaming tail.
-    private(set) var isResuming: Bool = false
+    private var liveResuming: Bool = false
+    private(set) var isResuming: Bool {
+        get { inParkedTurn ? (parked?.isResuming ?? false) : liveResuming }
+        set { if inParkedTurn { parked?.isResuming = newValue } else { liveResuming = newValue } }
+    }
     /// In-flight assistant delta. Drained into a new `.assistant` message
     /// at stream end and reset to "".
     private(set) var streamingText: String = ""
@@ -427,7 +471,11 @@ final class ChatSession {
     /// the question, so after Return the field was empty and the question nowhere for 1.5–2.5 s (Mac, 284 entries,
     /// measured with real keys). Set by the Ask bars (`showPendingQuestion`); every place that adds the user message
     /// clears it in the same step, so the bubble never shows twice; `endPendingQuestion` covers a turn that adds nothing.
-    private(set) var pendingUser: String? = nil
+    private var livePendingUser: String? = nil
+    private(set) var pendingUser: String? {
+        get { inParkedTurn ? parked?.pendingUser : livePendingUser }
+        set { if inParkedTurn { parked?.pendingUser = newValue } else { livePendingUser = newValue } }
+    }
 
     /// The Ask bars: show `text` as the question's bubble now (nothing while an answer streams or another question reads).
     func showPendingQuestion(_ text: String) {
@@ -452,7 +500,11 @@ final class ChatSession {
     /// Rendered as a transient inline banner (with retry), not an assistant
     /// turn. Cleared when a new send starts, on `reset()`, and on
     /// `clearError()` / `retryLastUserTurn()`.
-    private(set) var lastError: String? = nil
+    private var liveLastError: String? = nil
+    private(set) var lastError: String? {
+        get { inParkedTurn ? parked?.lastError : liveLastError }
+        set { if inParkedTurn { parked?.lastError = newValue } else { liveLastError = newValue } }
+    }
 
     /// Persistence seam. Wired once by AppRouter after both this session
     /// and the store exist. Weak so AppRouter remains the sole owner —
@@ -491,7 +543,11 @@ final class ChatSession {
     /// titles the user has already seen). Reset to `false` in
     /// `reset()` / `startNew()`.
     @ObservationIgnored
-    private var didGenerateTitle: Bool = false
+    private var liveDidGenerateTitle: Bool = false
+    private var didGenerateTitle: Bool {
+        get { inParkedTurn ? (parked?.didGenerateTitle ?? true) : liveDidGenerateTitle }
+        set { if inParkedTurn { parked?.didGenerateTitle = newValue } else { liveDidGenerateTitle = newValue } }
+    }
 
     /// Brief BY — suppress the background title-generation chat. Default OFF (normal chats title
     /// themselves). The residency GAUNTLET sets it on its throwaway sessions: title-gen fires a small
@@ -651,7 +707,7 @@ final class ChatSession {
             let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
             // Part K (K4) — exchanges left out with "Continue without it" aren't sent on this lane either.
             let notSent = Set(ChatReading.shared.record(id)?.dropped ?? [])
-            let h = Self.cloudHistory(priorTurns.filter { !notSent.contains(Self.notSentKey($0.id)) }, privateIDs: privateIDs, ledger: CloudLedger.shared)
+            let h = Self.cloudHistory(priorTurns.filter { !notSent.contains(Self.notSentKey($0.id)) }, privateIDs: privateIDs, ledger: CloudLedger.shared, chat: id)
             history = h.turns.map { ["role": $0.role, "content": $0.content] }
             cloudTurns = h.turns
             cloudDropped = h.dropped
@@ -662,7 +718,7 @@ final class ChatSession {
             history = p.turns.map { ["role": $0.role, "content": $0.content] }
             if !p.newlySetAside.isEmpty { noteSetAside(p, before: userID) }
         } else {
-            history = Self.historyWire(priorTurns, replayFrom: replayFrom, reserveChars: systemPrompt.count + modelText.count, windowTokens: numCtx)
+            history = Self.historyWire(priorTurns, replayFrom: replayFrom, reserveChars: systemPrompt.count + modelText.count, windowTokens: numCtx, chat: id)
         }
         // Part F (4.4) — Apple's model: the request fitted to its window by its own token counter (the last exchange whole,
         // the earlier part as a short summary), with ruling 6's line the first time this chat is shortened.
@@ -854,6 +910,9 @@ final class ChatSession {
                     if prefillNotice != nil { prefillNotice = nil }   // BW5 — the first token replaces the "Reading…" line
                     appendAnswerDelta(t)   // routes a leaked chain-of-thought to the Thought-process block, keeps the answer clean
                     walkAway.progress(chars: streamingText.count)
+                    #if DEBUG
+                    await debugMidTurnPoint()   // ★ amend 12-28e — the chat-boundary rows
+                    #endif
                     if streamingText.count - lastPersistedLength >= Self.partialPersistThreshold {
                         lastPersistedLength = streamingText.count
                         flush()
@@ -1118,11 +1177,13 @@ final class ChatSession {
     /// the exact packets they sent, so the request extends the previous one byte-for-byte (Ollama's prompt cache). If
     /// the replay wouldn't fit the window (≈ 3 chars/token, minus `reserveChars` and ~2k tokens for the answer), nothing
     /// is replayed. Activity rows are not chat turns.
-    nonisolated static func historyWire(_ msgs: [Message], replayFrom: UUID?, reserveChars: Int, windowTokens: Int) -> [ModelRouter.WireMessage] {
-        historyPlan(msgs, replayFrom: replayFrom, reserveChars: reserveChars, windowTokens: windowTokens).turns.map { ["role": $0.role, "content": $0.content] }
+    nonisolated static func historyWire(_ msgs: [Message], replayFrom: UUID?, reserveChars: Int, windowTokens: Int, chat: UUID? = nil) -> [ModelRouter.WireMessage] {
+        historyPlan(msgs, replayFrom: replayFrom, reserveChars: reserveChars, windowTokens: windowTokens, chat: chat).turns.map { ["role": $0.role, "content": $0.content] }
     }
-    nonisolated static func historyPlan(_ msgs: [Message], replayFrom: UUID?, reserveChars: Int, windowTokens: Int)
+    /// ★ Amend 12-28e — `chat`: the chat this request is for; only its messages go (`ChatBoundary.own`).
+    nonisolated static func historyPlan(_ msgs: [Message], replayFrom: UUID?, reserveChars: Int, windowTokens: Int, chat chatID: UUID? = nil)
         -> (turns: [(role: String, content: String)], packets: [String]) {
+        let msgs = ChatBoundary.own(msgs, chat: chatID, path: "history")
         // live-23 (5b) — a declined turn and the question that drew it never go back to the model (a refusal in the
         // history made Apple Intelligence repeat it, verbatim, on unrelated follow-ups).
         let chat = withoutDeclined(msgs.filter { $0.role != .activity })
@@ -1156,7 +1217,8 @@ final class ChatSession {
     }
     static let carriedHistoryLimit = 5
     /// Part A — everything the user typed in this chat (the Private check's exemption: their own words are theirs to send).
-    var typedInChat: [String] { messages.filter { $0.role == .user }.map(\.text) + [pendingUser].compactMap { $0 } }
+    /// ★ Amend 12-28e — only this chat's questions are his words here (a question stamped with another chat isn't).
+    var typedInChat: [String] { messages.filter { $0.role == .user && ($0.chatID == nil || $0.chatID == id) }.map(\.text) + [pendingUser].compactMap { $0 } }
     /// The answer whose sources go with the next question: the last answer, if it came from a search.
     nonisolated static func sourcedLastAnswer(_ chat: [Message]) -> UUID? {
         guard let last = chat.last(where: { $0.role == .assistant }), last.webSources?.isEmpty == false else { return nil }
@@ -1190,8 +1252,9 @@ final class ChatSession {
     /// when it can't say what its packet read (a packet noted on another device or before this build), when an answer
     /// cites a private entry, or when a cloud answer read one. Everything after is left out too because a later answer
     /// (a local model's, written while private entries were showing) can quote what an earlier turn read.
-    nonisolated static func cloudHistory(_ msgs: [Message], privateIDs: Set<String>, ledger: CloudLedgerReading)
+    nonisolated static func cloudHistory(_ msgs: [Message], privateIDs: Set<String>, ledger: CloudLedgerReading, chat chatID: UUID? = nil)
         -> (turns: [CloudDraft.Turn], dropped: Int) {
+        let msgs = ChatBoundary.own(msgs, chat: chatID, path: "Claude, plain")   // ★ amend 12-28e — the guard
         let chat = withoutDeclined(msgs.filter { $0.role != .activity })
         let sourced = sourcedLastAnswer(chat)
         var turns: [CloudDraft.Turn] = []
@@ -1280,7 +1343,8 @@ final class ChatSession {
                                           bytes: (String) -> Data? = { ChatCarryCache.get($0) },
                                           snapshot: (UUID) -> [ChatReadingRecord.AsideLine]? = { _ in nil },
                                           ceilingTokens: Int = claudeCeilingTokens,
-                                          heldTexts: [String: HeldText] = [:]) -> ClaudeCarry {
+                                          heldTexts: [String: HeldText] = [:], chat chatID: UUID? = nil) -> ClaudeCarry {
+        let msgs = ChatBoundary.own(msgs, chat: chatID, path: "Claude")   // ★ amend 12-28e — the guard: this chat's messages only
         // ★ Review fix 14 — the ~150k-token ceiling on what a Claude chat carries. Over it, the oldest reading is set aside:
         // its question's message keeps one line per entry (number, title, summary) and the question, without its pictures
         // and files. What is set aside is sticky (the sidecar's "c:<question id>"), so the cached front stays the same from
@@ -1657,6 +1721,7 @@ final class ChatSession {
     func carriedPlan(_ msgs: [Message], reserveChars: Int, windowTokens: Int) -> SmallModelCarry.Plan {
         let aside = Set((ChatReading.shared.record(id)?.setAside ?? []).compactMap { $0.hasPrefix("q:") ? UUID(uuidString: String($0.dropFirst(2))) : nil })
         let compact = carryCompact ?? { _ in nil }
+        let msgs = ChatBoundary.own(msgs, chat: id, path: "server/Mac carry")   // ★ amend 12-28e — the guard
         return SmallModelCarry.plan(msgs, reserveChars: reserveChars, windowTokens: windowTokens, setAside: aside, compact: compact)
     }
     /// The packets a server/Mac follow-up would carry whole (what a new packet may point back to).
@@ -1711,7 +1776,7 @@ final class ChatSession {
 
     /// The packets a follow-up replaying from `threadStart` would carry (empty when they wouldn't fit).
     func replayedPackets(from threadStart: UUID, reserveChars: Int, windowTokens: Int) -> [String] {
-        Self.historyPlan(messages, replayFrom: threadStart, reserveChars: reserveChars, windowTokens: windowTokens).packets
+        Self.historyPlan(messages, replayFrom: threadStart, reserveChars: reserveChars, windowTokens: windowTokens, chat: id).packets
     }
 
     /// Step 5 (web map (c)) — what an answer keeps of its search for the next question: the sources it cited first (by
@@ -1852,8 +1917,9 @@ final class ChatSession {
                 // OpenAI working-set (system + prior chat turns + this turn). Activity
                 // rows are display-only — skipped here.
                 var working: [[String: Any]] = [["role": "system", "content": systemPrompt]]
-                let sourced = Self.sourcedLastAnswer(Array(messages.dropLast()))
-                for m in messages.dropLast() where m.role == .user || m.role == .assistant {
+                let prior = ChatBoundary.own(Array(messages.dropLast()), chat: id, path: "search loop")   // ★ amend 12-28e — the guard
+                let sourced = Self.sourcedLastAnswer(prior)
+                for m in prior where m.role == .user || m.role == .assistant {
                     working.append(["role": m.role == .user ? "user" : "assistant",
                                     "content": m.id == sourced ? Self.historyText(m, carrySources: true) : m.text])
                 }
@@ -2268,7 +2334,7 @@ final class ChatSession {
     func claudeCarry(deletedIDs: Set<String>, onDevice: Set<String>, heldTexts: [String: HeldText] = [:]) async -> ClaudeCarry {
         let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
         let c = Self.claudeHistory(messages, record: ChatReading.shared.record(id), privateIDs: privateIDs, deletedIDs: deletedIDs,
-                                   ledger: CloudLedger.shared, onDevice: onDevice, snapshot: asideSnapshot ?? { _ in nil }, heldTexts: heldTexts)
+                                   ledger: CloudLedger.shared, onDevice: onDevice, snapshot: asideSnapshot ?? { _ in nil }, heldTexts: heldTexts, chat: id)
         noteOlderVersion(c)
         return c
     }
@@ -2326,7 +2392,7 @@ final class ChatSession {
             $0.hasPrefix(Self.claudeAsidePrefix) ? UUID(uuidString: String($0.dropFirst(Self.claudeAsidePrefix.count))) : nil })
         var carry = Self.claudeHistory(priorTurns, record: ChatReading.shared.record(id), privateIDs: privateIDs,
                                        deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil },
-                                       ceilingTokens: ceiling, heldTexts: t.heldTexts)
+                                       ceilingTokens: ceiling, heldTexts: t.heldTexts, chat: id)
         if !carry.newAsideLines.isEmpty { ChatReading.shared.noteAsideLines(chat: id, carry.newAsideLines) }   // R2-4
         // ★ Part C fix (s67) — what the ceiling set aside is remembered (sticky) and said in the chat only when the request
         // goes with what the chat read (below, after the card and the re-check), never on Cancel or "Continue without them".
@@ -2389,7 +2455,7 @@ final class ChatSession {
             // one, a carried packet's entry, a carried entry picture) is left out, the rebuilt request is checked again, and
             // the rest goes; the answer says so under it. Anything the user attached or pointed at stops and asks (K3).
             let carriedReads = carry.readEntries
-            let chatTyped = priorTurns.filter { $0.role == .user }.map(\.text)
+            let chatTyped = priorTurns.filter { $0.role == .user && ($0.chatID == nil || $0.chatID == id) }.map(\.text)   // ★ amend 12-28e
             func makeDraft(_ w: PrivateWork, listed: [CloudReadEntry]? = nil) -> CloudDraft {
                 var rd = listed ?? carriedReads
                 for r in w.packetReads where !rd.contains(where: { $0.nodeID == r.nodeID }) { rd.append(r) }
@@ -2523,7 +2589,7 @@ final class ChatSession {
                     }
                     var fresh = Self.claudeHistory(priorTurns, record: asidePlanned, privateIDs: unionPrivate,
                                                    deletedIDs: t.deletedIDs, ledger: CloudLedger.shared, onDevice: t.onDevice, snapshot: asideSnapshot ?? { _ in nil },
-                                                   ceilingTokens: ceiling, heldTexts: t.heldTexts)
+                                                   ceilingTokens: ceiling, heldTexts: t.heldTexts, chat: id)
                     let bareNow = !t.carryMaterial || choice == .withoutLibrary
                     if bareNow {
                         fresh.turns = fresh.turns.map { $0.role == "user" ? CloudDraft.Turn(role: "user", content: $0.typed.first ?? $0.content, typed: $0.typed, sourceIDs: $0.sourceIDs) : $0 }
@@ -2619,6 +2685,9 @@ final class ChatSession {
                         if prefillNotice != nil { prefillNotice = nil }
                         appendAnswerDelta(x)
                         walkAway.progress(chars: streamingText.count)
+                        #if DEBUG
+                        await debugMidTurnPoint()
+                        #endif
                         if toolRunaway.feed(x) { walkAwayEndWhy = walkAwayEndWhy ?? "the loop guard"; stopRequest = stopRequest ?? .tooLong }
                     case .toolStarted(let name, _):
                         prefillNotice = Self.toolStatus(name, [:]) ?? "Looking it up…"
@@ -3349,12 +3418,24 @@ final class ChatSession {
     /// ★ C4a — the model the banner offers to load ("Load and ask"), set only when the ask failed because
     /// that model isn't loaded and the app did NOT load it (Hands-on, or the load itself failed). nil for
     /// every other error. Read only while `lastError` is showing.
-    private(set) var loadOfferTag: String? = nil
+    private var liveLoadOfferTag: String? = nil
+    private(set) var loadOfferTag: String? {
+        get { inParkedTurn ? parked?.loadOfferTag : liveLoadOfferTag }
+        set { if inParkedTurn { parked?.loadOfferTag = newValue } else { liveLoadOfferTag = newValue } }
+    }
     /// Vision amend (c) — the last error is a Claude key problem (the banner offers "Open Claude settings").
-    private(set) var claudeKeyError = false
+    private var liveClaudeKeyError = false
+    private(set) var claudeKeyError: Bool {
+        get { inParkedTurn ? (parked?.claudeKeyError ?? false) : liveClaudeKeyError }
+        set { if inParkedTurn { parked?.claudeKeyError = newValue } else { liveClaudeKeyError = newValue } }
+    }
     /// ★ Part K (K3) — the Private check stopped this question: what it matched (named on this screen only) and the way on.
     /// The banner offers "Continue without it" and "Open the entry", never Retry (the same request would stop again).
-    private(set) var privateStop: PrivateStop? = nil
+    private var livePrivateStop: PrivateStop? = nil
+    private(set) var privateStop: PrivateStop? {
+        get { inParkedTurn ? parked?.privateStop : livePrivateStop }
+        set { if inParkedTurn { parked?.privateStop = newValue } else { livePrivateStop = newValue } }
+    }
     /// ★ Review fix R3-3 — the stop, while it is still the current one: made for the chat's last question, on Claude. A stop
     /// over a newer question (any route), or after the route left Claude, is stale and never shown or acted on.
     var currentPrivateStop: PrivateStop? {
@@ -3393,7 +3474,8 @@ final class ChatSession {
     /// C4a — the banner's "Load and ask": load the offered model through the picker's own funnel (so it
     /// becomes the pick, exactly as if chosen in the sheet), then re-ask the same question. A failed load
     /// shows the Host's reason instead.
-    func loadAndAsk() async {
+    func loadAndAsk() async { await bound { await self.loadAndAskBound() } }   // ★ amend 12-28e — bound to its chat
+    private func loadAndAskBound() async {
         guard let tag = loadOfferTag, !isStreaming else { return }
         let catalog = HostCatalog.shared
         await catalog.load(tag)
@@ -3471,7 +3553,8 @@ final class ChatSession {
         return (i, messages[(i + 1)...].contains { $0.role == .assistant })
     }
 
-    func retryLastUserTurn() async {
+    func retryLastUserTurn() async { await bound { await self.retryLastUserTurnBound() } }   // ★ amend 12-28e — bound to its chat
+    private func retryLastUserTurnBound() async {
         guard !isStreaming, let ex = lastExchange(), !ex.answered else {
             RetryTrace.note("Retry rejected: \(isStreaming ? "a turn is streaming" : "no unanswered question")", rows: messages)
             lastError = nil
@@ -3506,7 +3589,8 @@ final class ChatSession {
     /// if the transcript doesn't end in an assistant turn. Does NOT reset
     /// `didGenerateTitle` — the chat is already titled and send()'s title
     /// hook is a no-op once that guard is set, so regenerate never re-titles.
-    func regenerateLast() async {
+    func regenerateLast() async { await bound { await self.regenerateLastBound() } }   // ★ amend 12-28e — bound to its chat
+    private func regenerateLastBound() async {
         guard !isStreaming else { RetryTrace.note("↻ rejected: a turn is streaming", rows: messages); return }
         guard messages.last?.role == .assistant, let ex = lastExchange(), ex.answered else {
             RetryTrace.note("↻ rejected: the chat doesn't end in an answered question", rows: messages); return
@@ -3531,7 +3615,16 @@ final class ChatSession {
 
     /// Stop the running turn because it was handed to the system or iOS ended its time; what arrived is kept and the
     /// turn's line says why.
-    func walkAwayStop(_ reason: AnswerCap.Stop, why: String, note: String? = nil) {
+    func walkAwayStop(_ reason: AnswerCap.Stop, why: String, note: String? = nil, chat: UUID? = nil) {
+        // ★ Amend 12-28e — the turn of a chat that was left (parked): stopped there; it saves its own chat as it ends.
+        if let chat, chat != liveID, turnChatID == nil, let p = parked, p.chat == chat {
+            guard p.isStreaming else { return }
+            walkAwayEndWhy = walkAwayEndWhy ?? why
+            inflightCut = (reason, note)
+            if stopRequest == nil { stopRequest = reason }
+            p.task?.cancel()
+            return
+        }
         guard isStreaming else { return }
         walkAwayEndWhy = walkAwayEndWhy ?? why
         // Saved now, stopped and with its line: after iOS ends the background time it may end AirPad before the turn
@@ -3545,6 +3638,11 @@ final class ChatSession {
 
     /// A line under the answer saying what happened around leaving.
     func walkAwayNote(messageID: UUID, _ note: String) {
+        // ★ Amend 12-28e — outside its turn, the answer of a chat that was left is found in that chat (parked), never here.
+        if turnChatID == nil, let k = parked?.messages.lastIndex(where: { $0.id == messageID && $0.role == .assistant }) {
+            parked?.messages[k].walkAwayNote = note
+            return
+        }
         guard let i = messages.lastIndex(where: { $0.id == messageID && $0.role == .assistant }) else { return }
         messages[i].walkAwayNote = note
         flush()
@@ -3636,7 +3734,8 @@ final class ChatSession {
     /// shrinks → no flicker), then clear `isPartial`. A 404 (held expired/consumed) or any
     /// error leaves the partial + its "Continue" re-prompt fallback intact — never a
     /// banner. Idempotent + guarded (safe to call from both scenePhase and send()).
-    func resumeHeldIfNeeded() async {
+    func resumeHeldIfNeeded() async { await bound { await self.resumeHeldIfNeededBound() } }   // ★ amend 12-28e — bound to its chat
+    private func resumeHeldIfNeededBound() async {
         WalkAway.applyPending(to: self)   // an answer that finished in the background while this chat was away
         WalkAway.Reconcile.check(self)     // fix-up 1 — a handed-over answer that isn't arriving is asked again here
         guard !isStreaming, !isResuming else { return }
@@ -3710,7 +3809,8 @@ final class ChatSession {
     /// generation — that is the Host finish-and-hold + resume arc (next). No-op
     /// unless the transcript ends in a partial assistant turn preceded by its
     /// user turn. Regenerate remains the robust fallback if a continuation drifts.
-    func continuePartial() async {
+    func continuePartial() async { await bound { await self.continuePartialBound() } }   // ★ amend 12-28e — bound to its chat
+    private func continuePartialBound() async {
         guard !isStreaming,
               let last = messages.last,
               last.role == .assistant,
@@ -3813,6 +3913,7 @@ final class ChatSession {
     /// so the next turn starts a brand-new record.
     func reset() {
         flush()
+        parkRunningTurn()   // ★ amend 12-28e — a turn still running goes on in its own chat
         messages = []
         streamingText = ""
         pendingUser = nil
@@ -3844,6 +3945,9 @@ final class ChatSession {
     /// user has just explicitly opened.
     func load(_ chat: Chat) {
         flush()
+        // ★ Amend 12-28e — back to the chat whose turn is still running: it comes back as it is (streaming, its question).
+        if parked?.chat == chat.id { unparkTurn(); return }
+        parkRunningTurn()   // leaving a chat whose turn runs: the turn goes on in its own chat
         id = chat.id
         createdAt = chat.createdAt
         messages = chat.messages
@@ -3859,7 +3963,111 @@ final class ChatSession {
         didGenerateTitle = true
         // The opened chat is now the active session → resume it next launch.
         Self.persistedActiveChatID = id.uuidString
+        chatOpened()   // ★ amend 12-28e — an answer that waited for this chat
     }
+
+    // MARK: - ★ Amend 12-28e: a turn belongs to the chat it was asked in
+
+    /// The turn running on this session, by the chat it was asked in (set by `bound`).
+    @ObservationIgnored var runningTurnChat: UUID?
+    /// A turn whose chat was left while it ran: its chat's state, written by the turn until it ends.
+    @ObservationIgnored var parked: ChatTurnSide?
+
+    /// Leaving the open chat while its turn runs: that chat's state moves aside (the turn keeps writing to it) and the
+    /// session is clean for the chat being opened. A card waiting for Send is cancelled (nothing is sent).
+    private func parkRunningTurn() {
+        guard let running = runningTurnChat, running == liveID, turnChatID == nil || turnChatID == liveID else { return }
+        if pendingPlan != nil { answerPlan(.cancel) }
+        parked = ChatTurnSide(chat: liveID, messages: liveMessages, isStreaming: liveStreaming, isResuming: liveResuming,
+                              lastError: liveLastError, privateStop: livePrivateStop, claudeKeyError: liveClaudeKeyError,
+                              loadOfferTag: liveLoadOfferTag, pendingUser: livePendingUser, createdAt: createdAt, room: room,
+                              workingSet: workingSet, didGenerateTitle: liveDidGenerateTitle, task: liveTurnTask,
+                              lastAnswerAtPark: liveMessages.last(where: { $0.role == .assistant })?.id)
+        liveStreaming = false; liveResuming = false; liveLastError = nil; livePrivateStop = nil; liveClaudeKeyError = false
+        liveLoadOfferTag = nil; livePendingUser = nil; liveTurnTask = nil
+        ChatBoundary.log("a chat was left while its answer was still being written: the answer goes on in its own chat")
+    }
+
+    /// Back to the chat whose turn still runs: it is the open chat again, as the turn left it.
+    private func unparkTurn() {
+        guard let p = parked else { return }
+        parked = nil
+        liveID = p.chat; liveMessages = p.messages; createdAt = p.createdAt; room = p.room; workingSet = p.workingSet
+        liveStreaming = p.isStreaming; liveResuming = p.isResuming; liveLastError = p.lastError; livePrivateStop = p.privateStop
+        liveClaudeKeyError = p.claudeKeyError; liveLoadOfferTag = p.loadOfferTag; livePendingUser = p.pendingUser
+        liveTurnTask = p.task; liveDidGenerateTitle = p.didGenerateTitle
+        didRestore = true
+        Self.persistedActiveChatID = p.chat.uuidString
+        ChatBoundary.log("back in the chat whose answer is being written")
+        chatOpened()
+    }
+
+    /// The turn bound by `bound` is over. A parked one has saved into its own chat; the chat's row shows an answer is
+    /// waiting (unless the chat was deleted meanwhile: then the answer is dropped, its cost stays in Today).
+    func turnEnded(_ chat: UUID) {
+        if runningTurnChat == chat { runningTurnChat = nil }
+        guard let p = parked, p.chat == chat else { return }
+        parked = nil
+        let deleted = store?.isDeleted(chat) == true
+        if !deleted, let store, !p.messages.isEmpty {
+            // Saved once more here: a turn that ended early (a guard, an error) may not have saved itself.
+            let c = Chat(id: p.chat, title: Self.truncationTitle(from: p.messages), createdAt: p.createdAt, updatedAt: Date(),
+                         messages: p.messages, room: p.room, workingSet: p.workingSet)
+            store.upsert(c)
+            Task { await store.save() }
+        }
+        let answered = p.messages.last(where: { $0.role == .assistant }).map { $0.id != p.lastAnswerAtPark } ?? false
+        if deleted {
+            ChatReading.shared.removeChat(chat)   // what the turn noted for it after the delete goes too
+            ChatBoundary.log("the answer of a chat deleted while it was written was dropped (its cost stays in Today)")
+        }
+        else if answered { ChatAnswerWaiting.shared.mark(chat); ChatBoundary.log("the answer was saved in its own chat, which shows it has an answer") }
+        else { ChatBoundary.log("the left chat's turn ended with no new answer") }
+    }
+
+    /// A chat is open: what waited for it lands here (a background answer kept for it, a pick-up), and its row stops
+    /// saying it has an answer.
+    private func chatOpened() {
+        ChatAnswerWaiting.shared.clear(liveID)
+        WalkAway.applyPending(to: self)
+        WalkAway.PickUp.chatOpened(self)
+    }
+
+    /// Run a turn bound to the chat it is asked in (`ChatTurnScope`): its reads and writes of `id`, `messages` and the
+    /// chat's state are its own chat's even if another chat is opened meanwhile. A turn asked in another chat waits for a
+    /// running one to finish (one turn at a time on the session); if its own chat is left before it starts, it isn't sent.
+    /// `claimed`: `startTurn` already took the session for `chat` when the question was asked (so leaving the chat before
+    /// the task starts parks it like a running one).
+    func bound(chat asked: UUID? = nil, claimed: Bool = false, _ body: @MainActor () async -> Void) async {
+        if turnChatID != nil { await body(); return }   // already bound (the Ask bar's `startTurn`)
+        let chat = asked ?? liveID
+        var outer = claimed
+        if !claimed {
+            var waited = false
+            while let r = runningTurnChat, r != chat { waited = true; try? await Task.sleep(for: .milliseconds(150)) }
+            if waited { ChatBoundary.log("a question waited for the answer still being written in another chat") }
+            guard liveID == chat else {
+                ChatBoundary.log("a question asked in a chat that was left before it could start was not sent")
+                if livePendingUser != nil, parked == nil { livePendingUser = nil }
+                return
+            }
+            outer = runningTurnChat == nil
+            if outer { runningTurnChat = chat }
+        }
+        await ChatTurnScope.$current.withValue(ChatTurnScope(session: ObjectIdentifier(self), chat: chat)) { await body() }
+        if outer { turnEnded(chat) }
+    }
+
+    #if DEBUG
+    /// The chat-boundary self-tests — run once, awaited, at a turn's first answer words (inside the turn): the test leaves
+    /// and returns, opens another chat, deletes one, outside the turn, at a deterministic point.
+    nonisolated(unsafe) static var debugMidTurn: (@MainActor () async -> Void)?
+    func debugMidTurnPoint() async {
+        guard let h = Self.debugMidTurn else { return }
+        Self.debugMidTurn = nil
+        await h()
+    }
+    #endif
 
     /// "New chat" affordance. Identical to `reset()` — kept as a named
     /// entry point so call sites (Chats list "+" button, future entry
@@ -3901,13 +4109,17 @@ final class ChatSession {
             }
         }
         guard let store, !snapshotMessages.isEmpty else { return }
+        // ★ Amend 12-28e — a turn whose chat was left saves its OWN chat (its record, its room), and never makes it the
+        // active chat; a turn with neither its chat open nor parked saves nothing.
+        let side = inParkedTurn ? parked : nil
+        if inParkedTurn, side?.chat != id { ChatBoundary.log("a save for a chat neither open nor parked was dropped"); return }
         // This non-empty session IS the active chat — mark it so a cold launch
         // resumes it. Cleared by reset() when the user ends the chat.
-        Self.persistedActiveChatID = id.uuidString
+        if side == nil { Self.persistedActiveChatID = id.uuidString }
         let snapshotID = id
-        let snapshotCreatedAt = createdAt
-        let snapshotRoom = room
-        let snapshotWorkingSet = workingSet   // BN4 — persist what's open with the chat
+        let snapshotCreatedAt = side?.createdAt ?? createdAt
+        let snapshotRoom = side != nil ? side!.room : room
+        let snapshotWorkingSet = side?.workingSet ?? workingSet   // BN4 — persist what's open with the chat
         Task {
             let chat = Chat(
                 id: snapshotID,
@@ -3944,6 +4156,7 @@ final class ChatSession {
         messages = chat.messages
         room = chat.room   // AH2 — the resumed chat keeps its room tag
         workingSet = chat.workingSet   // BN4 — the resumed chat keeps what was read in full
+        chatOpened()   // ★ amend 12-28e
     }
 
     /// Header / list display title. Reads the stored title from
@@ -4487,7 +4700,8 @@ extension ChatSession {
     }
 
     /// ★ K3/K4 — "Continue without it": leave out what the stop matched (as its way on says), then ask the question again.
-    func continueWithoutPrivate() async {
+    func continueWithoutPrivate() async { await bound { await self.continueWithoutPrivateBound() } }   // ★ amend 12-28e — bound to its chat
+    private func continueWithoutPrivateBound() async {
         // ★ Review fix R3-3 — only the stop for the question still waiting, on Claude: anything else is stale (cleared, nothing
         // written, nothing asked).
         guard let stop = currentPrivateStop else { clearError(); return }

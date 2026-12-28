@@ -42,12 +42,17 @@ enum AppleWebGrounding {
     static func admittedTurns(_ messages: [ChatSession.Message]) -> [(question: String, answer: String)] {
         var out: [(String, String)] = []
         var pending: String?
-        var pendingLibrary = false
+        var pendingPacket = false
         for m in messages {
             switch m.role {
-            case .user: pending = m.text; pendingLibrary = m.modelText != nil
+            case .user: pending = m.text; pendingPacket = m.modelText != nil
             case .assistant:
-                let library = pendingLibrary || m.readReceipt != nil || m.provenance?.library == true
+                // ★ Review fix R3-1 — a library turn is one that sent library material. A small model's `modelText` is its
+                // packet; a Claude question keeps its `modelText` on EVERY question (the exact message, carried byte for
+                // byte), so on Claude the answer's own marks say it: the material or citations (`provenance.library`), the
+                // read receipt. A Claude answer with no provenance (it failed first) still counts by `modelText`.
+                let claude = m.provenance?.isCloud == true
+                let library = (pendingPacket && !claude) || m.readReceipt != nil || m.provenance?.library == true
                 if let q = pending, m.declined != true, !m.text.isEmpty, !library { out.append((q, m.text)) }
                 pending = nil
             case .activity: break

@@ -888,6 +888,7 @@ extension ChatRemembersSelfTest {
         store.registerCloudBoundary()
         await reviewHeldFollowUp(store: store, t: t)
         await reviewOnStandIn(store: store, t: t)
+        await reviewR3(store: store, t: t)
     }
 
     /// Fix 17 (bench U1) — a follow-up about what the chat holds reads it again; an unrelated general question doesn't.
@@ -1282,6 +1283,27 @@ extension ChatRemembersSelfTest {
         for c in [chat2, chat3, chat4] { ChatReading.shared.removeChat(c.id) }
     }
 }
+/// The reviewer's third pass (s65, R3-1 … R3-8): part `review3` of `-CloudKeysSelfTest` (also at the end of `review`).
+/// Synthetic entries only; no row needs the network (turn rows use the canned-reply seam).
+extension ChatRemembersSelfTest {
+    static func reviewR3(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        typealias M = ChatSession.Message
+        // R3-1 — a Claude question keeps modelText on every question; only one that sent library material is a library
+        // turn. Before: every Claude turn read as a library turn, so a web follow-up on Apple / the server lost its subject.
+        let cloud = ChatProvenance(route: .server, model: ChatProvenance.cloudTag("claude-sonnet-5-5"), name: "Claude Sonnet 5.5")
+        let q1 = M(role: .user, text: "Has Mr. Beast ever been to Antarctica?",
+                   modelText: "(Today is Sunday, December 27, 2026. " + ClaudeChat.libraryOnNothingSentLine + ")\n\nQuestion: Has Mr. Beast ever been to Antarctica?")
+        var a1 = M(role: .assistant, text: "Yes, he filmed there in 2023 [1]."); var p1 = cloud; p1.web = true; a1.provenance = p1
+        let q2 = M(role: .user, text: "What's in my harbour notebook?", modelText: "ENTRIES READ IN FULL:\n[2] Harbour notebook …\n\nQuestion: What's in my harbour notebook?")
+        var a2 = M(role: .assistant, text: "Tide tables [2]."); var p2 = cloud; p2.library = true; a2.provenance = p2
+        let q3 = M(role: .user, text: "And the gulls?", modelText: "Some of your notes… [1] Harbour notebook — read in full\nQuestion: And the gulls?")
+        var a3 = M(role: .assistant, text: "Eleven gulls."); a3.provenance = ChatProvenance(route: .host, model: "qwen3:4b", name: "Qwen3 4B")
+        let admitted = AppleWebGrounding.admittedTurns([q1, a1, q2, a2, q3, a3]).map(\.question)
+        t.row("R3-1 · a Claude question with modelText but no library material is a web turn (its subject carries); a Claude turn with material and a small model's packet are not",
+              admitted == [q1.text], "\(admitted)")
+    }
+}
+
 /// ★ Part L (L4) — the measurement harness for Claude's first pass (`-FirstPassSelfTest`, or part `firstpass` of
 /// `-CloudKeysSelfTest`). Against the bundled Sample Library plus four synthetic fiction-like entries written here (a
 /// tabletop character sketch, a short-story outline, a worldbuilding note, a session recap), it runs the Claude first

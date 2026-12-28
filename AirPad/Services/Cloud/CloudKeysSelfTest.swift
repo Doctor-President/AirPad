@@ -14,6 +14,7 @@ import Foundation
 ///            entries showing must find them.
 /// Parts: `-CloudOnly pure,net,canary` (default all). `review`: the s65 review fixes (rows named "fix N · …").
 /// `firstpass`: Part L — Claude's first pass measured on 30 messages (also alone as `-FirstPassSelfTest`).
+/// `searchcards`: Part E (s68) — Claude's search_library also searches the card catalog; a Private card never is.
 /// `privatestop`: Part K — the Private check never leaves a dead end (rows "K1 · …" to "K6 · …", synthetic entries).
 @MainActor
 enum CloudKeysSelfTest {
@@ -52,6 +53,7 @@ enum CloudKeysSelfTest {
         if wants("review3"), !wants("review") { await ChatRemembersSelfTest.reviewR3(store: store, t: t); store.registerCloudBoundary() }   // review fixes R3
         if wants("privatestop") { await ChatRemembersSelfTest.privateStop(store: store, t: t); store.registerCloudBoundary() }   // Part K
         if wants("asidecard") { await ChatRemembersSelfTest.setAsideCard(store: store, t: t) }   // s67 Part C fix
+        if wants("searchcards") { await ChatRemembersSelfTest.searchCards(store: store, t: t); store.registerCloudBoundary() }   // s68 Part E
         if wants("firstpass") { await FirstPassSelfTest.run(store: store, t: t) }   // Part L (L4): Claude's first pass, measured
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count

@@ -2183,4 +2183,127 @@ extension ChatRemembersSelfTest {
               n12 == 2 && n123 == 3, "\(n12), \(n123)")
     }
 }
+// MARK: - Part E (s68) · Claude's search_library also searches the card catalog
+
+extension ChatRemembersSelfTest {
+    /// The card-only case (Sample Library): "Fourteen years" — its card's gist names estrangement and grief; none of its
+    /// passages says either word. Chosen with `-ClaudeSearchBarBench` (scripts/librarian/partE/).
+    static let cardOnlyQuery = "estrangement grief"
+    static let cardOnlyID = "1D521599"   // id prefix of the Sample Library entry "Fourteen years"
+
+    /// Part E rows (part `searchcards` of `-CloudKeysSelfTest`): a card-only entry is listed on screen (control: the passages
+    /// alone don't list it); a Private entry's card is never scored, listed or counted, on screen and away (the walk-away
+    /// copy's words-only search); the reply keeps its shape (ten lines at most, the same line).
+    static func searchCards(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        guard let target = store.nodes.first(where: { $0.id.hasPrefix(cardOnlyID) }), !store.sampleNodeIDs.isEmpty else {
+            t.row("E · the Sample Library is seeded (needs -SampleSeedDemo)", false); return
+        }
+        let sample = store.sampleNodeIDs
+        let lib = LibrarianState()
+        lib.selectedScope = .nodeIDs(sample)
+        func runner() -> ClaudeLibraryRunner {
+            let r = ClaudeLibraryRunner(store: store, state: lib, chat: ChatSession(), on: true); r.spentUSD = -1_000; return r
+        }
+        let input: [String: Any] = ["query": cardOnlyQuery]
+        // Control: the passages alone (the search before Part E) don't list it.
+        let qvec = await CardEmbeddingService.shared.embed(cardOnlyQuery) ?? []
+        let passages = await store.askMatches(query: cardOnlyQuery, scope: .nodeIDs(sample), topK: 30, queryVector: qvec)
+        let cards = await CloudBoundary.$building.withValue(true) { await store.cloudCardMatches(vector: qvec, scope: .nodeIDs(sample)) }
+        let before = Array(ClaudeLibraryRunner.merged(passages: passages, cards: cards, bar: ClaudeLibraryRunner.passagesOnly).prefix(10)).map(\.id)
+        let r0 = runner()
+        let on = await r0.searchLibrary(input: input, firstFree: 1, background: false)
+        let away0 = await runner().searchLibrary(input: input, firstFree: 1, background: true)
+        let cardScore = cards.first { $0.nodeID == target.id }?.score ?? 0
+        t.row("E · an entry whose card fits and whose passages don't is listed on screen (control: the passages alone don't list it)",
+              !before.contains(target.id) && on.text.contains(". \(target.title) · "),
+              "card \(String(format: "%.3f", cardScore)) · before: \(before.count) listed, after: \(on.text.split(separator: "\n").count - 1) lines")
+        t.row("E · away (words only, title + card gist): the same entry is listed while it isn't Private (the control for the Private row)",
+              away0.text.contains(". \(target.title) · "))
+        let lineRE = try! NSRegularExpression(pattern: #"^\d+\. .+ · \d{1,2} [A-Z][a-z]{2} \d{4}( · .+)?$"#)
+        let lines = on.text.split(separator: "\n").dropFirst().map(String.init)
+        t.row("E · the reply keeps its shape: ten lines at most, each \"n. Title · date · gist\"",
+              (1...10).contains(lines.count) && lines.allSatisfy { lineRE.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil },
+              "\(lines.count) lines")
+
+        // Private: the same search with the entry marked Private, against the same search with the entry not in the room at all.
+        // Equal replies = nothing of it is listed or counted; and its card is never scored.
+        lib.selectedScope = .nodeIDs(sample.subtracting([target.id]))
+        let absentOn = await runner().searchLibrary(input: input, firstFree: 1, background: false)
+        let absentAway = await runner().searchLibrary(input: input, firstFree: 1, background: true)
+        lib.selectedScope = .nodeIDs(sample)
+        guard let k = store.nodes.firstIndex(where: { $0.id == target.id }) else { return }
+        store.nodes[k].isPrivate = true; store.registerCloudBoundary()
+        let rp = runner()
+        let privOn = await rp.searchLibrary(input: input, firstFree: 1, background: false)
+        let ra = runner()
+        let privAway = await ra.searchLibrary(input: input, firstFree: 1, background: true)
+        // "Show private" unlocked changes nothing: the search builds for the cloud.
+        PrivateEntries.shared.debugSetRevealed(true)
+        let rr = runner()
+        let privShown = await rr.searchLibrary(input: input, firstFree: 1, background: false)
+        PrivateEntries.shared.debugSetRevealed(false)
+        store.nodes[k].isPrivate = false; store.registerCloudBoundary()
+        func clean(_ s: String) -> Bool { !s.contains(target.title) && !s.contains(ClaudeLibraryRunner.gist(target)) && !s.lowercased().contains(target.id.lowercased()) }
+        t.row("E · Private, on screen: its card is never scored, it is never listed, and the reply equals the one with the entry absent",
+              !rp.debugCardScored.contains(target.id) && !rp.debugListedAll.contains(target.id) && clean(privOn.text) && privOn.text == absentOn.text
+                && !rp.debugCardScored.isEmpty,
+              "cards scored \(rp.debugCardScored.count)")
+        t.row("E · Private, away (the walk-away copy's search): never scored, never listed, the reply equals the one with the entry absent",
+              !ra.debugCardScored.contains(target.id) && !ra.debugListedAll.contains(target.id) && clean(privAway.text) && privAway.text == absentAway.text)
+        t.row("E · Private with \"Show private\" unlocked: still never scored or listed",
+              !rr.debugCardScored.contains(target.id) && !rr.debugListedAll.contains(target.id) && clean(privShown.text) && privShown.text == absentOn.text)
+    }
+}
+
+/// Part E — `-ClaudeSearchBarBench <cases.json>` (with `-SampleSeedDemo -EmbedCPUOnly`): for each search, the raw passage and
+/// card scores (so `scripts/librarian/partE/grade.py` can try bars offline), the ten before (passages only) and the ten the
+/// real `search_library` lists now, on screen and away. Writes Documents/selftest/ClaudeSearchBarBench.jsonl; no network.
+@MainActor
+enum ClaudeSearchBarBench {
+    static func run(store: CorpusStore) async -> String {
+        let path = UserDefaults.standard.string(forKey: "ClaudeSearchBarBench") ?? ""
+        guard let data = FileManager.default.contents(atPath: path),
+              let cases = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            return "[ClaudeSearchBarBench] FAIL — can't read cases at \(path)"
+        }
+        let sample = store.sampleNodeIDs
+        guard !sample.isEmpty else { return "[ClaudeSearchBarBench] FAIL — no Sample Library (needs -SampleSeedDemo)" }
+        let scope = CanvasScope.nodeIDs(sample)
+        let lib = LibrarianState()
+        lib.selectedScope = scope
+        func r4(_ f: Float) -> Double { (Double(f) * 10_000).rounded() / 10_000 }
+        var out: [String] = []
+        for c in cases {
+            guard let q = c["q"] as? String else { continue }
+            let qvec = await CardEmbeddingService.shared.embed(q) ?? []
+            let passages = await store.askMatches(query: q, scope: scope, topK: 30, queryVector: qvec)
+            let cards = await CloudBoundary.$building.withValue(true) { await store.cloudCardMatches(vector: qvec, scope: scope) }
+            var seen = Set<String>()
+            let pBest = passages.filter { seen.insert($0.nodeID).inserted }.map { ["id": $0.nodeID, "s": r4($0.score)] as [String: Any] }
+            let before = ClaudeLibraryRunner.merged(passages: passages, cards: cards, bar: ClaudeLibraryRunner.passagesOnly).prefix(10).map(\.id)
+            let after = ClaudeLibraryRunner.merged(passages: passages, cards: cards, bar: ClaudeLibraryRunner.bar).prefix(10)
+            let runner = ClaudeLibraryRunner(store: store, state: lib, chat: ChatSession(), on: true)
+            let real = await runner.searchLibrary(input: ["query": q], firstFree: 1, background: false)
+            let away = await ClaudeLibraryRunner(store: store, state: lib, chat: ChatSession(), on: true)
+                .searchLibrary(input: ["query": q], firstFree: 1, background: true)
+            let titles = { (s: String) in s.split(separator: "\n").dropFirst().map { l -> String in
+                let body = l.split(separator: ".", maxSplits: 1).last.map(String.init) ?? ""
+                return body.components(separatedBy: " · ").first?.trimmingCharacters(in: .whitespaces) ?? "" } }
+            let row: [String: Any] = [
+                "id": c["id"] ?? "", "q": q,
+                "passages": pBest, "cards": cards.prefix(60).map { ["id": $0.nodeID, "s": r4($0.score)] as [String: Any] },
+                "before": before, "after": after.map(\.id), "afterCard": after.filter(\.card).map(\.id),
+                "realTitles": titles(real.text), "awayTitles": titles(away.text),
+            ]
+            if let j = try? JSONSerialization.data(withJSONObject: row), let s = String(data: j, encoding: .utf8) { out.append(s) }
+        }
+        let titles = Dictionary(store.nodes.filter { sample.contains($0.id) }.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
+        if let j = try? JSONSerialization.data(withJSONObject: ["titles": titles]), let s = String(data: j, encoding: .utf8) { out.append(s) }
+        if let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("selftest") {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? out.joined(separator: "\n").write(to: dir.appendingPathComponent("ClaudeSearchBarBench.jsonl"), atomically: true, encoding: .utf8)
+        }
+        return "[ClaudeSearchBarBench] PASS — \(out.count - 1) searches (bar card \(ClaudeLibraryRunner.bar.card), offset \(ClaudeLibraryRunner.bar.cardOffset), cap \(ClaudeLibraryRunner.bar.cardCap))"
+    }
+}
 #endif

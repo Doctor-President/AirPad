@@ -898,6 +898,20 @@ final class CorpusStore {
         return scored.sorted { $0.score > $1.score }
     }
 
+    /// Part E (s68) — the card tier for Claude's `search_library`: every card of the scope that the cloud may see, scored
+    /// against `vector` (already embedded once for the passages), best first, NO floor (the caller applies its bar). A
+    /// Private entry is skipped before its card is loaded, whatever "Show private" says: never scored, listed or counted.
+    /// `cardMatches` (AirPad's own first pass and the small models' survey) is unchanged.
+    func cloudCardMatches(vector: [Float], scope: CanvasScope) async -> [CardMatch] {
+        guard !vector.isEmpty else { return [] }
+        var scored: [CardMatch] = []
+        for n in nodes(in: scope) where CloudBoundary.admit(n) && !isHidden(n) {
+            guard let card = await card(forNodeID: n.id), let emb = card.embedding, emb.count == vector.count else { continue }
+            scored.append(CardMatch(nodeID: n.id, gist: card.gist, score: Self.cosine384(vector, emb)))
+        }
+        return scored.sorted { $0.score > $1.score }
+    }
+
     func findRelevantNodes(query: String, scope: CanvasScope = .corpus, topK: Int = 5) async -> [String] {
         guard let qvec = await CardEmbeddingService.shared.embed(query), !qvec.isEmpty else { return [] }
         // Block search over ALL in-scope nodes — no card pre-filter (see
@@ -1386,6 +1400,10 @@ final class CorpusStore {
             // Cloud keys first cut — the boundary, the client against the stand-in, and the canary proof (P1).
             if ProcessInfo.processInfo.arguments.contains("-CloudKeysSelfTest") {
                 Task { @MainActor in SelfTestOut.log("CloudKeysSelfTest", await CloudKeysSelfTest.run(store: self)) }
+            }
+            // s68 Part E — Claude's search_library over passages + cards, measured (-ClaudeSearchBarBench <cases.json>).
+            if ProcessInfo.processInfo.arguments.contains("-ClaudeSearchBarBench") {
+                Task { @MainActor in SelfTestOut.log("ClaudeSearchBarBench", await ClaudeSearchBarBench.run(store: self)) }
             }
             // Part L (L4) — Claude's first pass, decision only, on 30 messages (with -SampleSeedDemo -EmbedCPUOnly).
             if ProcessInfo.processInfo.arguments.contains("-FirstPassSelfTest") {

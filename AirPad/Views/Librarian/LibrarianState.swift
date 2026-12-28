@@ -4643,7 +4643,47 @@ extension LibrarianState {
     #if DEBUG
     /// Every entry any search this turn could list (the self-test's check that a Private entry never is).
     var debugListedAll = Set<String>()
+    /// Part E — every entry whose catalog card a search this turn scored (the check that a Private card never is).
+    var debugCardScored = Set<String>()
     #endif
+
+    /// Part E — the card's text, as the result line shows it and the card was embedded from (`CorpusStore.gist(for:)`).
+    static func gist(_ n: Node) -> String { n.substrateSummary?.isEmpty == false ? n.substrateSummary! : n.summary }
+
+    /// Part E — the bars for one ranking over passages and cards. An entry's score is its best passage when that clears
+    /// `passage`, or its card when that clears `card`, whichever is higher (a card score plus `cardOffset`, so the two
+    /// scales sit together). `cardCap`: at most this many entries found by their card alone go into the ranking.
+    struct Bar: Equatable { var passage: Float; var card: Float; var cardOffset: Float; var cardCap: Int }
+    /// MEASURED, not guessed (s68, `-ClaudeSearchBarBench scripts/librarian/partE/cases.json` on the Sample Library, 22
+    /// searches of the kind Claude writes, graded by `grade.py`): the right entries were in the ten for 14 of 22 searches
+    /// with passages alone, 20 of 22 with cards at any bar from 0.45 to 0.57; above 0.57 the thinnest genuine card hit
+    /// ("rising water dream" → its card at 0.576) drops out. 0.55 keeps that margin; plainly unrelated entries in the ten
+    /// 45 → 43 (cards push loose passage matches out). Offset 0: the two scales already sit together (card hits 0.55–0.90,
+    /// passages 0.54–0.83). Cap 3: never binds here at 0.55, but at 0.50 and below cards flood (unrelated 51 at cap 3, 58
+    /// uncapped), and card cosines differ between libraries (AA1: anisotropic), so at most 3 of the ten come by card alone.
+    static let bar = Bar(passage: CorpusStore.minRelevanceScore * 0.9, card: 0.55, cardOffset: 0, cardCap: 3)
+    /// The bar before Part E (passages only): the bench's "before" column.
+    static let passagesOnly = Bar(passage: CorpusStore.minRelevanceScore * 0.9, card: 2, cardOffset: 0, cardCap: 0)
+
+    /// Part E — passages and cards merged into one ranking, best first. Each entry once; `card` says it got in by its card
+    /// alone (no passage over the bar).
+    static func merged(passages: [BlockMatch], cards: [CardMatch], bar: Bar) -> [(id: String, score: Float, card: Bool)] {
+        var best: [String: (score: Float, card: Bool)] = [:]
+        for m in passages where m.score >= bar.passage {
+            if (best[m.nodeID]?.score ?? -1) < m.score { best[m.nodeID] = (m.score, false) }
+        }
+        for c in cards where c.score >= bar.card {
+            let s = c.score + bar.cardOffset
+            if let b = best[c.nodeID] { if s > b.score { best[c.nodeID] = (s, b.card) } }
+            else { best[c.nodeID] = (s, true) }
+        }
+        var cardOnly = 0
+        return best.sorted { $0.value.score != $1.value.score ? $0.value.score > $1.value.score : $0.key < $1.key }
+            .compactMap { id, v in
+                if v.card { guard cardOnly < bar.cardCap else { return nil }; cardOnly += 1 }
+                return (id, v.score, v.card)
+            }
+    }
 
     init(store: CorpusStore, state: LibrarianState, chat: ChatSession, on: Bool) {
         self.store = store; self.state = state; self.chat = chat; self.on = on
@@ -4666,17 +4706,27 @@ extension LibrarianState {
         let ids: [String] = await CloudBoundary.$building.withValue(true) {
             var out: [String] = []
             if background {
-                // Away from the app: words only (no model work while iOS gives the copy a few seconds).
+                // Away from the app: words only (no model work while iOS gives the copy a few seconds). Part E — the words
+                // are the title and the catalog card's gist (the card's text: `substrateSummary ?? summary`); a Private
+                // entry is filtered out before anything of it is read.
                 let words = Set(CloudBoundary.words(q).filter { $0.count > 2 })
                 let scored = store.nodes(in: scope).filter { !store.isHidden($0) && CloudBoundary.admit($0) }.map { n -> (String, Int) in
-                    let w = Set(CloudBoundary.words(n.title + " " + n.summary))
+                    let w = Set(CloudBoundary.words(n.title + " " + Self.gist(n)))
                     return (n.id, words.intersection(w).count)
                 }.filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }
                 out = scored.map(\.0)
+                #if DEBUG
+                debugCardScored.formUnion(store.nodes(in: scope).filter { !store.isHidden($0) && CloudBoundary.admit($0) }.map(\.id))
+                #endif
             } else {
+                // Part E — passages OR the catalog card: one ranking over both (`merged`).
                 let qvec = await CardEmbeddingService.shared.embed(q) ?? []
-                for m in await store.askMatches(query: q, scope: scope, topK: 30, queryVector: qvec)
-                    where m.score >= CorpusStore.minRelevanceScore * 0.9 && !out.contains(m.nodeID) { out.append(m.nodeID) }
+                let passages = await store.askMatches(query: q, scope: scope, topK: 30, queryVector: qvec)
+                let cards = await store.cloudCardMatches(vector: qvec, scope: scope)
+                #if DEBUG
+                debugCardScored.formUnion(cards.map(\.nodeID))
+                #endif
+                out = Self.merged(passages: passages, cards: cards, bar: Self.bar).map(\.id)
             }
             return out.filter { id in
                 guard let n = store.nodes.first(where: { $0.id == id }), CloudBoundary.admit(n), !store.isHidden(n) else { return false }
@@ -4700,7 +4750,7 @@ extension LibrarianState {
             if let h = held[id] ?? numbered[id] { k = h } else { k = next; next += 1; highestNumber = max(highestNumber, k) }
             numbered[id] = k
             listed[k] = id
-            let gist = (n.substrateSummary?.isEmpty == false ? n.substrateSummary! : n.summary).prefix(200)
+            let gist = Self.gist(n).prefix(200)
             lines.append("\(k). \(n.title.isEmpty ? "Untitled" : n.title) · \(df.string(from: n.createdAt))" + (gist.isEmpty ? "" : " · \(gist)")
                          + (held[id] != nil ? " · already in this chat" : ""))
         }

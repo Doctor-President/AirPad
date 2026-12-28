@@ -976,7 +976,7 @@ final class C2cAppleIntelligenceRoute: XCTestCase {
         }
         pill(app).tap()
         let manage = app.buttons["Manage models"]; XCTAssertTrue(manage.waitForExistence(timeout: 10)); manage.tap()
-        let mac = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'fake-mac.curiousobjects.co'")).firstMatch
+        let mac = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'fake-mac.invalid'")).firstMatch
         let kept = mac.waitForExistence(timeout: 10)
         note("after failing Keychain reads: \(kept ? "still paired with fake-mac" : "LOOKS UNPAIRED")")
         shot(app)

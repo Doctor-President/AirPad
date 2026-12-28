@@ -94,11 +94,13 @@ struct AirPadApp: App {
     /// (Simulator) Keychain so the PAIRED Settings→Models / Mac-models UI can be exercised
     /// headlessly WITHOUT a live Host. The host is unreachable (a fake tunnel URL); that's
     /// fine — the screens under test read pairing STATE + display name, not reachability.
-    /// Compiled out of Release. Clear it by uninstalling the app (or pairing for real).
+    /// Compiled out of Release. Clear it with `xcrun simctl keychain <udid> reset` (the Keychain outlives an uninstall).
+    /// s69: the tunnel is a reserved `.invalid` name (RFC 2606), so a run that routes to it can never leave the Mac
+    /// (it was a subdomain of a real domain: a bench run on a Simulator left paired reached that domain's edge).
     private static func injectFakeHostPairingIfRequested() {
         guard UserDefaults.standard.bool(forKey: "FakeHostPairing"), HostPairing.load() == nil else { return }
         let hpk = Data(repeating: 7, count: 32).base64EncodedString()   // valid 32-byte host key
-        let payload = "{\"tunnelURL\":\"https://fake-mac.curiousobjects.co\",\"protocolVersion\":1,\"s\":\"debug-fake-pairing-secret-0123456789\",\"hpk\":\"\(hpk)\"}"
+        let payload = "{\"tunnelURL\":\"https://fake-mac.invalid\",\"protocolVersion\":1,\"s\":\"debug-fake-pairing-secret-0123456789\",\"hpk\":\"\(hpk)\"}"
         HostPairing.parse(payload)?.persist()
     }
     #endif

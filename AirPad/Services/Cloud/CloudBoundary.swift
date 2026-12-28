@@ -119,14 +119,19 @@ enum CloudBoundary {
         let flat: String
         let shingles: Set<Int>
         init(_ texts: [String]) {
-            let t = texts.joined(separator: "\n")
-            lower = t.lowercased()
-            let w = CloudBoundary.words(t)
-            flat = " " + w.joined(separator: " ") + " "
+            lower = texts.joined(separator: "\n").lowercased()
+            // ★ Review fix R3-5 — per message: a run of words (or a title) that only exists across the join of two typed
+            // messages is not something the user typed. " | " can't occur in a normalised title or run.
+            var flats: [String] = []
             var sh = Set<Int>()
-            if w.count >= CloudBoundary.shingleWords {
-                for i in 0...(w.count - CloudBoundary.shingleWords) { sh.insert(w[i..<(i + CloudBoundary.shingleWords)].joined(separator: " ").hashValue) }
+            for text in texts {
+                let w = CloudBoundary.words(text)
+                flats.append(w.joined(separator: " "))
+                if w.count >= CloudBoundary.shingleWords {
+                    for i in 0...(w.count - CloudBoundary.shingleWords) { sh.insert(w[i..<(i + CloudBoundary.shingleWords)].joined(separator: " ").hashValue) }
+                }
             }
+            flat = " " + flats.joined(separator: " | ") + " "
             shingles = sh
         }
     }

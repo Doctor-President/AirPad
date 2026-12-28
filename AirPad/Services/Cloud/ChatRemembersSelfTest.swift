@@ -1382,6 +1382,18 @@ extension ChatRemembersSelfTest {
             t.row("R3-4 · the system prompt (AirPad's text + the user's own standing voice) is never a dead-end stop",
                   systemHit == nil, systemHit.map { "stopped: \($0.line)" } ?? "sealed")
         }
+
+        // R3-5 — the user's own typing is compared per message: a six-word run of a Private entry that only appears across the
+        // end of one typed message and the start of the next is not his typing (caught); typed whole in one message, it is.
+        do {
+            let fp = CloudBoundary.fingerprints([CloudBoundary.PrivateMark(id: "r3-own", title: "Synthetic lamp ledger notes", fileNames: [],
+                                                                            text: "The ferry keeper counts eleven lamps along the quay before dusk.")])
+            let material = "A note: counts eleven lamps along the quay before the bell."
+            let split = CloudBoundary.matchPrivate(in: [material], exempt: nil, ownWords: ["I wonder who counts eleven", "lamps along the quay today"], fingerprints: fp)
+            let whole = CloudBoundary.matchPrivate(in: [material], exempt: nil, ownWords: ["He counts eleven lamps along the quay before the bell"], fingerprints: fp)
+            t.row("R3-5 · a Private run spanning two typed messages is not the user's typing (caught); typed in one message it is (passes)",
+                  split != nil && whole == nil, "split \(split?.rule.rawValue ?? "passed") · whole \(whole?.rule.rawValue ?? "passed")")
+        }
     }
 }
 

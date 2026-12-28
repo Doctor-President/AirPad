@@ -2586,9 +2586,9 @@ final class ChatSession {
                                               rateLimited: false, supported: nil) : nil
                 // Review fix 7 — an answer citing what the chat holds is from the library, not general knowledge.
                 let citesLibrary = r.citations.contains { $0.nodeID != nil }
-                // Walk fix d — nor is an answer in a chat whose request carried entries it holds: it had them in front of it.
-                let carriedHeld = readEntries.contains { r in !t.packetReads.contains { $0.nodeID == r.nodeID } }
-                let general = line != nil && !libraryTurn && st.libraryCitations.isEmpty && !citesLibrary && !carriedHeld
+                // Review s67 4 — carrying held entries alone doesn't make an answer the library's ("What's the capital of
+                // France?" in a chat holding two entries keeps its label); citing one does (`citesLibrary`).
+                let general = line != nil && !libraryTurn && st.libraryCitations.isEmpty && !citesLibrary
                 var answer = Message(id: streamingMessageID, role: .assistant, text: text,
                                      citations: r.citations.isEmpty ? nil : r.citations,
                                      readReceipt: libraryTurn ? t.readReceipt : nil, generalKnowledge: general ? true : nil)

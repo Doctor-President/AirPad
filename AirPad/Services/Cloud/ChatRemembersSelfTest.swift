@@ -512,12 +512,22 @@ extension ChatRemembersSelfTest {
 
         // ★ Walk fix d — a follow-up answered from what the chat holds: "What it read" says so, and no general-knowledge line.
         let quiet = answers.dropFirst().compactMap { a in CloudLedger.shared.answer(a.id).map { (a, $0) } }.filter { $0.1.readEntries.isEmpty }
-        t.row("walk fix d · a follow-up that read nothing new says \"nothing new · the entry this chat holds\", without the general-knowledge line",
-              !quiet.isEmpty && quiet.allSatisfy { ($0.1.heldEntries ?? 0) >= 1 && $0.0.generalKnowledge != true
+        t.row("walk fix d · a follow-up that read nothing new says \"nothing new · the entry this chat holds\" (review s67 4: no label only when it cites a held entry)",
+              !quiet.isEmpty && quiet.allSatisfy { ($0.1.heldEntries ?? 0) >= 1
+                && (($0.0.citations ?? []).contains { $0.nodeID != nil } ? $0.0.generalKnowledge != true : true)
                 && CloudAnswerFooter.nothingReadLine(held: $0.1.heldEntries ?? 0).contains("nothing new") }
                 && CloudAnswerFooter.nothingReadLine(held: 0) == "What it read: no entries, only this chat.",
               quiet.map { "held \($0.1.heldEntries.map(String.init) ?? "nil") gk \($0.0.generalKnowledge == true)" }.joined(separator: " · ")
                 + " · \"\(quiet.first.map { CloudAnswerFooter.nothingReadLine(held: $0.1.heldEntries ?? 0) } ?? "-")\"")
+
+        // ★ Review s67 4 — a general question in a chat that holds entries keeps its general-knowledge label (it cites none).
+        AnthropicClient.debugBodies = []
+        await lib.groundedSend(query: "What's the capital of France?", store: store, chat: chat)
+        let fr = chat.messages.last { $0.role == .assistant }
+        let frInfo = fr.flatMap { CloudLedger.shared.answer($0.id) }
+        t.row("review s67 4 · \"What's the capital of France?\" in a chat holding entries keeps the general-knowledge label; the line says what the chat holds",
+              fr?.generalKnowledge == true && !(fr?.citations ?? []).contains { $0.nodeID != nil } && (frInfo?.heldEntries ?? 0) >= 1,
+              "gk \(fr?.generalKnowledge == true) · cites \((fr?.citations ?? []).count) · held \(frInfo?.heldEntries.map(String.init) ?? "nil")")
 
         // A second device: no device ledger, only the synced sidecar (saved and read back).
         await ChatReading.shared.saveNow()

@@ -1785,7 +1785,7 @@ enum FirstPassSelfTest {
               "top \(ctop.map { titles[$0.nodeID] ?? "?" } ?? "none") \(String(format: "%.2f", ctop?.score ?? 0))")
 
         func fmt(_ x: Float) -> String { String(format: "%.2f", x) }
-        struct Out { var mode = ""; var sent: [String] = []; var top: [String: Float] = [:] }
+        struct Out { var mode = ""; var sent: [String] = []; var top: [String: Float] = [:]; var rule = "" }
         /// `picks` — walk fix a's clear-picks rule (off = the rule at d09e7a36, "PREV"). `held` — entries the chat holds whole.
         func decide(_ q: String, clear: Bool, picks: Bool = true, held: [String] = []) async -> Out {
             let lib = LibrarianState(); lib.selectedScope = scope; lib.corpusAware = true
@@ -1799,7 +1799,7 @@ enum FirstPassSelfTest {
             let (cands, _) = await lib.claudeFirstPass(query: q, store: store, chat: chat, clearMatchOnly: clear, clearPicksOnly: picks)
             var seen = Set<String>(), ids: [String] = []
             for c in cands where seen.insert(c.nodeID).inserted { ids.append(c.nodeID) }
-            return Out(mode: lib.firstPassMode, sent: ids, top: lib.firstPassTopPassage)
+            return Out(mode: lib.firstPassMode, sent: ids, top: lib.firstPassTopPassage, rule: lib.claudeFirstPassRule)
         }
         func right(_ c: Case, _ ids: [String]) -> Bool {
             switch c.expect {
@@ -1878,9 +1878,21 @@ enum FirstPassSelfTest {
             let n1b = await decide("What are my notes on cold brew?", clear: true, held: heldSet)
             t.row("walk fix a (1) · control: in that chat, \"What are my notes on cold brew?\" still sends the cold brew note",
                   n1b.sent.contains { (titles[$0] ?? "").localizedCaseInsensitiveContains("cold brew") }, "sent \(n1b.sent.map { titles[$0] ?? $0 })")
-            t.row("walk fix a (1) · the pointer test: \"those / the second one / both\" point back; \"What are my notes on cold brew?\" doesn't",
+            t.row("walk fix a (1) · the pointer test: \"those / the second one / both of them\" point back; \"What are my notes on cold brew?\" doesn't",
                   LibrarianState.claudePointsBackToHeld(w1) && LibrarianState.claudePointsBackToHeld("What did the second one say about salt?")
-                    && LibrarianState.claudePointsBackToHeld("Compare both for me") && !LibrarianState.claudePointsBackToHeld("What are my notes on cold brew?"))
+                    && LibrarianState.claudePointsBackToHeld("Compare both of them for me") && !LibrarianState.claudePointsBackToHeld("What are my notes on cold brew?"))
+            // ★ Review s67 2 — messages that ask for something new, in a chat holding one entry: the held-follow-up rule
+            // doesn't fire (Part L's own rule decides what goes).
+            let bolex = titles.first { $0.value == "Bolex H16 — mine" }.map { [$0.key] } ?? []
+            for (id, q) in [("R2a", "Check my library for the note on tide tables"), ("R2b", "What do my notes say about both cameras?"),
+                            ("R2c", "What did I write last week? Summarise them.")] {
+                let n = await decide(q, clear: true, held: bolex)
+                let p = await decide(q, clear: true, picks: false, held: bolex)
+                let newOnes = n.sent.filter { !bolex.contains($0) }
+                t.row("review s67 2 · \(id) \"\(q)\" in a chat holding one entry: not a held follow-up (rule \(n.rule), mode \(n.mode))",
+                      n.rule != "heldFollowUp" && !LibrarianState.claudePointsBackToHeld(q),
+                      "sends \(newOnes.count) new [\(newOnes.prefix(4).map { titles[$0] ?? $0 }.joined(separator: "; "))] · PREV (no clear picks) \(p.sent.filter { !bolex.contains($0) }.count)")
+            }
             t.row("walk fix a (2) · distinctive words: \"Brannoc's backstory\" → brannoc, backstory; \"Which of those did I write first?\" → none",
                   LibrarianState.claudeDistinctiveWords("What have I got on Brannoc's backstory?") == ["brannoc", "backstory"]
                     && LibrarianState.claudeDistinctiveWords(w1).isEmpty,

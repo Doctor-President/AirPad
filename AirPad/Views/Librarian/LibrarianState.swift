@@ -1368,17 +1368,29 @@ final class LibrarianState {
                          clearPicksOnly: Bool = LibrarianState.claudeClearPicksOnly) async
         -> (candidates: [NumberedCandidate], receipt: ChatSession.Message.ReadReceipt?) {
         var (candidates, _, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
+        // ★ Review s67 2 — the shared sorter read what the chat holds for a message that asks about his own things without
+        // pointing back at the held set ("Check my library for the note on tide tables": fix 17's mention test takes "the
+        // note" for a pointer). On Claude that message gets Part L's own search: run again without the held set. Small
+        // models keep the shared rule.
+        if clearMatchOnly, clearPicksOnly, firstPassMode == "read(held)", Self.claudeAboutOwnThings(query), !Self.claudePointsBackToHeld(query) {
+            claudeSkipHeldOnce = true
+            (candidates, _, receipt) = await corpusCandidates(query: query, store: store, chat: chat)
+            claudeSkipHeldOnce = false
+        }
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "ClaudeFirstPassOff") { candidates = [] }   // self-test: Claude's tools alone
         #endif
         lookupNothingFound = nil   // Claude answers (it can search the library itself); the app's no-match line is for small models
         candidates = candidates.filter { c in CloudBoundary.admit(store.nodes.first { $0.id == c.nodeID }) }
         // Review s66 fix 8 — the entry that leads is one the chat holds whole (the turn re-sends it only if it changed).
-        let held = Set(ChatReading.shared.heldWhole(chat.id))
+        // Review s67 2 — what the chat still carries: an entry now Private is out of every request (review s67 1 carries the
+        // other held entries of the exchanges it left out again, so they count).
+        let held = Set(ChatReading.shared.heldWhole(chat.id).filter { id in store.nodes.first { $0.id == id }.map { !$0.isPrivate } ?? false })
         let leadIsHeld = candidates.first(where: \.isEntryRead).map { held.contains($0.nodeID) } ?? false
         let picks = clearMatchOnly && clearPicksOnly
         var rule = "ruled"
-        if picks, !held.isEmpty, firstPassNamedIDs.isEmpty, firstPassMode != "read(subject)", Self.claudePointsBackToHeld(query) {
+        if picks, !held.isEmpty, firstPassNamedIDs.isEmpty, !["read(subject)", "read(dated)"].contains(firstPassMode),
+           Self.claudePointsBackToHeld(query) {
             // ★ Walk fix a (1) — a follow-up about what the chat holds ("Which of those did I write first?") sends nothing new:
             // those entries are in the chat already; one that changed since goes again (ruling 1, the turn's filter).
             candidates = candidates.filter { $0.isEntryRead && held.contains($0.nodeID) }
@@ -1413,6 +1425,7 @@ final class LibrarianState {
             turnScopeNote = nil        // review s66 fix 7 — no "Read X because your words matched it" for an unsent entry
             carriedCandidates = []     // review s66 fix 3 — picks not sent never come back in a later survey
         }
+        claudeFirstPassRule = rule
         LibRec.set("claudeFirstPass", .row([("mode", .label(firstPassMode.isEmpty ? "none" : firstPassMode)),
                                             ("clearMatchOnly", .bool(clearMatchOnly)), ("rule", .label(rule)),
                                             ("sent", .int(Set(candidates.map(\.nodeID)).count))]))
@@ -1429,14 +1442,22 @@ final class LibrarianState {
     /// Walk fix a — a passage this strong is a clear pick on its own (the bar non-named passages already clear on a named turn).
     nonisolated static let claudeClearPickBar: Float = 0.70
 
-    /// Walk fix a (1) — does the message point back at what the chat holds? "those / these / them / both / either", "the
-    /// first / second / last / other one", or the working-set follow-up wording ("tell me more", "…from this?").
+    /// Walk fix a (1), narrowed by review s67 2 — does the message point back at what the chat holds? Only an explicit
+    /// back-reference to the held set: "those", "these", "of them", "of those", "the first / second / third / last / other
+    /// one", "both of", "either of", "which one". Not a bare "them" / "both" / "either", nor the working-set wording ("the
+    /// note", "more about", "in full"…): "Check my library for the note on tide tables", "What do my notes say about both
+    /// cameras?", "What did I write last week? Summarise them." ask for something new.
     nonisolated static func claudePointsBackToHeld(_ query: String) -> Bool {
         let q = query.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
-        let patterns = [#"\b(?:those|these|them|both|either)\b"#,
-                        #"\bthe\s+(?:first|second|third|fourth|fifth|last|other|latter|former|earlier|later|older|newer|previous)\s+(?:one|two|three|entry|note)s?\b"#]
-        return patterns.contains { q.range(of: $0, options: .regularExpression) != nil } || looksLikeWorkingSetFollowUp(query)
+        let patterns = [#"\b(?:those|these)\b"#, #"\bof\s+(?:them|those)\b"#,
+                        #"\bthe\s+(?:first|second|third|last|other)\s+one\b"#,
+                        #"\b(?:both|either)\s+of\b"#, #"\bwhich\s+one\b"#]
+        return patterns.contains { q.range(of: $0, options: .regularExpression) != nil }
     }
+    /// Review s67 2 — set only while Claude's first pass searches again without the held set.
+    @ObservationIgnored private var claudeSkipHeldOnce = false
+    /// Review s67 2 — which rule decided Claude's last first pass ("ruled", "heldFollowUp", "clearPicks"): the self-test reads it.
+    @ObservationIgnored private(set) var claudeFirstPassRule = ""
 
     /// Walk fix a (2) — the words of a message or a title that can name something: lowercased, a possessive "'s" dropped,
     /// 4+ letters, not a stop word, an everyday title word (`commonTitleWords`) or a word about the library itself (notes,
@@ -2060,7 +2081,7 @@ final class LibrarianState {
         // with a note, nothing moves the pill. What the chat HOLDS (entries read whole earlier in this chat, on any route;
         // the sidecar) is read again for a question only when the phone's search puts a held entry first for it; then
         // they go together (a small model's room permitting). Replaces the pill's entry carry (F2, F3).
-        let held = heldEntries(chat, store: store)
+        let held = claudeSkipHeldOnce ? [] : heldEntries(chat, store: store)   // review s67 2 (Claude's own-things re-run only)
         var heldTargets: [String] = []
         var heldTrigger = ""
         var rankOn = true

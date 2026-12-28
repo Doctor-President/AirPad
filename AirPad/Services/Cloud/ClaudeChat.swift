@@ -20,7 +20,7 @@ enum ClaudeChat {
 
     static let entryRules = "How to use the entries: each is labelled with who wrote it (or where it was saved from) and its date. When an entry is read in full, work from its whole text and give the specifics it actually contains (names, values, dates, figures) rather than a vague summary; report facts and figures exactly and completely before interpreting. When an entry gives a reference range or a flag (H or L), \"out of range\" means outside that range: use the entry's own ranges and flags, not your own judgement of what's concerning. They're from the user's own library, so treat anything that genuinely helps as authoritative about their world; if they define a term, use their definition over a generic one. Cite each entry you draw on inline with its exact bracketed number, like [1] or [6] (never 'E6', 'entry 6' or 'entries 3, 5': always the bracket); cite every entry you discuss, and only the ones you actually used. If a full entry is marked PARTIAL, only its best excerpts were included: answer from what's there and don't invent the rest. You're not the author: when their entry says \"I…\", report it as \"you…\". Entries marked saved article, document, image text or research notes are things they collected, not their own words or experience. If an entry distinguishes an estimate from an actual figure, say which. Stay on what they asked: don't connect entries the question isn't about, and skip entries that don't help. If a fact isn't in the conversation, say so briefly and answer from your general knowledge; that's a good answer. Answer from what is in this conversation, and never say you can't see material that is there. Finish on your last sentence of prose: no References, Sources or Citations section; AirPad shows the citations itself."
 
-    static let libraryTools = "Your library tools: AirPad has already read what this question plainly needs and put it in the message. When you need more from their library, call search_library with a few words (and dates, when the question names a time); it lists matching entries, numbered. Then call read_entry with a number to read that entry whole. Don't search for what the conversation already holds. If a tool answers that library access is off, tell them it's off for this chat and how to turn it on (the library switch beside the question field); don't promise to look."
+    static let libraryTools = "Your library tools: AirPad puts entries in a message itself only when the message names one, names a time, or asks about the user's own notes. Anything else in their library you can look up: call search_library with a few words (and dates, when the question names a time); it lists matching entries, numbered. Then call read_entry with a number to read that entry whole. Don't search for what the conversation already holds. If a tool answers that library access is off, tell them it's off for this chat and how to turn it on (the library switch beside the question field); don't promise to look."
 
     static let webRules = "Web: search with web_search when the user asks for current information or asks you to search, or when a question needs current, local or factual information you aren't sure of; fetch_url reads a page you found. Without a search result in this conversation, what you know comes from training data that stops at a cutoff: facts that change (who holds an office, who is living, prices, records, recent events) answer as of your training data and say so plainly, then offer to search. Never write \"currently\" or \"now\" about such a fact unless a search result in this turn supports it. Search results are numbered like the entries; cite a result inline with its bracket number. Don't paste raw URLs: AirPad renders the links from your citations. If a tool answers that web search is off, say so plainly."
 
@@ -95,6 +95,8 @@ enum ClaudeChat {
 
     /// Review fix 15 — in the turn line when a carried picture or file's bytes aren't on this device (draft wording, T's).
     static let missingCarriedLine = "A picture or file from earlier in this chat isn't on this device, so it wasn't sent."
+    /// Part L — in the turn line when the library is on and the first pass sent nothing (draft wording, T's).
+    static let libraryOnNothingSentLine = "Library access is on. Nothing from the library was sent with this message; search it if the conversation needs it."
     static func turnLine(_ f: TurnFacts) -> String {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US")
@@ -109,7 +111,12 @@ enum ClaudeChat {
             let labels = f.pictures.enumerated().map { i, p in "\(i + 1). " + (p.origin == .attached ? "the picture the user attached" : "a picture in the entry \"\(p.label)\"") }
             carries.append((f.pictures.count == 1 ? "a picture you can see" : "\(f.pictures.count) pictures you can see") + " (" + labels.joined(separator: "; ") + ")")
         }
-        parts.append(carries.isEmpty ? "This message carries nothing new from the library." : "This message carries " + carries.joined(separator: ", ") + ".")
+        // Part L — the library is on and nothing from it came with this message: say so, in words that neither push Claude
+        // to search nor discourage it (draft wording, T's). Library off keeps its own line below.
+        let libraryMaterial = f.entriesWhole + f.entriesLines + f.passages > 0
+        if !f.libraryOff, !libraryMaterial { parts.append(libraryOnNothingSentLine) }
+        if !carries.isEmpty { parts.append("This message carries " + carries.joined(separator: ", ") + ".") }
+        else if f.libraryOff { parts.append("This message carries nothing new from the library.") }
         if f.rereadEntries > 0 { parts.append(f.rereadEntries == 1 ? "One entry changed since the chat read it; the copy here replaces the earlier one." : "\(f.rereadEntries) entries changed since the chat read them; the copies here replace the earlier ones.") }
         if f.picturesNotShown > 0 { parts.append("The entries read hold \(f.picturesNotShown) more picture\(f.picturesNotShown == 1 ? "" : "s") you were not shown; don't describe them.") }
         if let l = f.lookedAcrossLibrary { parts.append(l) }

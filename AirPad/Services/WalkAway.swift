@@ -464,7 +464,7 @@ enum WalkAway {
         private func stopForeground(late: Bool) {
             guard !foregroundStopped else { return }
             foregroundStopped = true
-            session?.walkAwayStop(.handedOff, why: "handed over to the system\(late ? " (formed after leaving)" : "")")
+            session?.walkAwayStop(.handedOff, why: "handed over to the system\(late ? " (formed after leaving)" : "")", chat: chatID)
         }
         func appBackgrounded() {
             if handedOff, !ended { stopForeground(late: false) }
@@ -546,7 +546,7 @@ enum WalkAway {
                     if left < 10 {
                         WalkAway.log("Apple: stopping with \(String(format: "%.0f", left)) s of background time left (\(self.chars) chars)")
                         self.appleCut = true
-                        self.session?.walkAwayStop(.leftApp, why: "Apple Intelligence: stopped before the background time ran out", note: WalkAway.appleNeedsOpenNote)
+                        self.session?.walkAwayStop(.leftApp, why: "Apple Intelligence: stopped before the background time ran out", note: WalkAway.appleNeedsOpenNote, chat: self.chatID)
                         return
                     }
                 }
@@ -559,9 +559,9 @@ enum WalkAway {
             if !ended, !handedOff, !waitingAtCard {
                 if route == .apple {
                     appleCut = true   // the plain line goes on the answer when the turn commits (`end`)
-                    session?.walkAwayStop(.leftApp, why: "Apple Intelligence: the background time ran out", note: WalkAway.appleNeedsOpenNote)
+                    session?.walkAwayStop(.leftApp, why: "Apple Intelligence: the background time ran out", note: WalkAway.appleNeedsOpenNote, chat: chatID)
                 } else {
-                    session?.walkAwayStop(.leftApp, why: "the background time ran out before a request could be handed over")
+                    session?.walkAwayStop(.leftApp, why: "the background time ran out before a request could be handed over", chat: chatID)
                     PickUp.note(self)
                 }
             }
@@ -663,11 +663,28 @@ enum WalkAway {
                 try? await Task.sleep(for: .milliseconds(600))   // the chat settles on screen first
                 for it in todo {
                     guard let s = it.session else { WalkAway.log("pick-up skipped: the chat is gone"); continue }
+                    // ★ Amend 12-28e — asked again only in its own chat: kept until that chat is open.
+                    guard s.id == it.chatID else { items.append(it); WalkAway.log("pick-up waits: its chat isn't open"); continue }
                     // Fix-up 2 (D, fault b) — an answer that arrived while away goes in first; the re-ask then finds the
                     // answer finished and skips itself (before, the re-ask removed the turn and the kept answer found none).
                     WalkAway.applyPending(to: s)
                     pendingNote = takenBack.removeValue(forKey: it.messageID)
                     WalkAway.log("pick-up: " + (await s.walkAwayPickUp(messageID: it.messageID)))
+                }
+            }
+        }
+        /// ★ Amend 12-28e — a chat is open: the pick-ups that waited for it go now.
+        static func chatOpened(_ s: ChatSession) {
+            let mine = items.filter { $0.chatID == s.id }
+            guard !mine.isEmpty else { return }
+            items.removeAll { $0.chatID == s.id }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                for it in mine {
+                    guard s.id == it.chatID else { items.append(it); continue }
+                    WalkAway.applyPending(to: s)
+                    pendingNote = takenBack.removeValue(forKey: it.messageID)
+                    WalkAway.log("pick-up (its chat opened): " + (await s.walkAwayPickUp(messageID: it.messageID)))
                 }
             }
         }
@@ -1023,8 +1040,12 @@ enum WalkAway {
                 let line = s.walkAwayDeliver(messageID: tag.messageID, text: parsed.text, usage: parsed.usage, model: parsed.model ?? tag.model, candidates: tag.candidates, activities: tag.activities ?? [], leftOut: tag.leftOut ?? [], reads: tag.reads ?? [])
                 log(line)
                 if line.contains("partial kept") { turn?.delivered(ok: false); return }   // review #2: an empty answer isn't "ready"
+            } else if turn?.session?.store?.isDeleted(tag.chatID) == true {
+                // ★ Amend 12-28e — its chat was deleted meanwhile: the answer is dropped (its cost is in Today, above).
+                log("chat boundary: the background answer of a deleted chat was dropped (its cost stays in Today)")
             } else {
                 var all = pending; all.append(Pending(tag: tag, parsed: parsed)); pending = all
+                ChatAnswerWaiting.shared.mark(tag.chatID)   // ★ amend 12-28e — its row shows an answer is waiting
                 log("answer kept until its chat is open again")
             }
         } else if let s = turn?.session, s.id == tag.chatID {
@@ -1037,6 +1058,14 @@ enum WalkAway {
     static var pending: [Pending] {
         get { UserDefaults.standard.data(forKey: pendingKey).flatMap { try? JSONDecoder().decode([Pending].self, from: $0) } ?? [] }
         set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: pendingKey) }
+    }
+
+    /// ★ Amend 12-28e — a deleted chat's kept answers go with it.
+    @MainActor static func dropPending(chat: UUID) {
+        let all = pending
+        guard all.contains(where: { $0.tag.chatID == chat }) else { return }
+        pending = all.filter { $0.tag.chatID != chat }
+        log("chat boundary: a kept answer of a deleted chat was dropped")
     }
 
     /// Apply kept answers to whichever live chat holds them (on return, and when a chat restores).

@@ -177,8 +177,13 @@ final class ChatStore {
         chats.removeAll { $0.id == id }
         tombstones.insert(id)
         ChatReading.shared.removeChat(id)   // review fix 15 — what the chat read goes with it
+        ChatAnswerWaiting.shared.clear(id)   // ★ amend 12-28e — an answer waiting for it goes with it
+        WalkAway.dropPending(chat: id)
         Task { await save() }
     }
+
+    /// ★ Amend 12-28e — deleted in this run (an answer still being written for it is dropped, never saved back).
+    func isDeleted(_ id: UUID) -> Bool { tombstones.contains(id) }
 
     /// Persist the current `chats` array. Safe to call before
     /// `loadIfNeeded` — bootstraps storage on first use.

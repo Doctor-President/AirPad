@@ -1448,9 +1448,13 @@ struct LibrarianSurface: View {
     /// Part H (T's ruling 1, both platforms) — asking from the launcher (not in a chat: the home, All chats, search
     /// results) always starts a NEW chat; the one that was live stays in the recent chats / All chats.
     private func startNewChatIfFromLauncher() {
-        guard !isViewingActiveChat, !router.chat.messages.isEmpty else { return }
+        guard askStartsNewChat else { return }
         router.chat.startNew()
+        router.librarian.applyNextChatLibrary(to: router.chat)   // s66 — the switch the launcher's pill showed
     }
+
+    /// The next Ask starts a new chat (the launcher, with a chat that has messages) — the pill then speaks for that chat.
+    private var askStartsNewChat: Bool { !isViewingActiveChat && !router.chat.messages.isEmpty }
 
     private func sendIsEnabled(librarian: LibrarianState) -> Bool {
         // STATE 2 — no free-text provider on this device (gated behind a connected model).
@@ -1961,7 +1965,8 @@ struct LibrarianSurface: View {
 
     private func corpusModeToggle(librarian: LibrarianState) -> some View {
         // live-27 (4b) — the toggle is one shared view: the Chat view shows the same one.
-        CorpusModeToggle(librarian: librarian, chat: router.chat, identifier: "librarian.scopeToggle") {
+        CorpusModeToggle(librarian: librarian, chat: router.chat, identifier: "librarian.scopeToggle",
+                         forNextChat: askStartsNewChat) {
             // AH3 — teach the toggle the first time it's used (once). The morph above
             // still plays; the coach-mark's ring pulses once (AH4).
             if !FirstRunCalloutKey.librarianMode.hasShown, activeCallout == nil {

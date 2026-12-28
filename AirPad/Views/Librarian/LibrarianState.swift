@@ -3636,6 +3636,16 @@ final class LibrarianState {
         }
     }
     @ObservationIgnored private var unboundLibrary: Bool? = nil
+    /// Part H fix (s66) — the launcher's pill speaks for the NEXT chat: the launcher's Ask always starts a new chat (ruling
+    /// 1), so the pill there shows and flips this, not the last chat's switch (it showed the old chat's "off", a flip landed
+    /// on the old chat, and the new chat still started on). A new chat takes it as it starts (`applyNextChatLibrary`).
+    var nextChatLibraryOn = true
+    /// The chat just started from the launcher takes the switch the launcher showed; the launcher's pill goes back to on.
+    func applyNextChatLibrary(to chat: ChatSession) {
+        bindChat(chat)
+        if !nextChatLibraryOn { corpusAware = false }
+        nextChatLibraryOn = true
+    }
     /// Librarian rebuild step 6 — "An entry from your library" (the plus): the next question reads that entry in full,
     /// whatever its words; it is then simply held by the chat like anything else it read (Part C: no entry state, nothing
     /// is held to it). Turns the chat's library on (the user just asked it to read from the library).

@@ -13,6 +13,9 @@ struct CorpusModeToggle: View {
     let librarian: LibrarianState
     let chat: ChatSession
     var identifier: String
+    /// Part H fix (s66) — on the launcher the next question starts a new chat: show and flip that chat's switch-to-be
+    /// (`LibrarianState.nextChatLibraryOn`), not the last chat's.
+    var forNextChat = false
     /// After a flip (the Librarian's first-use coach-mark).
     var onFlip: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -22,11 +25,15 @@ struct CorpusModeToggle: View {
     static let offLabel = "Library off"
 
     var body: some View {
-        let on = librarian.libraryOn(chat)
+        let on = forNextChat ? librarian.nextChatLibraryOn : librarian.libraryOn(chat)
         Button {
             librarian.pendingWebSearchOffer = nil   // AI5 — a manual flip retires any stale offer
-            librarian.bindChat(chat)
-            librarian.corpusAware = !on             // the chat's switch (sidecar)
+            if forNextChat {
+                librarian.nextChatLibraryOn = !on   // the new chat's switch, taken when it starts
+            } else {
+                librarian.bindChat(chat)
+                librarian.corpusAware = !on         // the chat's switch (sidecar)
+            }
             onFlip()
         } label: {
             HStack(spacing: 5) {

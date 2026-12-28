@@ -416,7 +416,7 @@ struct ClaudeLoopState: @unchecked Sendable {
             s.allowed += search.links.map(\.url)
             let label = search.error != nil ? "Couldn't search the web (\(search.error!.replacingOccurrences(of: "_", with: " ")))"
                 : search.links.isEmpty ? "Searched the web — nothing relevant" : "Searched the web"
-            s.activities.append(.init(icon: "magnifyingglass", label: label, detail: search.query, links: search.links))
+            s.activities.append(.init(icon: "magnifyingglass", label: label, detail: search.query, links: search.links, wordsBy: .model))
         }
         func numbered(_ r: ClaudeReply, into st: inout ClaudeLoopState) -> String {
             var local = st
@@ -534,7 +534,7 @@ struct ClaudeLoopState: @unchecked Sendable {
             // Part A (F21) — the words are checked before they go; a search the check keeps back is listed, not sent.
             let result = await executor.execute(name: name, arguments: args, ownWords: sealed.draft.ownWords)
             if result.notSentPrivate {
-                activities.append(.init(icon: "magnifyingglass", label: ToolResult.notSentRowLabel, detail: q, links: []))
+                activities.append(.init(icon: "magnifyingglass", label: ToolResult.notSentRowLabel, detail: q, links: [], wordsBy: .model))
                 return (result.textForModel, true)
             }
             if result.rateLimited { rateLimited = true }
@@ -548,7 +548,7 @@ struct ClaudeLoopState: @unchecked Sendable {
             if !result.unavailable, !result.failed, !result.rateLimited { searched = true }
             let label = result.unavailable ? result.textForModel
                 : links.isEmpty ? "Searched the web — nothing relevant" : "Searched the web"
-            activities.append(.init(icon: "magnifyingglass", label: label, detail: q, links: links))
+            activities.append(.init(icon: "magnifyingglass", label: label, detail: q, links: links, wordsBy: .model))
             guard !links.isEmpty else {
                 return (result.unavailable || result.failed || result.rateLimited ? result.textForModel : "The search found nothing for \"\(q)\".", result.failed)
             }

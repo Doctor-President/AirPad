@@ -1,0 +1,408 @@
+import Foundation
+import Observation
+
+// MARK: - The search switch (per model): who makes the first web search
+
+/// The search switch (T, 12-28) — on a web turn to one of the user's own tool-capable models (his server, `.ollama`; his
+/// Mac, `.host`), who makes the first web search:
+///   • `.model` — the model writes its own: AirPad runs no search before the model answers and applies none of its word
+///     rules (no app search, no "use the web tool" nudge, no app-written query, no "can't search" pre-empt); the model
+///     has the web tools and the chat and decides. An explicit "Search the web for …" (`ExplicitSearch`) still goes
+///     the app's way, as today.
+///   • `.app` — AirPad runs it: today's path, unchanged.
+/// A DEVICE setting (UserDefaults, keyed by route + model id; nothing in any library file). Only an explicit choice is
+/// stored; the default is computed each time from the model's size (`SearchWriterRule.defaultWriter`), never written,
+/// so a default can never overwrite a choice.
+enum SearchWriter: String, CaseIterable, Sendable {
+    case model, app
+
+    /// The two options as the Manage models row shows them (DRAFT wording, T's to art-direct).
+    var optionLabel: String { self == .model ? "The model writes its own" : "AirPad runs it" }
+    /// The row's label (DRAFT).
+    static let rowLabel = "First web search"
+
+    /// Where the model runs (part of the stored key).
+    enum Route: String, Sendable { case server, mac }
+}
+
+/// Who wrote a web search's words, persisted with the search row (`ChatSession.ToolActivity.wordsBy`; an optional field, so
+/// chats saved before it decode with none and show nothing).
+enum SearchWordsBy: String, Codable, Hashable, Sendable {
+    case app, model
+    /// Shown beside the search's words under the answer (DRAFT wording).
+    var label: String { self == .app ? "Words by AirPad" : "Words by the model" }
+}
+
+/// The pure rules: a model's size in billions of parameters and the default that follows from it.
+///
+/// Size, in order: the size the server reports (Ollama `/api/tags` `details.parameter_size`, e.g. "27.8B"; LM Studio's
+/// `params_string` where it gives one — read from the listing AirPad already fetches, no new request), else the model
+/// name (its tag, then its display name).
+///
+/// From a name:
+///   • a plain size token: "27b", "1.7b", "360m" (→ 0.36);
+///   • mixture of experts, `NxMb` ("mixtral:8x7b"): N × M (56). `XbAyb` ("qwen3:30b-a3b", "qwen3:235b-a22b"): the total X;
+///     the `a…b` (active) token is not a size. CC's call, consistent with T's ruling for `BrainStrength` (2d · outcome 3:
+///     35B-A3B counts as 35): what decides whether a model can be trusted to word its own search is mostly its total
+///     capacity (knowledge, instruction following); the active size sets speed. If T prefers active size, change
+///     `nameSize` here (one place) and its rows in the self-test table.
+///   • no size token, or two different sizes ("foo-7b-13b") → unknown.
+/// A reported size wins over the name. Tag before display name: a tag that is contradictory is unknown (the display name
+/// is not consulted), a tag with no size falls back to the display name.
+///
+/// Default: the model writes its own at 27B and up; AirPad runs it at 9B and under, between those, and when the size
+/// can't be read. The size is compared in whole billions (rounded to nearest): a server's "26.9B" for a "27b" model is a
+/// 27B model, "9.4B" a 9B one.
+enum SearchWriterRule {
+    static let modelWritesFromB: Double = 27
+    static let appRunsUpToB: Double = 9
+
+    static func defaultWriter(sizeB: Double?) -> SearchWriter {
+        guard let b = sizeB else { return .app }   // unknown → AirPad runs it
+        let n = b.rounded()
+        if n >= modelWritesFromB { return .model }
+        return .app   // ≤ 9B, and between 9B and 27B
+    }
+
+    /// The model's size in billions (nil = unknown). `reported`: the server's own figure, when it gives one.
+    static func sizeB(reported: String?, tag: String, display: String = "") -> Double? {
+        if let r = reported, let v = reportedSize(r) { return v }
+        switch nameSize(tag) {
+        case .size(let v): return v
+        case .contradictory: return nil
+        case .none: break
+        }
+        if case .size(let v) = nameSize(display) { return v }
+        return nil
+    }
+
+    /// "27.8B" → 27.8, "8.0B" → 8, "360M" → 0.36, "1.2T" → 1200; anything else → nil.
+    static func reportedSize(_ s: String) -> Double? {
+        let t = s.trimmingCharacters(in: .whitespaces).lowercased()
+        guard let m = t.range(of: #"^\d+(\.\d+)?\s*[kmbt]$"#, options: .regularExpression), m == t.startIndex..<t.endIndex,
+              let unit = t.last, let v = Double(t.dropLast().trimmingCharacters(in: .whitespaces)) else { return nil }
+        switch unit {
+        case "k": return v / 1_000_000
+        case "m": return v / 1_000
+        case "b": return v
+        default: return v * 1_000
+        }
+    }
+
+    enum NameSize: Equatable { case none, size(Double), contradictory }
+
+    /// The size a model name gives (see the type's notes).
+    static func nameSize(_ name: String) -> NameSize {
+        let tokens = name.lowercased().split { !($0.isLetter || $0.isNumber || $0 == ".") }.map(String.init)
+        var found: [Double] = []
+        for tok in tokens {
+            if let v = plain(tok) { found.append(v); continue }
+            if let r = tok.range(of: #"^\d+x\d+(\.\d+)?[bm]$"#, options: .regularExpression), r == tok.startIndex..<tok.endIndex {
+                let parts = tok.split(separator: "x")
+                if parts.count == 2, let n = Double(parts[0]), let m = plain(String(parts[1])) { found.append(n * m) }
+            }
+            // "a3b" (active experts), "e4b" (effective), versions ("qwen3.5"), quantisations: not a size.
+        }
+        guard let first = found.first else { return .none }
+        return found.allSatisfy({ abs($0 - first) < 0.0001 }) ? .size(first) : .contradictory
+    }
+
+    private static func plain(_ tok: String) -> Double? {
+        guard let r = tok.range(of: #"^\d+(\.\d+)?[bm]$"#, options: .regularExpression), r == tok.startIndex..<tok.endIndex,
+              let v = Double(tok.dropLast()) else { return nil }
+        return tok.hasSuffix("m") ? v / 1000 : v
+    }
+}
+
+/// The stored choices (device only) and the effective setting for a model.
+@MainActor @Observable
+final class SearchWriterStore {
+    static let shared = SearchWriterStore()
+    /// `[ "<route>|<model id>": "model" | "app" ]` — only choices the user made.
+    static let storageKey = "airpadSearchWriter"
+
+    private(set) var choices: [String: String]
+    private init() { choices = (UserDefaults.standard.dictionary(forKey: Self.storageKey) as? [String: String]) ?? [:] }
+
+    static func key(_ route: SearchWriter.Route, _ model: String) -> String { route.rawValue + "|" + model }
+
+    func chosen(route: SearchWriter.Route, model: String) -> SearchWriter? {
+        choices[Self.key(route, model)].flatMap(SearchWriter.init(rawValue:))
+    }
+    /// The user's tap: stored as his choice (even when it equals today's default, so a later default can't move it).
+    func choose(_ w: SearchWriter, route: SearchWriter.Route, model: String) {
+        choices[Self.key(route, model)] = w.rawValue
+        UserDefaults.standard.set(choices, forKey: Self.storageKey)
+    }
+    /// Forget the choice (the default applies again). Self-tests only today.
+    func clear(route: SearchWriter.Route, model: String) {
+        choices[Self.key(route, model)] = nil
+        UserDefaults.standard.set(choices, forKey: Self.storageKey)
+    }
+
+    /// The setting in force: DEBUG `-SearchWriterForce model|app` (tests), else his choice, else the default by size.
+    func effective(route: SearchWriter.Route, model: String, sizeB: Double?) -> SearchWriter {
+        #if DEBUG
+        if let f = UserDefaults.standard.string(forKey: "SearchWriterForce").flatMap(SearchWriter.init(rawValue:)) { return f }
+        #endif
+        return chosen(route: route, model: model) ?? SearchWriterRule.defaultWriter(sizeB: sizeB)
+    }
+
+    /// One catalog row's setting (Manage models).
+    func effective(_ m: CatalogModel, route: SearchWriter.Route) -> SearchWriter {
+        effective(route: route, model: m.tag, sizeB: SearchWriterRule.sizeB(reported: m.parameterSize, tag: m.tag, display: m.display))
+    }
+
+    /// The model a web turn on `provider` will name, from what the app already holds (no request): the server's last
+    /// listing (`CustomServer.cached`, the model `chatModel` picks, as routing does) or the catalog; the Mac's active model.
+    struct Answering: Equatable { let route: SearchWriter.Route; let model: String; let sizeB: Double? }
+    #if DEBUG
+    /// `-SearchWriterSelfTest` — the model a scripted turn answers with.
+    var debugAnswering: Answering?
+    #endif
+    func answering(_ provider: ModelRouter.Provider) -> Answering? {
+        #if DEBUG
+        if let d = debugAnswering { return d }
+        #endif
+        switch provider {
+        case .ollama(let endpoint):
+            var id: String?
+            #if DEBUG
+            if let m = UserDefaults.standard.string(forKey: "DebugEndpointModel"), !m.isEmpty { id = m }
+            #endif
+            let listed = CustomServer.cached(endpoint)?.models ?? []
+            if id == nil { id = CustomServer.chatModel(listed, pick: CustomServer.pick(for: endpoint))?.id }
+            if id == nil { id = HostCatalog.server.chosen?.tag ?? CustomServer.pick(for: endpoint) }
+            guard let id else { return nil }
+            let row = HostCatalog.server.models.first { $0.tag == id }
+            let reported = listed.first { $0.id == id }?.parameterSize ?? row?.parameterSize
+            return Answering(route: .server, model: id, sizeB: SearchWriterRule.sizeB(reported: reported, tag: id, display: row?.display ?? ""))
+        case .host:
+            guard let m = HostCatalog.shared.active ?? HostCatalog.shared.resident else { return nil }
+            return Answering(route: .mac, model: m.tag, sizeB: SearchWriterRule.sizeB(reported: m.parameterSize, tag: m.tag, display: m.display))
+        default:
+            return nil
+        }
+    }
+
+    /// Whether THIS web turn is the model's to search: the answering model's setting is "the model writes its own" and the
+    /// question is not an explicit search request. Unknown model → AirPad runs it (the default for an unknown size).
+    func modelWritesSearch(query: String, provider: ModelRouter.Provider) -> Bool {
+        guard let a = answering(provider) else { return false }
+        return effective(route: a.route, model: a.model, sizeB: a.sizeB) == .model && !ExplicitSearch.matches(query)
+    }
+}
+
+/// An explicit request to search ("Search the web for …", "search for …", "look up …"): with "the model writes its own"
+/// it still goes the app's way (today's forced search). There was no narrower detector than `looksLikeSearchIntent`
+/// (which fires on any "latest", "today", "price" …), so this is the narrowest rule: the message STARTS with the command
+/// (after "hey/ok/so/please" or "can/could/would/will you"), and something follows it. "Can you search the web?" (a
+/// question about the Librarian; `LibrarianSelfQuestion` answers it first) and "Search my notes for …" are not it.
+/// Known false positive: "Look up at the sky and …" (cheap: the app searches, as today).
+enum ExplicitSearch {
+    static let pattern = #"^\s*(?:(?:hey|ok|okay|so|now|then|also|and|please),?\s+)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:please\s+)?(?:search\s+(?:the\s+)?(?:web|internet|net|online)(?:\s+for)?|search\s+for|look\s+up|do\s+an?\s+(?:web\s+|online\s+)?search\s+(?:for|on|about)|web\s+search(?:\s+for)?)\s*[:,\-]?\s+\S"#
+    static func matches(_ q: String) -> Bool {
+        q.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+}
+
+#if DEBUG
+/// `-SearchWriterSelfTest` (run with `-WebSearchMock YES`): the size table, the defaults, a choice that sticks, the
+/// explicit-search rule, and the REAL web turn (`LibrarianState.webOrPlainTurn` → `ChatSession.sendWithTools`) on a
+/// scripted tool-calling server model (no network): with "the model writes its own", nothing is searched before the model
+/// answers, the model's words go through the Private check (a Private title is not sent; clean words are), and the
+/// search row says who wrote the words.
+@MainActor
+enum SearchWriterSelfTest {
+    /// (name, reported, expected size in B — nil = unknown, expected default)
+    static let sizeTable: [(String, String?, Double?, SearchWriter)] = [
+        ("qwen3.5:27b", nil, 27, .model),
+        ("qwen3.5:27b", "27.8B", 27.8, .model),
+        ("qwen3.5:27b", "26.9B", 26.9, .model),          // whole billions: a 27B model
+        ("gemma3-27b-it", nil, 27, .model),
+        ("gemma3:27b-it-qat", nil, 27, .model),
+        ("qwen3:32b", nil, 32, .model),
+        ("llama3.3:70b", nil, 70, .model),
+        ("gpt-oss:120b", nil, 120, .model),
+        ("llama3.1:8b", nil, 8, .app),
+        ("llama3.1:8b-instruct-q4_K_M", nil, 8, .app),
+        ("qwen3:1.7b", nil, 1.7, .app),
+        ("qwen3.5:9b", nil, 9, .app),
+        ("qwen3.5:9b", "9.4B", 9.4, .app),
+        ("smollm2:360m", nil, 0.36, .app),
+        ("hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M", nil, 8, .app),
+        ("gemma3:12b", nil, 12, .app),                   // between → AirPad runs it
+        ("gpt-oss:20b", nil, 20, .app),
+        ("mistral-small:24b", nil, 24, .app),
+        // mixture of experts — the total
+        ("qwen3:30b-a3b", nil, 30, .model),
+        ("qwen3:30b-a3b", "30.5B", 30.5, .model),
+        ("qwen3:235b-a22b", nil, 235, .model),
+        ("Qwen3.6-35B-A3B", nil, 35, .model),
+        ("mixtral:8x7b", nil, 56, .model),
+        ("mixtral:8x7b", "46.7B", 46.7, .model),         // the server's own figure wins
+        ("mixtral 8x22b", nil, 176, .model),
+        // unknown → AirPad runs it
+        ("phi4:latest", nil, nil, .app),
+        ("my-model", nil, nil, .app),
+        ("gemma3n:e4b", nil, nil, .app),
+        ("foo-7b-13b", nil, nil, .app),                  // contradictory
+        ("phi4:latest", "14.7B", 14.7, .app),
+        ("phi4:latest", "nonsense", nil, .app),
+    ]
+
+    static func run(store: CorpusStore) async -> String {
+        var rows: [(String, Bool, String)] = []
+        func row(_ n: String, _ ok: Bool, _ d: String = "") { rows.append((n, ok, d)) }
+
+        // 1. Size and default (pure).
+        var bad: [String] = []
+        for (name, reported, want, writer) in sizeTable {
+            let got = SearchWriterRule.sizeB(reported: reported, tag: name)
+            let same = (got == nil && want == nil) || (got != nil && want != nil && abs(got! - want!) < 0.001)
+            if !same || SearchWriterRule.defaultWriter(sizeB: got) != writer {
+                bad.append("\(name) [\(reported ?? "-")] → \(got.map { "\($0)" } ?? "nil") \(SearchWriterRule.defaultWriter(sizeB: got))")
+            }
+        }
+        row("size-table-\(sizeTable.count)-rows", bad.isEmpty, bad.joined(separator: " | "))
+        row("display-name-when-the-tag-has-none", SearchWriterRule.sizeB(reported: nil, tag: "custom-model", display: "Custom 32B") == 32
+            && SearchWriterRule.sizeB(reported: nil, tag: "foo-7b-13b", display: "Foo 32B") == nil)
+
+        // 2. Only a choice is stored; the default is never written; a choice sticks.
+        let s = SearchWriterStore.shared
+        let probe = "selftest-probe:27b"
+        let saved = UserDefaults.standard.dictionary(forKey: SearchWriterStore.storageKey)
+        s.clear(route: .server, model: probe)
+        let d0 = s.effective(route: .server, model: probe, sizeB: 27)
+        let unwritten = s.chosen(route: .server, model: probe) == nil
+            && (UserDefaults.standard.dictionary(forKey: SearchWriterStore.storageKey)?[SearchWriterStore.key(.server, probe)] == nil)
+        s.choose(.app, route: .server, model: probe)
+        let stuck = s.effective(route: .server, model: probe, sizeB: 27) == .app && s.effective(route: .server, model: probe, sizeB: 400) == .app
+        let otherRoute = s.effective(route: .mac, model: probe, sizeB: 27) == .model
+        s.clear(route: .server, model: probe)
+        row("default-computed-never-written", d0 == .model && unwritten)
+        row("his-choice-sticks-over-any-default", stuck)
+        row("keyed-by-route-and-model", otherRoute)
+
+        // 3. Explicit search.
+        let yes = ["Search the web for the Lakeview ferry timetable", "search for lantern repair shops", "Look up the tide tables for Sunday",
+                   "Can you search the web for today's top stories?", "please search online for fog bell makers",
+                   "Could you look up the capital of Australia?", "Search the web: harbour opening hours", "Do a web search for kelp recipes",
+                   "Hey, search the internet for the ferry strike"]
+        let no = ["What's the latest news?", "Can you search the web?", "Who won the match today?", "How do I search for files on my Mac?",
+                  "Search my notes for the recipe", "What is the current price of copper?", "I looked up the tides yesterday",
+                  "research for my essay on tides"]
+        let missY = yes.filter { !ExplicitSearch.matches($0) }, hitN = no.filter(ExplicitSearch.matches)
+        row("explicit-search-matches", missY.isEmpty, missY.joined(separator: " | "))
+        row("explicit-search-leaves-the-rest", hitN.isEmpty, hitN.joined(separator: " | "))
+
+        // 4. The real web turn on a scripted server model with "the model writes its own".
+        let savedEntries = CloudBoundary.privateEntries
+        let savedForce = UserDefaults.standard.object(forKey: "SearchWriterForce")
+        let savedEnabled = UserDefaults.standard.object(forKey: WebSearchBackend.enabledKey)
+        UserDefaults.standard.removeObject(forKey: "SearchWriterForce")
+        UserDefaults.standard.set(true, forKey: WebSearchBackend.enabledKey)
+        defer {
+            if let savedEnabled { UserDefaults.standard.set(savedEnabled, forKey: WebSearchBackend.enabledKey) }
+            else { UserDefaults.standard.removeObject(forKey: WebSearchBackend.enabledKey) }
+            CloudBoundary.privateEntries = savedEntries
+            s.debugAnswering = nil
+            ChatSession.debugScriptedAgent = nil
+            WebSearchBackend.debugExecutor = nil
+            if let saved { UserDefaults.standard.set(saved, forKey: SearchWriterStore.storageKey) } else { UserDefaults.standard.removeObject(forKey: SearchWriterStore.storageKey) }
+            if let savedForce { UserDefaults.standard.set(savedForce, forKey: "SearchWriterForce") }
+        }
+        let mark = CloudBoundary.PrivateMark(id: "5E4C0D11-AAAA-BBBB-CCCC-0123456789AB", title: "Lantern quay ledger", fileNames: [],
+                                             text: "The ferry keeper counts eleven lamps along the quay before the fog bell rings at dusk.")
+        CloudBoundary.privateEntries = { [mark] }
+        final class Spy: ToolExecutor, @unchecked Sendable {
+            var calls: [String] = []
+            func run(_ call: CheckedOutbound) async -> ToolResult {
+                calls.append((call.arguments["query"] as? String) ?? (call.arguments["url"] as? String) ?? "")
+                return ToolResult(textForModel: "[1] Fog bells of the north coast",
+                                  links: [ToolLink(title: "Fog bells of the north coast", url: "https://example.org/fog-bells",
+                                                   snippet: "Fog bells were rung at harbour mouths in poor visibility.")])
+            }
+        }
+        let fakeModel = "selftest-scripted:27b"
+        s.debugAnswering = .init(route: .server, model: fakeModel, sizeB: SearchWriterRule.sizeB(reported: nil, tag: fakeModel))
+        s.clear(route: .server, model: fakeModel)   // the default for a 27B: the model writes its own
+
+        /// One turn: the scripted model asks for `words` on its first step, then answers. Returns the spy, the chat, the
+        /// first step's messages.
+        func turn(_ question: String, words: String?) async -> (Spy, ChatSession, [[String: Any]]) {
+            let spy = Spy()
+            WebSearchBackend.debugExecutor = spy
+            var first: [[String: Any]] = []
+            ChatSession.debugScriptedAgent = { working, step in
+                if step == 0 { first = working }
+                if step == 0, let words {
+                    let args = (try? JSONSerialization.data(withJSONObject: ["query": words])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                    return AgentTurn(content: "", toolCalls: [ToolCall(id: "call_0", name: AgentTools.webSearch, argumentsJSON: args)])
+                }
+                return AgentTurn(content: "Here is what I found.", toolCalls: [])
+            }
+            let lib = LibrarianState(), chat = ChatSession()
+            AppleWebGrounding.debugLastQuery = "(untouched)"
+            await lib.debugWebOrPlainTurn(query: question, store: store, chat: chat)
+            return (spy, chat, first)
+        }
+        let q = "What's the latest on the harbour lights this week?"   // a word-rule search question ("latest")
+        row("the-word-rules-would-search-it", WebGrounding.hostPrefetch(q, searchIntent: LibrarianState.looksLikeSearchIntent(q),
+                                                                        lastAnswerSearched: false).prefetch == "search")
+        row("27B-default-is-the-model's", s.modelWritesSearch(query: q, provider: .ollama(endpoint: "http://127.0.0.1:9")))
+
+        let (spy1, chat1, first1) = await turn(q, words: "lantern quay ledger 2026")
+        let rows1 = chat1.messages.compactMap(\.activity)
+        let userTurn = (first1.last?["content"] as? String) ?? ""
+        let system = (first1.first?["content"] as? String) ?? ""
+        row("model-writes: no search before the model answers (the provider saw nothing before step 1; no app row)",
+            !rows1.contains { $0.wordsBy == .app } && AppleWebGrounding.debugLastQuery == "(untouched)",
+            "rows: \(rows1.map { "\($0.label) [\($0.wordsBy?.rawValue ?? "-")]" })")
+        row("model-writes: the model's first message is the question as typed (no app results, no nudge)",
+            userTurn == q && !system.contains(WebGrounding.appSearchClause), String(userTurn.prefix(80)))
+        row("model-writes: the model's words naming a Private title are NOT sent",
+            spy1.calls.isEmpty && rows1.contains { $0.label == ToolResult.notSentRowLabel && $0.detail == "lantern quay ledger 2026" && $0.wordsBy == .model },
+            "provider saw \(spy1.calls); rows \(rows1.map(\.label))")
+
+        let (spy2, chat2, _) = await turn(q, words: "harbour lights fog bell history")
+        let rows2 = chat2.messages.compactMap(\.activity)
+        row("model-writes: control — the model's clean words are sent, the row says the model wrote them",
+            spy2.calls == ["harbour lights fog bell history"] && rows2.contains { $0.detail == "harbour lights fog bell history" && $0.wordsBy == .model },
+            "provider saw \(spy2.calls); rows \(rows2.map { "\($0.label) [\($0.wordsBy?.rawValue ?? "-")]" })")
+
+        // An explicit request still goes the app's way (today's forced search): the app's search runs first, its row says so.
+        WebEvidence.debugRewrite = .some("ferry timetable Lakeview")
+        let (spy3, chat3, _) = await turn("Search the web for the Lakeview ferry timetable", words: nil)
+        WebEvidence.debugRewrite = nil
+        let rows3 = chat3.messages.compactMap(\.activity)
+        row("explicit-search: the app runs the first search even with the model writing its own",
+            spy3.calls.first?.hasPrefix("ferry timetable Lakeview") == true && rows3.first?.wordsBy == .app,
+            "provider saw \(spy3.calls); rows \(rows3.map { "\($0.label) [\($0.wordsBy?.rawValue ?? "-")]" })")
+
+        // AirPad runs it (his choice on the 27B): today's path — the app's search first, its words checked too.
+        s.choose(.app, route: .server, model: fakeModel)
+        WebEvidence.debugRewrite = .some("lantern quay ledger news")
+        let (spy4, chat4, _) = await turn(q, words: nil)
+        WebEvidence.debugRewrite = nil
+        let rows4 = chat4.messages.compactMap(\.activity)
+        row("airpad-runs-it: the app's own words naming a Private title are not sent either (row: words by AirPad)",
+            !spy4.calls.contains { $0.lowercased().contains("lantern quay ledger") }
+                && rows4.contains { $0.label == ToolResult.notSentRowLabel && $0.wordsBy == .app },
+            "provider saw \(spy4.calls); rows \(rows4.map { "\($0.label) [\($0.wordsBy?.rawValue ?? "-")]" })")
+        s.clear(route: .server, model: fakeModel)
+
+        // The row decodes from a chat saved before the field (no `wordsBy`), and round-trips it.
+        let old = #"{"icon":"magnifyingglass","label":"Searched the web","detail":"fog bells","links":[]}"#
+        let oldRow = try? JSONDecoder().decode(ChatSession.ToolActivity.self, from: Data(old.utf8))
+        var newRow = ChatSession.ToolActivity(icon: "magnifyingglass", label: "Searched the web", detail: "fog bells", links: [])
+        newRow.wordsBy = .model
+        let back = (try? JSONEncoder().encode(newRow)).flatMap { try? JSONDecoder().decode(ChatSession.ToolActivity.self, from: $0) }
+        row("old-chats-decode-and-the-field-round-trips", oldRow != nil && oldRow?.wordsBy == nil && back?.wordsBy == .model)
+
+        let passed = rows.filter { $0.1 }.count
+        let lines = rows.map { "\($0.1 ? "ok  " : "FAIL ") \($0.0)\($0.2.isEmpty ? "" : " — \($0.2)")" }.joined(separator: "\n")
+        return "\(passed == rows.count ? "PASS" : "FAIL") — \(passed)/\(rows.count)\n\(lines)"
+    }
+}
+#endif

@@ -980,7 +980,8 @@ struct ModelPickerSheet: View {
     @ViewBuilder private func rows(_ models: [CatalogModel]) -> some View {
         ForEach(Array(models.enumerated()), id: \.element.id) { i, m in
             if i > 0 { divider }
-            ModelSheetRow(model: m, catalog: catalog, editing: editing, onDelete: requestDelete, onLoad: requestLoad)
+            ModelSheetRow(model: m, catalog: catalog, editing: editing, onDelete: requestDelete, onLoad: requestLoad,
+                          showSearchWriter: fullControls && m.isInstalled)
         }
     }
 
@@ -1044,6 +1045,8 @@ private struct ModelSheetRow: View {
     var editing: Bool = false
     var onDelete: (CatalogModel) -> Void = { _ in }
     var onLoad: (CatalogModel) -> Void = { _ in }
+    /// The search switch — Settings' Manage models pages only (the server's models, the Mac's models), installed rows.
+    var showSearchWriter: Bool = false
 
     private var meta: String { model.pickerMeta }
 
@@ -1084,6 +1087,9 @@ private struct ModelSheetRow: View {
             }
             if !meta.isEmpty {
                 Text(meta).font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
+            }
+            if showSearchWriter {
+                SearchWriterRow(model: model, route: catalog.source == .server ? .server : .mac)
             }
             // Vision — measured, never claimed: "Can see pictures" once measured; a Host too old to measure says so.
             if let v = visionLine {
@@ -1173,6 +1179,37 @@ private struct ModelSheetRow: View {
         .buttonStyle(.plain)
         .disabled(busy || catalog.busyTag != nil)
         .accessibilityIdentifier("modelAction.\(model.tag)")   // 1.1-D — UI tests tap a row's action by model
+    }
+}
+
+/// The search switch (T 12-28) — one model's "First web search": the model writes its own, or AirPad runs it. Shows the
+/// setting in force (his choice, else the default by size); a pick is stored as his choice. Structure and today's styling;
+/// the words are drafts.
+private struct SearchWriterRow: View {
+    @Environment(\.appBodyFont) private var appFont
+    let model: CatalogModel
+    let route: SearchWriter.Route
+
+    var body: some View {
+        let store = SearchWriterStore.shared
+        let current = store.effective(model, route: route)
+        HStack(spacing: 6) {
+            Text(SearchWriter.rowLabel)
+                .font(appFont.font(size: 12, relativeTo: .caption1)).foregroundStyle(AppearancePalette.ink.opacity(0.55))
+            Menu {
+                Picker(SearchWriter.rowLabel, selection: Binding(get: { current },
+                                                                  set: { store.choose($0, route: route, model: model.tag) })) {
+                    ForEach(SearchWriter.allCases, id: \.self) { Text($0.optionLabel).tag($0) }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(current.optionLabel).font(appFont.font(size: 12, weight: .semibold, relativeTo: .caption1))
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(Color(hexString: "1B59C2"))
+            }
+            .accessibilityIdentifier("searchWriter.\(model.tag)")
+        }
     }
 }
 

@@ -952,6 +952,13 @@ final class LibrarianState {
         #endif
     }
 
+    #if DEBUG
+    /// `-SearchWriterSelfTest` — the web turn itself, on the scripted server model.
+    func debugWebOrPlainTurn(query: String, store: CorpusStore, chat: ChatSession) async {
+        await webOrPlainTurn(query: query, store: store, chat: chat)
+    }
+    #endif
+
     /// Part C — a small model's question that isn't a library turn: the web (the app's sorter decides when to search,
     /// with the user's key) or a plain answer from the model's own knowledge. Was the General path.
     private func webOrPlainTurn(query: String, store: CorpusStore, chat: ChatSession) async {
@@ -966,7 +973,12 @@ final class LibrarianState {
         let toolCapable: Bool
         switch ModelRouter.active {
         case .ollama, .host: toolCapable = true
-        default: toolCapable = false
+        default:
+            #if DEBUG
+            toolCapable = ChatSession.debugScriptedAgent != nil   // -SearchWriterSelfTest: the scripted server model
+            #else
+            toolCapable = false
+            #endif
         }
         // N12 (T 2026-11-18) — no web search and a time-sensitive question (today's news): the app says so plainly, on
         // every route. Wikipedia never stands in for it (it read an album's article for "What are today's top stories?").
@@ -1032,6 +1044,26 @@ final class LibrarianState {
                 await chat.send(displayText: query, modelText: query,
                                 systemPrompt: hostPrivateSystemPrompt, citations: nil, generalKnowledge: true)
             }
+            return
+        }
+
+        // The search switch (T 12-28) — the answering model's setting is "the model writes its own" (and the question is not
+        // an explicit "Search the web for …"): AirPad runs no search before the model answers and none of the word rules
+        // below apply (no app search, no nudge, no app-written query, no "can't search" pre-empt). The model gets the
+        // same prompt and the web tools and decides; every search it makes goes through the Private check
+        // (`ToolExecutor.execute`). "AirPad runs it" (the default up to 27B) continues below, unchanged.
+        var searchProvider = ModelRouter.active
+        #if DEBUG
+        if ChatSession.debugScriptedAgent != nil { searchProvider = .ollama(endpoint: "http://127.0.0.1:9") }
+        #endif
+        if SearchWriterStore.shared.modelWritesSearch(query: query, provider: searchProvider) {
+            #if DEBUG
+            WebTrace.shared.beginTurn(query)
+            WebTrace.shared.note("plan", ["prefetch": "none", "writer": "model"])
+            #endif
+            let didRetry = await chat.sendWithTools(displayText: query, systemPrompt: toolChatSystemPrompt,
+                                                    executor: WebSearchBackend.make(), forceWebSearch: false, prefetch: .none)
+            Self.logGeneralTurn(query: query, scope: selectedScope, tool: "model-writes", retry: didRetry, store: store)
             return
         }
 
@@ -1730,7 +1762,7 @@ final class LibrarianState {
             : links.isEmpty ? "Searched the web — nothing relevant"   // nothing came back, or nothing cleared the rerank
             : hasWiki ? (webKey ? "Searched the web and Wikipedia" : "Read Wikipedia") : "Searched the web"
         // the row shows the query and the sources the model saw
-        let row = ChatSession.ToolActivity(icon: "magnifyingglass", label: label, detail: searchQuery, links: links)
+        let row = ChatSession.ToolActivity(icon: "magnifyingglass", label: label, detail: searchQuery, links: links, wordsBy: .app)
         guard !links.isEmpty else {
             // Sweep 2b · 1d (news route e, decisions 2026-11-21) — a news / time-sensitive question whose search came back
             // with nothing usable: the app says so itself. No model call (9 of 12 such answers were news from memory), no

@@ -1366,6 +1366,9 @@ final class CorpusStore {
                 let tier = UserDefaults.standard.string(forKey: "RetrievalTier") ?? "apple"
                 Task { @MainActor in NSLog("[WebRetrievalRun] %@", await WebRetrievalRun.run(path: path, tier: tier)) }
             }
+            if ProcessInfo.processInfo.arguments.contains("-SearchWriterSelfTest") {   // the search switch (per model)
+                Task { @MainActor in SelfTestOut.log("SearchWriterSelfTest", await SearchWriterSelfTest.run(store: self)) }
+            }
             if ProcessInfo.processInfo.arguments.contains("-WebEvidenceSelfTest") {   // live-32 (2)
                 Task { @MainActor in SelfTestOut.log("WebEvidenceSelfTest", await WebEvidenceSelfTest.run()) }
             }

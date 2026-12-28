@@ -689,7 +689,14 @@ struct ActivityRow: View {
                         // Part D (T 12-27, ruling 2) — the search's exact words, or the page's address, without a tap and
                         // uncut, also for a search that was not sent. Structure and today's styling; the look is T's.
                         if let detail = activity.detail, !detail.isEmpty {
-                            Text(Self.shownDetail(activity))
+                            // The search switch — who wrote the words, beside them (an older chat's row has none).
+                            Group {
+                                if let by = activity.wordsBy {
+                                    Text("\(Text(Self.shownDetail(activity)))\(Text(" · " + by.label).foregroundStyle(AppearancePalette.ink.opacity(0.4)))")
+                                } else {
+                                    Text(Self.shownDetail(activity))
+                                }
+                            }
                                 .font(appFont.font(size: 12, relativeTo: .caption1))
                                 .foregroundStyle(AppearancePalette.ink.opacity(0.55))
                                 .multilineTextAlignment(.leading)

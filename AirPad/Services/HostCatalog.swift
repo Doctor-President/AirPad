@@ -35,6 +35,8 @@ struct CatalogModel: Identifiable, Sendable, Equatable {
     var visionMeasured: Bool = false
     /// The Host reports vision at all (false: a Host older than 0.1.3, which can't measure it: "needs the Host update").
     var visionReported: Bool = false
+    /// The search switch — the server's own parameter count ("27.8B"), where it says (nil on the Host's catalog).
+    var parameterSize: String? = nil
     var id: String { tag }
 
     var isResident: Bool { state == "installed-loaded" }

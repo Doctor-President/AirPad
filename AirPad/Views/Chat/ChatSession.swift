@@ -180,6 +180,9 @@ final class ChatSession {
         var label: String         // "Searched the web" / "Fetched a page"
         var detail: String?       // the query or the url
         var links: [ToolLink]     // tappable {title, url, snippet}
+        /// The search switch — who wrote a web search's words (the app's own search / the model's tool call); shown beside
+        /// the words. Optional: a chat saved before it decodes with none (and shows nothing).
+        var wordsBy: SearchWordsBy? = nil
     }
 
     /// Identity of the current chat. Survives encode/decode so a
@@ -1717,6 +1720,12 @@ final class ChatSession {
     /// search, then read the top result's page text.
     enum WebPrefetch: String { case none, search, searchAndFetch }
 
+    #if DEBUG
+    /// `-SearchWriterSelfTest` — a scripted tool-calling server model: `sendWithTools` runs on the server route with it in
+    /// place of the network step (each step's messages in, the step's turn out). nil (always, outside the self-test).
+    nonisolated(unsafe) static var debugScriptedAgent: (([[String: Any]], Int) -> AgentTurn)?
+    #endif
+
     @discardableResult
     func sendWithTools(displayText: String, systemPrompt: String, executor: ToolExecutor, forceWebSearch: Bool = false,
                        prefetch: WebPrefetch = .none, appQuery: String? = nil, wikiQuery: String? = nil) async -> Bool {
@@ -1725,7 +1734,10 @@ final class ChatSession {
         // (It was .ollama-ONLY — the reason web search never worked over a paired Host: it was
         // NEVER WIRED for .host, not a regression from the /api/chat switch.) Any other provider
         // (FM) has no tool API → plain chat.
-        let toolProvider = ModelRouter.active
+        var toolProvider = ModelRouter.active
+        #if DEBUG
+        if Self.debugScriptedAgent != nil { toolProvider = .ollama(endpoint: "http://127.0.0.1:9") }   // -SearchWriterSelfTest
+        #endif
         switch toolProvider {
         case .ollama, .host: break
         default:
@@ -1780,6 +1792,9 @@ final class ChatSession {
             let backend: ModelRouter.AgentBackend
             switch toolProvider {
             case .ollama(let endpoint):
+                #if DEBUG
+                if Self.debugScriptedAgent != nil { backend = .ollama(endpoint: endpoint, model: "scripted"); break }
+                #endif
                 backend = .ollama(endpoint: endpoint, model: try await ModelRouter.firstModelID(endpoint: endpoint))
             case .host(let pairing):
                 backend = .host(pairing: pairing)
@@ -1884,7 +1899,7 @@ final class ChatSession {
                                 // Review fix 1 — the search went but its Wikipedia lookup was kept back: listed as not sent.
                                 messages.append(Message(role: .activity, text: ToolResult.notSentRowLabel,
                                                         activity: ToolActivity(icon: "magnifyingglass", label: ToolResult.notSentRowLabel,
-                                                                               detail: wikiWords, links: [])))
+                                                                               detail: wikiWords, links: [], wordsBy: .app)))
                             }
                             let rr = await WebEvidence.hostEvidence(result, appSearch: call.id == "app_search", fetchTop: prefetch == .searchAndFetch,
                                                                     executor: executor, wiki: wiki, query: q, budget: budget, callStart: callStart,
@@ -1991,6 +2006,9 @@ final class ChatSession {
                     #endif
                     switch backend {
                     case .ollama(let endpoint, let model):
+                        #if DEBUG
+                        if let script = Self.debugScriptedAgent { turn = script(working, step); break }
+                        #endif
                         let next = Self.serverContinuation(ServerLoopState(working: working, endpoint: endpoint, model: model, links: citationLinks,
                                                                            steps: step, tools: turnTools, question: displayText,
                                                                            ownWords: typedInChat),
@@ -2804,7 +2822,7 @@ final class ChatSession {
                     s.activities.append(.init(icon: "magnifyingglass",
                                               label: result.notSentPrivate ? ToolResult.notSentRowLabel
                                                 : links.isEmpty ? "Searched the web — nothing relevant" : "Searched the web",
-                                              detail: call.arguments["query"] as? String, links: links))
+                                              detail: call.arguments["query"] as? String, links: links, wordsBy: .model))
                     content = links.isEmpty ? result.textForModel : WebGrounding.packet(links, start: s.links.count, now: Date())
                     s.links += links
                 case AgentTools.fetchURL:
@@ -2980,9 +2998,11 @@ final class ChatSession {
         let icon: String
         let label: String
         let detail: String?
+        var wordsBy: SearchWordsBy? = nil
         switch call.name {
         case AgentTools.webSearch:
             icon = "magnifyingglass"
+            wordsBy = call.id == "app_search" ? .app : .model   // the search switch: the app's search, or the model's call
             if result.notSentPrivate {
                 label = ToolResult.notSentRowLabel   // Part A: nothing was sent, and the row says so
             } else if result.unavailable {
@@ -3009,7 +3029,7 @@ final class ChatSession {
         messages.append(Message(
             role: .activity,
             text: label,
-            activity: ToolActivity(icon: icon, label: label, detail: detail, links: result.links)
+            activity: ToolActivity(icon: icon, label: label, detail: detail, links: result.links, wordsBy: wordsBy)
         ))
     }
 

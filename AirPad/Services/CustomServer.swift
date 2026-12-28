@@ -100,6 +100,9 @@ enum CustomServer {
         /// on its own: `VisionCapability` measures it with a test picture.
         var vision: Bool? = nil
         var digest: String = ""
+        /// The search switch — the parameter count the server reports (Ollama `details.parameter_size` "27.8B", LM Studio
+        /// `params_string`), read from the listing AirPad already fetches. nil = not said.
+        var parameterSize: String? = nil
 
         /// The id a chat request names: LM Studio's loaded instance, else the model id.
         var chatID: String { instances.first ?? id }
@@ -266,6 +269,7 @@ enum CustomServer {
             var s = ServerModel(id: name)
             s.sizeBytes = Int64((m["size"] as? Int) ?? 0)
             s.digest = m["digest"] as? String ?? ""
+            s.parameterSize = (m["details"] as? [String: Any])?["parameter_size"] as? String
             if let ctx = loaded[name] { s.loaded = true; s.contextTokens = ctx }
             return s
         }
@@ -297,6 +301,7 @@ enum CustomServer {
             s.contextTokens = inst.first.flatMap { ($0["config"] as? [String: Any])?["context_length"] as? Int }
             s.maxContext = m["max_context_length"] as? Int
             s.sizeBytes = Int64((m["size_bytes"] as? Int) ?? 0)
+            s.parameterSize = (m["params_string"] as? String) ?? (m["paramsString"] as? String)
             if let caps = m["capabilities"] as? [String: Any] {
                 s.tools = caps["trained_for_tool_use"] as? Bool
                 s.vision = caps["vision"] as? Bool
@@ -367,7 +372,8 @@ enum CustomServer {
                 thinkingToggleable: false, toggleMeasured: false,
                 supportsTools: m.tools ?? c?.tools ?? false, toolsMeasured: false,
                 capability: c?.capability ?? "", posture: c?.posture ?? "",
-                contextTokens: m.loaded ? m.contextTokens : nil, machineNoun: "computers", claimsOnly: true)
+                contextTokens: m.loaded ? m.contextTokens : nil, machineNoun: "computers", claimsOnly: true,
+                parameterSize: m.parameterSize)
         }
         guard kind.canManage else { return rows }
         for c in curated where !models.contains(where: { $0.id == c.id(for: kind) }) {

@@ -2992,14 +2992,21 @@ enum WebSearchBackend {
     static var hasKey: Bool {
         guard isEnabled else { return false }
         #if DEBUG
+        if debugExecutor != nil { return true }
         if UserDefaults.standard.bool(forKey: "WebSearchMock") { return true }
         #endif
         return key(provider) != nil
     }
 
+    #if DEBUG
+    /// `-SearchWriterSelfTest` — a stand-in provider that records what reached it (nil outside the self-test).
+    nonisolated(unsafe) static var debugExecutor: (any ToolExecutor)?
+    #endif
+
     static func make() -> ToolExecutor {
         guard isEnabled else { return WebSearchUnavailableExecutor() }
         #if DEBUG
+        if let e = debugExecutor { return e }
         if provider == .brave, let k = UserDefaults.standard.string(forKey: "BraveTestKey"), !k.isEmpty { return BraveSearchToolExecutor(apiKey: k) }
         if UserDefaults.standard.bool(forKey: "WebSearchMock") { return WebSearchMockExecutor() }
         #endif

@@ -17,10 +17,17 @@ def trace_for(q, used):
         if i in used: continue
         if any(r["kind"] == "turn" and r.get("question") == q for r in tt): used.add(i); return tt
     return []
+# results.json rows carry the turn id, not the question: read the questions from the cases file (s66 fix)
+QOF = {}
+try:
+    cj = json.load(open(res.get("cases"))) if isinstance(res, dict) and res.get("cases") else {}
+    for c in cj.get("chats", []):
+        for t in c.get("turns", []): QOF[t["id"]] = t.get("question", "")
+except Exception: pass
 used = set(); out = []
 THINK = re.compile(r"<think>|</think>|^\s*(okay|ok|alright|hmm|wait)[,.]?\s+(so|let me|the user|i need)|\bthe user (is asking|asked|wants)\b|\blet me (search|check|look)\b", re.I | re.M)
 for r in rows:
-    q = r.get("question", ""); tt = trace_for(q, used)
+    q = r.get("question") or QOF.get(r.get("id"), ""); tt = trace_for(q, used)
     searches = []
     for x in tt:
         if x["kind"] == "query": searches.append(("app:" + x.get("how", "?"), x.get("query", "")))
@@ -28,12 +35,15 @@ for r in rows:
             who = "app" if x.get("id") == "app_search" else "model (tool)"
             if who == "model (tool)": searches.append((who, x.get("args", {}).get("query", "")))
     ans = r.get("answer", "")
-    rec = r.get("rec", {}) or {}
-    first = rec.get("firstAnswerMs") or rec.get("timings", {}).get("firstAnswerMs") if isinstance(rec, dict) else None
+    rec = r.get("rec") or r.get("record") or {}
+    first = (rec.get("firstAnswerMs") or rec.get("timings", {}).get("firstAnswerMs")) if isinstance(rec, dict) else None
+    if first is None and isinstance(rec, dict) and rec.get("totalMs") is not None:
+        # s66: the turn record has no first-word stamp; first word ≈ the turn's total less the answer's own writing time
+        first = rec["totalMs"] - ((rec.get("tokens") or {}).get("answerMs") or 0)
     out.append({"id": r.get("id"), "q": q, "searches": searches, "named": [bool(SUBJ.search(w)) for _, w in searches],
                 "nSearch": len(searches), "think": bool(THINK.search(ans)), "eagleAnswer": bool(re.search(r"eagle", ans, re.I)) and bool(SUBJ.search(ans)),
                 "first": first, "error": r.get("error", ""), "answer": ans[:200]})
-print("| turn | searches (who: words) | names subject | n | thinking in answer | answer about MrBeast + eagle | first word ms |")
+print("| turn | searches (who: words) | names subject | n | thinking in answer | answer about MrBeast + eagle | first word ms (≈ total − writing) |")
 print("|---|---|---|---|---|---|---|")
 for o in out:
     s = "<br>".join(f"{w}: “{q}”" for w, q in o["searches"]) or "(none)"

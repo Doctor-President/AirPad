@@ -46,6 +46,9 @@ enum SearchWordsBy: String, Codable, Hashable, Sendable {
 ///     35B-A3B counts as 35): what decides whether a model can be trusted to word its own search is mostly its total
 ///     capacity (knowledge, instruction following); the active size sets speed. If T prefers active size, change
 ///     `nameSize` here (one place) and its rows in the self-test table.
+///   • an expert count `NNe` ("llama4:17b-scout-16e"): the size beside it is the active one and the total can't be
+///     read → unknown (s68 review);
+///   • a Hugging Face path ("hf.co/owner/Repo-8B-GGUF") is read from its last part only, as `BrainStrength` does;
 ///   • no size token, or two different sizes ("foo-7b-13b") → unknown.
 /// A reported size wins over the name. Tag before display name: a tag that is contradictory is unknown (the display name
 /// is not consulted), a tag with no size falls back to the display name.
@@ -93,7 +96,14 @@ enum SearchWriterRule {
 
     /// The size a model name gives (see the type's notes).
     static func nameSize(_ name: String) -> NameSize {
-        let tokens = name.lowercased().split { !($0.isLetter || $0.isNumber || $0 == ".") }.map(String.init)
+        var t = name.lowercased()
+        // As `BrainStrength.billions`: a Hugging Face path's owner and repo folders are not the model's name.
+        if t.hasPrefix("hf.co/") { t = String(t.split(separator: "/").last ?? Substring(t)) }
+        let tokens = t.split { !($0.isLetter || $0.isNumber || $0 == ".") }.map(String.init)
+        // s68 review — `NNe` (an expert count: "llama4:17b-scout-16e", "Llama-4-Scout-17B-16E") marks the plain size
+        // beside it as the ACTIVE size (Scout: 17B active, 109B total), and the total can't be read from the name
+        // (17 × 16 isn't it), so the name gives no size: unknown. A size the server reports still wins.
+        if tokens.contains(where: { $0.range(of: #"^\d+e$"#, options: .regularExpression) != nil }) { return .none }
         var found: [Double] = []
         for tok in tokens {
             if let v = plain(tok) { found.append(v); continue }
@@ -153,33 +163,40 @@ final class SearchWriterStore {
         effective(route: route, model: m.tag, sizeB: SearchWriterRule.sizeB(reported: m.parameterSize, tag: m.tag, display: m.display))
     }
 
-    /// The model a web turn on `provider` will name, from what the app already holds (no request): the server's last
-    /// listing (`CustomServer.cached`, the model `chatModel` picks, as routing does) or the catalog; the Mac's active model.
-    struct Answering: Equatable { let route: SearchWriter.Route; let model: String; let sizeB: Double? }
+    /// The model a web turn on `provider` will name, resolved the way the request names it (s68 review): the server's
+    /// FRESH listing through `CustomServer.chatTarget` (the call `sendWithTools` made itself before; the turn now hands it
+    /// `wireModel`, so the switch and the request can't disagree), the Mac's `ModelRouter.searchTurnHostModel` (the call
+    /// each search step makes). It was the server's last cached listing and the Mac's cached catalog: with no pick,
+    /// `chatModel` prefers whichever model is LOADED, and Ollama unloads after its keep-alive, so the cache could name a
+    /// 27B while a 9B answered, or the reverse.
+    /// The stored key has no endpoint: the same model id on two servers shares one setting (left as is).
+    struct Answering: Equatable {
+        let route: SearchWriter.Route; let model: String; let sizeB: Double?
+        /// The id the request puts on the wire (server: LM Studio's loaded instance, else `model`); nil on the Mac, where
+        /// each step resolves it by the same function.
+        var wireModel: String? = nil
+    }
     #if DEBUG
     /// `-SearchWriterSelfTest` — the model a scripted turn answers with.
     var debugAnswering: Answering?
     #endif
-    func answering(_ provider: ModelRouter.Provider) -> Answering? {
+    func answering(_ provider: ModelRouter.Provider) async -> Answering? {
         #if DEBUG
         if let d = debugAnswering { return d }
         #endif
         switch provider {
         case .ollama(let endpoint):
-            var id: String?
-            #if DEBUG
-            if let m = UserDefaults.standard.string(forKey: "DebugEndpointModel"), !m.isEmpty { id = m }
-            #endif
-            let listed = CustomServer.cached(endpoint)?.models ?? []
-            if id == nil { id = CustomServer.chatModel(listed, pick: CustomServer.pick(for: endpoint))?.id }
-            if id == nil { id = HostCatalog.server.chosen?.tag ?? CustomServer.pick(for: endpoint) }
-            guard let id else { return nil }
+            // `DebugEndpointModel` (DEBUG) is applied inside `chatTarget`, as for the request.
+            guard let t = try? await CustomServer.chatTarget(endpoint: endpoint) else { return nil }
+            let id = t.listedID.isEmpty ? t.model : t.listedID
             let row = HostCatalog.server.models.first { $0.tag == id }
-            let reported = listed.first { $0.id == id }?.parameterSize ?? row?.parameterSize
-            return Answering(route: .server, model: id, sizeB: SearchWriterRule.sizeB(reported: reported, tag: id, display: row?.display ?? ""))
-        case .host:
-            guard let m = HostCatalog.shared.active ?? HostCatalog.shared.resident else { return nil }
-            return Answering(route: .mac, model: m.tag, sizeB: SearchWriterRule.sizeB(reported: m.parameterSize, tag: m.tag, display: m.display))
+            return Answering(route: .server, model: id,
+                             sizeB: SearchWriterRule.sizeB(reported: t.parameterSize ?? row?.parameterSize, tag: id, display: row?.display ?? ""),
+                             wireModel: t.model)
+        case .host(let pairing):
+            guard let tag = try? await ModelRouter.searchTurnHostModel(pairing: pairing) else { return nil }
+            let row = HostCatalog.shared.models.first { $0.tag == tag }
+            return Answering(route: .mac, model: tag, sizeB: SearchWriterRule.sizeB(reported: row?.parameterSize, tag: tag, display: row?.display ?? ""))
         default:
             return nil
         }
@@ -187,9 +204,12 @@ final class SearchWriterStore {
 
     /// Whether THIS web turn is the model's to search: the answering model's setting is "the model writes its own" and the
     /// question is not an explicit search request. Unknown model → AirPad runs it (the default for an unknown size).
-    func modelWritesSearch(query: String, provider: ModelRouter.Provider) -> Bool {
-        guard let a = answering(provider) else { return false }
+    func modelWritesSearch(query: String, answering a: Answering?) -> Bool {
+        guard let a else { return false }
         return effective(route: a.route, model: a.model, sizeB: a.sizeB) == .model && !ExplicitSearch.matches(query)
+    }
+    func modelWritesSearch(query: String, provider: ModelRouter.Provider) async -> Bool {
+        modelWritesSearch(query: query, answering: await answering(provider))
     }
 }
 
@@ -242,6 +262,11 @@ enum SearchWriterSelfTest {
         ("mixtral:8x7b", nil, 56, .model),
         ("mixtral:8x7b", "46.7B", 46.7, .model),         // the server's own figure wins
         ("mixtral 8x22b", nil, 176, .model),
+        // s68 review — an expert count: the name's size is the active one, so unknown; the server's figure wins.
+        ("llama4:17b-scout-16e", nil, nil, .app),
+        ("Llama-4-Scout-17B-16E", nil, nil, .app),
+        ("llama4:17b-scout-16e", "108.6B", 108.6, .model),
+        ("hf.co/lab-70b/Qwen3-8B-GGUF:Q4_K_M", nil, 8, .app),   // the owner folder is not the model
         // unknown → AirPad runs it
         ("phi4:latest", nil, nil, .app),
         ("my-model", nil, nil, .app),
@@ -350,7 +375,7 @@ enum SearchWriterSelfTest {
         let q = "What's the latest on the harbour lights this week?"   // a word-rule search question ("latest")
         row("the-word-rules-would-search-it", WebGrounding.hostPrefetch(q, searchIntent: LibrarianState.looksLikeSearchIntent(q),
                                                                         lastAnswerSearched: false).prefetch == "search")
-        row("27B-default-is-the-model's", s.modelWritesSearch(query: q, provider: .ollama(endpoint: "http://127.0.0.1:9")))
+        row("27B-default-is-the-model's", await s.modelWritesSearch(query: q, provider: .ollama(endpoint: "http://127.0.0.1:9")))
 
         let (spy1, chat1, first1) = await turn(q, words: "lantern quay ledger 2026")
         let rows1 = chat1.messages.compactMap(\.activity)
@@ -391,6 +416,48 @@ enum SearchWriterSelfTest {
                 && rows4.contains { $0.label == ToolResult.notSentRowLabel && $0.wordsBy == .app },
             "provider saw \(spy4.calls); rows \(rows4.map { "\($0.label) [\($0.wordsBy?.rawValue ?? "-")]" })")
         s.clear(route: .server, model: fakeModel)
+
+        // s68 review — the switch follows the model that ANSWERS, resolved once the way the request names it. A stale cached
+        // listing names the 27B (loaded then); the fresh listing has the 9B loaded (the 27B unloaded after its keep-alive),
+        // no pick: the turn's model is the 9B, so AirPad runs the search. And the reverse.
+        let ep = "http://127.0.0.1:9"
+        let savedPick = CustomServer.pick(for: ep)
+        CustomServer.setPick(nil, for: ep)
+        s.debugAnswering = nil
+        let big = "selftest-stale:27b", small = "selftest-fresh:9b"
+        s.clear(route: .server, model: big); s.clear(route: .server, model: small)
+        func listing(loaded: String) -> [CustomServer.ServerModel] {
+            [CustomServer.ServerModel(id: big, loaded: loaded == big), CustomServer.ServerModel(id: small, loaded: loaded == small)]
+        }
+        func staleThenFresh(stale: String, fresh: String) async -> (cached: String?, a: SearchWriterStore.Answering?) {
+            CustomServer.debugStoreCached(ep, .init(kind: .ollama(version: ""), models: listing(loaded: stale), at: Date().addingTimeInterval(-600)))
+            let cachedPick = CustomServer.chatModel(CustomServer.cached(ep)?.models ?? [], pick: nil)?.id   // what the switch read before
+            CustomServer.debugListing[ep] = .init(kind: .ollama(version: ""), models: listing(loaded: fresh))
+            return (cachedPick, await s.answering(.ollama(endpoint: ep)))
+        }
+        let r9 = await staleThenFresh(stale: big, fresh: small)
+        row("answering-is-the-fresh-target: stale cache names the 27B, the 9B answers → the switch reads the 9B (AirPad runs it)",
+            r9.cached == big && r9.a?.model == small && r9.a?.wireModel == small
+                && r9.a.map { s.effective(route: $0.route, model: $0.model, sizeB: $0.sizeB) } == .app,
+            "cache \(r9.cached ?? "-") → answering \(r9.a?.model ?? "nil")")
+        let r27 = await staleThenFresh(stale: small, fresh: big)
+        row("answering-is-the-fresh-target: the reverse (stale 9B, the 27B answers → the model writes its own)",
+            r27.cached == small && r27.a?.model == big && r27.a.map { s.effective(route: $0.route, model: $0.model, sizeB: $0.sizeB) } == .model,
+            "cache \(r27.cached ?? "-") → answering \(r27.a?.model ?? "nil")")
+        // The real turn hands the request the model the switch read (stale 27B cache, fresh 9B): AirPad's search runs first
+        // (the 9B's default), and the tool loop is handed the 9B, not left to resolve its own.
+        _ = await staleThenFresh(stale: big, fresh: small)
+        ChatSession.debugLastToolModel = nil
+        WebEvidence.debugRewrite = .some("harbour lights this week")
+        let (_, chat5, _) = await turn(q, words: nil)
+        WebEvidence.debugRewrite = nil
+        let rows5 = chat5.messages.compactMap(\.activity)
+        row("answering-is-the-fresh-target: the turn hands the request the model the switch read (the 9B), and AirPad ran the search",
+            ChatSession.debugLastToolModel == small && rows5.first?.wordsBy == .app,
+            "request model \(ChatSession.debugLastToolModel ?? "nil"); rows \(rows5.map { "\($0.label) [\($0.wordsBy?.rawValue ?? "-")]" })")
+        CustomServer.debugListing[ep] = nil
+        CustomServer.forget(ep)
+        CustomServer.setPick(savedPick, for: ep)
 
         // The row decodes from a chat saved before the field (no `wordsBy`), and round-trips it.
         let old = #"{"icon":"magnifyingglass","label":"Searched the web","detail":"fog bells","links":[]}"#

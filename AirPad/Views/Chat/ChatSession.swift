@@ -1744,11 +1744,15 @@ final class ChatSession {
     /// `-SearchWriterSelfTest` — a scripted tool-calling server model: `sendWithTools` runs on the server route with it in
     /// place of the network step (each step's messages in, the step's turn out). nil (always, outside the self-test).
     nonisolated(unsafe) static var debugScriptedAgent: (([[String: Any]], Int) -> AgentTurn)?
+    /// -SearchWriterSelfTest (s68 review) — the server model the last tool turn was handed (nil = resolved in the turn).
+    nonisolated(unsafe) static var debugLastToolModel: String?
     #endif
 
+    /// `model` (s68 review): the server model the search switch already resolved for this turn
+    /// (`SearchWriterStore.answering`), named on the wire as is; nil → resolved here, the same way.
     @discardableResult
     func sendWithTools(displayText: String, systemPrompt: String, executor: ToolExecutor, forceWebSearch: Bool = false,
-                       prefetch: WebPrefetch = .none, appQuery: String? = nil, wikiQuery: String? = nil) async -> Bool {
+                       prefetch: WebPrefetch = .none, appQuery: String? = nil, wikiQuery: String? = nil, model: String? = nil) async -> Bool {
         guard !displayText.isEmpty, !isStreaming else { return false }
         // The agentic tool loop runs over a direct .ollama endpoint OR the sealed .host pairing.
         // (It was .ollama-ONLY — the reason web search never worked over a paired Host: it was
@@ -1813,8 +1817,10 @@ final class ChatSession {
             switch toolProvider {
             case .ollama(let endpoint):
                 #if DEBUG
+                Self.debugLastToolModel = model
                 if Self.debugScriptedAgent != nil { backend = .ollama(endpoint: endpoint, model: "scripted"); break }
                 #endif
+                if let model { backend = .ollama(endpoint: endpoint, model: model); break }
                 backend = .ollama(endpoint: endpoint, model: try await ModelRouter.firstModelID(endpoint: endpoint))
             case .host(let pairing):
                 backend = .host(pairing: pairing)

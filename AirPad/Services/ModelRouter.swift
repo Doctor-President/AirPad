@@ -1316,6 +1316,20 @@ enum ModelRouter {
         return activeHostModel(entries, picked: userPickedHostModel)
     }
 
+    /// The model a SEARCH turn on the Mac names (each step of the tool loop asks it): `-DebugHostModel` (DEBUG), else the
+    /// Host's catalog by the active-model derivation (pick > resident > recommended), else install order. The search switch
+    /// (`SearchWriterStore.answering(.host)`) reads THIS, fresh, so the setting it applies is the answering model's.
+    /// `-DebugHostModel` forces the SEARCH turn's model too (it only reached `streamHost`, so a gauntlet General/web row
+    /// ran on the resolved default instead of the planned model). Release-inert.
+    static func searchTurnHostModel(pairing: HostPairing) async throws -> String {
+        #if DEBUG
+        let dbgArgs = ProcessInfo.processInfo.arguments
+        if let i = dbgArgs.firstIndex(of: "-DebugHostModel"), i + 1 < dbgArgs.count { return dbgArgs[i + 1] }
+        #endif
+        if let pick = try await resolveHostModel(pairing: pairing).preferred { return pick }
+        return try await firstHostModel(pairing: pairing)
+    }
+
     /// One catalog row, as the active-model derivation needs it.
     struct HostModelEntry: Equatable, Sendable {
         let tag: String
@@ -1707,25 +1721,7 @@ enum ModelRouter {
         // user's pick wins here too. It used to be `resident ?? firstHostModel`, never consulting the
         // pick — so a General/web-search turn on a cold Host fell to `firstHostModel` (install order),
         // the uncurated-fixture trap. Now: pick > resident > recommended default, `firstHostModel` last.
-        let model: String
-        #if DEBUG
-        // `-DebugHostModel` forces the SEARCH turn's model too (it only reached `streamHost`, so a gauntlet
-        // General/web row ran on the resolved default instead of the planned model). Release-inert.
-        let dbgArgs = ProcessInfo.processInfo.arguments
-        if let i = dbgArgs.firstIndex(of: "-DebugHostModel"), i + 1 < dbgArgs.count {
-            model = dbgArgs[i + 1]
-        } else if let pick = try await resolveHostModel(pairing: pairing).preferred {
-            model = pick
-        } else {
-            model = try await firstHostModel(pairing: pairing)
-        }
-        #else
-        if let pick = try await resolveHostModel(pairing: pairing).preferred {
-            model = pick
-        } else {
-            model = try await firstHostModel(pairing: pairing)
-        }
-        #endif
+        let model = try await searchTurnHostModel(pairing: pairing)
         #if DEBUG
         GauntletTap.shared.noteModel(model)
         #endif

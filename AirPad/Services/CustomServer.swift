@@ -395,6 +395,12 @@ enum CustomServer {
     nonisolated(unsafe) private static var cache: [String: Cached] = [:]
 
     static func cached(_ endpoint: String) -> Cached? { cacheLock.withLock { cache[endpoint] } }
+    #if DEBUG
+    /// -SearchWriterSelfTest — what `snapshot` lists for an endpoint instead of asking it.
+    nonisolated(unsafe) static var debugListing: [String: Snapshot] = [:]
+    /// -SearchWriterSelfTest — put a listing in the cache as an older `snapshot` would have (a stale one).
+    static func debugStoreCached(_ endpoint: String, _ c: Cached) { store(endpoint, c) }
+    #endif
     static func forget(_ endpoint: String?) {
         cacheLock.withLock { if let endpoint { cache[endpoint] = nil } else { cache = [:] } }
     }
@@ -402,6 +408,10 @@ enum CustomServer {
 
     /// Detect (cached per endpoint for the launch; `redetect` re-asks — endpoint change, sheet open) and list.
     static func snapshot(endpoint: String, redetect: Bool = false) async throws -> Snapshot {
+        #if DEBUG
+        // -SearchWriterSelfTest — a scripted listing for an endpoint (no network): stored in the cache as a real one is.
+        if let d = debugListing[endpoint] { store(endpoint, Cached(kind: d.kind, models: d.models, at: Date())); return d }
+        #endif
         let kind: Kind
         if !redetect, let c = cached(endpoint) { kind = c.kind } else { kind = try await detect(endpoint: endpoint) }
         do {
@@ -571,6 +581,10 @@ enum CustomServer {
         let model: String        // the id on the wire
         let contextTokens: Int
         let thinking: Bool?      // the server's claim (Ollama: send `think` only when it says the model thinks)
+        /// The search switch (s68 review) — the listing's id for the model (the catalog row's tag, the switch's stored key)
+        /// and the size the server reports for it: the switch reads the SAME resolution the request names.
+        var listedID: String = ""
+        var parameterSize: String? = nil
     }
 
     /// Resolve the turn's model and window from a FRESH listing (`maxAge` lets an agent loop's later steps reuse it).
@@ -587,7 +601,8 @@ enum CustomServer {
         // live-32 (1) — pin the server's model.
         if let m = UserDefaults.standard.string(forKey: "DebugEndpointModel"), !m.isEmpty {
             let sm = snap.models.first { $0.id == m || $0.chatID == m } ?? ServerModel(id: m)
-            return ChatTarget(kind: snap.kind, model: sm.chatID, contextTokens: chatContext(kind: snap.kind, model: sm), thinking: sm.thinking)
+            return ChatTarget(kind: snap.kind, model: sm.chatID, contextTokens: chatContext(kind: snap.kind, model: sm), thinking: sm.thinking,
+                              listedID: sm.id, parameterSize: sm.parameterSize)
         }
         #endif
         guard var m = chatModel(snap.models, pick: pick(for: endpoint)) else { throw ServerError.noModels }
@@ -600,7 +615,8 @@ enum CustomServer {
             await MainActor.run { HostCatalog.server.endAskLoadQuietly() }
             m = snap.models.first { $0.id == m.id } ?? m
         }
-        return ChatTarget(kind: snap.kind, model: m.chatID, contextTokens: chatContext(kind: snap.kind, model: m), thinking: m.thinking)
+        return ChatTarget(kind: snap.kind, model: m.chatID, contextTokens: chatContext(kind: snap.kind, model: m), thinking: m.thinking,
+                          listedID: m.id, parameterSize: m.parameterSize)
     }
 
     // MARK: - Ollama native chat (/api/chat)

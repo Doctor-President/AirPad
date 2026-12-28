@@ -1056,13 +1056,17 @@ final class LibrarianState {
         #if DEBUG
         if ChatSession.debugScriptedAgent != nil { searchProvider = .ollama(endpoint: "http://127.0.0.1:9") }
         #endif
-        if SearchWriterStore.shared.modelWritesSearch(query: query, provider: searchProvider) {
+        // s68 review — the answering model is resolved ONCE, the way the request names it, and handed to both the switch and
+        // the request (`sendWithTools(model:)`) and to the "can't search" check: the three can't name different models.
+        let answering = await SearchWriterStore.shared.answering(searchProvider)
+        if SearchWriterStore.shared.modelWritesSearch(query: query, answering: answering) {
             #if DEBUG
             WebTrace.shared.beginTurn(query)
             WebTrace.shared.note("plan", ["prefetch": "none", "writer": "model"])
             #endif
             let didRetry = await chat.sendWithTools(displayText: query, systemPrompt: toolChatSystemPrompt,
-                                                    executor: WebSearchBackend.make(), forceWebSearch: false, prefetch: .none)
+                                                    executor: WebSearchBackend.make(), forceWebSearch: false, prefetch: .none,
+                                                    model: answering?.wireModel)
             Self.logGeneralTurn(query: query, scope: selectedScope, tool: "model-writes", retry: didRetry, store: store)
             return
         }
@@ -1095,7 +1099,7 @@ final class LibrarianState {
         // Sweep 2b · 1f — the question needs the web (the app would search it first), search is on, but the model
         // answering is measured not to use tools: one plain sentence, no model call. (A factual "search and read" turn
         // is not "needed": it falls back to the model's own answer as before.)
-        if forceWeb, Self.answeringModelCantSearch() {
+        if forceWeb, Self.answeringModelCantSearch(answering) {
             Self.logGeneralTurn(query: query, scope: selectedScope, tool: "none-cant-search", retry: false, store: store)
             chat.appendAppAnswer(userText: query, text: LibrarianSelfAnswer.cantSearchLine, kind: "cant-search")
             return
@@ -1128,7 +1132,8 @@ final class LibrarianState {
                                                 executor: WebSearchBackend.make(),
                                                 forceWebSearch: forceWeb,
                                                 prefetch: prefetch,
-                                                appQuery: appQuery?.query, wikiQuery: appQuery?.wikiQuery)
+                                                appQuery: appQuery?.query, wikiQuery: appQuery?.wikiQuery,
+                                                model: answering?.wireModel)
         Self.logGeneralTurn(query: query, scope: selectedScope,
                             tool: prefetch != .none ? "app-\(prefetch.rawValue)" : (forceWeb ? "required" : "declared"),
                             retry: didRetry, store: store)
@@ -1719,14 +1724,13 @@ final class LibrarianState {
         return LibrarianSelfAnswer.text(apple: apple, modelName: name, web: web, strongerExists: stronger)
     }
 
-    /// Sweep 2b · 1f — the catalog row of the model answering now (the Host's resident model / the server's chosen one)
-    /// is measured not to use tools.
-    static func answeringModelCantSearch() -> Bool {
-        switch ModelRouter.active {
-        case .host: return LibrarianSelfAnswer.cantSearch(HostCatalog.shared.models.first(where: \.isResident))
-        case .ollama: return LibrarianSelfAnswer.cantSearch(HostCatalog.server.chosen)
-        default: return false
-        }
+    /// Sweep 2b · 1f — the catalog row of the model answering this turn is measured not to use tools. s68 review: the
+    /// model is the turn's one resolution (`SearchWriterStore.answering`, the one the request names), not a third
+    /// derivation (it was the Host's resident row / the server's cached `chosen`).
+    static func answeringModelCantSearch(_ a: SearchWriterStore.Answering?) -> Bool {
+        guard let a else { return false }
+        let rows = a.route == .mac ? HostCatalog.shared.models : HostCatalog.server.models
+        return LibrarianSelfAnswer.cantSearch(rows.first { $0.tag == a.model })
     }
 
     /// Sweep 2c · 2.6 — the strength of every brain this device can use (`BrainStrength`; nil = size unknown): Apple

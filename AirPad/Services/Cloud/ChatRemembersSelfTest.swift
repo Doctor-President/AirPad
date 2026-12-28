@@ -1594,16 +1594,22 @@ enum FirstPassSelfTest {
         let now = Date()
         let cal = Calendar.current
         // The synthetic entries, saved through the real capture path into the scratch library and indexed now.
+        // s66 — a fresh id each run: the delete at the end leaves a tombstone, and in a library that persists (CloudKeys runs
+        // on the Simulator's own library, not a scratch) a later run's entry with the same id was covered by it — never saved
+        // or indexed, so its own words didn't find it.
+        let runTag = String(UUID().uuidString.prefix(8))
+        func runID(_ id: String) -> String { id + "-" + runTag }
         var synthIDs: [String] = []
         for e in synthetic(now: now) {
             let day = cal.date(byAdding: .day, value: -e.daysAgo, to: now) ?? now
-            var n = Node(id: e.id, createdAt: day, updatedAt: day, title: e.title, summary: String(e.text.prefix(160)), tags: [])
-            n.items = [NodeItem(id: e.id + "-text", type: .text, createdAt: day, content: e.text)]
+            let id = runID(e.id)
+            var n = Node(id: id, createdAt: day, updatedAt: day, title: e.title, summary: String(e.text.prefix(160)), tags: [])
+            n.items = [NodeItem(id: id + "-text", type: .text, createdAt: day, content: e.text)]
             n.entrySchemaVersion = 1
             n.titleSource = .user
-            if !store.nodes.contains(where: { $0.id == e.id }) { await store.addNode(n, position: .zero) }
-            await store.debugIndexNow(nodeID: e.id)
-            synthIDs.append(e.id)
+            if !store.nodes.contains(where: { $0.id == id }) { await store.addNode(n, position: .zero) }
+            await store.debugIndexNow(nodeID: id)
+            synthIDs.append(id)
         }
         // The room: every entry on device (the Sample Library in the scratch) plus the synthetic ones. A `.nodeIDs` scope so
         // adding user entries doesn't move the corpus room off the Sample Library.
@@ -1616,7 +1622,7 @@ enum FirstPassSelfTest {
         let cvec = await CardEmbeddingService.shared.embed(cq) ?? []
         let ctop = await store.askMatches(query: cq, scope: scope, topK: 4, queryVector: cvec).first
         t.row("L4 · control: a synthetic entry is searchable (its own words find it first, over 0.60)",
-              ctop?.nodeID == "fp-synth-brannoc" && (ctop?.score ?? 0) >= CorpusStore.minRelevanceScore,
+              ctop?.nodeID == runID("fp-synth-brannoc") && (ctop?.score ?? 0) >= CorpusStore.minRelevanceScore,
               "top \(ctop.map { titles[$0.nodeID] ?? "?" } ?? "none") \(String(format: "%.2f", ctop?.score ?? 0))")
 
         func fmt(_ x: Float) -> String { String(format: "%.2f", x) }

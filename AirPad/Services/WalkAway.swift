@@ -926,6 +926,10 @@ enum WalkAway {
                         WalkAway.deliver(tag: t, parsed: Parsed(text: text, usage: usage, model: model))
                     case .stoppedPrivate(let hit):
                         WalkAway.log("search loop: the Private check stopped a background step (\(hit.rule.rawValue)): shown on return")
+                        // Review s66 fix 5 (known gap, not fixed here): with the session gone or on another chat, nothing marks
+                        // this stop: no banner and no note on return (a failed step has the same gap). Closing it needs a
+                        // persisted pending stop applied when the chat restores (like `pending` answers), since a PrivateStop
+                        // lives only on the live session.
                         if let s = turn.session, s.id == tag.chatID { s.walkAwayStoppedPrivate(messageID: tag.messageID, hit: hit) }
                         turn.stoppedPrivate()
                     case .failed(let why):

@@ -1477,6 +1477,27 @@ extension ChatRemembersSelfTest {
             t.row("s66-4 · a Claude turn whose question read entries by tool (sidecar) is a library turn though its kept partial has no mark",
                   without == [q1.text, q4.text] && with == [q1.text] && found == [q4.id], "admitted \(with) · sidecar \(found.count)")
         }
+
+        // s66 fix 5 — "Continue without it" after a stop while away (the answer so far kept, so the exchange is answered)
+        // actually asks the question again. Before: `retryLastUserTurn` rejected it and nothing was asked.
+        do {
+            let savedRoute5 = ModelRouter.chosenRoute
+            ModelRouter.chosenRoute = .claude
+            let c5 = ChatSession()
+            c5.debugAppendUser("And the gulls?")
+            c5.debugAppendAssistant("Eleven")
+            c5.walkAwayStoppedPrivate(messageID: c5.messages.last!.id, hit: CloudBoundary.Hit(rule: .readEntry, place: .toolResult,
+                                                                                              entryID: "r3-private-entry", entryTitle: "Synthetic pier notes"))
+            var asked: [String] = []
+            c5.resendHandler = { asked.append($0) }
+            let banner = c5.currentPrivateStop != nil
+            await c5.continueWithoutPrivate()
+            t.row("s66-5 · \"Continue without it\" after a stop while away asks the question again (not only canContinue)",
+                  banner && asked == ["And the gulls?"] && c5.privateStop == nil,
+                  "banner \(banner) · asked \(asked)")
+            ChatReading.shared.removeChat(c5.id)
+            ModelRouter.chosenRoute = savedRoute5
+        }
     }
 }
 

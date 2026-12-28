@@ -4237,7 +4237,9 @@ extension ChatSession {
         case .resend, .none: break
         }
         clearError()
-        await retryLastUserTurn()
+        // ★ Review s66 fix 5 — a stop while away keeps the answer so far (R3-2), so the last exchange is answered and a
+        // retry would be rejected: ask it again in place of the kept partial (↻'s path) instead.
+        if lastExchange()?.answered == true { await regenerateLast() } else { await retryLastUserTurn() }
     }
     /// K4 — the sidecar key of a message left out of what goes to Claude ("Continue without it"): by message id, so it works
     /// for a chat made on a build that kept no record of it.

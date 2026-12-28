@@ -3681,21 +3681,33 @@ final class LibrarianState {
     /// shows. It goes back to on only when the pill moves to a chat that has messages (the chat it started got its first
     /// message, or he opened an existing chat: `resetNextChat`), never by itself, and only his tap turns it off.
     var nextChatLibraryOn = true
-    /// The chat the next Ask starts (or the empty chat it lands in) takes the switch the pill showed. The reset to on waits
-    /// for the chat's first message (a failed send leaves the pill as he set it).
+    /// Review s66 closing fix 6 — an entry handed in through the plus while the pill speaks for the next chat: the chat the
+    /// next Ask starts takes it (`applyNextChatLibrary`); the old chat's switch is never touched.
+    var entryChosenForNewChat: String?
+    /// The chat the next Ask starts (or the empty chat it lands in) takes the switch the pill showed, and the plus's entry if
+    /// one waits. The reset to on waits for the chat's first message (a failed send leaves the pill as he set it).
     func applyNextChatLibrary(to chat: ChatSession) {
         bindChat(chat)
         if corpusAware != nextChatLibraryOn { corpusAware = nextChatLibraryOn }   // the value the pill showed: his tap, or on
+        if let id = entryChosenForNewChat { entryChosenForNext = (chat.id, id); entryChosenForNewChat = nil }
     }
-    /// The pill moved to a chat that has messages: the next chat's switch goes back to on.
+    /// The pill moved to a chat that has messages: the next chat's switch goes back to on and a waiting plus entry is let go.
     func resetNextChat() {
         if !nextChatLibraryOn { nextChatLibraryOn = true }
+        if entryChosenForNewChat != nil { entryChosenForNewChat = nil }
     }
     /// Librarian rebuild step 6 — "An entry from your library" (the plus): the next question reads that entry in full,
     /// whatever its words; it is then simply held by the chat like anything else it read (Part C: no entry state, nothing
     /// is held to it). Turns the chat's library on (the user just asked it to read from the library).
     var entryChosenForNext: (chatID: UUID, id: String)?
-    func chooseEntry(_ id: String, chat: ChatSession) {
+    /// `forNextChat` (closing fix 6): the pill speaks for the next chat, so the entry waits for it and the next chat's switch
+    /// turns on (his pick asks to read from the library); the chat on screen (the old one) is not touched.
+    func chooseEntry(_ id: String, chat: ChatSession, forNextChat: Bool = false) {
+        if forNextChat {
+            entryChosenForNewChat = id
+            if !nextChatLibraryOn { nextChatLibraryOn = true }
+            return
+        }
         bindChat(chat)
         if !corpusAware { corpusAware = true }
         entryChosenForNext = (chat.id, id)

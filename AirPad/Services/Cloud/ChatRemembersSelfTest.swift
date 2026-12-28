@@ -151,8 +151,9 @@ extension ChatRemembersSelfTest {
         let fresh = ChatSession(); lib.bindChat(fresh)
         t.row("C · a new chat starts with the library on; turning another chat's off doesn't change it",
               lib.libraryOn(fresh) && !lib.libraryOn(off) && ChatReading.shared.record(off.id)?.libraryOn == false)
-        // Review s66 closing fixes 4, 5 — the next chat's switch (the pill wherever the next Ask starts a chat): a chat that
-        // starts takes it; it stays as he set it until the pill moves to a chat with messages.
+        // Review s66 closing fixes 4–6 — the next chat's switch (the pill wherever the next Ask starts a chat): a chat that
+        // starts takes it; it stays as he set it until the pill moves to a chat with messages; the plus's entry chosen
+        // there waits for the new chat and never flips the old chat's switch.
         lib.nextChatLibraryOn = false
         let next1 = ChatSession()
         lib.applyNextChatLibrary(to: next1)
@@ -160,7 +161,16 @@ extension ChatRemembersSelfTest {
         lib.resetNextChat()
         t.row("C · closing fix 4/5: a chat started from the next-chat pill takes its off; it stays off until reset, then on",
               startedOff && lib.nextChatLibraryOn && !lib.libraryOn(off))
-        ChatReading.shared.removeChat(next1.id)
+        lib.nextChatLibraryOn = false
+        lib.chooseEntry(entry.id, chat: off, forNextChat: true)
+        let oldUntouched = !lib.libraryOn(off) && lib.entryChosenForNext == nil && lib.entryChosenForNewChat == entry.id
+        let next2 = ChatSession()
+        lib.applyNextChatLibrary(to: next2)
+        t.row("C · closing fix 6: the plus's entry on the launcher waits for the new chat (library on); the old chat's switch is untouched",
+              oldUntouched && lib.libraryOn(next2) && lib.entryChosenForNext?.chatID == next2.id && lib.entryChosenForNext?.id == entry.id
+                && lib.entryChosenForNewChat == nil && !lib.libraryOn(off))
+        lib.entryChosenForNext = nil; lib.resetNextChat()
+        ChatReading.shared.removeChat(next1.id); ChatReading.shared.removeChat(next2.id)
         // C2 — library off, a question naming an entry: the app's notice alone, no model call.
         lib.bindChat(off)
         let n0 = ModelRouter.stubAnswerCount

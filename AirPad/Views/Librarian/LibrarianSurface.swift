@@ -1823,7 +1823,7 @@ struct LibrarianSurface: View {
                                   onPicture: { d in Task { await librarian.attachPicture(d) } },
                                   onFile: { url in Task { await librarian.attachDocument(url) } }))
         .sheet(isPresented: $showEntryPicker) {
-            ComposerEntryPicker { id in librarian.chooseEntry(id, chat: router.chat) }
+            ComposerEntryPicker { id in librarian.chooseEntry(id, chat: router.chat, forNextChat: askStartsNewChat) }   // closing fix 6
                 .environment(store)
         }
         .sheet(isPresented: $showComposerSpacing) { RebuildSpacingSheet(group: .composer) }
@@ -1867,8 +1867,9 @@ struct LibrarianSurface: View {
     /// Step 6 / Part C — the Ask hint: "Ask about <entry>" while an entry handed in through the plus waits for the next
     /// question; otherwise "Ask anything" (a chat is a chat: the library is read when a question needs it). Drafts, T's.
     private func askHint(_ librarian: LibrarianState) -> String {
-        if let c = librarian.entryChosenForNext, c.chatID == router.chat.id,
-           let n = store.nodes.first(where: { $0.id == c.id && !store.isHidden($0) }) {
+        let waiting = askStartsNewChat ? librarian.entryChosenForNewChat   // closing fix 6 — waits for the next chat
+            : librarian.entryChosenForNext.flatMap { $0.chatID == router.chat.id ? $0.id : nil }
+        if let id = waiting, let n = store.nodes.first(where: { $0.id == id && !store.isHidden($0) }) {
             return "Ask about \(n.title.isEmpty ? "this entry" : n.title)"
         }
         return "Ask anything"

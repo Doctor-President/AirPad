@@ -520,7 +520,7 @@ struct ChatMessageRow: View {
                     Button { Task { await session.regenerateLast() } } label: {
                         Label("Try again", systemImage: "arrow.clockwise").font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
                     }
-                    .disabled(session.isStreaming)
+                    .disabled(session.isTurnBusy)   // review s69b — and while a turn of this chat waits
                     .accessibilityIdentifier("chat.declined.retry")
                     if let onSwitchModel = context.onSwitchModel {
                         Button(action: onSwitchModel) {
@@ -565,7 +565,7 @@ struct ChatMessageRow: View {
                             .foregroundStyle(Color(hexString: "00BFFF"))
                     }
                     .buttonStyle(.plain)
-                    .disabled(session.isStreaming || session.isResuming)
+                    .disabled(session.isTurnBusy || session.isResuming)   // review s69b — and while a turn of this chat waits
                     .accessibilityLabel("Continue the answer")
                 }
             }
@@ -650,7 +650,7 @@ struct ChatMessageRow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(session.isStreaming || session.isResuming)
+                    .disabled(session.isTurnBusy || session.isResuming)   // review s69b — and while a turn of this chat waits
                     .accessibilityLabel("Regenerate response")
                     .help("Regenerate response")
                 }

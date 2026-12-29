@@ -785,7 +785,7 @@ enum ChatBoundarySelfTest {
         use(.claude)
         guard let s = await twoChats(store: store) else { t.row("s69b left while waiting: set up", false); return }
         let chat = s.chat, lib = s.lib
-        let q = "QZBRAVO does a neap tide come twice a month?"
+        let q = "QZBRAVO is a neap tide smaller than a spring tide?"   // (no time word: it stays a plain answer, not a search)
         ChatAnswerWaiting.shared.clear(s.bID)
         var left = false, cID: UUID?
         ChatSession.debugMidTurn = {

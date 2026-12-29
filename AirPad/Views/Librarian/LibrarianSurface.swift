@@ -1442,6 +1442,7 @@ struct LibrarianSurface: View {
 
     /// The Ask send (the send button, and Return on the Mac — sweep 1 · N15).
     private func sendAsk(librarian: LibrarianState) {
+        guard sendIsEnabled(librarian: librarian) else { return }   // review s69d — the typed words stay when nothing can start
         let text = librarian.inputText
         librarian.inputText = ""
         startNewChatIfFromLauncher()
@@ -1465,7 +1466,7 @@ struct LibrarianSurface: View {
     /// an empty chat in view that isn't mid-turn — so the pill shows and flips the next chat's switch
     /// (`LibrarianState.nextChatLibraryOn`). Mid-way through a chat's first turn it shows that chat's own switch.
     private var askStartsNewChat: Bool {
-        !isViewingActiveChat || (router.chat.messages.isEmpty && !router.chat.isTurnBusy)
+        !isViewingActiveChat || (router.chat.messages.isEmpty && !router.chat.isOwnTurnBusy)
     }
     /// Closing fix 5 — the pill shows a chat that has messages (its first message landed, or he opened an existing chat):
     /// the next chat's switch goes back to on (`LibrarianState.resetNextChat`).
@@ -1767,6 +1768,13 @@ struct LibrarianSurface: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("composer.file.note")
             }
+            // ★ Review s69d — another chat's answer is still being written: nothing can be asked here until it's done (the
+            // typed words and the chips stay). Gone the moment that turn ends (`ChatSession.runningTurnChat` is observed).
+            if let line = router.chat.stillAnsweringLine(nextChat: askStartsNewChat) {
+                Text(line).font(.system(size: 12)).foregroundStyle(AppearancePalette.ink.opacity(0.6))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("composer.stillAnswering")
+            }
 
             inputRow(librarian: librarian)
                 // Item 2 — the focus glow is driven from the SAME Messages-style
@@ -1939,7 +1947,7 @@ struct LibrarianSurface: View {
                     .overlay(Capsule().strokeBorder(AppearancePalette.ink.opacity(0.25), lineWidth: 1))
             }
             .buttonStyle(.plain)
-            .disabled(router.chat.isTurnBusy)   // review s69b — one accept at a time (a turn of this chat is under way or waits)
+            .disabled(router.chat.isTurnBusy)   // review s69b/s69d — one accept at a time; none while another chat answers
             .fixedSize()
         }
         .padding(.horizontal, 16)
@@ -1974,7 +1982,7 @@ struct LibrarianSurface: View {
                     .overlay(Capsule().strokeBorder(AppearancePalette.ink.opacity(0.25), lineWidth: 1))
             }
             .buttonStyle(.plain)
-            .disabled(router.chat.isTurnBusy)   // review s69b — one accept at a time (a turn of this chat is under way or waits)
+            .disabled(router.chat.isTurnBusy)   // review s69b/s69d — one accept at a time; none while another chat answers
             .fixedSize()
         }
         .padding(.horizontal, 16)
@@ -2190,7 +2198,7 @@ struct LibrarianSurface: View {
                 sendEnabled: sendIsEnabled(librarian: librarian),
                 onSend: { sendAsk(librarian: librarian) },
                 dictationToken: "ask",
-                isAnswering: router.chat.isStreaming || router.chat.isWaitingTurn,   // review s69b — Stop takes a waiting question out
+                isAnswering: router.chat.isStreaming,
                 onStop: { router.chat.stopAnswer() }
             )
             .frame(height: askLineHeight)

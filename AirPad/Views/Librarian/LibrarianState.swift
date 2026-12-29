@@ -50,25 +50,15 @@ final class LibrarianState {
         guard let d = attachedDocument, d.filledFields > 0 else { return nil }
         return d.fieldsThatFit(maxChars: documentRoom(cloud: cloud, query: inputText))
     }
-    /// ★ Review s69c — inside a turn started with `start`, the file it was ASKED with (`TurnAttachments`), never the
-    /// composer's slot as it is when the turn runs.
     func takeAttachedDocument() -> ModelDocument? {
-        if let box = TurnAttachments.current { defer { box.document = nil }; return box.document }
         defer { attachedDocument = nil; attachNote = nil }
         return attachedDocument
     }
 
     /// The attached picture, taken for this turn and sized for who answers (nil when none, or the model can't see).
-    /// ★ Review s69c — inside a turn started with `start`, the picture it was ASKED with (`TurnAttachments`).
     func takeAttachedPicture(cloud: Bool) async -> ModelPicture? {
-        let data: Data
-        if let box = TurnAttachments.current {
-            guard let d = box.picture else { return nil }
-            box.picture = nil; data = d
-        } else {
-            guard let d = attachedSource else { return nil }
-            removeAttachedPicture(); data = d
-        }
+        guard let data = attachedSource else { return nil }
+        removeAttachedPicture()
         guard VisionCapability.shared.activeCanSee else { return nil }
         return await Task.detached(priority: .userInitiated) {
             PictureKit.make(data: data, origin: .attached, nodeID: nil, label: "Attached picture", limits: cloud ? .claude : .local)
@@ -188,15 +178,6 @@ final class LibrarianState {
     }
     private var shownScope: CanvasScope = .corpus
     enum TurnScope { @TaskLocal static var current: CanvasScope? }
-    /// ★ Review s69c (finding 1) — what a turn was asked with, taken from the composer at the tap (`start`); the turn's
-    /// `takeAttachedPicture` / `takeAttachedDocument` take from here, once. Re-sends (↻, Retry, Continue, the pick-up)
-    /// run with an empty one (`installResendHandler`): they never take what is in the composer.
-    @MainActor final class TurnAttachments {
-        var picture: Data?
-        var document: ModelDocument?
-        init(picture: Data?, document: ModelDocument?) { self.picture = picture; self.document = document }
-        @TaskLocal static var current: TurnAttachments?
-    }
 
     /// Key of the host scope that last seeded `selectedScope`. The surface
     /// re-seeds on appear when the host scope changes, but leaves the
@@ -2005,40 +1986,29 @@ final class LibrarianState {
 
     /// ★ Review s69 (finding 1) — THE way the app starts a Librarian turn: the Ask bar, the Sample's tap-to-send, and the two
     /// offers all start here, through `ChatSession.startTurn` (bound to the chat on screen when tapped: if that chat is left
-    /// while the turn runs it goes on in its own chat; a turn in another chat waits for it; Stop reaches it).
+    /// while the turn runs it goes on in its own chat; Stop reaches it). ★ Review s69d — while a turn of another chat runs
+    /// (or one of this chat's), nothing starts: the controls are off, and this refuses as the backstop (nothing taken from
+    /// the composer, nothing shown or sent).
     func startAsk(_ question: String, store: CorpusStore, chat: ChatSession) {
+        guard start(chat, { await self.groundedSend(query: question, store: store, chat: chat); chat.endPendingQuestion(question) }) else { return }
         chat.showPendingQuestion(question)   // sweep 1 · 1.2 — the question shows at once (a Library turn reads first)
-        start(chat, notice: question) { await self.groundedSend(query: question, store: store, chat: chat); chat.endPendingQuestion(question) }
     }
     /// "Search the web instead" — taken only in the chat whose answer it is under.
     func startWebSearchOffer(store: CorpusStore, chat: ChatSession) {
-        guard let q = webSearchOffer(in: chat), !chat.isTurnBusy else { return }   // review s69b — one at a time
-        start(chat, notice: q) { await self.acceptWebSearchOffer(store: store, chat: chat) }
+        guard webSearchOffer(in: chat) != nil else { return }
+        start(chat) { await self.acceptWebSearchOffer(store: store, chat: chat) }
     }
     /// "Read it in full" — taken only in the chat whose answer it is under.
     func startReadInFullOffer(store: CorpusStore, chat: ChatSession) {
-        guard let o = readInFullOffer(in: chat), !chat.isTurnBusy else { return }   // review s69b — one at a time
-        start(chat, notice: o.query) { await self.acceptReadInFullOffer(store: store, chat: chat) }
+        guard readInFullOffer(in: chat) != nil else { return }
+        start(chat) { await self.acceptReadInFullOffer(store: store, chat: chat) }
     }
-    /// ★ Review s69c — `notice`: the words the chat's "Not sent" line names if the turn waits and its chat is left.
-    private func start(_ chat: ChatSession, notice: String?, _ work: @escaping @MainActor () async -> Void) {
+    @discardableResult private func start(_ chat: ChatSession, _ work: @escaping @MainActor () async -> Void) -> Bool {
         #if DEBUG
-        if ChatSession.debugOldEntryPaths { Task { await work() }; return }   // the control: the bare Task of ec82e054
+        if ChatSession.debugOldEntryPaths { Task { await work() }; return true }   // the control: the bare Task of ec82e054
         #endif
-        let scope = selectedScope   // review s69b — the room the turn is asked in, kept for it (it may wait, then run)
-        // ★ Review s69c (finding 1) — and what is attached, taken from the composer NOW (the chip goes as the question is
-        // asked): a turn that waits never takes what was attached after it, in its chat or another.
-        let attached = TurnAttachments(picture: attachedSource, document: attachedDocument)
-        if attachedSource != nil { removeAttachedPicture() }
-        if attachedDocument != nil { removeAttachedDocument() }
-        chat.startTurn(notice: notice) {
-            await TurnScope.$current.withValue(scope) { await TurnAttachments.$current.withValue(attached) { await work() } }
-            // What the turn didn't use (the app answered it itself) goes back to the composer, as before — in its own chat
-            // only, and only if nothing was attached since.
-            guard !chat.inParkedTurn else { return }
-            if let p = attached.picture, self.attachedSource == nil { await self.attachPicture(p) }
-            if let d = attached.document, self.attachedDocument == nil { self.attachedDocument = d }
-        }
+        let scope = selectedScope   // review s69b — the room the turn is asked in, kept for it
+        return chat.startTurn { await TurnScope.$current.withValue(scope) { await work() } }
     }
 
     /// Brief AI5 — the user tapped "Search the web instead" under an empty Library
@@ -4077,10 +4047,7 @@ final class LibrarianState {
         chat.resendHandler = { [weak self, weak chat] text in
             guard let self, let chat else { return }
             chat.showPendingQuestion(text)   // sweep 1 · 1.2 — a retried question shows while it reads, too
-            // ★ Review s69c — a re-send never takes what is in the composer (it may have waited; the chip is the next question's).
-            await TurnAttachments.$current.withValue(TurnAttachments.current ?? TurnAttachments(picture: nil, document: nil)) {
-                await self.groundedSend(query: text, store: store, chat: chat)
-            }
+            await self.groundedSend(query: text, store: store, chat: chat)
             chat.endPendingQuestion(text)
         }
         chat.carryCompact = { [weak self, weak chat] q in   // Part F — the set-aside form of a carried packet

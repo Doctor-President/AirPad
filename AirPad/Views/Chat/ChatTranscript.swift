@@ -101,7 +101,7 @@ struct ChatTranscript: View {
             ChatHoldingBar(session: session)   // Part E — what the chat holds; ruling 10's notice
             if let stop = session.currentPrivateStop {   // review fix R3-3: never a stale stop over a newer answer
                 // ★ Part K (K3) — a Private stop names the entry and offers the ways on; never Retry.
-                PrivateStopBanner(stop: stop, busy: session.isStreaming,
+                PrivateStopBanner(stop: stop, busy: session.isTurnBusy,   // review s69d — and while another chat's turn runs
                                   onContinue: { Task { await session.continueWithoutPrivate() } },
                                   onOpen: onOpenNode.flatMap { open in stop.entryID.map { id in { open(id) } } },
                                   onDismiss: { session.clearError() })
@@ -355,7 +355,7 @@ struct ChatTranscript: View {
                     sendEnabled: enabled,
                     onSend: { sendMessage() },
                     dictationToken: "chat",
-                    isAnswering: session.isStreaming || session.isWaitingTurn,   // review s69b — Stop takes a waiting question out
+                    isAnswering: session.isStreaming,
                     onStop: { session.stopAnswer() }
                 )
                 .frame(height: ComposerMetrics.fieldLineHeight)
@@ -385,7 +385,7 @@ struct ChatTranscript: View {
     private func errorBanner(_ message: String) -> some View {
         FMFailureBanner(
             message: message,
-            retryDisabled: session.isTurnBusy,   // review s69b — and while a turn of this chat waits
+            retryDisabled: session.isTurnBusy,   // review s69b/s69d — and while another chat's turn runs
             retryTitle: session.claudeKeyError ? "Open Claude settings" : (session.loadOfferTag == nil ? "Retry" : "Load and ask"),
             onRetry: {
                 // Vision amend (c) — a key error: the one tap goes to the key field (a retry would fail the same way).

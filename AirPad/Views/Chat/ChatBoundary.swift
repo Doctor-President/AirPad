@@ -35,20 +35,26 @@ struct ChatTurnSide {
     var lastAnswerAtPark: UUID?
     /// ★ Review s69b (finding 4) — the answer being written there (the chat opened has its own `streamingText`).
     var streamingText: String = ""
+    /// ★ Review s69c (finding 3) — its reasoning (the chat opened has its own `streamingThinking`: no Thought-process panel
+    /// of this turn shows under another chat's answer).
+    var streamingThinking: String = ""
 }
 
-/// ★ Review s69b (findings 1, 2) — a turn waiting for the session (one turn at a time, in the order asked). Bound to its
-/// chat: if that chat is left while it waits, it keeps its place and runs in its own chat (`side`, taken when the chat
-/// was left), as a turn whose chat is left while it runs does. Stop in its chat takes it out.
+/// ★ Review s69b (finding 1) — a turn waiting for the session (one turn at a time, in the order asked). ★ Review s69c —
+/// no turn ever starts in a chat that isn't open: if its chat is left while it waits, it is taken out (nothing is sent;
+/// an Ask's words stay in that chat as the app's "Not sent" line, `ChatSession.notSentText`). Stop in its chat takes it
+/// out too.
 @MainActor
 final class ChatTurnWaiter {
     let chat: UUID
     /// The question's words (the Ask bar's), shown as its bubble while it waits; nil for an offer, ↻, Continue…
     let question: String?
+    /// The words the "Not sent" line names if its chat is left while it waits: an Ask's (a typed question, a Sample tap,
+    /// an offer's question); nil for ↻ / Retry / Continue (their answer stays as it was).
+    let notice: String?
     var cancelled = false
-    var side: ChatTurnSide?
     var task: Task<Void, Never>?
-    init(chat: UUID, question: String?) { self.chat = chat; self.question = question }
+    init(chat: UUID, question: String?, notice: String?) { self.chat = chat; self.question = question; self.notice = notice }
 }
 
 extension ChatSession {
@@ -84,6 +90,8 @@ enum ChatBoundary {
     /// is refused and logged. A message with no stamp (saved before this build, or an app row) belongs to the chat whose
     /// file holds it. With `chat` nil (a caller that names no chat: the pure self-tests) nothing is filtered.
     nonisolated static func own(_ msgs: [ChatSession.Message], chat: UUID?, path: String) -> [ChatSession.Message] {
+        // ★ Review s69c — the app's lines for the user alone (the "Not sent" line) never go to any model.
+        let msgs = msgs.filter { $0.appOnly != true }
         guard let chat else { return msgs }
         let out = msgs.filter { $0.chatID == nil || $0.chatID == chat }
         let refused = msgs.count - out.count

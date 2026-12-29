@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import UIKit
+import Observation
 
 /// ★ Amend 12-28e — a chat's answer stays in that chat. Part `chatboundary` of `-CloudKeysSelfTest` (Sample Library,
 /// synthetic questions only). Every row runs the REAL Ask call (`chat.startTurn { groundedSend }`) on ONE `ChatSession`
@@ -47,20 +48,18 @@ enum ChatBoundarySelfTest {
             if routes.contains(.claude) { for o in ["A", "B", "C", "C-old", "D"] { await privateOrder(o, store: store, t: t) } }
             if routes.contains(.server), routes.contains(.claude) { await privateCanary(store: store, t: t) }
         }
+        #if S69D_CONTROL
+        // The control build (cf760752 with this file): only the s69d row, which fails there (B's Ask waits, then goes).
+        if routes.contains(.claude) { await noStartElsewhere(store: store, t: t) }
+        return
+        #endif
         // ★ Review s69.
         if routes.contains(.claude) {
             await entryControl(store: store, t: t)
             for e in [Entry.sample, .web, .read] { await entryCase(e, store: store, t: t) }
             await offerRows(store: store, t: t)
-            await oneTurnAtATime(store: store, t: t)
-            // ★ Review s69b.
-            await twoWaitersInB(store: store, t: t)
-            await leftWhileWaiting(store: store, t: t)
-            await stopWhileWaiting(store: store, t: t)
-            // ★ Review s69c.
-            await attachedAfterAsking(store: store, t: t)
-            await attachedInChatOpened(store: store, t: t)
-            await regenerateLeftWhileWaiting(store: store, t: t)
+            // ★ Review s69d (replaces s69's one-turn-at-a-time row and the s69b / s69c waiting rows: nothing waits now).
+            await noStartElsewhere(store: store, t: t)
             await doubleRegenerate(store: store, t: t)
         }
         await continuationRow(store: store, t: t)
@@ -673,50 +672,7 @@ enum ChatBoundarySelfTest {
         chat.startNew()
     }
 
-    /// Finding 2 — a question asked in B while A's answer is still written waits for it (one turn at a time on the session),
-    /// then both answers are whole, each in its own chat.
-    static func oneTurnAtATime(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
-        use(.claude)
-        guard let s = await twoChats(store: store) else { t.row("s69 one turn at a time: set up", false); return }
-        let chat = s.chat, lib = s.lib
-        let q2 = "QZBRAVO and a second line on it?"
-        var waited = false, sentWhileWaiting = true
-        ChatSession.debugMidTurn = {
-            await outside { chat.load(s.bChat) }
-            let before = AnthropicClient.debugBodies.count
-            await outside { lib.startAsk(q2, store: store, chat: chat) }
-            try? await Task.sleep(for: .milliseconds(700))   // A's turn is held here: B's question must not go meanwhile
-            await outside {
-                waited = chat.runningTurnChat == s.aID && chat.pendingUser == q2
-                sentWhileWaiting = AnthropicClient.debugBodies.count != before
-            }
-        }
-        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
-        let t0 = Date()
-        while Date().timeIntervalSince(t0) < 90 {
-            await settle(chat)
-            if chat.messages.contains(where: { $0.role == .user && $0.text == q2 }), chat.runningTurnChat == nil, !chat.isStreaming { break }
-        }
-        ChatSession.debugMidTurn = nil
-        try? await Task.sleep(for: .milliseconds(500))
-        func whole(_ m: ChatSession.Message?) -> Bool {
-            guard let x = m?.text else { return false }
-            return x.components(separatedBy: "Stand-in answer from").count == 2 && x.hasSuffix("(stand-in).")
-        }
-        let aNew = (s.chats.chats.first { $0.id == s.aID }?.messages ?? []).filter { !s.aBefore.contains($0.id) }
-        let bNow = chat.messages
-        let bTail = Array(bNow.dropFirst(s.bOwn.count))
-        t.row("s69 one turn at a time · a question asked in B while A's answer is written waits (nothing sent) until A's ends; then each answer is whole, in its own chat",
-              waited && !sentWhileWaiting && chat.id == s.bID && Array(bNow.prefix(s.bOwn.count)).map(\.id) == s.bOwn
-                && bTail.first?.text == q2 && whole(bTail.last { $0.role == .assistant })
-                && whole(aNew.last { $0.role == .assistant }) && !bNow.contains { $0.text.contains("QZALPHA") }
-                && !aNew.contains { $0.text.contains("QZBRAVO") },
-              "waited \(waited) · sent while waiting \(sentWhileWaiting) · B +\(bTail.count) · A +\(aNew.count)")
-        for id in [s.aID, s.bID] { s.chats.delete(id: id) }
-        chat.startNew()
-    }
-
-    // MARK: - ★ Review s69b — waiting turns: one at a time, kept for their chat, Stop takes one out
+    // MARK: - ★ Review s69d — while a turn of one chat runs, no other chat starts one (nothing waits)
 
     static func whole(_ m: ChatSession.Message?) -> Bool {
         guard let x = m?.text else { return false }
@@ -728,151 +684,6 @@ enum ChatBoundarySelfTest {
         while Date().timeIntervalSince(t0) < seconds, !done() { try? await Task.sleep(for: .milliseconds(200)) }
         try? await Task.sleep(for: .milliseconds(800))
     }
-
-    /// Finding 1 — A's answer is written (parked) while B is open; in B "Read it in full" is tapped, then a question is
-    /// asked: both wait; when A's ends they run one at a time, in order, each answer whole, in B.
-    static func twoWaitersInB(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
-        use(.claude)
-        guard let s = await twoChats(store: store) else { t.row("s69b two waiters in B: set up", false); return }
-        let chat = s.chat, lib = s.lib
-        let bQ = s.bChat.messages.first { $0.role == .user }?.text ?? ""
-        let q2 = "QZBRAVO and a second question, after the re-read?"
-        var busyWhileWaiting = false, sentWhileWaiting = true, waitingBoth = false, secondOfferTaken = false
-        ChatSession.debugMidTurn = {
-            await outside { chat.load(s.bChat) }
-            let before = AnthropicClient.debugBodies.count
-            await outside {
-                let n = store.nodes.first { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 }
-                lib.pendingReadInFullOffer = .init(query: bQ, nodeID: n?.id ?? "", title: n?.title ?? "")
-                lib.startReadInFullOffer(store: store, chat: chat)
-            }
-            try? await Task.sleep(for: .milliseconds(300))
-            await outside {
-                busyWhileWaiting = chat.isTurnBusy
-                #if !S69B_CONTROL
-                let n = chat.turnLine.count
-                lib.startReadInFullOffer(store: store, chat: chat)   // a second tap while it waits: not taken
-                secondOfferTaken = chat.turnLine.count != n
-                #endif
-                lib.startAsk(q2, store: store, chat: chat)   // (the Ask bar is disabled now; the call itself still queues)
-            }
-            try? await Task.sleep(for: .milliseconds(700))   // A's turn is held here
-            await outside {
-                #if !S69B_CONTROL
-                waitingBoth = chat.turnLine.filter { $0.chat == s.bID }.count == 2
-                #else
-                waitingBoth = true
-                #endif
-                sentWhileWaiting = AnthropicClient.debugBodies.count != before
-            }
-        }
-        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
-        await until { chat.runningTurnChat == nil && !chat.isStreaming && chat.messages.filter { $0.role == .assistant }.count >= 2
-            && chat.messages.contains { $0.role == .user && $0.text == q2 } && chat.messages.last?.role == .assistant }
-        ChatSession.debugMidTurn = nil
-        let b = chat.id == s.bID ? chat.messages : []
-        let users = b.filter { $0.role == .user }.map(\.text)
-        let answers = b.filter { $0.role == .assistant }
-        let aNew = (s.chats.chats.first { $0.id == s.aID }?.messages ?? []).filter { !s.aBefore.contains($0.id) }
-        t.row("s69b two waiters in B · \"Read it in full\" then a question, both while A's answer is written: B shows busy, nothing sent, a second tap isn't taken; then they run one at a time, in order — two answers, each whole, in B",
-              busyWhileWaiting && !sentWhileWaiting && waitingBoth && !secondOfferTaken && users == [bQ, q2] && answers.count == 2
-                && answers.allSatisfy { whole($0) } && b.last?.role == .assistant && whole(aNew.last { $0.role == .assistant })
-                && !b.contains { $0.text.contains("QZALPHA") },
-              "busy \(busyWhileWaiting) · sent while waiting \(sentWhileWaiting) · both queued \(waitingBoth) · 2nd tap taken \(secondOfferTaken) · B questions \(users.count) answers \(answers.count) whole \(answers.filter { whole($0) }.count)")
-        lib.pendingReadInFullOffer = nil
-        for id in [s.aID, s.bID] { s.chats.delete(id: id) }
-        chat.startNew()
-    }
-
-    /// ★ Review s69c (replaces s69b's "kept" row) — a question asked in B while A's answer is written, and B left (a new
-    /// chat C) before it could start: it is taken out — nothing is sent for it, then or later; B's file holds B's own
-    /// messages and the app's "Not sent" line with the question's words (no answer is waiting); C's screen, file and next
-    /// request hold nothing of it; and B's own next request doesn't carry the line (it never goes to a model).
-    static func leftWhileWaiting(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
-        use(.claude)
-        guard let s = await twoChats(store: store) else { t.row("s69c left while waiting: set up", false); return }
-        let chat = s.chat, lib = s.lib
-        let q = "QZBRAVO is a neap tide smaller than a spring tide?"   // (no time word: it stays a plain answer, not a search)
-        ChatAnswerWaiting.shared.clear(s.bID)
-        var left = false, waited = false, cID: UUID?
-        let m = mark()
-        ChatSession.debugMidTurn = {
-            await outside { chat.load(s.bChat) }
-            await outside { lib.startAsk(q, store: store, chat: chat) }
-            try? await Task.sleep(for: .milliseconds(400))
-            await outside { waited = chat.pendingUser == q && chat.isTurnBusy; chat.startNew(); cID = chat.id; left = true }   // B left while its question waits
-            try? await Task.sleep(for: .milliseconds(400))
-        }
-        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
-        await until { left && chat.runningTurnChat == nil && chat.parked == nil && !chat.isStreaming && ChatSession.debugMidTurn == nil }
-        try? await Task.sleep(for: .milliseconds(3000))   // long enough for a kept question to have started and been sent
-        ChatSession.debugMidTurn = nil
-        let sentLater = requests(since: m).contains { $0.contains("neap tide smaller") }
-        let savedB = s.chats.chats.first { $0.id == s.bID }?.messages ?? []
-        let tail = Array(savedB.dropFirst(s.bOwn.count))
-        let notice = tail.first
-        let noticeOK = tail.count == 1 && notice?.role == .assistant && notice?.provenance == .appNotice && notice?.appOnly == true
-            && notice?.text == ChatSession.notSentText(q) && notice?.text.contains(q) == true
-        let screen = chat.messages
-        let screenClean = chat.id == cID && !screen.contains { $0.text.contains("QZBRAVO") || $0.text.contains("QZALPHA") }
-            && chat.pendingUser == nil && !chat.isTurnBusy && chat.turnLine.isEmpty
-        // C's next request carries nothing of B's question; B's own next request carries B's chat but not the line.
-        let mC = mark()
-        await ask("QZCHARLIE what makes a tide?", chat: chat, lib: lib, store: store)
-        let cReq = requests(since: mC)
-        let cClean = !cReq.isEmpty && !cReq.contains { $0.contains("neap tide smaller") || $0.contains("Not sent") || $0.contains("QZBRAVO") }
-        let cSaved = s.chats.chats.first { $0.id == cID }?.messages ?? []
-        let cFileClean = !cSaved.contains { $0.text.contains("QZBRAVO") || $0.text.contains("Not sent") }
-        var bCarried = false, bClean = false
-        if let b = s.chats.chats.first(where: { $0.id == s.bID }) {
-            chat.load(b)
-            let mB = mark()
-            await ask("QZBRAVO and one more line on neap tides?", chat: chat, lib: lib, store: store)
-            let bReq = requests(since: mB)
-            bCarried = bReq.contains { $0.contains("what is a neap tide, in two lines") }   // the positive control: B's chat goes
-            bClean = !bReq.isEmpty && !bReq.contains { $0.contains("Not sent") || $0.contains("neap tide smaller") }
-        }
-        t.row("s69c left while waiting · a question asked in B while A's answer is written, B left before it started: taken out — never sent (then or after A's), B's file holds its own messages and the \"Not sent\" line with the question's words (no answer waiting); the chat on screen, its file and its next request hold nothing of it; B's next request carries B's chat but not the line",
-              waited && left && !sentLater && savedB.prefix(s.bOwn.count).map(\.id) == s.bOwn && noticeOK
-                && !ChatAnswerWaiting.shared.has(s.bID) && screenClean && cClean && cFileClean && bCarried && bClean,
-              "waited \(waited) · sent later \(sentLater) · B +\(tail.count) (line \(noticeOK)) · row marked \(ChatAnswerWaiting.shared.has(s.bID)) · screen clean \(screenClean) · C request clean \(cClean) file \(cFileClean) · B carried \(bCarried) clean \(bClean)")
-        ChatAnswerWaiting.shared.clear(s.bID)
-        for id in [s.aID, s.bID] + [cID].compactMap({ $0 }) { s.chats.delete(id: id) }
-        chat.startNew()
-    }
-
-    /// Finding 2 — Stop in B while its question waits takes it out: nothing is sent, the bubble goes, B isn't busy.
-    static func stopWhileWaiting(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
-        use(.claude)
-        guard let s = await twoChats(store: store) else { t.row("s69b Stop while waiting: set up", false); return }
-        let chat = s.chat, lib = s.lib
-        let q = "QZBRAVO a question that will be stopped while it waits"
-        var waiting = false, cleared = false
-        ChatSession.debugMidTurn = {
-            await outside { chat.load(s.bChat) }
-            await outside { lib.startAsk(q, store: store, chat: chat) }
-            try? await Task.sleep(for: .milliseconds(400))
-            await outside {
-                waiting = chat.pendingUser == q && chat.isTurnBusy
-                chat.stopAnswer()
-                cleared = chat.pendingUser == nil && !chat.isTurnBusy
-            }
-        }
-        let m = mark()
-        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
-        await until(60) { chat.runningTurnChat == nil && chat.parked == nil && !chat.isStreaming && ChatSession.debugMidTurn == nil }
-        try? await Task.sleep(for: .milliseconds(1500))
-        let sent = requests(since: m).contains { $0.contains("stopped while it waits") }
-        let savedB = s.chats.chats.first { $0.id == s.bID }?.messages ?? []
-        t.row("s69b Stop while waiting · Stop in B while its question waits for A's answer: taken out — not sent, its bubble gone, B not busy, B unchanged",
-              waiting && cleared && !sent && chat.id == s.bID && chat.messages.map(\.id) == s.bOwn && savedB.map(\.id) == s.bOwn,
-              "waiting \(waiting) · cleared \(cleared) · sent \(sent) · B \(chat.messages.count)/\(s.bOwn.count)")
-        ChatSession.debugMidTurn = nil
-        for id in [s.aID, s.bID] { s.chats.delete(id: id) }
-        chat.startNew()
-    }
-
-    // MARK: - ★ Review s69c — attachments are taken at the tap; a waiting ↻ is taken out with its chat; one ↻ per tap pair
 
     /// A synthetic text file ("QZDOCWORDS …") and a small picture, attached as the composer's plus does.
     static func attachments(_ lib: LibrarianState) async -> (doc: ModelDocument?, picture: Data?, preview: ModelPicture?) {
@@ -890,112 +701,110 @@ enum ChatBoundarySelfTest {
         return (doc, png, preview)
     }
     static func hasImage(_ body: String) -> Bool { body.contains("\"type\":\"image\"") || body.contains("\"type\" : \"image\"") }
+    final class Flag: @unchecked Sendable { var on = false }
 
-    /// Finding 1 — a question waits in B (the user stays); a file and a picture are attached in B after it was asked: the
-    /// waiting question doesn't take them (its request has neither); they stay in B's composer and go with the next one.
-    static func attachedAfterAsking(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+    /// (a) A's answer is being written (parked: B opened at its first words). In B, with words typed, a file and a picture
+    /// attached and B's own two offers showing, every way a turn starts — the Ask bar, the Sample's tap-to-send, "Search
+    /// the web instead", "Read it in full", ↻, Retry, Continue, "Continue without it" — is refused: nothing sent (then or
+    /// after A's ends), no bubble, B unchanged on screen and in its file, the typed words, chips and offers kept; B is busy
+    /// with the "Still answering in …" line (A's own composer has none; the launcher's does).
+    /// (b) When A's turn ends the line goes and B's controls are back (observed, no polling); an Ask in B then goes, in B,
+    /// with the chips. (Control, cf760752 + this file built with S69D_CONTROL: B's Ask waits — its bubble shows, the chips
+    /// are taken at the tap — and is sent after A's ends.)
+    static func noStartElsewhere(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
         use(.claude)
-        guard let s = await twoChats(store: store) else { t.row("s69c attached after asking: set up", false); return }
+        guard let s = await twoChats(store: store) else { t.row("s69d no turn starts in another chat: set up", false); return }
         let chat = s.chat, lib = s.lib
         let a = await attachments(lib)
-        guard let doc = a.doc, let png = a.picture else { t.row("s69c attached after asking: the file and picture", false); return }
-        let q = "QZBRAVO how high does a neap tide reach?"
-        var waited = false
+        guard let doc = a.doc, let png = a.picture else { t.row("s69d no turn starts in another chat: the file and picture", false); return }
+        let bQ = s.bChat.messages.first { $0.role == .user }?.text ?? ""
+        let typed = "QZBRAVO words typed while A answers"
+        let qAsk = "QZBRAVO how high does a neap tide reach?", qSample = "QZBRAVO what do the sample entries say about neap tides?"
+        var ownLine: String? = "x", launcherLine: String?, busy = false, elsewhere = false, line: String?, refused = -1
+        var sentDuring = true, bubble: String? = "x", bScreen = false, kept = false, offersKept = false
+        let notified = Flag()
         let m = mark()
+        #if !S69D_CONTROL
+        let refused0 = ChatSession.debugRefusedStarts
+        #endif
         ChatSession.debugMidTurn = {
+            #if !S69D_CONTROL
+            await outside { ownLine = chat.stillAnsweringLine(); launcherLine = chat.stillAnsweringLine(nextChat: true) }   // in A
+            #endif
             await outside { chat.load(s.bChat) }
-            await outside { lib.startAsk(q, store: store, chat: chat) }
-            try? await Task.sleep(for: .milliseconds(400))
             await outside {
-                waited = chat.pendingUser == q && chat.isTurnBusy
-                lib.attachedDocument = doc; lib.attachedSource = png; lib.attachedPreview = a.preview   // attached after asking
+                lib.inputText = typed
+                lib.attachedDocument = doc; lib.attachedSource = png; lib.attachedPreview = a.preview
+                let n = store.nodes.first { !$0.isMeta && !$0.isPrivate && $0.title.count >= 8 }
+                lib.pendingWebSearchOffer = "QZBRAVO latest news about neap tides"   // B's own offers (made with B open)
+                lib.pendingReadInFullOffer = .init(query: bQ, nodeID: n?.id ?? "", title: n?.title ?? "")
+                busy = chat.isTurnBusy
+                #if !S69D_CONTROL
+                elsewhere = chat.answeringElsewhere == s.aID
+                line = chat.stillAnsweringLine()
+                withObservationTracking { _ = chat.answeringElsewhere } onChange: { notified.on = true }
+                #endif
+                lib.startAsk(qAsk, store: store, chat: chat)       // the Ask bar
+                lib.startAsk(qSample, store: store, chat: chat)    // the Sample's tap-to-send
+                lib.startWebSearchOffer(store: store, chat: chat)
+                lib.startReadInFullOffer(store: store, chat: chat)
+            }
+            await outside { Task { await chat.regenerateLast() } }          // ↻
+            await outside { Task { await chat.retryLastUserTurn() } }       // Retry
+            await outside { Task { await chat.continuePartial() } }         // Continue
+            await outside { Task { await chat.continueWithoutPrivate() } }  // Continue without it
+            try? await Task.sleep(for: .milliseconds(700))   // A's turn is held here
+            await outside {
+                sentDuring = requests(since: m).contains { $0.contains("QZBRAVO") }
+                bubble = chat.pendingUser
+                bScreen = chat.id == s.bID && chat.messages.map(\.id) == s.bOwn
+                kept = lib.inputText == typed && lib.attachedDocument == doc && lib.attachedSource == png
+                offersKept = lib.webSearchOffer(in: chat) != nil && lib.readInFullOffer(in: chat) != nil
+                #if !S69D_CONTROL
+                refused = ChatSession.debugRefusedStarts - refused0
+                #endif
             }
         }
         lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
-        await until { chat.runningTurnChat == nil && chat.parked == nil && !chat.isStreaming && ChatSession.debugMidTurn == nil
-            && chat.messages.contains { $0.role == .user && $0.text == q } && chat.messages.last?.role == .assistant }
+        await until { chat.runningTurnChat == nil && chat.parked == nil && !chat.isStreaming && ChatSession.debugMidTurn == nil }
+        try? await Task.sleep(for: .milliseconds(3000))   // long enough for a waiting turn to have started and been sent
         ChatSession.debugMidTurn = nil
-        let qReq = requests(since: m).filter { $0.contains("neap tide reach") }
-        let tookNothing = !qReq.isEmpty && !qReq.contains { $0.contains("QZDOCWORDS") || hasImage($0) }
-        let kept = lib.attachedDocument == doc && lib.attachedSource == png
-        let bUser = chat.messages.last { $0.role == .user && $0.text == q }
-        let bubbleClean = bUser?.attachedFile == nil && bUser?.attachedThumb == nil
-        // The positive control: the next question in B takes them.
+        let sentLater = requests(since: m).contains { $0.contains("QZBRAVO") }
+        let savedB = s.chats.chats.first { $0.id == s.bID }?.messages ?? []
+        let aNew = (s.chats.chats.first { $0.id == s.aID }?.messages ?? []).filter { !s.aBefore.contains($0.id) }
+        let titleA = s.chats.chats.first { $0.id == s.aID }?.title
+        #if S69D_CONTROL
+        let expected: String? = nil
+        #else
+        let expected: String? = ChatSession.stillAnsweringText(title: titleA)
+        #endif
+        let lineOK = expected != nil && line == expected && line?.hasPrefix("Still answering in ") == true
+        t.row("s69d (a) no turn starts in another chat · A's answer is written (B open): in B the Ask bar, the Sample's tap, both offers, ↻, Retry, Continue and \"Continue without it\" are all refused — nothing sent (then or after A's), no bubble, B unchanged on screen and in its file, the typed words, chips and offers kept; B busy with the \"Still answering in …\" line (none in A's own composer; the launcher's has it)",
+              busy && elsewhere && lineOK && ownLine == nil && launcherLine == line && refused == 8 && !sentDuring && !sentLater
+                && bubble == nil && bScreen && savedB.map(\.id) == s.bOwn && kept && offersKept
+                && whole(aNew.last { $0.role == .assistant }) && !aNew.contains { $0.text.contains("QZBRAVO") },
+              "busy \(busy) · elsewhere \(elsewhere) · line \(lineOK) (A's own \(ownLine == nil ? "none" : "SHOWN"), launcher \(launcherLine == line)) · refused \(refused)/8 · sent during \(sentDuring) after \(sentLater) · bubble \(bubble ?? "none") · B unchanged \(bScreen)/\(savedB.map(\.id) == s.bOwn) · words+chips kept \(kept) · offers kept \(offersKept) · A whole \(whole(aNew.last { $0.role == .assistant }))")
+        // (b) A's turn is over: the line goes, the controls come back; an Ask in B goes, in B, and takes the chips now.
+        #if S69D_CONTROL
+        let back = !chat.isTurnBusy && notified.on
+        #else
+        let back = !chat.isTurnBusy && chat.answeringElsewhere == nil && chat.stillAnsweringLine() == nil && notified.on
+        #endif
         let m2 = mark()
-        lib.startAsk("QZBRAVO what does the attached tide table say?", store: store, chat: chat)
+        lib.startAsk(qAsk, store: store, chat: chat)
         await settle(chat)
-        let next = requests(since: m2)
-        let nextTook = next.contains { $0.contains("QZDOCWORDS") }
-        let canSee = VisionCapability.shared.activeCanSee
-        t.row("s69c attached after asking · a question waits in B; a file and a picture are attached in B after it was asked: it runs without them (its request has neither, its bubble no chip); they stay in the composer and go with the next question",
-              waited && tookNothing && kept && bubbleClean && nextTook && lib.attachedDocument == nil,
-              "waited \(waited) · its requests \(qReq.count), took nothing \(tookNothing) · kept \(kept) · bubble clean \(bubbleClean) · next took the file \(nextTook), the picture \(next.contains { hasImage($0) }) (model sees \(canSee))")
-        lib.removeAttachedDocument(); lib.removeAttachedPicture()
+        let bNow = chat.messages
+        let tail = Array(bNow.dropFirst(s.bOwn.count))
+        let reqs = requests(since: m2).filter { $0.contains("neap tide reach") }
+        let tookFile = reqs.contains { $0.contains("QZDOCWORDS") }
+        t.row("s69d (b) when A's turn ends · the line goes and B's controls are back (observed, no polling); an Ask in B then goes, in B (a whole answer), and takes the file attached in B",
+              back && chat.id == s.bID && Array(bNow.prefix(s.bOwn.count)).map(\.id) == s.bOwn && tail.first?.text == qAsk
+                && whole(tail.last { $0.role == .assistant }) && tookFile && lib.attachedDocument == nil
+                && !(s.chats.chats.first { $0.id == s.aID }?.messages ?? []).contains { $0.text.contains("QZBRAVO") },
+              "back \(back) (observed \(notified.on)) · B +\(tail.count) · whole \(whole(tail.last { $0.role == .assistant })) · took the file \(tookFile)")
+        lib.inputText = ""; lib.removeAttachedDocument(); lib.removeAttachedPicture()
+        lib.pendingWebSearchOffer = nil; lib.pendingReadInFullOffer = nil
         for id in [s.aID, s.bID] { s.chats.delete(id: id) }
-        chat.startNew()
-    }
-
-    /// Findings 1, 2 — the kept-queue leak: B's question waits, B is left for C, a file and a picture are attached in C.
-    /// B's question is taken out (never sent), so C's attachments can't go in B's request; C's chip stays.
-    /// (Control, 2acd6c67: B's question ran parked after A's and sent C's file in B's request; C's chip was gone.)
-    static func attachedInChatOpened(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
-        use(.claude)
-        guard let s = await twoChats(store: store) else { t.row("s69c attached in the chat opened: set up", false); return }
-        let chat = s.chat, lib = s.lib
-        let a = await attachments(lib)
-        guard let doc = a.doc, let png = a.picture else { t.row("s69c attached in the chat opened: the file and picture", false); return }
-        let q = "QZBRAVO how low does a spring tide fall?"
-        var left = false, cID: UUID?
-        let m = mark()
-        ChatSession.debugMidTurn = {
-            await outside { chat.load(s.bChat) }
-            await outside { lib.startAsk(q, store: store, chat: chat) }
-            try? await Task.sleep(for: .milliseconds(400))
-            await outside { chat.startNew(); cID = chat.id; left = true }
-            await outside { lib.attachedDocument = doc; lib.attachedSource = png; lib.attachedPreview = a.preview }   // in C
-        }
-        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
-        await until { left && chat.runningTurnChat == nil && chat.parked == nil && !chat.isStreaming && ChatSession.debugMidTurn == nil }
-        try? await Task.sleep(for: .milliseconds(3000))
-        ChatSession.debugMidTurn = nil
-        let all = requests(since: m)
-        let bSent = all.contains { $0.contains("spring tide fall") }
-        let leaked = all.contains { $0.contains("QZDOCWORDS") || hasImage($0) }
-        let chipKept = lib.attachedDocument == doc && lib.attachedSource == png && chat.id == cID
-        let savedB = s.chats.chats.first { $0.id == s.bID }?.messages ?? []
-        t.row("s69c attached in the chat opened · B's question waits, B is left for C, a file and a picture are attached in C: B's question is never sent, no request carries C's attachments, C's chip stays",
-              left && !bSent && !leaked && chipKept && !savedB.contains { $0.attachedFile != nil || $0.attachedThumb != nil },
-              "left \(left) · B's question sent \(bSent) · C's attachments in a request \(leaked) · C's chip kept \(chipKept)")
-        lib.removeAttachedDocument(); lib.removeAttachedPicture()
-        for id in [s.aID, s.bID] + [cID].compactMap({ $0 }) { s.chats.delete(id: id) }
-        chat.startNew()
-    }
-
-    /// Finding 2 — ↻ tapped in B while A's answer is written (it waits), then B left: taken out — nothing sent, B's answer
-    /// as it was (no line: its words were already answered), the chat on screen holds nothing of it.
-    static func regenerateLeftWhileWaiting(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
-        use(.claude)
-        guard let s = await twoChats(store: store) else { t.row("s69c ↻ left while waiting: set up", false); return }
-        let chat = s.chat, lib = s.lib
-        var waited = false, left = false, cID: UUID?
-        let m = mark()
-        ChatSession.debugMidTurn = {
-            await outside { chat.load(s.bChat) }
-            await outside { Task { await chat.regenerateLast() } }   // as the row's ↻
-            try? await Task.sleep(for: .milliseconds(400))
-            await outside { waited = chat.isTurnBusy && chat.turnLine.contains { $0.chat == s.bID }; chat.startNew(); cID = chat.id; left = true }
-        }
-        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
-        await until { left && chat.runningTurnChat == nil && chat.parked == nil && !chat.isStreaming && ChatSession.debugMidTurn == nil }
-        try? await Task.sleep(for: .milliseconds(3000))
-        ChatSession.debugMidTurn = nil
-        let sent = requests(since: m).contains { $0.contains("what is a neap tide, in two lines") }
-        let savedB = s.chats.chats.first { $0.id == s.bID }?.messages ?? []
-        t.row("s69c ↻ left while waiting · ↻ in B waits for A's answer, B is left: taken out — nothing sent, B's file exactly as it was (its answer intact, no line), the chat on screen holds nothing of it",
-              waited && left && !sent && savedB.map(\.id) == s.bOwn && savedB.map(\.text) == s.bChat.messages.map(\.text)
-                && chat.id == cID && !chat.messages.contains { $0.text.contains("QZBRAVO") } && chat.turnLine.isEmpty,
-              "waited \(waited) · sent \(sent) · B \(savedB.count)/\(s.bOwn.count)")
-        for id in [s.aID, s.bID] + [cID].compactMap({ $0 }) { s.chats.delete(id: id) }
         chat.startNew()
     }
 

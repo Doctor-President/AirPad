@@ -515,7 +515,23 @@ final class ChatSession {
     /// don't take another question then (sweep 1 review: a second Return during the read replaced the first's bubble and
     /// was then dropped by `send`'s streaming guard).
     /// ★ Review s69d — and while another chat's turn runs (`answeringElsewhere`): no turn starts here until it ends.
-    var isTurnBusy: Bool { isOwnTurnBusy || answeringElsewhere != nil }
+    /// ★ Review s69e (finding 1) — exactly what the backstop refuses (`canStartTurnNow`), so a control is never on while
+    /// its turn would be refused (a "Load and ask" still loading, a bound turn with nothing streaming yet).
+    var isTurnBusy: Bool {
+        #if DEBUG
+        if Self.debugS69eOld { return isOwnTurnBusy || answeringElsewhere != nil }   // the control: c56b07ab's guard
+        #endif
+        return !canStartTurnNow()
+    }
+    /// ★ Review s69e (finding 1) — THE "a turn can start here now" every control reads (the Ask send, the Sample's tap, the
+    /// offers, ↻ / Retry / Continue, "Ask again now", the pick-up): the same state `startTurn` / `bound` check
+    /// (`canStartTurn`), for the chat the next turn would start in, and no turn of this chat under way. `newChat`: the next
+    /// Ask opens a fresh chat (the launcher's `startNew()`), so any turn still running — this chat's too, a held-answer
+    /// resume included — means it can't start.
+    func canStartTurnNow(newChat: Bool = false) -> Bool {
+        if newChat { return !runningMainTurn && runningTurnChat == nil && parked == nil }
+        return !isOwnTurnBusy && canStartTurn(id)
+    }
     /// A turn of this chat is under way (an answer streams, or its question still reads the library).
     var isOwnTurnBusy: Bool { isStreaming || pendingUser != nil }
     /// ★ Review s69d — the chat whose turn runs while this one is open (it was left while its answer was written; or, from
@@ -3644,7 +3660,11 @@ final class ChatSession {
     private func loadAndAskBound() async {
         guard let tag = loadOfferTag, !isStreaming else { return }
         let catalog = HostCatalog.shared
+        #if DEBUG
+        if let load = Self.debugCatalogLoad { await load(tag) } else { await catalog.load(tag) }   // review s69e — a slow load
+        #else
         await catalog.load(tag)
+        #endif
         if let reason = catalog.lastActionError {
             lastError = reason
             return
@@ -4177,7 +4197,8 @@ final class ChatSession {
     @ObservationIgnored var runningTurnDepth = 0
     /// ★ Review s69b (finding 1) — a turn (not the held-answer resume, which may run beside one in its own chat) holds the
     /// session: no other starts while it runs (review s69d: refused, never queued).
-    @ObservationIgnored var runningMainTurn = false
+    /// ★ Review s69e — observed: the controls read it (`canStartTurnNow`) and come back the moment it clears.
+    var runningMainTurn = false
     /// A turn whose chat was left while it ran: its chat's state, written by the turn until it ends.
     @ObservationIgnored var parked: ChatTurnSide?
 
@@ -4234,6 +4255,21 @@ final class ChatSession {
         }
         else if answered { ChatAnswerWaiting.shared.mark(chat); ChatBoundary.log("the answer was saved in its own chat, which shows it has an answer") }
         else { ChatBoundary.log("the left chat's turn ended with no new answer") }
+        WalkAway.PickUp.chatOpened(self)   // ★ review s69e (finding 2) — a pick-up of the open chat refused while this ran goes now
+    }
+
+    /// ★ Review s69e (finding 3) — a chat is deleted: a turn of it still running (parked, or on screen) is cancelled the way
+    /// Stop cancels one; its answer is dropped when it ends (`turnEnded`: its cost stays in Today) and the other chats are
+    /// free again. Called by the delete sites after the session has moved off the chat.
+    func chatDeleted(_ chat: UUID) {
+        #if DEBUG
+        if Self.debugS69eOld { return }   // the control: c56b07ab (parked, never cancelled)
+        #endif
+        guard runningTurnChat == chat else { return }
+        walkAwayEndWhy = walkAwayEndWhy ?? "its chat was deleted"
+        if stopRequest == nil { stopRequest = .user }
+        (parked?.chat == chat ? parked?.task : (liveID == chat ? liveTurnTask : nil))?.cancel()
+        ChatBoundary.log("a chat was deleted while its answer was written: its turn was cancelled")
     }
 
     /// A chat is open: what waited for it lands here (a background answer kept for it, a pick-up), and its row stops
@@ -4311,8 +4347,14 @@ final class ChatSession {
     #if DEBUG
     /// Review s69 — the self-tests' control: the entry points as they were at ec82e054 (a bare `Task`, no binding).
     static var debugOldEntryPaths: Bool { UserDefaults.standard.bool(forKey: "ChatEntryOldPaths") }
+    /// Review s69e — the self-tests' control: c56b07ab's guards (the busy check, the composer cleared before the start, the
+    /// pick-up taken out before its re-ask, Reconcile's cancel first, a deleted chat's turn left running).
+    static var debugS69eOld: Bool { UserDefaults.standard.bool(forKey: "ChatS69eOld") }
     /// How many turns reached `ensureBound` unbound (the app's own entry points never do).
     nonisolated(unsafe) static var debugUnboundStarts = 0
+    /// Review s69e — the self-tests' stand-in for "Load and ask"'s model load (held as long as the row needs), and its offer.
+    nonisolated(unsafe) static var debugCatalogLoad: (@MainActor (String) async -> Void)?
+    func debugSetLoadOffer(_ tag: String?) { loadOfferTag = tag }
     /// Review s69d — how many turn starts were refused (`refusedStart`).
     nonisolated(unsafe) static var debugRefusedStarts = 0
     /// The chat-boundary self-tests — run once, awaited, at a turn's first answer words (inside the turn): the test leaves

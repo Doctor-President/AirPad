@@ -1989,9 +1989,37 @@ final class LibrarianState {
     /// while the turn runs it goes on in its own chat; Stop reaches it). ★ Review s69d — while a turn of another chat runs
     /// (or one of this chat's), nothing starts: the controls are off, and this refuses as the backstop (nothing taken from
     /// the composer, nothing shown or sent).
-    func startAsk(_ question: String, store: CorpusStore, chat: ChatSession) {
-        guard start(chat, { await self.groundedSend(query: question, store: store, chat: chat); chat.endPendingQuestion(question) }) else { return }
+    @discardableResult func startAsk(_ question: String, store: CorpusStore, chat: ChatSession) -> Bool {
+        guard start(chat, { await self.groundedSend(query: question, store: store, chat: chat); chat.endPendingQuestion(question) }) else { return false }
         chat.showPendingQuestion(question)   // sweep 1 · 1.2 — the question shows at once (a Library turn reads first)
+        return true
+    }
+    /// ★ Review s69e — the Ask send's enabled state (the button, Return): the turn can start now in the chat it would start in.
+    func askCanStart(chat: ChatSession, newChat: Bool) -> Bool {
+        #if DEBUG
+        if ChatSession.debugS69eOld { return !chat.isTurnBusy }   // the control: c56b07ab's guard
+        #endif
+        return chat.canStartTurnNow(newChat: newChat)
+    }
+    /// ★ Review s69e (finding 1) — the Ask bar's send and the Sample's tap-to-send (`typed`: the words are the composer's).
+    /// Nothing happens unless the turn can start now (`ChatSession.canStartTurnNow`, for the chat it would start in):
+    /// `open` (a new chat from the launcher, the view) runs only then, and the composer is cleared only once the turn has
+    /// started — a refused send keeps the typed words and the chips, and never leaves an empty chat behind.
+    @discardableResult func send(_ question: String, typed: Bool, store: CorpusStore, chat: ChatSession, newChat: Bool,
+                                 open: () -> Void) -> Bool {
+        guard !askUnavailable, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              askCanStart(chat: chat, newChat: newChat) else { return false }
+        #if DEBUG
+        if ChatSession.debugS69eOld {   // the control: c56b07ab's order (cleared, a new chat opened, then refused)
+            if typed { inputText = "" }
+            open()
+            return startAsk(question, store: store, chat: chat)
+        }
+        #endif
+        open()
+        guard startAsk(question, store: store, chat: chat) else { return false }
+        if typed { inputText = "" }
+        return true
     }
     /// "Search the web instead" — taken only in the chat whose answer it is under.
     func startWebSearchOffer(store: CorpusStore, chat: ChatSession) {

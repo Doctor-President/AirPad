@@ -276,6 +276,7 @@ struct ChatMessageRow: View {
                             .accessibilityIdentifier("chat.walkAwayArriving")
                         Button(WalkAway.askAgainNowLabel) { WalkAway.Reconcile.restartRequested.insert(message.id) }
                             .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                            .disabled(session.isTurnBusy)   // ★ review s69e — off while a turn can't start here (the copy stays)
                             .accessibilityIdentifier("chat.walkAwayAskAgain")
                     }
                     .padding(.top, 1)

@@ -93,6 +93,7 @@ struct MacChatHistory: View {
     private func performDelete(_ chat: Chat) {
         if chat.id == router.chat.id { router.chat.startNew() }
         router.chatStore.delete(id: chat.id)
+        router.chat.chatDeleted(chat.id)   // ★ review s69e — a turn of it still running is cancelled
         Task { await store.unpinChat(chatID: chat.id) }
     }
 }

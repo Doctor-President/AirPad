@@ -1223,6 +1223,7 @@ struct LibrarianSurface: View {
                 let currentID = router.chat.id
                 router.chat.startNew()
                 router.chatStore.delete(id: currentID)
+                router.chat.chatDeleted(currentID)   // ★ review s69e — a turn of it still running is cancelled
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -1441,14 +1442,14 @@ struct LibrarianSurface: View {
     }
 
     /// The Ask send (the send button, and Return on the Mac — sweep 1 · N15).
+    /// ★ Review s69e (finding 1) — the composer is cleared only once the turn started; no new chat unless it can start.
     private func sendAsk(librarian: LibrarianState) {
         guard sendIsEnabled(librarian: librarian) else { return }   // review s69d — the typed words stay when nothing can start
-        let text = librarian.inputText
-        librarian.inputText = ""
-        startNewChatIfFromLauncher()
-        isViewingActiveChat = true
-        panelModel.expandToFull(animated: true)
-        librarian.startAsk(text, store: store, chat: router.chat)   // review s69 — the one way a Librarian turn starts
+        librarian.send(librarian.inputText, typed: true, store: store, chat: router.chat, newChat: askOpensNewChat) {
+            startNewChatIfFromLauncher()
+            isViewingActiveChat = true
+            panelModel.expandToFull(animated: true)
+        }   // review s69 — the one way a Librarian turn starts
     }
 
     /// Part H (T's ruling 1, both platforms) — asking from the launcher (not in a chat: the home, All chats, search
@@ -1468,6 +1469,9 @@ struct LibrarianSurface: View {
     private var askStartsNewChat: Bool {
         !isViewingActiveChat || (router.chat.messages.isEmpty && !router.chat.isOwnTurnBusy)
     }
+    /// ★ Review s69e — the next Ask opens a FRESH chat (`startNewChatIfFromLauncher`'s `startNew()`): its turn can start
+    /// only when no turn runs at all (`ChatSession.canStartTurnNow(newChat:)`).
+    private var askOpensNewChat: Bool { askStartsNewChat && !router.chat.messages.isEmpty }
     /// Closing fix 5 — the pill shows a chat that has messages (its first message landed, or he opened an existing chat):
     /// the next chat's switch goes back to on (`LibrarianState.resetNextChat`).
     private var pillShowsChatWithMessages: Bool { isViewingActiveChat && !router.chat.messages.isEmpty }
@@ -1481,7 +1485,8 @@ struct LibrarianSurface: View {
         guard hasText else { return false }
         // Ask routes through the clean ChatSession lane, so its in-flight
         // gate is the session's turn: streaming, or a question still reading (sweep 1).
-        return !router.chat.isTurnBusy
+        // ★ Review s69e (finding 1) — exactly what the start refuses, for the chat the Ask would start in.
+        return librarian.askCanStart(chat: router.chat, newChat: askOpensNewChat)
     }
 
     // MARK: - Instant search (ws-instant-search C1)
@@ -2606,15 +2611,16 @@ struct LibrarianSurface: View {
     /// `librarian.sample` tap-to-send. The card promises "Ask this LIBRARY", and the questions
     /// only resolve against the sample's entries — so the send runs in Library mode (the
     /// persisted default is Private). Same path as the composer's send.
+    /// ★ Review s69e (finding 1) — the same check as the Ask bar's send (`LibrarianState.send`): nothing opens unless it starts.
     private func sendCalloutQuestion(_ question: String, librarian: LibrarianState) {
-        guard !librarian.askUnavailable, !router.chat.isTurnBusy else { return }
-        // Review fix 16 — the new chat (if one starts) first, then its switch: the chat that was bound before keeps its own.
-        startNewChatIfFromLauncher()
-        librarian.bindChat(router.chat)
-        librarian.corpusAware = true
-        isViewingActiveChat = true
-        panelModel.expandToFull(animated: true)
-        librarian.startAsk(question, store: store, chat: router.chat)   // review s69 — bound to this chat, as the Ask bar
+        librarian.send(question, typed: false, store: store, chat: router.chat, newChat: askOpensNewChat) {
+            // Review fix 16 — the new chat (if one starts) first, then its switch: the chat that was bound before keeps its own.
+            startNewChatIfFromLauncher()
+            librarian.bindChat(router.chat)
+            librarian.corpusAware = true
+            isViewingActiveChat = true
+            panelModel.expandToFull(animated: true)
+        }   // review s69 — bound to this chat, as the Ask bar
     }
 
     /// Seeds `selectedScope` from the host the first time the surface

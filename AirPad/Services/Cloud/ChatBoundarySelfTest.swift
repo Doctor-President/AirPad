@@ -60,6 +60,9 @@ enum ChatBoundarySelfTest {
             await offerRows(store: store, t: t)
             // ★ Review s69d (replaces s69's one-turn-at-a-time row and the s69b / s69c waiting rows: nothing waits now).
             await noStartElsewhere(store: store, t: t)
+            #if !S69D_CONTROL
+            await s69eRows(store: store, t: t)   // ★ Review s69e
+            #endif
             await doubleRegenerate(store: store, t: t)
         }
         await continuationRow(store: store, t: t)
@@ -807,6 +810,250 @@ enum ChatBoundarySelfTest {
         for id in [s.aID, s.bID] { s.chats.delete(id: id) }
         chat.startNew()
     }
+
+    // MARK: - ★ Review s69e — the controls read what the start refuses; a refused re-ask stays; a deleted chat's turn ends
+    // (Not in the S69D_CONTROL build: it compiles against cf760752, which has none of this.)
+    #if !S69D_CONTROL
+
+    /// Each scenario runs twice: as at c56b07ab (`ChatS69eOld`, the control: the fault shows) and as now.
+    static func s69eRows(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        func both<R>(_ f: () async -> R?) async -> (old: R?, now: R?) {
+            UserDefaults.standard.set(true, forKey: "ChatS69eOld")
+            let o = await f()
+            UserDefaults.standard.removeObject(forKey: "ChatS69eOld")
+            return (o, await f())
+        }
+        let held = await both { await heldSend(store: store) }
+        if let o = held.old, let n = held.now {
+            t.row("s69e (1a) \"Load and ask\" still loading (a bound turn, nothing streams) · the Ask send is off and refused: the typed words and the file chip stay, no bubble, nothing sent (control c56b07ab: \(o.loadEnabled ? "send ON" : "off"), words \(o.loadKept ? "kept" : "LOST"))",
+                  !n.loadEnabled && n.loadKept && !n.loadSent && o.loadEnabled && !o.loadKept, n.loadDetail)
+            t.row("s69e (1b) a held-answer resume runs, from the launcher · the Ask send and the Sample's tap are off and refused: no new (empty) chat, the typed words and chip stay, the \"Still answering in …\" line shows (control c56b07ab: \(o.resumeEnabled ? "send ON" : "off"), \(o.resumeSameChat ? "same chat" : "an EMPTY chat opened"), words \(o.resumeKept ? "kept" : "LOST"))",
+                  !n.resumeEnabled && n.resumeSameChat && n.resumeKept && n.resumeLine && !n.resumeSent && o.resumeEnabled && !o.resumeSameChat && !o.resumeKept,
+                  n.resumeDetail)
+        } else { t.row("s69e (1) held send: set up", false) }
+        let pick = await both { await refusedPickUp(store: store) }
+        if let o = pick.old, let n = pick.now {
+            t.row("s69e (2a) B's pick-up while A's answer is written · refused, it stays pending (nothing sent meanwhile) and runs in B when A's turn ends with B open: a whole new answer replaces the stopped one (control c56b07ab: \(o.pendingDuring ? "kept" : "DROPPED"), re-asked \(o.reasked))",
+                  n.pendingDuring && !n.sentDuring && n.reasked && !n.pendingAfter && !o.pendingDuring && !o.reasked, n.detail)
+        } else { t.row("s69e (2a) pick-up: set up", false) }
+        if serverURL != nil {
+            let copy = await both { await askAgainWhileOther(store: store) }
+            if let o = copy.old, let n = copy.now {
+                t.row("s69e (2b) \"Ask again now\" under B's copy while A's answer is written · the button is off and a tap doesn't cancel the copy (it is left to land; nothing re-asked) (control c56b07ab: copy \(o.cancelled ? "CANCELLED" : "kept"))",
+                      n.busy && !n.cancelled && n.running && !n.sent && o.cancelled, n.detail)
+            } else { t.row("s69e (2b) Ask again now: set up", false) }
+        } else { t.info("s69e (2b) needs -BoundaryServerURL (the copy is a request to fake_server.py)") }
+        let del = await both { await deleteRunning(store: store) }
+        if let o = del.old, let n = del.now {
+            t.row("s69e (3) the chat whose answer is written is deleted · its turn is cancelled (the answer cut short and dropped, not saved), the other chats are free at once and an Ask there goes (control c56b07ab: \(o.cutShort ? "cut" : "ran to its END") in \(o.freedAfter) s)",
+                  n.cutShort && !n.saved && n.freed && n.nextAsked && !o.cutShort && o.freedAfter >= 1.5, n.detail)
+        } else { t.row("s69e (3) delete: set up", false) }
+    }
+
+    struct HeldSend { var loadEnabled, loadKept, loadSent, resumeEnabled, resumeSameChat, resumeKept, resumeLine, resumeSent: Bool
+                      var loadDetail, resumeDetail: String }
+    /// (1a) "Load and ask" in A, its model load held (`debugCatalogLoad`); (1b) a held-answer resume in A (its own bound,
+    /// held) and the Ask from the launcher (a new chat). The sends go through `LibrarianState.send`, as the surface's.
+    static func heldSend(store: CorpusStore) async -> HeldSend? {
+        use(.claude)
+        guard let s = await twoChats(store: store) else { return nil }
+        let chat = s.chat, lib = s.lib
+        let a = await attachments(lib)
+        guard let doc = a.doc else { return nil }
+        let release = Flag()
+        func hold() async { let t0 = Date(); while !release.on, Date().timeIntervalSince(t0) < 20 { try? await Task.sleep(for: .milliseconds(100)) } }
+        var r = HeldSend(loadEnabled: true, loadKept: false, loadSent: true, resumeEnabled: true, resumeSameChat: false, resumeKept: false,
+                         resumeLine: false, resumeSent: true, loadDetail: "", resumeDetail: "")
+        // (1a)
+        let typed = "QZLOADWORDS typed while the model loads"
+        ChatSession.debugCatalogLoad = { _ in await hold() }
+        chat.debugSetLoadOffer("qz/fake-model")
+        let m = mark()
+        await outside { Task { await chat.loadAndAsk() } }
+        await until(10) { chat.runningMainTurn }
+        await outside {
+            lib.inputText = typed; lib.attachedDocument = doc
+            r.loadEnabled = lib.askCanStart(chat: chat, newChat: false)
+            lib.send(typed, typed: true, store: store, chat: chat, newChat: false) {}
+        }
+        try? await Task.sleep(for: .milliseconds(600))
+        let bubbleA = chat.pendingUser
+        r.loadKept = lib.inputText == typed && lib.attachedDocument == doc && chat.id == s.aID
+        release.on = true
+        await settle(chat)
+        ChatSession.debugCatalogLoad = nil
+        r.loadSent = requests(since: m).contains { $0.contains("QZLOADWORDS") }
+        r.loadDetail = "in the load: send \(r.loadEnabled ? "ON" : "off") · words+chip kept \(r.loadKept) · bubble \(bubbleA ?? "none") · sent \(r.loadSent)"
+        // (1b)
+        release.on = false
+        let typed2 = "QZRESUMEWORDS typed from the launcher while A resumes"
+        await outside { lib.inputText = typed2; lib.attachedDocument = doc }
+        let m2 = mark()
+        await outside { Task { await chat.bound(overlaps: true) { await hold() } } }   // the held-answer resume's own bound
+        await until(10) { chat.runningTurnChat == s.aID }
+        var line: String?
+        await outside {
+            r.resumeEnabled = lib.askCanStart(chat: chat, newChat: true)
+            line = chat.stillAnsweringLine(nextChat: true)
+            lib.send(typed2, typed: true, store: store, chat: chat, newChat: true) { chat.startNew() }                    // the Ask bar
+            lib.send("QZRESUMEWORDS the sample's tap", typed: false, store: store, chat: chat, newChat: true) { chat.startNew() }   // the Sample
+        }
+        try? await Task.sleep(for: .milliseconds(600))
+        r.resumeSameChat = chat.id == s.aID
+        r.resumeKept = lib.inputText == typed2 && lib.attachedDocument == doc
+        r.resumeLine = line == ChatSession.stillAnsweringText(title: s.chats.chats.first { $0.id == s.aID }?.title)
+        release.on = true
+        await settle(chat)
+        r.resumeSent = requests(since: m2).contains { $0.contains("QZRESUMEWORDS") }
+        r.resumeDetail = "in the resume: send \(r.resumeEnabled ? "ON" : "off") · same chat \(r.resumeSameChat) · words+chip kept \(r.resumeKept) · line \(r.resumeLine) · sent \(r.resumeSent)"
+        lib.inputText = ""; lib.removeAttachedDocument(); lib.removeAttachedPicture()
+        let extra = chat.id
+        for id in [s.aID, s.bID, extra] { s.chats.delete(id: id) }
+        chat.startNew()
+        return r
+    }
+
+    /// B with a stopped answer (stopped when the user left: a pick-up armed for it). A's answer is written; B is opened at
+    /// its first words, so B's pick-up is tried while A's turn runs.
+    struct PickUpResult { var pendingDuring = false, sentDuring = true, reasked = false, pendingAfter = true; var detail = "" }
+    static func refusedPickUp(store: CorpusStore) async -> PickUpResult? {
+        use(.claude)
+        guard let s = await twoChats(store: store) else { return nil }
+        let chat = s.chat, lib = s.lib
+        var b = s.bChat
+        guard let li = b.messages.lastIndex(where: { $0.role == .assistant }) else { return nil }
+        b.messages[li].stopped = .leftApp
+        let stoppedID = b.messages[li].id   // the stand-in answers alike: a new answer is a new message
+        s.chats.upsert(b)
+        WalkAway.PickUp.items.removeAll()
+        WalkAway.PickUp.items.append(.init(chatID: s.bID, messageID: stoppedID, session: chat))
+        var r = PickUpResult()
+        let m = mark()
+        ChatSession.debugMidTurn = {
+            await outside { chat.load(b) }
+            try? await Task.sleep(for: .milliseconds(1500))   // the pick-up's own wait (600 ms) is over: tried, refused
+            await outside {
+                r.pendingDuring = WalkAway.PickUp.items.contains { $0.messageID == stoppedID }
+                r.sentDuring = requests(since: m).contains { $0.contains("QZBRAVO") }
+            }
+        }
+        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
+        await until(30) { chat.runningTurnChat == nil && chat.parked == nil && ChatSession.debugMidTurn == nil }
+        ChatSession.debugMidTurn = nil
+        // A's turn is over with B open: the pick-up goes now (its own 600 ms), as one re-ask in B.
+        await until(15) { chat.id == s.bID && !chat.isStreaming && chat.runningTurnChat == nil && chat.messages.last?.role == .assistant
+                            && chat.messages.last?.stopped == nil && chat.messages.last?.id != stoppedID }
+        await settle(chat)
+        let last = chat.id == s.bID ? chat.messages.last : nil
+        r.reasked = last?.role == .assistant && last?.stopped == nil && last?.id != stoppedID && whole(last)
+            && requests(since: m).contains { $0.contains("QZBRAVO") }
+        r.pendingAfter = WalkAway.PickUp.items.contains { $0.messageID == stoppedID }
+        r.detail = "during A: pending \(r.pendingDuring) · sent \(r.sentDuring) · after A: re-asked in B \(r.reasked) (in B \(chat.id == s.bID), last \(last?.role.rawValue ?? "none") stopped \(last?.stopped.map { "\($0)" } ?? "nil") whole \(whole(last)) changed \(last?.id != stoppedID) sent \(requests(since: m).contains { $0.contains("QZBRAVO") })) · still pending \(r.pendingAfter)"
+        WalkAway.PickUp.items.removeAll()
+        for id in [s.aID, s.bID] { s.chats.delete(id: id) }
+        chat.startNew()
+        return r
+    }
+
+    /// B's last answer is still being written by its copy (a background request to the server stand-in, tagged for it); A's
+    /// answer is written with B open; "Ask again now" is tapped under B's copy.
+    struct CopyResult { var busy = false, cancelled = true, running = false, sent = true; var detail = "" }
+    static func askAgainWhileOther(store: CorpusStore) async -> CopyResult? {
+        use(.claude)
+        guard let url = serverURL.flatMap({ URL(string: $0 + "/v1/chat/completions") }),
+              let s = await twoChats(store: store) else { return nil }
+        let chat = s.chat, lib = s.lib
+        var b = s.bChat
+        guard let li = b.messages.lastIndex(where: { $0.role == .assistant }) else { return nil }
+        b.messages[li].stopped = .handedOff
+        let copyID = b.messages[li].id
+        s.chats.upsert(b)
+        var r = CopyResult()
+        let m = mark()
+        ChatSession.debugMidTurn = {
+            await outside { chat.load(b) }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": "fake/boundary-server", "stream": true,
+                                                                        "messages": [["role": "user", "content": "QZCOPY a copy still being written"]]])
+            let task = WalkAway.Background.shared.session.downloadTask(with: req)
+            let tag = WalkAway.Background.Tag(chatID: s.bID, messageID: copyID, route: WalkAway.RouteKind.server.rawValue, model: "fake/boundary-server")
+            task.taskDescription = (try? JSONEncoder().encode(tag)).map { String(decoding: $0, as: UTF8.self) }
+            task.resume()
+            try? await Task.sleep(for: .milliseconds(300))
+            await outside {
+                r.busy = chat.isTurnBusy   // "Ask again now" is .disabled(isTurnBusy)
+                WalkAway.Reconcile.check(chat)
+                WalkAway.Reconcile.restartRequested.insert(copyID)   // the tap
+            }
+            try? await Task.sleep(for: .milliseconds(2500))
+            await outside {
+                r.cancelled = WalkAway.Background.shared.cancelledOnReturn.contains(task.taskIdentifier)
+                    || (task.error as? URLError)?.code == .cancelled   // the take-back's cancel (its end may be handled already)
+                r.running = task.state == .running || task.state == .suspended || (task.state == .completed && task.error == nil)
+                r.sent = requests(since: m).contains { $0.contains("QZBRAVO") }
+                // Clean up: the copy goes (not a take-back), the tap with it, and A comes back on screen (B's check ends).
+                WalkAway.Reconcile.restartRequested.remove(copyID)
+                WalkAway.Background.shared.cancelledHere.insert(task.taskIdentifier)
+                task.cancel()
+                if let aChat = s.chats.chats.first(where: { $0.id == s.aID }) { chat.load(aChat) }
+            }
+        }
+        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
+        await until(30) { chat.runningTurnChat == nil && chat.parked == nil && ChatSession.debugMidTurn == nil }
+        ChatSession.debugMidTurn = nil
+        await settle(chat)
+        r.detail = "B busy \(r.busy) · copy cancelled \(r.cancelled) · still running/landed \(r.running) · re-asked \(r.sent)"
+        WalkAway.Reconcile.restartRequested.remove(copyID)
+        for id in [s.aID, s.bID] { s.chats.delete(id: id) }
+        chat.startNew()
+        return r
+    }
+
+    /// A's answer is written; at its first words A is deleted the way the surface's Delete does (startNew, delete, then the
+    /// session told); a new chat is open. Then an Ask in that chat.
+    struct DeleteResult { var cutShort = false, saved = true, freed = false, nextAsked = false; var freedAfter = 0.0; var detail = "" }
+    static func deleteRunning(store: CorpusStore) async -> DeleteResult? {
+        use(.claude)
+        guard let s = await twoChats(store: store) else { return nil }
+        let chat = s.chat, lib = s.lib
+        var r = DeleteResult()
+        var seen = ""
+        var deletedAt = Date()
+        ChatSession.debugMidTurn = {
+            await outside {
+                chat.startNew()
+                s.chats.delete(id: s.aID)
+                chat.chatDeleted(s.aID)
+                deletedAt = Date()
+            }
+        }
+        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
+        let t0 = Date()
+        while Date().timeIntervalSince(t0) < 30 {
+            if let p = chat.parked, p.chat == s.aID {
+                for x in [p.streamingText, p.messages.last(where: { $0.role == .assistant && !s.aBefore.contains($0.id) })?.text ?? ""] where x.count > seen.count { seen = x }
+            }
+            if ChatSession.debugMidTurn == nil, chat.runningTurnChat == nil { break }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        r.freedAfter = (Date().timeIntervalSince(deletedAt) * 10).rounded() / 10
+        // Cut short: the turn ends at once (the stand-in writes a word every 0.15 s, so a turn left running ends seconds later).
+        r.cutShort = r.freedAfter < 1.0 && !(seen.components(separatedBy: "Stand-in answer from").count == 2 && seen.hasSuffix("(stand-in)."))
+        r.saved = s.chats.chats.contains { $0.id == s.aID }
+        r.freed = chat.runningTurnChat == nil && chat.canStartTurnNow() && chat.stillAnsweringLine() == nil
+        ChatSession.debugMidTurn = nil
+        let newID = chat.id
+        lib.startAsk("QZCHARLIE what is a tide, in one line?", store: store, chat: chat)
+        await settle(chat)
+        r.nextAsked = chat.id == newID && whole(chat.messages.last { $0.role == .assistant })
+        r.detail = "A's answer seen \(seen.count) chars, cut short \(r.cutShort) · A saved \(r.saved) · free after \(r.freedAfter) s \(r.freed) · an Ask in the new chat \(r.nextAsked)"
+        for id in [s.aID, s.bID, newID] { s.chats.delete(id: id) }
+        chat.startNew()
+        return r
+    }
+
+    #endif
 
     /// Finding 5 — ↻ tapped twice in one frame (before the button disables): one regeneration, as one tap.
     static func doubleRegenerate(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {

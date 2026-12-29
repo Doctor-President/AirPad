@@ -668,21 +668,35 @@ enum WalkAway {
                     // Fix-up 2 (D, fault b) — an answer that arrived while away goes in first; the re-ask then finds the
                     // answer finished and skips itself (before, the re-ask removed the turn and the kept answer found none).
                     WalkAway.applyPending(to: s)
+                    // ★ Review s69e (finding 2) — kept while its re-ask can't start (another chat's answer is being written):
+                    // it goes when that turn ends with this chat open (`ChatSession.turnEnded`), or when the chat is opened.
+                    guard s.canStartTurnNow() else { items.append(it); WalkAway.log("pick-up waits: another chat's answer is being written"); continue }
                     pendingNote = takenBack.removeValue(forKey: it.messageID)
                     WalkAway.log("pick-up: " + (await s.walkAwayPickUp(messageID: it.messageID)))
                 }
             }
         }
         /// ★ Amend 12-28e — a chat is open: the pick-ups that waited for it go now.
+        /// ★ Review s69e (finding 2) — each is taken out only as its re-ask starts: while it can't (another chat's answer is
+        /// being written) it stays, and goes when that turn ends with this chat open (`ChatSession.turnEnded` calls this),
+        /// or the next time the chat is opened.
         static func chatOpened(_ s: ChatSession) {
             let mine = items.filter { $0.chatID == s.id }
             guard !mine.isEmpty else { return }
-            items.removeAll { $0.chatID == s.id }
+            #if DEBUG
+            let old = ChatSession.debugS69eOld   // the control: c56b07ab took them out first
+            if old { items.removeAll { $0.chatID == s.id } }
+            #else
+            let old = false
+            #endif
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(600))
                 for it in mine {
-                    guard s.id == it.chatID else { items.append(it); continue }
+                    guard s.id == it.chatID else { if old { items.append(it) }; continue }   // its chat was left: it stays
+                    guard old || items.contains(where: { $0.messageID == it.messageID }) else { continue }   // already taken
                     WalkAway.applyPending(to: s)
+                    guard old || s.canStartTurnNow() else { WalkAway.log("pick-up waits: another chat's answer is being written"); continue }
+                    items.removeAll { $0.messageID == it.messageID }
                     pendingNote = takenBack.removeValue(forKey: it.messageID)
                     WalkAway.log("pick-up (its chat opened): " + (await s.walkAwayPickUp(messageID: it.messageID)))
                 }
@@ -715,6 +729,13 @@ enum WalkAway {
         /// Part I (1) — "Ask again now" tapped under a copy still being written.
         static var restartRequested: Set<UUID> = []
 
+        /// ★ Review s69e — a re-ask could start in this chat now (the control, c56b07ab: always).
+        static func canAskAgain(_ session: ChatSession) -> Bool {
+            #if DEBUG
+            if ChatSession.debugS69eOld { return true }
+            #endif
+            return session.canStartTurnNow()
+        }
         static func check(_ session: ChatSession) {
             guard WalkAway.enabled, !session.isStreaming, let last = session.messages.last, last.role == .assistant,
                   last.stopped == .handedOff else { return }
@@ -725,6 +746,7 @@ enum WalkAway {
                 var lastBytes: Int64 = -1
                 var quietSince = Date()
                 var waitedForLateDelivery = false
+                var heldForOther = false
                 while true {
                     guard UIApplication.shared.applicationState != .background else {
                         WalkAway.log("on return: left again while the copy was being checked: it carries on"); return
@@ -742,6 +764,9 @@ enum WalkAway {
                         // Review #3 — after a relaunch a task that finished while AirPad was gone is no longer listed, but
                         // its answer may still be on its way through the delegate: give it a moment before asking again.
                         if !waitedForLateDelivery { waitedForLateDelivery = true; try? await Task.sleep(for: .seconds(3)); continue }
+                        // ★ Review s69e (finding 2) — asked again only when that can start here (another chat's answer may
+                        // be being written): until then it is left as it is, and checked again.
+                        if !canAskAgain(session) { try? await Task.sleep(for: .seconds(1)); continue }
                         Turn.live.removeAll { $0.messageID == id }
                         WalkAway.log("on return: no background request left for the handed-over answer: asked again here")
                         WalkAway.log("pick-up: " + (await session.walkAwayPickUp(messageID: id)))
@@ -756,7 +781,14 @@ enum WalkAway {
                     // back at once: his server wrote one answer four times.) Claude's copy is left to land, as before.
                     let server = tag.route == RouteKind.server.rawValue
                     if server, !session.walkAwayArrivingIs(id, bytes: got) { session.walkAwayArriving = .init(messageID: id, bytes: got) }
-                    let tapped = restartRequested.remove(id) != nil
+                    var tapped = restartRequested.remove(id) != nil
+                    // ★ Review s69e (finding 2) — the copy is never cancelled unless its re-ask can start now: while another
+                    // chat's answer is being written it is left to land (a tap stays asked: it goes when the re-ask can).
+                    if (tapped || quiet >= stallSeconds(route: tag.route)), !canAskAgain(session) {
+                        if tapped { restartRequested.insert(id); tapped = false }
+                        if !heldForOther { heldForOther = true; WalkAway.log("on return: not asked again yet: another chat's answer is being written (the copy is left to land)") }
+                        try? await Task.sleep(for: .seconds(1)); continue
+                    }
                     if tapped || quiet >= stallSeconds(route: tag.route) {
                         WalkAway.log(tapped
                             ? "on return: asked again now, as you asked (task \(task.taskIdentifier), \(got) bytes had arrived)"

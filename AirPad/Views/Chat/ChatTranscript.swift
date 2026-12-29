@@ -364,10 +364,12 @@ struct ChatTranscript: View {
             }
     }
 
+    /// ★ Review s69e (finding 1) — the field is cleared only once the turn started (a refused start keeps the words).
     private func sendMessage() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        input = ""
-        if let onSend { session.startTurn { await onSend(text) } } else { session.startTurn { await session.send(text) } }
+        guard !text.isEmpty, !session.isTurnBusy, !session.isResuming else { return }
+        let started = if let onSend { session.startTurn { await onSend(text) } } else { session.startTurn { await session.send(text) } }
+        if started { input = "" }
     }
 
     // (was sendButton — a separate trailing circle) The send arrow is now the SHARED, INLINE

@@ -78,6 +78,8 @@ struct EntryCard: View {
            item.displayName == nil || item.displayName == item.type.defaultDisplayName {
             return "Note"
         }
+        // Amend 12-28j — an internal file name (`<UUID>.jpg`) is never shown as a title: the kind's own name instead.
+        if let n = item.displayName, DocumentNaming.looksGenerated(n) { return item.type.defaultDisplayName }
         return item.displayName ?? item.type.defaultDisplayName
     }
 
@@ -301,6 +303,11 @@ struct EntryCard: View {
                         optionsMenu: AnyView(entryOptionsMenu),
                         gripDragHandle: AnyView(dragRecognizer)
                     )
+                    // Amend 12-28j — a note that is only an internal file name (the old Copy of an image): offered,
+                    // one tap, to become that image again. Nothing shows for any other note.
+                    if ItemCopyRepair.internalName(in: item) != nil {
+                        CopiedNameRepairOffer(note: item, nodeID: nodeID)
+                    }
                 case .imageVideo:
                     GalleryBody(
                         item: item, nodeID: nodeID,
@@ -718,8 +725,15 @@ struct EntryCard: View {
         Task { await store.deleteEntry(itemID: item.id, nodeID: nodeID) }
     }
 
+    /// Amend 12-28j — the item itself (pasted into an entry it arrives as the same item, files and all) plus what other
+    /// apps can use: an image's picture, else its words. It used to be only a string — for an image its internal file
+    /// name, which the paste box made into a note titled `<UUID>.jpg`.
     private func copyContent() {
-        UIPasteboard.general.string = copyableText
+        let item = item, nodeID = nodeID, text = copyableText
+        Task { @MainActor in
+            let rep = await ItemCopyPasteboard.publicRepresentation(for: item, nodeID: nodeID, text: text, store: store)
+            ItemCopyPasteboard.write(item, nodeID: nodeID, publicRepresentation: rep)
+        }
     }
 
     /// Best-effort textual representation of the entry for the system
@@ -733,22 +747,17 @@ struct EntryCard: View {
             return item.content ?? ""
         case .audio:
             return item.transcript ?? displayName
+        // Amend 12-28j — never an internal file name (`<UUID>.jpg`): the item's description / own name instead.
         case .image:
-            return item.description
-                ?? item.file?.components(separatedBy: "/").last
-                ?? displayName
+            return item.description ?? displayName
         case .video:
-            return item.transcript
-                ?? item.file?.components(separatedBy: "/").last
-                ?? displayName
+            return item.transcript ?? displayName
         case .link:
-            return item.url ?? displayName
+            return item.url ?? item.linkItems?.first?.url ?? displayName
         case .document:
-            return item.file?.components(separatedBy: "/").last ?? displayName
+            return item.documentItems?.first?.displayName ?? displayName
         case .imageVideo:
-            return item.mediaItems?.first?.file.components(separatedBy: "/").last
-                ?? item.file?.components(separatedBy: "/").last
-                ?? displayName
+            return displayName
         case .rating:
             // Copyable form is "value/scale" (e.g. "4/5"). The atomic
             // value is the entry's content — there's no transcript,
@@ -1206,5 +1215,41 @@ private struct ExtractFlash: View {
             .allowsHitTesting(false)
             .onAppear { if active { pulse += 1 } }   // an extracted item appears already marked
             .onChange(of: active) { _, on in if on { pulse += 1 } }
+    }
+}
+
+
+// MARK: - Amend 12-28j — repair offer
+
+/// Under a note that holds only an internal file name whose picture / document is still in the library: one line and a
+/// button that turns the note back into that item (`ItemCopyRepair`). Offered only — nothing changes until it's tapped.
+/// Structure + today's styling; the words are DRAFTS.
+private struct CopiedNameRepairOffer: View {
+    let note: NodeItem
+    let nodeID: String
+    @Environment(CorpusStore.self) private var store
+    @State private var offer: ItemCopyRepair.Offer?
+    @State private var working = false
+
+    var body: some View {
+        Group {
+            if let offer {
+                HStack(spacing: 10) {
+                    Text(ItemCopyRepair.explanation)
+                        .font(.system(size: 13))
+                        .foregroundStyle(AppearancePalette.ink.opacity(0.7))
+                    Button(ItemCopyRepair.buttonTitle(offer)) {
+                        working = true
+                        Task { await ItemCopyRepair.apply(offer, nodeID: nodeID, store: store); working = false }
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .disabled(working)
+                    .accessibilityIdentifier("copiedNameRepair-\(note.id)")
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 6)
+            }
+        }
+        .task(id: note.content) { offer = await ItemCopyRepair.offer(for: note, nodeID: nodeID, store: store) }
     }
 }

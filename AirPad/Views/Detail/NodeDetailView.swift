@@ -1659,8 +1659,23 @@ struct NodeDetailView: View {
             handlePastedText(text)
         case .multi(let items):
             handlePastedMulti(items)
+        case .item(let ref):
+            handlePastedItemCopy(ref)
         case .empty:
             break
+        }
+    }
+
+    /// Amend 12-28j — an item copied in this app (its ••• → Copy) arrives as the same item, its files copied here.
+    /// When the copied item can't be found (deleted since, or copied on another device), what it carries for other
+    /// apps is pasted instead — its picture or its words.
+    private func handlePastedItemCopy(_ ref: ItemCopyRef) {
+        let target = nodeID
+        Task { @MainActor in
+            if await store.pasteCopiedItem(ref, into: target) != nil { return }
+            let rest = ClipboardContentRouter.classify(ignoringItemCopies: true)
+            if case .item = rest { return }
+            handlePastedContent(rest)
         }
     }
 
@@ -1829,7 +1844,7 @@ struct NodeDetailView: View {
             case .text(let text):
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty { textBodies.append(text) }
-            case .multi, .empty:
+            case .item, .multi, .empty:
                 // Router contract: `.multi` is never nested, `.empty`
                 // is filtered before reaching the batch. These cases
                 // are unreachable in practice; the switch must be

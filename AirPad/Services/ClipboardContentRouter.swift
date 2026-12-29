@@ -59,6 +59,9 @@ enum ClipboardContent {
     /// surfaced via the legacy fallback in classify path 5.
     case file(URL, fileType: String)
     case text(String)
+    /// Amend 12-28j — an item of this library, copied with its ••• → Copy (`ItemCopyPasteboard`): pasted as the same
+    /// item (`CorpusStore.pasteCopiedItem`), else — the reference can't be followed — as the rest of what was copied.
+    case item(ItemCopyRef)
     /// Multi-item batch. Per-item classifications in clipboard order;
     /// guaranteed non-nested (the router collapses single-survivor
     /// batches before emitting `.multi`).
@@ -94,6 +97,8 @@ enum ClipboardKind: Equatable {
     case video
     case file
     case text
+    /// Amend 12-28j — an item copied in this app; the noun names it for the label ("Paste image here").
+    case item(String)
     case multi([ClipboardKind])
     case empty
 }
@@ -103,14 +108,16 @@ enum ClipboardContentRouter {
     /// Synchronous classification entry point. Default argument
     /// `.general` matches the production call site in `PastePadView`;
     /// tests pass in `UIPasteboard.withUniqueName()` for isolation.
-    static func classify(_ pasteboard: UIPasteboard = .general) -> ClipboardContent {
+    /// `ignoringItemCopies`: classify what an item copy carries for other apps (the fallback when its reference can't
+    /// be followed).
+    static func classify(_ pasteboard: UIPasteboard = .general, ignoringItemCopies: Bool = false) -> ClipboardContent {
         let count = pasteboard.numberOfItems
         if count == 0 { return .empty }
 
         var items: [ClipboardContent] = []
         items.reserveCapacity(count)
         for i in 0..<count {
-            let classified = classifyItem(pasteboard, at: i)
+            let classified = classifyItem(pasteboard, at: i, ignoringItemCopies: ignoringItemCopies)
             if case .empty = classified { continue }
             items.append(classified)
         }
@@ -122,9 +129,16 @@ enum ClipboardContentRouter {
 
     // MARK: - Per-item classification
 
-    private static func classifyItem(_ pasteboard: UIPasteboard, at index: Int) -> ClipboardContent {
+    private static func classifyItem(_ pasteboard: UIPasteboard, at index: Int, ignoringItemCopies: Bool = false) -> ClipboardContent {
         let indexSet = IndexSet(integer: index)
-        let types = (pasteboard.types(forItemSet: indexSet)?.first) ?? []
+        let allTypes = (pasteboard.types(forItemSet: indexSet)?.first) ?? []
+
+        // 0. Amend 12-28j — an item copied in this app: the item itself. Its own type is then set aside, so the rest is
+        //    read as any paste (it isn't text, and would otherwise read as a document).
+        if !ignoringItemCopies, let ref = ItemCopyPasteboard.ref(pasteboard, types: allTypes, at: index) {
+            return .item(ref)
+        }
+        let types = allTypes.filter { !ItemCopyPasteboard.isItemCopyType($0) }
 
         // 1. URL precedence — direct `public.url` first, then string-parsed URL.
         //    Apply `isWebURL` so a non-http(s) URI surfaced by iOS's
@@ -259,7 +273,10 @@ enum ClipboardContentRouter {
 
     private static func detectKindForItem(_ pasteboard: UIPasteboard, at index: Int) -> ClipboardKind {
         let indexSet = IndexSet(integer: index)
-        let types = (pasteboard.types(forItemSet: indexSet)?.first) ?? []
+        let allTypes = (pasteboard.types(forItemSet: indexSet)?.first) ?? []
+        // 0. Amend 12-28j — an item copied in this app (types only: its noun is in the type).
+        if let noun = ItemCopyPasteboard.noun(inTypes: allTypes) { return .item(noun) }
+        let types = allTypes
 
         // 1. URL — `public.url` but NOT `public.file-url` (file-url
         //    conforms to url in UTI hierarchy; we want it on the legacy

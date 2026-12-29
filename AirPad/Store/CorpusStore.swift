@@ -5607,38 +5607,33 @@ final class CorpusStore {
         await updateNode(updated)
     }
 
-    /// Duplicates an entry in place (inserted immediately after the original).
-    /// New entry gets a fresh UUID + timestamps; display name gets a " copy"
-    /// suffix so the user can tell them apart in the card stack. Constructed
-    /// via the memberwise init because `NodeItem.id` and `.createdAt` are
-    /// `let`-bound. No-op if the node or item is missing.
+    /// Duplicates an entry in place (inserted immediately after the original); display name gets a " copy" suffix so
+    /// the user can tell them apart in the card stack. Amend 12-28j: a DEEP copy (`copyItem`) — every field, fresh ids,
+    /// its own copies of the files. The old field-by-field copy dropped the photos / documents / links (a duplicated
+    /// image showed nothing) and shared the original's files. No-op if the node or item is missing.
     func duplicateEntry(itemID: String, nodeID: String) async {
-        guard let nodeIdx = nodes.firstIndex(where: { $0.id == nodeID }) else { return }
-        var updated = nodes[nodeIdx]
-        guard let itemIdx = updated.items.firstIndex(where: { $0.id == itemID }) else { return }
-        let original = updated.items[itemIdx]
-        let now = Date()
-        let nameWithCopy: String? = original.displayName.map { "\($0) copy" }
-        let copy = NodeItem(
-            id: UUID().uuidString,
-            type: original.type,
-            createdAt: now,
-            content: original.content,
-            file: original.file,
-            description: original.description,
-            transcript: original.transcript,
-            durationSeconds: original.durationSeconds,
-            url: original.url,
-            title: original.title,
-            preview: original.preview,
-            specializedType: original.specializedType,
-            displayName: nameWithCopy,
-            isExpanded: true,
-            updatedAt: now
-        )
-        updated.items.insert(copy, at: itemIdx + 1)
-        updated.updatedAt = now
-        await updateNode(updated)
+        guard let node = nodes.first(where: { $0.id == nodeID }),
+              let itemIdx = node.items.firstIndex(where: { $0.id == itemID }) else { return }
+        let original = node.items[itemIdx]
+        await copyItem(original, from: nodeID, into: nodeID, insertAt: itemIdx + 1,
+                       displayName: original.displayName.map { "\($0) copy" })
+    }
+
+    /// Amend 12-28j — an entry's file (entry-relative path) as a URL, when the library is open.
+    func entryFileURL(nodeID: String, relativePath: String) async -> URL? {
+        await service.resolveItemPath(nodeID: nodeID, relativePath: relativePath)
+    }
+
+    /// Amend 12-28j — copies one of an entry's files into an entry's folder (an item copied between entries keeps its
+    /// picture). False when the source file isn't there.
+    func copyEntryFile(from sourceNodeID: String, _ relativePath: String, to destNodeID: String, _ destRelativePath: String) async -> Bool {
+        do {
+            return try await service.copyNodeFile(fromNodeID: sourceNodeID, relativePath: relativePath,
+                                                  toNodeID: destNodeID, toRelativePath: destRelativePath)
+        } catch {
+            print("[CorpusStore] copyEntryFile \(relativePath): \(error)")
+            return false
+        }
     }
 
     /// Deletes an entry from a node, cleaning up any associated media file

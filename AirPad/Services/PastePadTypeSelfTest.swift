@@ -27,7 +27,7 @@ enum PastePadTypeSelfTest {
             switch c {
             case .url: return "url"; case .image: return "image"; case .video: return "video"
             case .file(_, let ext): return "file(\(ext))"; case .text: return "text"
-            case .multi: return "multi"; case .empty: return "empty"
+            case .item: return "item"; case .multi: return "multi"; case .empty: return "empty"
             }
         }
         func row(_ name: String, _ item: [String: Any], expect: String, detect: ClipboardKind, text: String? = nil) {

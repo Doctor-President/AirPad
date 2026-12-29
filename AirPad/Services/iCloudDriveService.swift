@@ -2085,6 +2085,32 @@ actor iCloudDriveService {
         try FileManager.default.copyItem(at: sourceURL, to: destURL)
     }
 
+    /// Amend 12-28j — copies a file of one entry (entry-relative path) into an entry's folder: an item copied between
+    /// entries brings its picture / document / link image. Reads coordinated (fetches an iCloud placeholder first).
+    /// False when the source isn't there.
+    func copyNodeFile(fromNodeID: String, relativePath: String, toNodeID: String, toRelativePath: String) throws -> Bool {
+        try LibraryFormatGuard.requireWritable()
+        let root = try requireRoot()
+        let src = root.appendingPathComponent("nodes/\(fromNodeID)/\(relativePath)")
+        let dst = root.appendingPathComponent("nodes/\(toNodeID)/\(toRelativePath)")
+        let fm = FileManager.default
+        try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var copied = false
+        var copyError: Error?
+        var coordError: NSError?
+        NSFileCoordinator(filePresenter: LibraryWatcher.presenter).coordinate(readingItemAt: src, options: [], error: &coordError) { u in
+            guard fm.fileExists(atPath: u.path) else { return }
+            do {
+                if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
+                try fm.copyItem(at: u, to: dst)
+                copied = true
+            } catch { copyError = error }
+        }
+        if let copyError { throw copyError }
+        if let coordError, coordError.code != NSFileReadNoSuchFileError { throw coordError }
+        return copied
+    }
+
     /// Stage 3.1b — deletes the media file for an entry. Symmetric to
     /// `saveItemFile`. Returns `true` if a file was found and removed,
     /// `false` if no file existed at the expected path (already gone, never

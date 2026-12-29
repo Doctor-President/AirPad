@@ -361,6 +361,7 @@ enum ClipboardContentRouterDiagnostic {
         case .video: return ".video"
         case .file: return ".file"
         case .text: return ".text"
+        case .item: return ".item"
         case .multi(let items): return ".multi(\(items.count))"
         case .empty: return ".empty"
         }

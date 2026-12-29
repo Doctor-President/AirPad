@@ -293,6 +293,7 @@ struct PastePadView: View {
         case .video: return "Paste video here"
         case .file: return "Paste document here"
         case .text: return "Paste text here"
+        case .item(let noun): return "Paste \(noun) here"   // amend 12-28j — DRAFT
         case .multi(let items):
             return multiLabel(for: items)
         }
@@ -331,7 +332,7 @@ struct PastePadView: View {
         case .image: return "images"
         case .video: return "videos"
         case .file: return "documents"
-        case .text, .multi, .empty: return nil
+        case .text, .item, .multi, .empty: return nil
         }
     }
 

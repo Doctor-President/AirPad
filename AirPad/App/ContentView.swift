@@ -337,6 +337,16 @@ struct ContentView: View {
                         }
                     }
                 }
+                // Amend 12-28j — `-ItemCopySelfTest`: an item copied between entries arrives as the same item (+ the repair).
+                if ProcessInfo.processInfo.arguments.contains("-ItemCopySelfTest") {
+                    Task { @MainActor in
+                        for _ in 0..<120 where store.nodes.count < 10 { try? await Task.sleep(nanoseconds: 250_000_000) }
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        let lines = await ItemCopySelfTest.run(store: store).components(separatedBy: "\n")
+                        for l in lines.dropFirst() { NSLog("%@", l) }
+                        NSLog("%@", lines.first ?? "[ItemCopySelfTest] FAIL — no result")
+                    }
+                }
                 #endif
                 // E fix-up 5 (L3) — `-ForceDropHighlightAfter <s>`: the highlight turned on with no drag (the stuck state),
                 // after <s> s, so the watchdog's recovery can be watched.

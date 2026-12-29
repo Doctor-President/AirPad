@@ -355,7 +355,7 @@ struct ChatTranscript: View {
                     sendEnabled: enabled,
                     onSend: { sendMessage() },
                     dictationToken: "chat",
-                    isAnswering: session.isStreaming,
+                    isAnswering: session.isStreaming || session.isWaitingTurn,   // review s69b — Stop takes a waiting question out
                     onStop: { session.stopAnswer() }
                 )
                 .frame(height: ComposerMetrics.fieldLineHeight)
@@ -385,7 +385,7 @@ struct ChatTranscript: View {
     private func errorBanner(_ message: String) -> some View {
         FMFailureBanner(
             message: message,
-            retryDisabled: session.isStreaming,
+            retryDisabled: session.isTurnBusy,   // review s69b — and while a turn of this chat waits
             retryTitle: session.claudeKeyError ? "Open Claude settings" : (session.loadOfferTag == nil ? "Retry" : "Load and ask"),
             onRetry: {
                 // Vision amend (c) — a key error: the one tap goes to the key field (a retry would fail the same way).

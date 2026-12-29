@@ -33,6 +33,22 @@ struct ChatTurnSide {
     var task: Task<Void, Never>?
     /// The chat's last answer when it was left (a new one after it = the row shows an answer waiting).
     var lastAnswerAtPark: UUID?
+    /// ★ Review s69b (finding 4) — the answer being written there (the chat opened has its own `streamingText`).
+    var streamingText: String = ""
+}
+
+/// ★ Review s69b (findings 1, 2) — a turn waiting for the session (one turn at a time, in the order asked). Bound to its
+/// chat: if that chat is left while it waits, it keeps its place and runs in its own chat (`side`, taken when the chat
+/// was left), as a turn whose chat is left while it runs does. Stop in its chat takes it out.
+@MainActor
+final class ChatTurnWaiter {
+    let chat: UUID
+    /// The question's words (the Ask bar's), shown as its bubble while it waits; nil for an offer, ↻, Continue…
+    let question: String?
+    var cancelled = false
+    var side: ChatTurnSide?
+    var task: Task<Void, Never>?
+    init(chat: UUID, question: String?) { self.chat = chat; self.question = question }
 }
 
 extension ChatSession {

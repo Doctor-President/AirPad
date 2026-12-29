@@ -170,7 +170,14 @@ final class LibrarianState {
     /// change it via the chip row above the input. Navigate + Ask honor
     /// this; Research / Provoke (still on the legacy pipeline) currently
     /// ignore it and will be brought in when each lands its own pipeline.
-    var selectedScope: CanvasScope = .corpus
+    /// ★ Review s69b — inside a turn started with `start` it is the scope the turn was asked in (`TurnScope`): a question
+    /// that waited and runs after its chat was left reads its own chat's room, never the room opened meanwhile.
+    var selectedScope: CanvasScope {
+        get { TurnScope.current ?? shownScope }
+        set { shownScope = newValue }
+    }
+    private var shownScope: CanvasScope = .corpus
+    enum TurnScope { @TaskLocal static var current: CanvasScope? }
 
     /// Key of the host scope that last seeded `selectedScope`. The surface
     /// re-seeds on appear when the host scope changes, but leaves the
@@ -1986,19 +1993,20 @@ final class LibrarianState {
     }
     /// "Search the web instead" — taken only in the chat whose answer it is under.
     func startWebSearchOffer(store: CorpusStore, chat: ChatSession) {
-        guard webSearchOffer(in: chat) != nil else { return }
+        guard webSearchOffer(in: chat) != nil, !chat.isTurnBusy else { return }   // review s69b — one at a time
         start(chat) { await self.acceptWebSearchOffer(store: store, chat: chat) }
     }
     /// "Read it in full" — taken only in the chat whose answer it is under.
     func startReadInFullOffer(store: CorpusStore, chat: ChatSession) {
-        guard readInFullOffer(in: chat) != nil else { return }
+        guard readInFullOffer(in: chat) != nil, !chat.isTurnBusy else { return }   // review s69b — one at a time
         start(chat) { await self.acceptReadInFullOffer(store: store, chat: chat) }
     }
     private func start(_ chat: ChatSession, _ work: @escaping @MainActor () async -> Void) {
         #if DEBUG
         if ChatSession.debugOldEntryPaths { Task { await work() }; return }   // the control: the bare Task of ec82e054
         #endif
-        chat.startTurn(work)
+        let scope = selectedScope   // review s69b — the room the turn is asked in, kept for it (it may wait, then run)
+        chat.startTurn { await TurnScope.$current.withValue(scope) { await work() } }
     }
 
     /// Brief AI5 — the user tapped "Search the web instead" under an empty Library

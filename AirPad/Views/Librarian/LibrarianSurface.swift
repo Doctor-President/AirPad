@@ -1939,6 +1939,7 @@ struct LibrarianSurface: View {
                     .overlay(Capsule().strokeBorder(AppearancePalette.ink.opacity(0.25), lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .disabled(router.chat.isTurnBusy)   // review s69b — one accept at a time (a turn of this chat is under way or waits)
             .fixedSize()
         }
         .padding(.horizontal, 16)
@@ -1973,6 +1974,7 @@ struct LibrarianSurface: View {
                     .overlay(Capsule().strokeBorder(AppearancePalette.ink.opacity(0.25), lineWidth: 1))
             }
             .buttonStyle(.plain)
+            .disabled(router.chat.isTurnBusy)   // review s69b — one accept at a time (a turn of this chat is under way or waits)
             .fixedSize()
         }
         .padding(.horizontal, 16)
@@ -2188,7 +2190,7 @@ struct LibrarianSurface: View {
                 sendEnabled: sendIsEnabled(librarian: librarian),
                 onSend: { sendAsk(librarian: librarian) },
                 dictationToken: "ask",
-                isAnswering: router.chat.isStreaming,
+                isAnswering: router.chat.isStreaming || router.chat.isWaitingTurn,   // review s69b — Stop takes a waiting question out
                 onStop: { router.chat.stopAnswer() }
             )
             .frame(height: askLineHeight)

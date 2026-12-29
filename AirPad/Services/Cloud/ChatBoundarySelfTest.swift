@@ -57,9 +57,15 @@ enum ChatBoundarySelfTest {
             await twoWaitersInB(store: store, t: t)
             await leftWhileWaiting(store: store, t: t)
             await stopWhileWaiting(store: store, t: t)
+            // ★ Review s69c.
+            await attachedAfterAsking(store: store, t: t)
+            await attachedInChatOpened(store: store, t: t)
+            await regenerateLeftWhileWaiting(store: store, t: t)
+            await doubleRegenerate(store: store, t: t)
         }
         await continuationRow(store: store, t: t)
         await continuationForeignRow(store: store, t: t)
+        await parkedThinking(store: store, t: t)
         if routes.contains(.server) { await smallModelHistoryRow(store: store, t: t) }
         t.info("chat boundary: \(ChatBoundary.refusedCount) message(s) refused by the guard in this run")
     }
@@ -778,35 +784,58 @@ enum ChatBoundarySelfTest {
         chat.startNew()
     }
 
-    /// Finding 2 — a question asked in B while A's answer is written, and B left (a new chat) before it could start: it is
-    /// not lost — it runs in B when A's ends, B's file holds it and its answer, B's row shows an answer is waiting, and the
-    /// chat on screen holds nothing of it.
+    /// ★ Review s69c (replaces s69b's "kept" row) — a question asked in B while A's answer is written, and B left (a new
+    /// chat C) before it could start: it is taken out — nothing is sent for it, then or later; B's file holds B's own
+    /// messages and the app's "Not sent" line with the question's words (no answer is waiting); C's screen, file and next
+    /// request hold nothing of it; and B's own next request doesn't carry the line (it never goes to a model).
     static func leftWhileWaiting(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
         use(.claude)
-        guard let s = await twoChats(store: store) else { t.row("s69b left while waiting: set up", false); return }
+        guard let s = await twoChats(store: store) else { t.row("s69c left while waiting: set up", false); return }
         let chat = s.chat, lib = s.lib
         let q = "QZBRAVO is a neap tide smaller than a spring tide?"   // (no time word: it stays a plain answer, not a search)
         ChatAnswerWaiting.shared.clear(s.bID)
-        var left = false, cID: UUID?
+        var left = false, waited = false, cID: UUID?
+        let m = mark()
         ChatSession.debugMidTurn = {
             await outside { chat.load(s.bChat) }
             await outside { lib.startAsk(q, store: store, chat: chat) }
             try? await Task.sleep(for: .milliseconds(400))
-            await outside { chat.startNew(); cID = chat.id; left = true }   // B left while its question waits
+            await outside { waited = chat.pendingUser == q && chat.isTurnBusy; chat.startNew(); cID = chat.id; left = true }   // B left while its question waits
             try? await Task.sleep(for: .milliseconds(400))
         }
         lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
-        await until { (s.chats.chats.first { $0.id == s.bID }?.messages.last).map { $0.role == .assistant && whole($0) } == true
-            && chat.runningTurnChat == nil && chat.parked == nil }
+        await until { left && chat.runningTurnChat == nil && chat.parked == nil && !chat.isStreaming && ChatSession.debugMidTurn == nil }
+        try? await Task.sleep(for: .milliseconds(3000))   // long enough for a kept question to have started and been sent
         ChatSession.debugMidTurn = nil
+        let sentLater = requests(since: m).contains { $0.contains("neap tide smaller") }
         let savedB = s.chats.chats.first { $0.id == s.bID }?.messages ?? []
         let tail = Array(savedB.dropFirst(s.bOwn.count))
+        let notice = tail.first
+        let noticeOK = tail.count == 1 && notice?.role == .assistant && notice?.provenance == .appNotice && notice?.appOnly == true
+            && notice?.text == ChatSession.notSentText(q) && notice?.text.contains(q) == true
         let screen = chat.messages
-        t.row("s69b left while waiting · a question asked in B while A's answer is written, B left before it started: not lost — it runs in B after A's, B's file holds it and its whole answer, B's row shows an answer is waiting, the chat on screen holds nothing of it",
-              left && chat.id == cID && savedB.prefix(s.bOwn.count).map(\.id) == s.bOwn && tail.first?.text == q && whole(tail.last { $0.role == .assistant })
-                && ChatAnswerWaiting.shared.has(s.bID) && !screen.contains { $0.text.contains("QZBRAVO") || $0.text.contains("QZALPHA") }
-                && chat.pendingUser == nil,
-              "left \(left) · B +\(tail.count) (question \(tail.first?.text == q), answer whole \(whole(tail.last { $0.role == .assistant }))) · row marked \(ChatAnswerWaiting.shared.has(s.bID)) · screen \(screen.count)")
+        let screenClean = chat.id == cID && !screen.contains { $0.text.contains("QZBRAVO") || $0.text.contains("QZALPHA") }
+            && chat.pendingUser == nil && !chat.isTurnBusy && chat.turnLine.isEmpty
+        // C's next request carries nothing of B's question; B's own next request carries B's chat but not the line.
+        let mC = mark()
+        await ask("QZCHARLIE what makes a tide?", chat: chat, lib: lib, store: store)
+        let cReq = requests(since: mC)
+        let cClean = !cReq.isEmpty && !cReq.contains { $0.contains("neap tide smaller") || $0.contains("Not sent") || $0.contains("QZBRAVO") }
+        let cSaved = s.chats.chats.first { $0.id == cID }?.messages ?? []
+        let cFileClean = !cSaved.contains { $0.text.contains("QZBRAVO") || $0.text.contains("Not sent") }
+        var bCarried = false, bClean = false
+        if let b = s.chats.chats.first(where: { $0.id == s.bID }) {
+            chat.load(b)
+            let mB = mark()
+            await ask("QZBRAVO and one more line on neap tides?", chat: chat, lib: lib, store: store)
+            let bReq = requests(since: mB)
+            bCarried = bReq.contains { $0.contains("what is a neap tide, in two lines") }   // the positive control: B's chat goes
+            bClean = !bReq.isEmpty && !bReq.contains { $0.contains("Not sent") || $0.contains("neap tide smaller") }
+        }
+        t.row("s69c left while waiting · a question asked in B while A's answer is written, B left before it started: taken out — never sent (then or after A's), B's file holds its own messages and the \"Not sent\" line with the question's words (no answer waiting); the chat on screen, its file and its next request hold nothing of it; B's next request carries B's chat but not the line",
+              waited && left && !sentLater && savedB.prefix(s.bOwn.count).map(\.id) == s.bOwn && noticeOK
+                && !ChatAnswerWaiting.shared.has(s.bID) && screenClean && cClean && cFileClean && bCarried && bClean,
+              "waited \(waited) · sent later \(sentLater) · B +\(tail.count) (line \(noticeOK)) · row marked \(ChatAnswerWaiting.shared.has(s.bID)) · screen clean \(screenClean) · C request clean \(cClean) file \(cFileClean) · B carried \(bCarried) clean \(bClean)")
         ChatAnswerWaiting.shared.clear(s.bID)
         for id in [s.aID, s.bID] + [cID].compactMap({ $0 }) { s.chats.delete(id: id) }
         chat.startNew()
@@ -839,6 +868,187 @@ enum ChatBoundarySelfTest {
               waiting && cleared && !sent && chat.id == s.bID && chat.messages.map(\.id) == s.bOwn && savedB.map(\.id) == s.bOwn,
               "waiting \(waiting) · cleared \(cleared) · sent \(sent) · B \(chat.messages.count)/\(s.bOwn.count)")
         ChatSession.debugMidTurn = nil
+        for id in [s.aID, s.bID] { s.chats.delete(id: id) }
+        chat.startNew()
+    }
+
+    // MARK: - ★ Review s69c — attachments are taken at the tap; a waiting ↻ is taken out with its chat; one ↻ per tap pair
+
+    /// A synthetic text file ("QZDOCWORDS …") and a small picture, attached as the composer's plus does.
+    static func attachments(_ lib: LibrarianState) async -> (doc: ModelDocument?, picture: Data?, preview: ModelPicture?) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("qz-tide-table.txt")
+        try? "QZDOCWORDS the tide table says high water at noon and low water at six.".write(to: url, atomically: true, encoding: .utf8)
+        let doc = await ModelDocument.make(url: url)
+        try? FileManager.default.removeItem(at: url)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).pngData { c in
+            UIColor(red: CGFloat(0x33) / 255, green: CGFloat(0x66) / 255, blue: CGFloat(0x99) / 255, alpha: 1).setFill()   // #336699; c.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        }
+        let keep = (lib.attachedSource, lib.attachedPreview)
+        await lib.attachPicture(png)
+        let preview = lib.attachedPreview
+        lib.attachedSource = keep.0; lib.attachedPreview = keep.1
+        return (doc, png, preview)
+    }
+    static func hasImage(_ body: String) -> Bool { body.contains("\"type\":\"image\"") || body.contains("\"type\" : \"image\"") }
+
+    /// Finding 1 — a question waits in B (the user stays); a file and a picture are attached in B after it was asked: the
+    /// waiting question doesn't take them (its request has neither); they stay in B's composer and go with the next one.
+    static func attachedAfterAsking(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.claude)
+        guard let s = await twoChats(store: store) else { t.row("s69c attached after asking: set up", false); return }
+        let chat = s.chat, lib = s.lib
+        let a = await attachments(lib)
+        guard let doc = a.doc, let png = a.picture else { t.row("s69c attached after asking: the file and picture", false); return }
+        let q = "QZBRAVO how high does a neap tide reach?"
+        var waited = false
+        let m = mark()
+        ChatSession.debugMidTurn = {
+            await outside { chat.load(s.bChat) }
+            await outside { lib.startAsk(q, store: store, chat: chat) }
+            try? await Task.sleep(for: .milliseconds(400))
+            await outside {
+                waited = chat.pendingUser == q && chat.isTurnBusy
+                lib.attachedDocument = doc; lib.attachedSource = png; lib.attachedPreview = a.preview   // attached after asking
+            }
+        }
+        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
+        await until { chat.runningTurnChat == nil && chat.parked == nil && !chat.isStreaming && ChatSession.debugMidTurn == nil
+            && chat.messages.contains { $0.role == .user && $0.text == q } && chat.messages.last?.role == .assistant }
+        ChatSession.debugMidTurn = nil
+        let qReq = requests(since: m).filter { $0.contains("neap tide reach") }
+        let tookNothing = !qReq.isEmpty && !qReq.contains { $0.contains("QZDOCWORDS") || hasImage($0) }
+        let kept = lib.attachedDocument == doc && lib.attachedSource == png
+        let bUser = chat.messages.last { $0.role == .user && $0.text == q }
+        let bubbleClean = bUser?.attachedFile == nil && bUser?.attachedThumb == nil
+        // The positive control: the next question in B takes them.
+        let m2 = mark()
+        lib.startAsk("QZBRAVO what does the attached tide table say?", store: store, chat: chat)
+        await settle(chat)
+        let next = requests(since: m2)
+        let nextTook = next.contains { $0.contains("QZDOCWORDS") }
+        let canSee = VisionCapability.shared.activeCanSee
+        t.row("s69c attached after asking · a question waits in B; a file and a picture are attached in B after it was asked: it runs without them (its request has neither, its bubble no chip); they stay in the composer and go with the next question",
+              waited && tookNothing && kept && bubbleClean && nextTook && lib.attachedDocument == nil,
+              "waited \(waited) · its requests \(qReq.count), took nothing \(tookNothing) · kept \(kept) · bubble clean \(bubbleClean) · next took the file \(nextTook), the picture \(next.contains { hasImage($0) }) (model sees \(canSee))")
+        lib.removeAttachedDocument(); lib.removeAttachedPicture()
+        for id in [s.aID, s.bID] { s.chats.delete(id: id) }
+        chat.startNew()
+    }
+
+    /// Findings 1, 2 — the kept-queue leak: B's question waits, B is left for C, a file and a picture are attached in C.
+    /// B's question is taken out (never sent), so C's attachments can't go in B's request; C's chip stays.
+    /// (Control, 2acd6c67: B's question ran parked after A's and sent C's file in B's request; C's chip was gone.)
+    static func attachedInChatOpened(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.claude)
+        guard let s = await twoChats(store: store) else { t.row("s69c attached in the chat opened: set up", false); return }
+        let chat = s.chat, lib = s.lib
+        let a = await attachments(lib)
+        guard let doc = a.doc, let png = a.picture else { t.row("s69c attached in the chat opened: the file and picture", false); return }
+        let q = "QZBRAVO how low does a spring tide fall?"
+        var left = false, cID: UUID?
+        let m = mark()
+        ChatSession.debugMidTurn = {
+            await outside { chat.load(s.bChat) }
+            await outside { lib.startAsk(q, store: store, chat: chat) }
+            try? await Task.sleep(for: .milliseconds(400))
+            await outside { chat.startNew(); cID = chat.id; left = true }
+            await outside { lib.attachedDocument = doc; lib.attachedSource = png; lib.attachedPreview = a.preview }   // in C
+        }
+        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
+        await until { left && chat.runningTurnChat == nil && chat.parked == nil && !chat.isStreaming && ChatSession.debugMidTurn == nil }
+        try? await Task.sleep(for: .milliseconds(3000))
+        ChatSession.debugMidTurn = nil
+        let all = requests(since: m)
+        let bSent = all.contains { $0.contains("spring tide fall") }
+        let leaked = all.contains { $0.contains("QZDOCWORDS") || hasImage($0) }
+        let chipKept = lib.attachedDocument == doc && lib.attachedSource == png && chat.id == cID
+        let savedB = s.chats.chats.first { $0.id == s.bID }?.messages ?? []
+        t.row("s69c attached in the chat opened · B's question waits, B is left for C, a file and a picture are attached in C: B's question is never sent, no request carries C's attachments, C's chip stays",
+              left && !bSent && !leaked && chipKept && !savedB.contains { $0.attachedFile != nil || $0.attachedThumb != nil },
+              "left \(left) · B's question sent \(bSent) · C's attachments in a request \(leaked) · C's chip kept \(chipKept)")
+        lib.removeAttachedDocument(); lib.removeAttachedPicture()
+        for id in [s.aID, s.bID] + [cID].compactMap({ $0 }) { s.chats.delete(id: id) }
+        chat.startNew()
+    }
+
+    /// Finding 2 — ↻ tapped in B while A's answer is written (it waits), then B left: taken out — nothing sent, B's answer
+    /// as it was (no line: its words were already answered), the chat on screen holds nothing of it.
+    static func regenerateLeftWhileWaiting(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.claude)
+        guard let s = await twoChats(store: store) else { t.row("s69c ↻ left while waiting: set up", false); return }
+        let chat = s.chat, lib = s.lib
+        var waited = false, left = false, cID: UUID?
+        let m = mark()
+        ChatSession.debugMidTurn = {
+            await outside { chat.load(s.bChat) }
+            await outside { Task { await chat.regenerateLast() } }   // as the row's ↻
+            try? await Task.sleep(for: .milliseconds(400))
+            await outside { waited = chat.isTurnBusy && chat.turnLine.contains { $0.chat == s.bID }; chat.startNew(); cID = chat.id; left = true }
+        }
+        lib.startAsk("QZALPHA sure, go on", store: store, chat: chat)
+        await until { left && chat.runningTurnChat == nil && chat.parked == nil && !chat.isStreaming && ChatSession.debugMidTurn == nil }
+        try? await Task.sleep(for: .milliseconds(3000))
+        ChatSession.debugMidTurn = nil
+        let sent = requests(since: m).contains { $0.contains("what is a neap tide, in two lines") }
+        let savedB = s.chats.chats.first { $0.id == s.bID }?.messages ?? []
+        t.row("s69c ↻ left while waiting · ↻ in B waits for A's answer, B is left: taken out — nothing sent, B's file exactly as it was (its answer intact, no line), the chat on screen holds nothing of it",
+              waited && left && !sent && savedB.map(\.id) == s.bOwn && savedB.map(\.text) == s.bChat.messages.map(\.text)
+                && chat.id == cID && !chat.messages.contains { $0.text.contains("QZBRAVO") } && chat.turnLine.isEmpty,
+              "waited \(waited) · sent \(sent) · B \(savedB.count)/\(s.bOwn.count)")
+        for id in [s.aID, s.bID] + [cID].compactMap({ $0 }) { s.chats.delete(id: id) }
+        chat.startNew()
+    }
+
+    /// Finding 5 — ↻ tapped twice in one frame (before the button disables): one regeneration, as one tap.
+    static func doubleRegenerate(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.claude)
+        guard let s = await twoChats(store: store) else { t.row("s69c double ↻: set up", false); return }
+        let chat = s.chat
+        func quiet() async { await settle(chat); try? await Task.sleep(for: .milliseconds(2500)); await settle(chat) }
+        let m1 = mark()
+        await outside { Task { await chat.regenerateLast() } }
+        await quiet()
+        let one = requests(since: m1).count
+        let m2 = mark()
+        await outside { Task { await chat.regenerateLast() }; Task { await chat.regenerateLast() } }
+        await quiet()
+        let two = requests(since: m2).count
+        let users = chat.messages.filter { $0.role == .user }.count, answers = chat.messages.filter { $0.role == .assistant }.count
+        t.row("s69c double ↻ · two taps of ↻ in one frame: one regeneration (as many requests as one tap), one question and one answer",
+              one > 0 && two == one && users == 1 && answers == 1 && whole(chat.messages.last),
+              "one tap \(one) request(s) · two taps \(two) · questions \(users) answers \(answers)")
+        for id in [s.aID, s.bID] { s.chats.delete(id: id) }
+        chat.startNew()
+    }
+
+    /// Finding 3 — a turn with a thought process (the stub's, Apple route) whose chat is left mid-answer: its reasoning
+    /// stays its own; the chat opened shows no Thought-process panel, during or after.
+    static func parkedThinking(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        use(.apple)
+        let d = UserDefaults.standard
+        guard let s = await twoChats(store: store) else { t.row("s69c parked thinking: set up", false); return }
+        let chat = s.chat, lib = s.lib
+        d.set(true, forKey: "StubAnswerThinking")
+        defer { d.removeObject(forKey: "StubAnswerThinking") }
+        var inTurn = "", inTurnParked = "", liveDuring = "x", panelDuring = true
+        ChatSession.debugMidTurn = {
+            inTurn = chat.streamingThinking   // the positive control: the turn has its reasoning
+            await outside { chat.load(s.bChat) }
+            inTurnParked = chat.streamingThinking
+            await outside {
+                liveDuring = chat.streamingThinking
+                panelDuring = !chat.isStreaming && !chat.streamingThinking.isEmpty
+            }
+        }
+        await ask("QZALPHA sure, go on", chat: chat, lib: lib, store: store)
+        await until(60) { chat.runningTurnChat == nil && chat.parked == nil && ChatSession.debugMidTurn == nil }
+        ChatSession.debugMidTurn = nil
+        let liveAfter = chat.streamingThinking
+        let panelAfter = chat.messages.last?.role == .assistant && !chat.isStreaming && !liveAfter.isEmpty
+        t.row("s69c parked thinking · A's answer has a thought process; B opened mid-answer: the turn keeps its reasoning, B shows no Thought-process panel (during or after A's answer)",
+              inTurn.contains("QZTHINK") && inTurnParked.contains("QZTHINK") && liveDuring.isEmpty && !panelDuring
+                && !liveAfter.contains("QZTHINK") && !panelAfter && chat.id == s.bID,
+              "in turn \(inTurn.contains("QZTHINK")) · parked \(inTurnParked.contains("QZTHINK")) · B during \(liveDuring.isEmpty ? "none" : "SHOWN") · B after \(liveAfter.isEmpty ? "none" : "SHOWN")")
         for id in [s.aID, s.bID] { s.chats.delete(id: id) }
         chat.startNew()
     }

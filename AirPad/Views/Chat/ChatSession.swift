@@ -151,6 +151,9 @@ final class ChatSession {
         /// another chat's id is refused and logged. Nil on messages saved before this build and on rows the app adds
         /// outside a turn: those belong to the chat whose file holds them (nothing else can be known of them).
         var chatID: UUID?
+        /// ★ Review s69c — an app line for the user alone (the "Not sent" line of a question taken out when its chat was
+        /// left while it waited): never in any request (`ChatBoundary.own`) or a title. Nil elsewhere (legacy decodes nil).
+        var appOnly: Bool?
 
         init(id: UUID = UUID(), role: Role, text: String, citations: [Citation]? = nil, readReceipt: ReadReceipt? = nil, activity: ToolActivity? = nil, isPartial: Bool? = nil, requestID: String? = nil, generalKnowledge: Bool? = nil, declined: Bool? = nil, modelText: String? = nil, systemPrompt: String? = nil, threadStart: UUID? = nil) {
             self.declined = declined
@@ -260,7 +263,8 @@ final class ChatSession {
     private var toolRunaway = RunawayGuard()
 
     /// Run a turn the user can Stop. The Ask bars send through this.
-    func startTurn(_ work: @escaping @MainActor () async -> Void) {
+    /// ★ Review s69c — `notice`: the words the "Not sent" line names if this turn waits and its chat is left (an Ask's).
+    func startTurn(notice: String? = nil, _ work: @escaping @MainActor () async -> Void) {
         // Walk-away rule 1 — background time from the turn's FIRST moment: a turn still reading the library or searching
         // when the user leaves keeps running, so its request forms and is handed over (round 2, run 2: the app froze in
         // the first step and nothing was handed over). Given back when the turn's work returns (or iOS ends it).
@@ -274,7 +278,7 @@ final class ChatSession {
         // order asked, and the chat shows busy while it waits.
         let claimed = turnChatID == nil && canStartTurn(chat) && turnLine.isEmpty
         if claimed { runningTurnChat = chat; runningTurnDepth += 1; runningMainTurn = true }
-        let waiter = claimed || turnChatID != nil ? nil : joinLine(chat, question: livePendingUser)
+        let waiter = claimed || turnChatID != nil ? nil : joinLine(chat, question: livePendingUser, notice: notice)
         let task = Task { await self.bound(chat: chat, claimed: claimed, waiter: waiter) { await work() }; WalkAway.release(prep) }
         turnTask = task
         waiter?.task = task
@@ -388,7 +392,14 @@ final class ChatSession {
     }
     /// The reasoning-model thought process of the LATEST turn — streamed live (rendered by the
     /// Thought-process block) and NEVER persisted; ephemeral by design. Reset at each stream start.
-    private(set) var streamingThinking: String = ""
+    /// ★ Review s69c (finding 3) — turn-scoped like `streamingText`: inside a turn whose chat was left, its own
+    /// (`ChatTurnSide.streamingThinking`); the chat opened has its own (zeroed by load / reset), so a parked turn's
+    /// reasoning never shows as the Thought-process panel under another chat's answer.
+    private var liveStreamingThinking: String = ""
+    private(set) var streamingThinking: String {
+        get { inParkedTurn ? (parked?.streamingThinking ?? "") : liveStreamingThinking }
+        set { if inParkedTurn { parked?.streamingThinking = newValue } else { liveStreamingThinking = newValue } }
+    }
     /// Set once per turn after `appendAnswerDelta` has split a leaked chain-of-thought off the answer
     /// channel, so the answer can safely mention the word again. Reset at each stream/step start.
     private var didSplitLeakedThinking = false
@@ -3623,7 +3634,7 @@ final class ChatSession {
     /// C4a — the banner's "Load and ask": load the offered model through the picker's own funnel (so it
     /// becomes the pick, exactly as if chosen in the sheet), then re-ask the same question. A failed load
     /// shows the Host's reason instead.
-    func loadAndAsk() async { await bound { await self.loadAndAskBound() } }   // ★ amend 12-28e — bound to its chat
+    func loadAndAsk() async { await bound(tap: true) { await self.loadAndAskBound() } }   // ★ amend 12-28e — bound to its chat
     private func loadAndAskBound() async {
         guard let tag = loadOfferTag, !isStreaming else { return }
         let catalog = HostCatalog.shared
@@ -3702,7 +3713,7 @@ final class ChatSession {
         return (i, messages[(i + 1)...].contains { $0.role == .assistant })
     }
 
-    func retryLastUserTurn() async { await bound { await self.retryLastUserTurnBound() } }   // ★ amend 12-28e — bound to its chat
+    func retryLastUserTurn() async { await bound(tap: true) { await self.retryLastUserTurnBound() } }   // ★ amend 12-28e — bound to its chat
     private func retryLastUserTurnBound() async {
         guard !isStreaming, let ex = lastExchange(), !ex.answered else {
             RetryTrace.note("Retry rejected: \(isStreaming ? "a turn is streaming" : "no unanswered question")", rows: messages)
@@ -3738,7 +3749,7 @@ final class ChatSession {
     /// if the transcript doesn't end in an assistant turn. Does NOT reset
     /// `didGenerateTitle` — the chat is already titled and send()'s title
     /// hook is a no-op once that guard is set, so regenerate never re-titles.
-    func regenerateLast() async { await bound { await self.regenerateLastBound() } }   // ★ amend 12-28e — bound to its chat
+    func regenerateLast() async { await bound(tap: true) { await self.regenerateLastBound() } }   // ★ amend 12-28e — bound to its chat
     private func regenerateLastBound() async {
         guard !isStreaming else { RetryTrace.note("↻ rejected: a turn is streaming", rows: messages); return }
         guard messages.last?.role == .assistant, let ex = lastExchange(), ex.answered else {
@@ -3982,7 +3993,7 @@ final class ChatSession {
     /// generation — that is the Host finish-and-hold + resume arc (next). No-op
     /// unless the transcript ends in a partial assistant turn preceded by its
     /// user turn. Regenerate remains the robust fallback if a continuation drifts.
-    func continuePartial() async { await bound { await self.continuePartialBound() } }   // ★ amend 12-28e — bound to its chat
+    func continuePartial() async { await bound(tap: true) { await self.continuePartialBound() } }   // ★ amend 12-28e — bound to its chat
     private func continuePartialBound() async {
         guard !isStreaming,
               let last = messages.last,
@@ -4094,11 +4105,12 @@ final class ChatSession {
     /// conversation survives the new-chat boundary; then resets identity
     /// so the next turn starts a brand-new record.
     func reset() {
+        dropWaitingTurns()   // ★ review s69c — a turn waiting in this chat is taken out (an Ask leaves its "Not sent" line)
         flush()
-        holdWaitingTurns()   // ★ review s69b — a question waiting in this chat keeps its place, for this chat
         parkRunningTurn()   // ★ amend 12-28e — a turn still running goes on in its own chat
         messages = []
         streamingText = ""
+        streamingThinking = ""   // ★ review s69c — the chat left's Thought-process panel stays with it
         pendingUser = nil
         isStreaming = false
         lastError = nil; privateStop = nil   // review fix R3-3: a new turn ends a stale stop
@@ -4127,8 +4139,8 @@ final class ChatSession {
     /// most-recent-on-launch path can't reach in and clobber a chat the
     /// user has just explicitly opened.
     func load(_ chat: Chat) {
+        if chat.id != liveID { dropWaitingTurns() }   // ★ review s69c — a turn waiting in the chat left is taken out
         flush()
-        if chat.id != liveID { holdWaitingTurns() }   // ★ review s69b — a question waiting in the chat left keeps its place
         // ★ Amend 12-28e — back to the chat whose turn is still running: it comes back as it is (streaming, its question).
         if parked?.chat == chat.id { unparkTurn(); return }
         parkRunningTurn()   // leaving a chat whose turn runs: the turn goes on in its own chat
@@ -4138,6 +4150,7 @@ final class ChatSession {
         room = chat.room   // AH2 — the opened chat carries its room tag
         workingSet = chat.workingSet   // BN4 — the opened chat keeps what was read in full
         streamingText = ""
+        streamingThinking = ""   // ★ review s69c — the chat left's Thought-process panel stays with it
         pendingUser = nil
         isStreaming = false
         didRestore = true
@@ -4175,8 +4188,8 @@ final class ChatSession {
                               loadOfferTag: liveLoadOfferTag, pendingUser: livePendingUser, createdAt: createdAt, room: room,
                               workingSet: workingSet, didGenerateTitle: liveDidGenerateTitle, task: liveTurnTask,
                               lastAnswerAtPark: liveMessages.last(where: { $0.role == .assistant })?.id,
-                              streamingText: liveStreamingText)
-        liveStreamingText = ""
+                              streamingText: liveStreamingText, streamingThinking: liveStreamingThinking)
+        liveStreamingText = ""; liveStreamingThinking = ""
         liveStreaming = false; liveResuming = false; liveLastError = nil; livePrivateStop = nil; liveClaudeKeyError = false
         liveLoadOfferTag = nil; livePendingUser = nil; liveTurnTask = nil
         ChatBoundary.log("a chat was left while its answer was still being written: the answer goes on in its own chat")
@@ -4190,6 +4203,7 @@ final class ChatSession {
         liveStreaming = p.isStreaming; liveResuming = p.isResuming; liveLastError = p.lastError; livePrivateStop = p.privateStop
         liveClaudeKeyError = p.claudeKeyError; liveLoadOfferTag = p.loadOfferTag; livePendingUser = p.pendingUser
         liveTurnTask = p.task; liveDidGenerateTitle = p.didGenerateTitle; liveStreamingText = p.streamingText
+        liveStreamingThinking = p.streamingThinking
         didRestore = true
         Self.persistedActiveChatID = p.chat.uuidString
         ChatBoundary.log("back in the chat whose answer is being written")
@@ -4222,11 +4236,6 @@ final class ChatSession {
     /// A chat is open: what waited for it lands here (a background answer kept for it, a pick-up), and its row stops
     /// saying it has an answer.
     private func chatOpened() {
-        // ★ Review s69b (finding 2) — back in a chat whose question still waits: its bubble shows, Stop reaches it.
-        if let w = turnLine.first(where: { $0.chat == liveID }) {
-            if let q = w.question, livePendingUser == nil { livePendingUser = q }
-            if liveTurnTask == nil { liveTurnTask = w.task }
-        }
         ChatAnswerWaiting.shared.clear(liveID)
         WalkAway.applyPending(to: self)
         WalkAway.PickUp.chatOpened(self)
@@ -4235,17 +4244,25 @@ final class ChatSession {
     /// Run a turn bound to the chat it is asked in (`ChatTurnScope`): its reads and writes of `id`, `messages` and the
     /// chat's state are its own chat's even if another chat is opened meanwhile. One turn at a time on the session: a turn
     /// asked while another runs (or waits) joins the line (`turnLine`) and starts when every one before it has ended, in
-    /// the order asked. ★ Review s69b — if its chat is left while it waits it keeps its place and runs in its own chat
-    /// (parked from its start; the chat's row then shows its answer is waiting), unless that chat was deleted; Stop in its
-    /// chat takes it out. `claimed`: `startTurn` already took the session for `chat` when the question was asked (so leaving
-    /// the chat before the task starts parks it like a running one); `waiter`: its place in the line, taken then.
+    /// the order asked. ★ Review s69c — no turn starts in a chat that isn't open: if its chat is left while it waits, it is
+    /// taken out (`dropWaitingTurns`: nothing is sent); Stop in its chat takes it out too. `claimed`: `startTurn` already
+    /// took the session for `chat` when the question was asked (so leaving the chat before the task starts parks it like a
+    /// running one); `waiter`: its place in the line, taken then. `tap`: ↻ / Retry / Continue / Load and ask — a second tap
+    /// while a turn of this chat runs or waits (two taps in one frame, before the button disables) isn't taken.
     /// `overlaps`: the held-answer resume, which (as amend 12-28e) waits only for a turn in another chat and may run beside
     /// a turn of its own chat (a resume and an Ask in one chat: the chat is free when both are done).
     func bound(chat asked: UUID? = nil, claimed: Bool = false, waiter given: ChatTurnWaiter? = nil, overlaps: Bool = false,
-               _ body: @MainActor () async -> Void) async {
+               tap: Bool = false, _ body: @MainActor () async -> Void) async {
         if turnChatID != nil { await body(); return }   // already bound (the Ask bar's `startTurn`)
         let chat = asked ?? liveID
         let main = !overlaps
+        // ★ Review s69c (finding 5) — checked at the tap's first moment (no await before it), so the second tap of a pair
+        // sees the first one's claim or place in the line.
+        if tap, !claimed, given == nil,
+           (runningMainTurn && runningTurnChat == chat) || turnLine.contains(where: { $0.chat == chat }) {
+            ChatBoundary.log("a second tap while this chat's turn is under way or waits was not taken")
+            return
+        }
         if !claimed {
             if overlaps {
                 while let r = runningTurnChat, r != chat {
@@ -4254,7 +4271,7 @@ final class ChatSession {
                 }
                 guard liveID == chat else { return }   // the resume is for the chat on screen only
             } else {
-                let w = given ?? joinLine(chat, question: nil)
+                let w = given ?? joinLine(chat, question: nil, notice: nil)
                 var waited = false
                 while !(turnLine.first === w && canStartTurn(chat)) {
                     waited = true
@@ -4269,18 +4286,12 @@ final class ChatSession {
                 }
                 leaveLine(w)
                 if waited { ChatBoundary.log("a question waited for the answer still being written") }
-                if let q = w.question, liveID == chat, livePendingUser == nil { livePendingUser = q }   // its bubble, as it starts
-                if liveID != chat, parked?.chat != chat {
-                    // Its chat was left while it waited: it runs there, as a turn whose chat is left while it runs.
-                    guard let side = w.side, store?.isDeleted(chat) != true else {
-                        ChatBoundary.log("a question whose chat was deleted (or not kept) while it waited was not sent")
-                        return
-                    }
-                    var p = side
-                    p.task = w.task; p.isStreaming = false; p.pendingUser = w.question; p.streamingText = ""
-                    parked = p
-                    ChatBoundary.log("a question whose chat was left while it waited is sent in its own chat")
+                // ★ Review s69c — never started in a chat that isn't open (leaving it took this turn out; this is the backstop).
+                guard liveID == chat, parked?.chat != chat else {
+                    ChatBoundary.log("a turn whose chat was left while it waited was not sent")
+                    return
                 }
+                if let q = w.question, livePendingUser == nil { livePendingUser = q }   // its bubble, as it starts
             }
             runningTurnChat = chat
             runningTurnDepth += 1
@@ -4297,8 +4308,8 @@ final class ChatSession {
     private func canStartTurn(_ chat: UUID) -> Bool {
         !runningMainTurn && (runningTurnChat == nil || runningTurnChat == chat) && (parked == nil || parked?.chat == chat)
     }
-    private func joinLine(_ chat: UUID, question: String?) -> ChatTurnWaiter {
-        let w = ChatTurnWaiter(chat: chat, question: question)
+    private func joinLine(_ chat: UUID, question: String?, notice: String?) -> ChatTurnWaiter {
+        let w = ChatTurnWaiter(chat: chat, question: question, notice: notice)
         turnLine.append(w)
         waitingChats = turnLine.map(\.chat)
         return w
@@ -4307,25 +4318,44 @@ final class ChatSession {
         turnLine.removeAll { $0 === w }
         waitingChats = turnLine.map(\.chat)
     }
-    /// Leaving the open chat: a turn waiting in it keeps its place, with the chat's state as it is now (it runs there).
-    private func holdWaitingTurns() {
-        for w in turnLine where w.chat == liveID {
-            w.side = ChatTurnSide(chat: liveID, messages: liveMessages, isStreaming: false, isResuming: false, lastError: nil,
-                                  privateStop: nil, claudeKeyError: false, loadOfferTag: nil, pendingUser: w.question,
-                                  createdAt: createdAt, room: room, workingSet: workingSet, didGenerateTitle: liveDidGenerateTitle,
-                                  task: nil, lastAnswerAtPark: liveMessages.last(where: { $0.role == .assistant })?.id)
-            if let t = w.task, liveTurnTask == t { liveTurnTask = nil }   // Stop in the chat opened never reaches it
-            ChatBoundary.log("a chat was left while its question waited: it keeps its place, for its own chat")
+    /// ★ Review s69c (findings 1, 2, 4) — leaving the open chat: every turn of it still waiting is taken out (nothing is
+    /// sent, now or later; it never starts parked, so it never reads the room, the attachments or the offers of the chat
+    /// opened). An Ask's words aren't lost silently: the chat keeps the app's "Not sent" line naming them (`appOnly`: never
+    /// sent to a model). ↻ / Retry / Continue just end (the answer they would have replaced stays). Called before the
+    /// leaving chat is saved.
+    private func dropWaitingTurns() {
+        let mine = turnLine.filter { $0.chat == liveID }
+        guard !mine.isEmpty, turnChatID == nil else { return }
+        let asks = mine.compactMap(\.notice).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        cancelWaiting(liveID, why: "its chat was left")
+        guard store?.isDeleted(liveID) != true else { return }
+        for q in asks {
+            var m = Message.appNotice(Self.notSentText(q))
+            m.appOnly = true
+            liveMessages.append(m)
         }
     }
+    /// ★ Review s69c — the line left in a chat whose question was taken out when the chat was left while it waited (draft
+    /// wording, T's). A long question is cut at a word, with an ellipsis.
+    nonisolated static func notSentText(_ question: String) -> String {
+        let q = question.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        var short = q
+        if q.count > notSentQuoteLimit {
+            let head = String(q.prefix(notSentQuoteLimit))
+            let cut = head.lastIndex(of: " ").map { String(head[..<$0]) } ?? head
+            short = (cut.count >= notSentQuoteLimit / 2 ? cut : head).trimmingCharacters(in: .whitespaces.union(.punctuationCharacters)) + "…"
+        }
+        return "Not sent: \u{201C}\(short)\u{201D} was waiting for another chat's answer when you left. Ask it again."
+    }
+    nonisolated static let notSentQuoteLimit = 120
     /// Stop on a chat whose turn waits: taken out of the line, nothing sent. True when there was one.
-    @discardableResult func cancelWaiting(_ chat: UUID) -> Bool {
+    @discardableResult func cancelWaiting(_ chat: UUID, why: String = "Stop") -> Bool {
         let mine = turnLine.filter { $0.chat == chat }
         guard !mine.isEmpty else { return false }
         for w in mine { w.cancelled = true; leaveLine(w); w.task?.cancel() }
         if liveID == chat, parked?.chat != chat, mine.contains(where: { $0.question != nil && $0.question == livePendingUser }) { livePendingUser = nil }
         if let t = liveTurnTask, mine.contains(where: { $0.task == t }) { liveTurnTask = nil }
-        ChatBoundary.log("Stop took out a question still waiting: not sent")
+        ChatBoundary.log("a turn still waiting was taken out (\(why)): not sent")
         return true
     }
 
@@ -4494,7 +4524,7 @@ final class ChatSession {
         guard !WalkAway.isAway || !WalkAway.enabled else { return }
         // live-23 (5b) — titles come from the first ANSWERED exchange; a declined turn never titles a chat (T saw
         // "Unable to work with that request"). Until something is answered the chat keeps its fallback title.
-        let answered = Self.withoutDeclined(messages.filter { $0.role != .activity })
+        let answered = Self.withoutDeclined(messages.filter { $0.role != .activity && $0.appOnly != true })   // s69c — not the "Not sent" line
         guard let firstUser = answered.first(where: { $0.role == .user })?.text else { return }
         guard let firstAssistant = answered.first(where: { $0.role == .assistant && $0.isPartial != true })?.text else { return }
         didGenerateTitle = true
@@ -4992,7 +5022,7 @@ extension ChatSession {
     }
 
     /// ★ K3/K4 — "Continue without it": leave out what the stop matched (as its way on says), then ask the question again.
-    func continueWithoutPrivate() async { await bound { await self.continueWithoutPrivateBound() } }   // ★ amend 12-28e — bound to its chat
+    func continueWithoutPrivate() async { await bound(tap: true) { await self.continueWithoutPrivateBound() } }   // ★ amend 12-28e — bound to its chat
     private func continueWithoutPrivateBound() async {
         // ★ Review fix R3-3 — only the stop for the question still waiting, on Claude: anything else is stale (cleared, nothing
         // written, nothing asked).

@@ -466,6 +466,11 @@ enum ModelRouter {
                         debugStubRequests.append(messages)
                         let slow = UserDefaults.standard.integer(forKey: "StubAnswerDelayMS")
                         let token = slow > 0 ? "QZSTUB\(stubAnswerCount) " : ""
+                        // ★ Review s69c — `StubAnswerThinking`: the answer comes with a thought process (the Thought-process
+                        // panel's row: a parked turn's reasoning never shows in the chat opened).
+                        if UserDefaults.standard.bool(forKey: "StubAnswerThinking") {
+                            continuation.yield(.thinking("QZTHINK\(stubAnswerCount) the stub's reasoning. "))
+                        }
                         for w in "\(token)This answer was written by \(who) (stub).".split(separator: " ") {
                             continuation.yield(.answer(String(w) + " ")); try await Task.sleep(for: .milliseconds(slow > 0 ? slow : 30))
                         }

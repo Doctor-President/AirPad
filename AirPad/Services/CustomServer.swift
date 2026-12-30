@@ -42,36 +42,30 @@ enum CustomServer {
 
     // MARK: - Curated downloads (from the Host's catalog manifest, airpad-host 8e1b88e manifest.json)
 
-    /// One curated model, offered for download on either server. Prose, tiers and `recommended` are the Host
-    /// manifest's; each entry carries BOTH names (the Ollama tag and the LM Studio catalog key).
+    /// One curated model, offered for download on either server; each entry carries BOTH names (the Ollama tag and the
+    /// LM Studio catalog key). Fix-up 3 · 1.4 (T 12-29 ~21:42, "Yes"): on a user's own server no model carries AirPad's
+    /// opinion of it: the manifest's `recommended` flag, its blurb (`capability`), its maker · licence · "May decline some
+    /// topics" line (`posture`) and its memory tier (the "For computers with 32 GB of memory or more…" note) are gone from
+    /// this list. A row keeps its name, its size and what AirPad measured (it can see pictures; who writes its first web
+    /// search). The Mac's own catalog (the Host's manifest, `HostCatalog.parse`) is a different list and keeps its copy.
     struct Curated: Sendable, Equatable {
         let ollamaTag: String
         let lmStudioKey: String
         let display: String
         let sizeBytes: Int64       // the Ollama registry build (LM Studio picks its own format per computer)
-        let tier: Int
-        let recommended: Bool
         let tools: Bool
         let thinking: Bool
-        let capability: String
-        let posture: String
 
         func id(for kind: Kind) -> String { kind.isLMStudio ? lmStudioKey : ollamaTag }
     }
 
     static let curated: [Curated] = [
         Curated(ollamaTag: "qwen3:4b-instruct-2507-q4_K_M", lmStudioKey: "qwen/qwen3-4b-2507", display: "Qwen3 4B",
-                sizeBytes: 2_497_293_803, tier: 16, recommended: true, tools: true, thinking: false,
-                capability: "The fast default - quick, direct answers for chat and everyday questions. A real step up from the model your \(RunningOnMac.isMac ? "Mac" : "phone") runs on its own.",
-                posture: "Made by Alibaba (Qwen). Open license (Apache-2.0). May decline some topics."),
+                sizeBytes: 2_497_293_803, tools: true, thinking: false),
         Curated(ollamaTag: "qwen3:8b-q4_K_M", lmStudioKey: "qwen/qwen3-8b", display: "Qwen3 8B",
-                sizeBytes: 5_225_388_164, tier: 16, recommended: false, tools: true, thinking: true,
-                capability: "A larger, more thorough model - slower to answer but stronger on detailed reasoning, long notes, and nuanced questions. Choose it when you want depth over speed.",
-                posture: "Made by Alibaba (Qwen). Open license (Apache-2.0). May decline some topics."),
+                sizeBytes: 5_225_388_164, tools: true, thinking: true),
         Curated(ollamaTag: "qwen3:30b-a3b-instruct-2507-q4_K_M", lmStudioKey: "qwen/qwen3-30b-a3b-2507", display: "Qwen3 30B-A3B",
-                sizeBytes: 18_556_699_186, tier: 32, recommended: false, tools: true, thinking: false,
-                capability: "A big, capable model that stays fast - it only wakes the part it needs for each answer, so you get large-model quality at a smaller model's speed. Good for detailed work, long notes, and using tools in the app.",
-                posture: "Made by Alibaba (Qwen). Open license (Apache-2.0). May decline some topics."),
+                sizeBytes: 18_556_699_186, tools: true, thinking: false),
     ]
 
     static func curated(id: String, kind: Kind) -> Curated? {
@@ -358,31 +352,32 @@ enum CustomServer {
     // MARK: - Adapter: server state → the picker's rows
 
     /// The server's models as the picker's `CatalogModel` rows: installed models in the server's order (curated ones
-    /// wear the Host manifest's name, prose and tier), then the curated models not on it yet (Download; Ollama and
-    /// LM Studio only). Loaded = "installed-loaded" with its window; capabilities are the server's claim, unverified.
+    /// wear the Host manifest's name), then the curated models not on it yet (Download; Ollama and LM Studio only).
+    /// Loaded = "installed-loaded" with its window; capabilities are the server's claim, unverified. 1.4: no row carries
+    /// "recommended", a blurb, a maker/licence line or a memory note (tier 0).
     static func catalogModels(kind: Kind, models: [ServerModel]) -> [CatalogModel] {
         var rows: [CatalogModel] = models.map { m in
             let c = curated(id: m.id, kind: kind)
             return CatalogModel(
                 tag: m.id, display: c?.display ?? m.id,
                 state: m.loaded ? "installed-loaded" : "installed-ejected",
-                sizeBytes: m.sizeBytes, tier: c?.tier ?? 0, recommended: c?.recommended ?? false,
+                sizeBytes: m.sizeBytes, tier: 0, recommended: false,
                 capabilities: [], verified: false, note: "",
                 supportsThinking: m.thinking ?? c?.thinking ?? false, thinkingMeasured: false,
                 thinkingToggleable: false, toggleMeasured: false,
                 supportsTools: m.tools ?? c?.tools ?? false, toolsMeasured: false,
-                capability: c?.capability ?? "", posture: c?.posture ?? "",
+                capability: "", posture: "",
                 contextTokens: m.loaded ? m.contextTokens : nil, machineNoun: "computers", claimsOnly: true,
-                parameterSize: m.parameterSize)
+                parameterSize: m.parameterSize, mixtureOfExperts: m.mixtureOfExperts)
         }
         guard kind.canManage else { return rows }
         for c in curated where !models.contains(where: { $0.id == c.id(for: kind) }) {
             rows.append(CatalogModel(
                 tag: c.id(for: kind), display: c.display, state: "not-installed",
-                sizeBytes: kind.isOllama ? c.sizeBytes : 0, tier: c.tier, recommended: c.recommended,
+                sizeBytes: kind.isOllama ? c.sizeBytes : 0, tier: 0, recommended: false,
                 capabilities: [], verified: false, note: "",
                 supportsThinking: c.thinking, thinkingMeasured: false, thinkingToggleable: false, toggleMeasured: false,
-                supportsTools: c.tools, toolsMeasured: false, capability: c.capability, posture: c.posture,
+                supportsTools: c.tools, toolsMeasured: false, capability: "", posture: "",
                 contextTokens: nil, machineNoun: "computers", claimsOnly: true))
         }
         return rows

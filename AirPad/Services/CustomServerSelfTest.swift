@@ -62,10 +62,16 @@ import Foundation
         let rows = S.catalogModels(kind: .ollama(version: "0.13.2"), models: om2)
         check("rows: installed then the curated not on it", rows.map(\.tag) == ["qwen3:4b-instruct-2507-q4_K_M", "llama3.2:latest",
               "qwen3:8b-q4_K_M", "qwen3:30b-a3b-instruct-2507-q4_K_M"], "\(rows.map(\.tag))")
-        check("rows: curated name + recommended", rows[0].display == "Qwen3 4B" && rows[0].recommended && rows[0].isResident)
+        check("rows: curated name + recommended", rows[0].display == "Qwen3 4B" && rows[0].isResident)
+        // Fix-up 3 · 1.4 — no row of a user's own server carries AirPad's opinion: no "recommended", no blurb, no maker /
+        // licence / "May decline some topics" line, no memory note; installed and download rows alike, both kinds.
+        let lmAll = S.catalogModels(kind: .lmStudio(version: nil), models: lm)
+        check("1.4: no recommended / blurb / maker line / memory note on any server row (Ollama + LM Studio, \(rows.count + lmAll.count) rows)",
+              (rows + lmAll).allSatisfy { !$0.recommended && $0.capability.isEmpty && $0.posture.isEmpty && $0.memoryNote == nil })
+        check("1.4: what stays — the name and the size", rows[0].display == "Qwen3 4B" && rows[2].pickerMeta == "5 GB")
         check("rows: off-list friendly name", rows[1].friendlyName == "Llama 3.2" && !rows[1].isResident && rows[1].isInstalled)
         check("rows: download row", rows[2].state == "not-installed" && rows[2].sizeBytes == 5_225_388_164)
-        check("rows: memory note says computers", rows[3].memoryNote == "For computers with 32 GB of memory or more. Runs best with nothing else loaded.",
+        check("rows: no memory note on the server's 30B (1.4; was \"For computers with 32 GB…\")", rows[3].memoryNote == nil,
               rows[3].memoryNote ?? "nil")
         // Sweep 2b · 1f — the window and the server's thinking / tools claims stay on the model (logic, the recorder) …
         check("rows: window kept on the loaded model only", rows[0].contextTokens == 20_480 && rows[1].contextTokens == nil,
@@ -81,7 +87,7 @@ import Foundation
         let lmRows = S.catalogModels(kind: .lmStudio(version: nil), models: lm)
         check("lm rows: curated key matched, others offered", lmRows.map(\.tag) == ["google/gemma-4-26b-a4b", "qwen/qwen3-4b-2507",
               "qwen/qwen3-8b", "qwen/qwen3-30b-a3b-2507"], "\(lmRows.map(\.tag))")
-        check("lm rows: curated display on the key", lmRows[1].display == "Qwen3 4B" && lmRows[1].recommended)
+        check("lm rows: curated display on the key", lmRows[1].display == "Qwen3 4B" && !lmRows[1].recommended)
         check("lm rows: friendly name from a key", lmRows[0].friendlyName == "Gemma 4 26B-A4B", lmRows[0].friendlyName)
         let gen = S.catalogModels(kind: .openAICompatible, models: [.init(id: "mistral-small")])
         check("generic: list only, no downloads", gen.map(\.tag) == ["mistral-small"])
@@ -148,8 +154,11 @@ import Foundation
         check("unreachable wording", S.ServerError.unreachable(host: S.hostLabel(e1)).errorDescription == "Can't reach the server at 192.0.2.10:11434.")
         check("can't connect → unreachable", (S.transport(URLError(.cannotConnectToHost), endpoint: e2) as? S.ServerError) == .unreachable(host: "192.0.2.11:1234"))
         check("401 → token line", S.httpRefusal(status: 401, body: Data(), endpoint: e2).errorDescription?.hasPrefix("The server at 192.0.2.11:1234 needs an API token") == true)
-        check("curated: 3–5, both names each", (3...5).contains(S.curated.count) && S.curated.allSatisfy { !$0.ollamaTag.isEmpty && $0.lmStudioKey.contains("/") }
-              && S.curated.filter(\.recommended).count == 1)
+        check("curated: 3–5, both names each", (3...5).contains(S.curated.count) && S.curated.allSatisfy { !$0.ollamaTag.isEmpty && $0.lmStudioKey.contains("/") })
+        // 1.4 CONTROL — the Mac's own catalog (the Host's manifest, a different list) still carries its recommended flag and copy.
+        let hostDoc = #"{"models":[{"tag":"qwen3:4b","display":"Qwen3 4B","state":"installed-loaded","recommended":true,"tier":16,"copy":{"capability":"Fast.","posture":"Made by Alibaba (Qwen)."}}]}"#
+        let host = HostCatalog.parse(d(hostDoc))
+        check("1.4 CONTROL: the Mac's catalog keeps recommended + its copy", host.first?.recommended == true && host.first?.posture == "Made by Alibaba (Qwen).")
 
         return fails.isEmpty ? "PASS \(ran)/\(ran)" : "FAIL \(fails.count)/\(ran)\n" + fails.joined(separator: "\n")
     }

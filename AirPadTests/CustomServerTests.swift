@@ -43,7 +43,8 @@ final class CustomServerTests: XCTestCase {
         XCTAssertEqual(rows.first?.display, "Qwen3 4B")
         XCTAssertEqual(rows.first?.contextLine, "Context 20,480 tokens")
         XCTAssertEqual(rows.filter { $0.state == "not-installed" }.map(\.tag), ["qwen3:8b-q4_K_M", "qwen3:30b-a3b-instruct-2507-q4_K_M"])
-        XCTAssertEqual(rows.last?.memoryNote, "For computers with 32 GB of memory or more. Runs best with nothing else loaded.")
+        XCTAssertNil(rows.last?.memoryNote, "fix-up 3 · 1.4: no memory note on a user's own server")
+        XCTAssertTrue(rows.allSatisfy { !$0.recommended && $0.capability.isEmpty && $0.posture.isEmpty })
         XCTAssertEqual(CustomServer.catalogModels(kind: .openAICompatible, models: [.init(id: "x")]).count, 1, "no downloads on a generic server")
     }
 

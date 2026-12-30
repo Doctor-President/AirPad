@@ -1035,6 +1035,14 @@ struct LibrarianSurface: View {
                         .opacity(titleCollapseOpacity)
                         .allowsHitTesting(false)
                 }
+                // ★ Fix-up 3 (1.6, T's design) — the chat's ••• at the top right: Rename · Pin to entry… · Copy chat · Delete.
+                // Always there (the title beside it fades in on scroll); where it sits is a draft for T.
+                if isViewingActiveChat && !isMacColumn {
+                    ChatMoreMenu(session: router.chat)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.trailing, 4)
+                        .padding(.top, 2)
+                }
             }
             .padding(.bottom, isViewingActiveChat ? 4 : 14)
             .contentShape(Rectangle())
@@ -1232,6 +1240,13 @@ struct LibrarianSurface: View {
         .appSheet(isPresented: $showingLibrarianPinSheet) {
             PinChatSheet(chatID: router.chat.id).environment(store)
         }
+        // ★ Fix-up 3 (1.6) — the chat actions of every list of chats and of the chat's ••• (ChatActions.swift). A chat on
+        // screen that is deleted goes back to the launcher.
+        .chatActionsHost(onOpen: { openChat($0) }, onDeletedOpenChat: {
+            isViewingActiveChat = false
+            showingChatHistory = false
+            if !isMacColumn { panelModel.dropToHalf(animated: true) }
+        })
         .appSheet(item: macSettingsAsPanel) { presentation in
             SettingsView(initialAnchor: presentation.anchor)
         }
@@ -2203,7 +2218,7 @@ struct LibrarianSurface: View {
                 sendEnabled: sendIsEnabled(librarian: librarian),
                 onSend: { sendAsk(librarian: librarian) },
                 dictationToken: "ask",
-                isAnswering: router.chat.isStreaming,
+                isAnswering: router.chat.isOwnTurnBusy,   // ★ fix-up 3 (9) — Stop also during the library read
                 onStop: { router.chat.stopAnswer() }
             )
             .frame(height: askLineHeight)
@@ -2390,6 +2405,7 @@ struct LibrarianSurface: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .chatRowMenu(chat)   // ★ fix-up 3 (1.6) — the long-press menu of every list of chats
         .accessibilityIdentifier("librarian.recentChat")
     }
 
@@ -2931,6 +2947,7 @@ struct LibrarianSurface: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .chatRowMenu(chat)   // ★ fix-up 3 (1.6) — the long-press / right-click menu of every list of chats
                         .accessibilityIdentifier("macLibrarianRecentChat")
                     }
                     Button { showChatHistory() } label: {   // G5 — the history, in the panel

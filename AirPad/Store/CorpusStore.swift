@@ -1527,6 +1527,10 @@ final class CorpusStore {
             if ProcessInfo.processInfo.arguments.contains("-ChatTableSelfTest") {
                 NSLog("%@", ChatTableSelfTest.run())
             }
+            // ★ Fix-up 3 (1.7) — Copy chat: every turn in order once, the lines under answers, nothing the screen doesn't show.
+            if ProcessInfo.processInfo.arguments.contains("-ChatCopySelfTest") {
+                SelfTestOut.log("ChatCopySelfTest", await ChatCopySelfTest.run(store: self))
+            }
             // live-13 (1) — Done saves what the recorder showed, on every tier (tier 3 driven by injected results).
             if ProcessInfo.processInfo.arguments.contains("-RecorderSaveSelfTest") {
                 NSLog("%@", await RecorderSaveSelfTest.run())

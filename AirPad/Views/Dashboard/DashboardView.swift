@@ -547,6 +547,7 @@ struct DashboardView: View {
     private var headerPill: some View {
         HStack(spacing: 2) {
             pillIcon("bubble.left.and.bubble.right.fill", size: 16) { router.requestChatPanel(.history) }   // Part H — All chats, in the Librarian
+                .accessibilityIdentifier("dashboard.chats")   // fix-up 3 (L5) — the UI test finds the Dashboard's chats
             pillIcon("line.3.horizontal", size: 16) { showMenu = true }   // 1.1-A (A1) — the menu, not Settings directly
                 .accessibilityLabel("Menu")
                 .accessibilityIdentifier("dashboard.menu")

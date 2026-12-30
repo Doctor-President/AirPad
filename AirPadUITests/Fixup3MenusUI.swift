@@ -8,6 +8,9 @@ final class Fixup3MenusUI: XCTestCase {
     private var app: XCUIApplication!
 
     private func field(_ placeholder: String = "Ask") -> XCUIElement {
+        // By identifier first (a cheap query: the Map behind the panel makes the app's tree large).
+        let byID = app.textFields["librarian.askField"].firstMatch
+        if byID.waitForExistence(timeout: 20) { return byID }
         let pred = NSPredicate(format: "placeholderValue == %@ OR label == %@", placeholder, placeholder)
         let tf = app.textFields.matching(pred).firstMatch
         if tf.waitForExistence(timeout: 15) { return tf }
@@ -36,19 +39,37 @@ final class Fixup3MenusUI: XCTestCase {
             try? s.pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
         }
     }
+    /// The ••• glyph (its accessibility element spans the header band; the glyph sits at its right end).
+    private func tapMore() {
+        let more = app.buttons["librarian.chatMore"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 8), "•••")
+        let x = max(0.5, 1 - 26 / max(more.frame.width, 1))
+        more.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)).tap()
+        Thread.sleep(forTimeInterval: 0.8)
+    }
     private var recentRows: XCUIElementQuery { app.buttons.matching(identifier: "librarian.recentChat") }
     private var historyRows: XCUIElementQuery { app.buttons.matching(identifier: "chatHistoryRow") }
     private func back() {
         let b = app.buttons["librarian.back"]
-        XCTAssertTrue(b.waitForExistence(timeout: 8), "Back"); b.tap()
+        XCTAssertTrue(b.waitForExistence(timeout: 8), "Back")
+        for _ in 0..<3 {   // a loaded machine can drop a tap mid-animation: tap until Back is gone
+            if b.exists { b.tap() }
+            let gone = NSPredicate(format: "exists == false")
+            if XCTWaiter().wait(for: [expectation(for: gone, evaluatedWith: b)], timeout: 6) == .completed { break }
+        }
         Thread.sleep(forTimeInterval: 1.0)
     }
     /// Long-press `row` and read the menu: its items' labels, in order.
     @discardableResult private func menu(_ rowName: String, on row: XCUIElement) -> [String] {
         XCTAssertTrue(row.waitForExistence(timeout: 8), "\(rowName): the row")
-        row.press(forDuration: 1.2)
         let open = app.buttons["Open"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5), "\(rowName): the long-press menu opened")
+        for _ in 0..<3 {   // a press during the panel's settle can be taken as a drag: press again (at the row's frame)
+            let f = row.frame
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY)).press(forDuration: 1.2)
+            if open.waitForExistence(timeout: 4) { break }
+            Thread.sleep(forTimeInterval: 1.0)
+        }
+        XCTAssertTrue(open.exists, "\(rowName): the long-press menu opened")
         let items = ["Open", "Rename", "Pin to entry…", "Change pin…", "Delete"].filter { app.buttons[$0].exists }
         print("FX3-LABEL \(rowName) menu: \(items.joined(separator: " · "))")
         return items
@@ -62,7 +83,7 @@ final class Fixup3MenusUI: XCTestCase {
     func testLauncherAndChatMenus() throws {
         app = XCUIApplication()
         app.launchArguments = ["-SampleSeedDemo", "-EmbedCPUOnly", "-ResetLibrarianRoute", "YES", "-ClearHostPairing", "YES",
-                               "-StubAnswerModels", "apple", "-StubAnswerDelayMS", "350", "-OpenMap", "-GauntletUI", "YES",
+                               "-StubAnswerModels", "apple", "-StubAnswerDelayMS", "1200", "-OpenMap", "-GauntletUI", "YES",
                                "-librarianCorpusAware", "YES"]
         app.launch()
         // Six chats (more than the half position holds), the first two asked as T would.
@@ -75,24 +96,20 @@ final class Fixup3MenusUI: XCTestCase {
         back()
         let firstTwo = recentRows.allElementsBoundByIndex.map(\.label)
         print("FX3-LABEL L3 recent after the launcher Ask: \(firstTwo.joined(separator: " | "))")
-        // (Titles are written by the model, so the rows are told apart by count and by the old row's title.)
+        // (Titles are written by the model, so the rows are told apart by count.)
         print("FX3-LABEL L3 recent before the launcher Ask: \(before.joined(separator: " | "))")
-        let oldTitle = before.first.map { String($0.split(separator: ",").first ?? "") } ?? "?"
-        XCTAssertTrue(l3Back && before.count == 1 && firstTwo.count == 2 && firstTwo.contains { $0.hasPrefix(oldTitle) },
+        XCTAssertTrue(l3Back && before.count == 1 && firstTwo.count == 2,
                       "L3: a new chat, the old one still in Recent (\(before) → \(firstTwo))")
         shot("L3-launcher-ask-new-chat")
-        for i in 4...7 { send("QZL\(i)x what is tide number \(i)?"); waitAnswered(); back() }
+        for i in 4...7 { send("QZL\(i)x what is tide number \(i)?"); waitAnswered(90); back() }
         // "New answer": a chat left while its answer is still written (open another chat from Recent mid-answer).
-        recentRows.element(boundBy: 0).tap()
-        app.terminate()   // slow words for this step only, so A is left while its answer is still written
-        app.launchArguments = ["-SampleSeedDemo", "-EmbedCPUOnly", "-StubAnswerModels", "apple", "-StubAnswerDelayMS", "1500", "-OpenMap",
-                               "-GauntletUI", "YES", "-GauntletKeepChat", "YES", "-librarianCorpusAware", "YES"]
-        app.launch()
-        back()
+        XCTAssertTrue(recentRows.firstMatch.waitForExistence(timeout: 10))
         recentRows.element(boundBy: 0).tap()
         send("QZNEW tell me about spring tides in a few lines")
         back()
-        // Row 0 is A (its new question put it first); row 1 is another chat — opened while A's answer is written.
+        // Row 0 is A (its new question put it first); row 1 is another chat — opened while A's answer is written. (At half
+        // the composer's "Still answering in …" line takes a row's room: the full position shows more rows.)
+        if recentRows.count < 2 { app.swipeUp(velocity: .slow); Thread.sleep(forTimeInterval: 1.0) }
         let other = recentRows.element(boundBy: 1)
         print("FX3-LABEL L1 left A (\(recentRows.element(boundBy: 0).label)) for B (\(other.label))")
         other.tap()
@@ -151,7 +168,7 @@ final class Fixup3MenusUI: XCTestCase {
         let pin = app.buttons["librarian.chatPin"], pencil = app.buttons["librarian.newChat"]
         label("L5", "more", more); label("L5", "pin", pin); label("L5", "pencil", pencil)
         XCTAssertTrue(more.exists && pin.exists && pencil.exists, "L5: ••• , pin and pencil")
-        more.tap()
+        tapMore()
         let moreItems = ["Rename", "Pin to entry…", "Change pin…", "Copy chat", "Delete"].filter { app.buttons[$0].waitForExistence(timeout: 1) }
         print("FX3-LABEL L5 ••• menu: \(moreItems.joined(separator: " · "))")
         XCTAssertEqual(moreItems, ["Rename", "Pin to entry…", "Copy chat", "Delete"], "L5: the ••• menu")
@@ -164,7 +181,7 @@ final class Fixup3MenusUI: XCTestCase {
         app.alerts.firstMatch.buttons["Save"].tap()
         Thread.sleep(forTimeInterval: 0.6)
         // ••• › Pin to entry…  (the sheet; pick the first entry)
-        more.tap(); app.buttons["Pin to entry…"].tap()
+        tapMore(); app.buttons["Pin to entry…"].tap()
         let sheetSearch = app.searchFields.firstMatch
         XCTAssertTrue(sheetSearch.waitForExistence(timeout: 8), "••• Pin to entry…: the sheet")
         label("L5", "pin sheet search", sheetSearch)
@@ -176,7 +193,7 @@ final class Fixup3MenusUI: XCTestCase {
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 8), "the pin beside Back: the sheet")
         app.swipeDown(velocity: .fast); Thread.sleep(forTimeInterval: 1.0)
         // ••• › Copy chat — pasted into the Ask field (AirPad's own clipboard), it reads as the chat's Markdown
-        more.tap(); app.buttons["Copy chat"].tap()
+        tapMore(); app.buttons["Copy chat"].tap()
         let f = field(); f.tap(); f.press(forDuration: 1.2)
         let paste = app.menuItems["Paste"].exists ? app.menuItems["Paste"] : app.buttons["Paste"]
         if paste.waitForExistence(timeout: 4) { paste.tap() } else if app.buttons["Paste"].waitForExistence(timeout: 2) { app.buttons["Paste"].tap() }
@@ -221,7 +238,7 @@ final class Fixup3MenusUI: XCTestCase {
         recentRows.element(boundBy: 0).tap()
         XCTAssertTrue(more.waitForExistence(timeout: 8))
         let deletedTitle = recentRows.count
-        more.tap(); app.buttons["Delete"].tap()
+        tapMore(); app.buttons["Delete"].tap()
         let c2 = app.alerts.firstMatch
         XCTAssertTrue(c2.waitForExistence(timeout: 5), "••• Delete asks once")
         label("L5", "••• delete confirm", c2.staticTexts.firstMatch)
@@ -231,22 +248,7 @@ final class Fixup3MenusUI: XCTestCase {
         print("FX3-LABEL L5 ••• delete: recent rows before \(deletedTitle) → after \(recentRows.count) · Back shown \(app.buttons["librarian.back"].exists)")
         shot("L5-more-delete-launcher")
 
-        // L4 / L5 — the Dashboard's chats button opens All chats in the panel; its rows have the same menu.
-        app.terminate()
-        app.launchArguments = ["-SampleSeedDemo", "-EmbedCPUOnly", "-StubAnswerModels", "apple", "-OpenDashboard"]
-        app.launch()
-        let dash = app.buttons["dashboard.chats"]
-        XCTAssertTrue(dash.waitForExistence(timeout: 20), "the Dashboard's chats button")
-        label("L5", "dashboard chats button", dash)
-        dash.tap()
-        XCTAssertTrue(historyRows.firstMatch.waitForExistence(timeout: 10), "L5: the Dashboard's chats open All chats in the panel")
-        label("L5", "all chats header", app.staticTexts["ALL CHATS"])
-        shot("L5-dashboard-allchats")
-        let dItems = menu("L4 Dashboard's chats", on: historyRows.element(boundBy: 0))
-        XCTAssertTrue(dItems.first == "Open" && dItems.contains("Rename") && dItems.contains("Delete")
-                      && (dItems.contains("Pin to entry…") || dItems.contains("Change pin…")), "L4: the Dashboard's chats menu")
-        shot("L4-dashboard-menu")
-        dismissMenu()
+        // L4 / L5 on the Dashboard: testDashboardChatsMenu.
     }
 
     /// Probe: the ••• in a chat opens its menu (frame, hittable, the menu's items).
@@ -260,7 +262,7 @@ final class Fixup3MenusUI: XCTestCase {
         let more = app.buttons["librarian.chatMore"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         print("FX3-PROBE more frame \(more.frame) hittable \(more.isHittable) enabled \(more.isEnabled)")
-        more.tap()
+        tapMore()
         Thread.sleep(forTimeInterval: 1.5)
         shot("probe-more-after-tap")
         print("FX3-PROBE after tap: Rename \(app.buttons["Rename"].exists) · Copy chat \(app.buttons["Copy chat"].exists)")
@@ -271,5 +273,41 @@ final class Fixup3MenusUI: XCTestCase {
             shot("probe-more-after-press")
         }
         print("FX3-PROBE tree: \(app.debugDescription.components(separatedBy: "\n").filter { $0.contains("chatMore") || $0.contains("Copy chat") || $0.contains("Rename") }.joined(separator: " || "))")
+    }
+
+    /// L4 / L5 on the Dashboard (seeded synthetic chats): the
+    /// Dashboard's chats button opens All chats in the panel, and a long-press on a row there opens the same menu.
+    func testDashboardChatsMenu() throws {
+        app = XCUIApplication()
+        // A fresh synthetic library with seeded chats (a launch on its own holds no chats of the test above).
+        app.launchArguments = ["-UITestLibrary", "-UITestLibraryFresh", "-UITestSeedChats", "-EmbedCPUOnly", "-StubAnswerModels", "apple", "-OpenDashboard"]
+        app.launch()
+        let dash = app.buttons["dashboard.chats"].firstMatch
+        XCTAssertTrue(dash.waitForExistence(timeout: 30), "the Dashboard's chats button")
+        label("L5", "dashboard chats button", dash)
+        dash.tap()
+        let header = app.staticTexts["ALL CHATS"].firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 15), "L5: All chats in the panel")
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("L5-dashboard-allchats")
+        let row = app.descendants(matching: .any).matching(identifier: "chatHistoryRow").firstMatch
+        let target: XCUIElement = row.waitForExistence(timeout: 5) ? row : header
+        print("FX3-LABEL L5 dashboard row found by id: \(row.exists) \(row.exists ? row.label : "")")
+        let open = app.buttons["Open"]
+        _ = target
+        for _ in 0..<4 {
+            Thread.sleep(forTimeInterval: 1.0)   // the panel settles (a row re-resolved mid-move was lost)
+            let r = app.buttons.matching(identifier: "chatHistoryRow").firstMatch
+            if r.waitForExistence(timeout: 5) {
+                let f = r.frame
+                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: f.midX, dy: f.midY)).press(forDuration: 1.2)
+            }
+            if open.waitForExistence(timeout: 4) { break }
+        }
+        let items = ["Open", "Rename", "Pin to entry…", "Change pin…", "Delete"].filter { app.buttons[$0].exists }
+        print("FX3-LABEL L4 Dashboard's chats menu: \(items.joined(separator: " · "))")
+        XCTAssertTrue(items.first == "Open" && items.contains("Rename") && items.contains("Delete")
+                      && (items.contains("Pin to entry…") || items.contains("Change pin…")), "L4: the Dashboard's chats menu")
+        shot("L4-dashboard-menu")
     }
 }

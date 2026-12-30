@@ -320,6 +320,11 @@ final class ChatSession {
     @ObservationIgnored private var noticeContinuation: CheckedContinuation<NoticeChoice, Never>?
     func awaitPrivateNotice() async -> NoticeChoice {
         if inParkedTurn { return .cancel }
+        #if DEBUG
+        // Self-tests that drive turns with no screen (CloudKeys' parts, the canary): the notice is taken as answered
+        // "Keep going", so they send as before this fix. The fx3p rows that test the wait turn it off.
+        if UserDefaults.standard.string(forKey: "PrivateNoticeAuto") == "keep" { return .keepGoing }
+        #endif
         return await withTaskCancellationHandler {
             await withCheckedContinuation { c in
                 noticeContinuation = c

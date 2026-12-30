@@ -69,7 +69,7 @@ struct ModelDocument: Sendable, Equatable {
         }
         var d = ModelDocument(name: url.lastPathComponent, kind: ext == "pdf" ? .pdf : .text, data: data, text: text,
                               pageCount: x?.pageCount, sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
-        d.filledFields = form.lines.count
+        d.filledFields = form.lines.count + max(0, form.unnamed.count - 1)   // fix-up 3: the unnamed boxes' one line counts each box
         d.unreadableFields = form.unreadable
         if !form.lines.isEmpty { d.formText = formHeader + form.lines.joined(separator: "\n") }
         return d
@@ -82,15 +82,17 @@ struct ModelDocument: Sendable, Equatable {
         guard filledFields > 0, !formText.isEmpty else { return 0 }
         var used = Self.formHeader.count
         var n = 0
-        for line in formText.dropFirst(Self.formHeader.count).split(separator: "\n", omittingEmptySubsequences: false) {
+        let lines = formText.dropFirst(Self.formHeader.count).split(separator: "\n", omittingEmptySubsequences: false)
+        for line in lines {
             used += line.count + (n == 0 ? 0 : 1)
             if used > maxChars { break }
             n += 1
         }
-        return min(n, filledFields)
+        // Fix-up 3 — the unnamed boxes are one line at the end: every field fits when every line does.
+        return n == lines.count ? filledFields : min(n, filledFields)
     }
 
-    struct FormRead { var lines: [String] = []; var unreadable = 0 }
+    struct FormRead { var lines: [String] = []; var unreadable = 0; var unnamed: [(radio: Bool, heading: String?)] = [] }
     /// Each filled-in field as "Label: value" (text, choice, a ticked box, a chosen radio button), in page order. Empty
     /// fields are left out. A signature field, or a form PDFKit can't open (XFA, a form with no fields to read), counts
     /// as unreadable.
@@ -102,6 +104,7 @@ struct ModelDocument: Sendable, Equatable {
         for i in 0..<doc.pageCount {
             guard let page = doc.page(at: i) else { continue }
             let onPage = page.annotations.filter { $0.type == "Widget" }
+            var pageRuns: [TextRun]?
             for a in onPage {
                 widgets += 1
                 var value: String?
@@ -124,11 +127,24 @@ struct ModelDocument: Sendable, Equatable {
                     out.unreadable += 1
                 }
                 guard let v = value, !v.isEmpty else { continue }
-                let label = Self.fieldLabel(a, page: page, widgets: onPage)   // only for a filled field (one selection each)
+                // ★ Fix-up 3 (2.7, T's check C3: six ticked boxes reached Apple's model as "A box with no label", each with a
+                // heading) — a box's name is looked for in the printed words around it (`boxLabel`); a box with none is
+                // counted, and the count goes once at the end instead of a line per box.
+                let named = a.widgetFieldType == .button ? Self.boxLabel(a, page: page, widgets: onPage, runs: { if pageRuns == nil { pageRuns = runs(page) }; return pageRuns! }()) : nil
+                if a.widgetFieldType == .button, named == nil {
+                    let key = (a.fieldName ?? "") + "\u{1F}" + a.buttonWidgetStateString
+                    if a.fieldName == nil || seen.insert(key).inserted {
+                        out.unnamed.append((radio: a.widgetControlType == .radioButtonControl,
+                                            heading: Self.headingAbove(a, page: page, widgets: onPage)))
+                    }
+                    continue
+                }
+                let label = named?.label ?? Self.fieldLabel(a, page: page, widgets: onPage)   // only for a filled field (one selection each)
                 var line = "\(label): \(v)"
                 // Part I (3, T's check 12-27 step 9) — a box says which heading it sits under, so a small model doesn't guess the
-                // section ("Dogs: ticked (under “Which animals have you kept before?”)").
-                let heading = a.widgetFieldType == .button ? Self.headingAbove(a, page: page, widgets: onPage) : nil
+                // section ("Dogs: ticked (under “Which animals have you kept before?”)"). A box named from a grid's row and
+                // column words already says where it is.
+                let heading = a.widgetFieldType == .button && named?.grid != true ? Self.headingAbove(a, page: page, widgets: onPage) : nil
                 // Review: a box or radio button whose tooltip is its group's question ("Filing status") says which option
                 // was chosen from the words beside it: "Filing status: Single", "Animals kept: Dogs (ticked)".
                 if a.widgetFieldType == .button, let tu = Self.tooltip(a), let beside = Self.printedLabel(a, page: page, widgets: onPage),
@@ -150,7 +166,101 @@ struct ModelDocument: Sendable, Equatable {
         }
         // An XFA form keeps its fields outside the PDF's own form: nothing above can see them.
         if widgets == 0, data.range(of: Data("/XFA".utf8)) != nil { out.unreadable += 1 }
+        if let line = unnamedLine(out.unnamed) { out.lines.append(line) }
         return out
+    }
+    /// Fix-up 3 (2.7) — the boxes no words name, said once (draft wording, T's): "2 ticked boxes have no printed label
+    /// (under “Office use”)." With headings that differ, how many sit under each.
+    static func unnamedLine(_ unnamed: [(radio: Bool, heading: String?)]) -> String? {
+        guard !unnamed.isEmpty else { return nil }
+        func part(_ items: [(radio: Bool, heading: String?)], radio: Bool) -> String? {
+            let n = items.filter { $0.radio == radio }.count
+            guard n > 0 else { return nil }
+            let what = radio ? (n == 1 ? "chosen option has" : "chosen options have") : (n == 1 ? "ticked box has" : "ticked boxes have")
+            return "\(n) \(what) no printed label"
+        }
+        let head = [part(unnamed, radio: false), part(unnamed, radio: true)].compactMap { $0 }.joined(separator: "; ")
+        var order: [String] = [], counts: [String: Int] = [:]
+        for u in unnamed { if let h = u.heading { if counts[h] == nil { order.append(h) }; counts[h, default: 0] += 1 } }
+        let under: String
+        if order.count == 1, counts[order[0]] == unnamed.count { under = " (under “\(order[0])”)" }
+        else if !order.isEmpty { under = " (" + order.map { "\(counts[$0]!) under “\($0)”" }.joined(separator: ", ") + ")" }
+        else { under = "" }
+        return head + under + "."
+    }
+
+    /// Fix-up 3 (2.7) — a run of printed words on a page and where it sits (PDF points). Words closer than about half
+    /// their height join one run; a wider gap ("Never    Sometimes") starts another.
+    struct TextRun: Equatable { var text: String; var rect: CGRect }
+    static func runs(_ page: PDFPage) -> [TextRun] {
+        guard let s = page.string, !s.isEmpty, let re = try? NSRegularExpression(pattern: #"\S+"#) else { return [] }
+        let ns = s as NSString
+        var out: [TextRun] = []
+        for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            // A word's place from its own selection (`characterBounds(at:)` drifts by one at every line break).
+            guard let sel = page.selection(for: m.range) else { continue }
+            let r = sel.bounds(for: page)
+            guard !r.isNull, r.width > 0, r.height > 0 else { continue }
+            let word = ns.substring(with: m.range)
+            if var last = out.last, abs(last.rect.midY - r.midY) < min(last.rect.height, r.height) * 0.5,
+               r.minX >= last.rect.maxX - 1, r.minX - last.rect.maxX < min(last.rect.height, r.height) * 0.6 {
+                last.text += " " + word; last.rect = last.rect.union(r); out[out.count - 1] = last
+            } else {
+                out.append(TextRun(text: word, rect: r))
+            }
+        }
+        return out.map { TextRun(text: clean($0.text).trimmingCharacters(in: CharacterSet(charactersIn: ":*").union(.whitespaces)), rect: $0.rect) }
+            .filter { !$0.text.isEmpty }
+    }
+
+    /// ★ Fix-up 3 (2.7) — the words a person reads for a box (or a radio button), or nil when the page gives none. In order:
+    /// its tooltip (`/TU`, a parent field's too; never a tool's numbering); the printed words on its line, right of it up to
+    /// the next field, else left of it; on a grid, the row's words at the left and the column's words above ("Headaches:
+    /// Sometimes"); the words printed just above or below it, starting at the box (a scale's "Fair"); its own name when that
+    /// is a word; its export value when that is a word ("Vegetarian", never "Yes", "On" or a number). `grid` is true for
+    /// a row-and-column name (it already says where the box is, so no heading goes with it).
+    static func boxLabel(_ a: PDFAnnotation, page: PDFPage, widgets: [PDFAnnotation], runs: [TextRun]) -> (label: String, grid: Bool)? {
+        if let t = tooltip(a) { return (t, false) }
+        let b = a.bounds
+        func cut(_ s: String) -> String { s.count > 80 ? String(s.prefix(80)) + "…" : s }
+        func onLine(_ r: CGRect) -> Bool { abs(r.midY - b.midY) < max(b.height, r.height) * 0.6 }
+        let row = widgets.filter { $0 !== a && onLine($0.bounds) }
+        let line = runs.filter { onLine($0.rect) }
+        // The words on its line: right of it up to the next field, else left of it back to the field before.
+        let nextX = row.map(\.bounds.minX).filter { $0 > b.maxX }.min() ?? .greatestFiniteMagnitude
+        if let r = line.filter({ $0.rect.minX >= b.maxX - 1 && $0.rect.minX < min(nextX, b.maxX + 260) }).min(by: { $0.rect.minX < $1.rect.minX }) {
+            return (cut(r.text), false)
+        }
+        let prevX = row.map(\.bounds.maxX).filter { $0 < b.minX }.max() ?? -.greatestFiniteMagnitude
+        if let r = line.filter({ $0.rect.maxX <= b.minX + 1 && $0.rect.maxX > max(prevX, b.minX - 200) }).max(by: { $0.rect.maxX < $1.rect.maxX }) {
+            return (cut(r.text), false)
+        }
+        // A grid: the row's words left of its first field, and the column's words straight above (past other rows' fields).
+        let firstX = (row.map(\.bounds.minX) + [b.minX]).min() ?? b.minX
+        let rowWords = line.filter { $0.rect.maxX <= firstX + 1 }.max(by: { $0.rect.maxX < $1.rect.maxX })
+        let column = runs.filter { $0.rect.minY >= b.maxY - 1 && $0.rect.minY < b.maxY + 120
+            && $0.rect.minX < b.maxX + 4 && $0.rect.maxX > b.minX - 4 && $0.rect.width < 160 }
+            .min(by: { $0.rect.minY < $1.rect.minY })
+        if let rw = rowWords {
+            // A column word counts only when no line of words lies between it and the box (else it is a heading further up).
+            if let c = column, !runs.contains(where: { $0.rect.minY > b.maxY - 1 && $0.rect.maxY < c.rect.minY && $0.rect.minX < b.maxX + 4 && $0.rect.maxX > b.minX - 4 }) {
+                return (cut(rw.text + " — " + c.text), true)
+            }
+            return (cut(rw.text), false)
+        }
+        // Words printed just above or below the box, starting at it.
+        let gap = max(b.height, 12)
+        let near = runs.filter { $0.rect.minX >= b.minX - 12 && $0.rect.minX <= b.maxX + 40
+            && (($0.rect.minY >= b.maxY - 2 && $0.rect.minY - b.maxY <= gap) || ($0.rect.maxY <= b.minY + 2 && b.minY - $0.rect.maxY <= gap)) }
+            .filter { r in !widgets.contains { $0 !== a && !onLine($0.bounds) && $0.bounds.intersects(r.rect.union(b)) } }   // no field between
+            .min(by: { min(abs($0.rect.minY - b.maxY), abs(b.minY - $0.rect.maxY)) < min(abs($1.rect.minY - b.maxY), abs(b.minY - $1.rect.maxY)) })
+        if let r = near { return (cut(r.text), false) }
+        let short = shortName(a.fieldName ?? "")
+        if !isGenericName(short), short != "Field" { return (short, false) }
+        let st = clean(a.buttonWidgetStateString)
+        if st.count >= 2, st.rangeOfCharacter(from: .letters) != nil, !isGenericName(st),
+           !["yes", "on", "off", "true", "checked", "x", "ok"].contains(st.lowercased()), Int(st) == nil { return (st, false) }
+        return nil
     }
     /// Fix-up 2 (A4, T's check 12-23: ticked boxes reached the model as "c1_11[0]", so it could only list numbers) — the
     /// words a person reads for a field: its tooltip (`/TU`, where the form's author wrote one), else the printed words

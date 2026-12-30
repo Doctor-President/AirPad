@@ -3180,6 +3180,9 @@ final class ChatSession {
     /// Part C — a question that reached for the library while it was off for this chat: the app's notice under the
     /// answer (draft wording, T's), with the way to turn it on.
     static let libraryOffNoticeText = "That looks like it's in your library, and library access is off for this chat. Turn it on and I'll look."
+    /// ★ Fix-up 3 (2.5, T's check S2 item 4: he took the notice for the model's words) — the line under it says the app wrote
+    /// it, and why (draft wording, T's).
+    static let libraryOffNoticeNote = "Written by AirPad, not the model: your message looked like it was about your library."
     /// An app-written line under the last answer (never the model's words).
     func appendAppNoticeLine(_ text: String) {
         messages.append(Message.appNotice(text))
@@ -3188,7 +3191,9 @@ final class ChatSession {
     func appendLibraryOffNotice() {
         // Walk fix g5 — when Claude has just answered, the notice is a line under its answer, not a second answer.
         if noteUnderClaudeAnswer(Self.libraryOffLineUnderClaude) { return }
-        messages.append(Message.appNotice(Self.libraryOffNoticeText))
+        var notice = Message.appNotice(Self.libraryOffNoticeText)
+        notice.appNote = Self.libraryOffNoticeNote   // fix-up 3 (2.5)
+        messages.append(notice)
         flush()
     }
     /// Walk fix h — an app line after a Claude answer: under that answer (`appNote`, a second line on a new line), never a
@@ -3208,12 +3213,13 @@ final class ChatSession {
     /// Walk fix g5 — the library-off notice as a line under Claude's answer (draft wording, T's).
     static let libraryOffLineUnderClaude = "Library access is off for this chat, so Claude didn't look in your library. Turn it on to let it look."
 
-    func appendLibraryNotice(userText: String, text: String) {
+    func appendLibraryNotice(userText: String, text: String, note: String? = nil) {
         let q = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !isStreaming else { return }
         lastError = nil; privateStop = nil   // review fix R3-3: a new turn ends a stale stop
         messages.append(Message(role: .user, text: q))
-        let answer = Message.appNotice(text)
+        var answer = Message.appNotice(text)
+        answer.appNote = note   // fix-up 3 (2.5): the line under it, on screen only (never in what a model is sent)
         messages.append(answer)
         pendingUser = nil
         flush()

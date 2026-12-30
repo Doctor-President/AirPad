@@ -829,7 +829,7 @@ final class LibrarianState {
             if !webInstead, !askWithoutLibrary, !wantsWeb,
                await questionReachesLibrary(query: query, store: store, held: heldEntries(chat, store: store)) {
                 Self.logGeneralTurn(query: query, scope: selectedScope, tool: "library-off-notice", retry: false, store: store)
-                chat.appendLibraryNotice(userText: query, text: ChatSession.libraryOffNoticeText)
+                chat.appendLibraryNotice(userText: query, text: ChatSession.libraryOffNoticeText, note: ChatSession.libraryOffNoticeNote)
                 return
             }
             await webOrPlainTurn(query: query, store: store, chat: chat)
@@ -1481,6 +1481,34 @@ final class LibrarianState {
         return patterns.contains { q.range(of: $0, options: .regularExpression) != nil }
     }
 
+    /// ★ Fix-up 3 (2.5) — with the library off, does the message's wording reach for his own things? Claude's own-things
+    /// test (`claudeAboutOwnThings`, measured on FirstPass's 30 messages) plus two shapes it leaves to Claude's tools ("Do I
+    /// have notes / anything on…", "Did I save a recipe…"); never a message pointing back into the chat ("what I wrote
+    /// above"). Talk about the conversation ("That is not what I said", "My point is…", "I think…") does not count.
+    nonisolated static func reachesOwnThingsWhileOff(_ query: String) -> Bool {
+        let q = query.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        if q.range(of: #"\b(?:above|just now|in this chat|in my last message|a moment ago)\b"#, options: .regularExpression) != nil { return false }
+        return claudeAboutOwnThings(q)
+            || q.range(of: #"\bdo\s+i\s+have\s+(?:any(?:thing)?|something|notes?|entr(?:y|ies)|an?\s+(?:note|entry))\b"#, options: .regularExpression) != nil
+            || q.range(of: #"\b(?:did|have)\s+i\s+(?:ever\s+)?(?:save|saved|keep|kept|capture|captured|add|added)\s+(?:a|an|the|any|some|my)\b"#, options: .regularExpression) != nil
+    }
+
+    /// ★ Fix-up 3 (2.5) — with the library off, a title found in the message names an entry when it is quoted, when it is
+    /// written as a name (a title with capitals, as written: "Bolex H16", "Dolores"), or when the message speaks of an entry
+    /// or his own things. A title of plain words that conversation also uses ("the last one", "what I should have said")
+    /// does not: "No, the last one was this year" is pushback, not a reach for the entry.
+    static func offTitleCounts(_ query: String, titles: [String]) -> Bool {
+        let quoted = extractQuotedPhrases(query).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let q = query.replacingOccurrences(of: "\u{2019}", with: "'")
+        for t in titles.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !t.isEmpty {
+            if quoted.contains(t.lowercased()) { return true }
+            if t.contains(where: \.isUppercase), q.range(of: "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: t) + "(?![\\p{L}\\p{N}])",
+                                                     options: .regularExpression) != nil { return true }
+        }
+        return reachesOwnThingsWhileOff(query)
+            || query.lowercased().range(of: #"\b(?:entry|entries|note|notes|library|journal|saved)\b"#, options: .regularExpression) != nil
+    }
+
     /// The first pass on Claude: the phone's search (`corpusCandidates`), what the boundary admits, then Part L's rule.
     /// Nothing sent → nothing the search set for the turn speaks for it (the "looked across" line, the read-in-full offer).
     func claudeFirstPass(query: String, store: CorpusStore, chat: ChatSession,
@@ -1755,7 +1783,25 @@ final class LibrarianState {
     /// Part C — did a question reach for the library while it is off? No model call: the phone's own search, by ruling
     /// 8's test (it names an entry, one clearly leads, or a time it names), or wording about the user's own things with a
     /// passage over the gentler bar. Nothing leaves the phone.
+    /// ★ Fix-up 3 (2.5, T's check S2 items 4–5) — the test was `looksLikeOwnershipQuestion` (any "my ", "i think", "i said",
+    /// "do i ", "am i "…), so pushback in a web chat ("That is not what I said", "In my opinion…", "I think you've lost the
+    /// thread") read as reaching for his library; with a time in it ("…this year") the notice went with no search at all,
+    /// and Regenerate sent it again. Now: a title named strictly (quoted, or standing whole as words; one word only as a
+    /// name, as amend 12-28h's "named"), or `reachesOwnThingsWhileOff`'s wording.
     func questionReachesLibrary(query: String, store: CorpusStore, held: Set<String>) async -> Bool {
+        let named = Self.pinnedNodeIDs(question: query, nodes: store.nodes(in: selectedScope), strict: true).filter { !held.contains($0) }
+        let titles = named.compactMap { id in store.nodes.first { $0.id == id }?.title }
+        if !titles.isEmpty, Self.offTitleCounts(query, titles: titles) { return true }
+        guard Self.reachesOwnThingsWhileOff(query) else { return false }
+        if ComputedFacts.relativeWindow(question: query, today: Date(), calendar: .current) != nil { return true }
+        let qvec = await CardEmbeddingService.shared.embed(query) ?? []
+        let top = await store.askMatches(query: query, scope: selectedScope, topK: 4, queryVector: qvec).map(\.score).max() ?? 0
+        return top >= CorpusStore.minRelevanceScore
+    }
+
+    #if DEBUG
+    /// Fix-up 3 (2.5) — the CONTROL: the test as it was at 42e912f9, for `-Fx3AppleSelfTest` part `offrule` only.
+    func debugQuestionReachedLibraryBefore(query: String, store: CorpusStore, held: Set<String>) async -> Bool {
         if !Self.pinnedNodeIDs(question: query, nodes: store.nodes(in: selectedScope)).filter({ !held.contains($0) }).isEmpty { return true }
         if ComputedFacts.relativeWindow(question: query, today: Date(), calendar: .current) != nil, Self.looksLikeOwnershipQuestion(query) { return true }
         guard Self.looksLikeOwnershipQuestion(query) else { return false }
@@ -1763,6 +1809,7 @@ final class LibrarianState {
         let top = await store.askMatches(query: query, scope: selectedScope, topK: 4, queryVector: qvec).map(\.score).max() ?? 0
         return top >= CorpusStore.minRelevanceScore
     }
+    #endif
 
     // MARK: - Sweep 2a — the Librarian recorder's rows (IDs, scores, counts; never text). No-ops unless it is on.
 

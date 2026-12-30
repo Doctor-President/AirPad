@@ -656,27 +656,71 @@ struct ChatHoldingBar: View {
         return "This chat is holding \(list)"
     }
 
+    /// ★ Fix-up 3 (item 2.1) — the notice's choices. A Private entry the chat's Claude history leaves out: Keep going (the
+    /// strict rule, as the notice said), Start a new chat (this chat keeps its notice), Un-mark the entry (behind Face ID or
+    /// the passcode, as the entry's own menu is). A deleted entry, or a Private one that leaves nothing out: the two of
+    /// ruling 10. "Remove those answers" is no longer offered for a Private entry (notes: a question for T).
+    @ViewBuilder private func noticeButtons(_ p: (id: String, gone: ChatCopies.Gone), cost: (left: Int, total: Int)) -> some View {
+        if cost.left > 0 {
+            Button(ChatCopies.keepGoingLabel) {
+                ChatCopies.choose(session, entry: p.id, remove: false)
+                session.answerPrivateNotice(.keepGoing)
+            }
+            .accessibilityIdentifier("chat.notice.keep")
+            Button(ChatCopies.newChatLabel) { session.startNew() }   // a waiting question isn't sent: it goes back to the field
+                .accessibilityIdentifier("chat.notice.newChat")
+                .disabled(session.isStreaming || session.isResuming)
+            Button(ChatCopies.unmarkLabel) { Task { await unmark(p.id) } }
+                .accessibilityIdentifier("chat.notice.unmark")
+        } else {
+            Button(ChatCopies.keepLabel) {
+                ChatCopies.choose(session, entry: p.id, remove: false)
+                session.answerPrivateNotice(.keepGoing)
+            }
+            .accessibilityIdentifier("chat.notice.keep")
+            Button(ChatCopies.removeLabel) { ChatCopies.choose(session, entry: p.id, remove: true) }
+                .accessibilityIdentifier("chat.notice.remove")
+                .disabled(session.questionWaitsForNotice)
+        }
+    }
+    /// Un-mark from the notice: the same unlock "Show private" asks for, then the entry menu's own call.
+    private func unmark(_ id: String) async {
+        guard await PrivateEntries.shared.reveal(), var node = store.nodes.first(where: { $0.id == id }), node.isPrivate else { return }
+        node.isPrivate = false
+        await store.updateNode(node)
+        ChatCopies.sweep(session, store: store)   // the notice clears; the chat's messages go to Claude again (the entry's copy stays cut)
+        session.answerPrivateNotice(.unmarked)
+    }
+
     var body: some View {
         let pending = ChatCopies.pending(session.id, store: store)
         let h = holding
         VStack(alignment: .leading, spacing: 8) {
             ForEach(pending, id: \.id) { p in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(ChatCopies.noticeText(p.gone))
+                    // ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29) — a Private entry's notice says what Claude will stop
+                    // seeing, then the ways on: keep going, start a new chat, un-mark the entry (DRAFT wording and look, T's).
+                    let cost = p.gone == .private ? ChatCopies.leaveOut(session, entry: p.id) : (left: 0, total: 0)
+                    Text(cost.left > 0 ? ChatCopies.privateNoticeText(left: cost.left, total: cost.total) : ChatCopies.noticeText(p.gone))
                         .font(appFont.font(size: 13, relativeTo: .footnote))
                         .foregroundStyle(AppearancePalette.ink.opacity(0.8))
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 14) {
-                        Button(ChatCopies.keepLabel) { ChatCopies.choose(session, entry: p.id, remove: false) }
-                            .accessibilityIdentifier("chat.notice.keep")
-                        Button(ChatCopies.removeLabel) { ChatCopies.choose(session, entry: p.id, remove: true) }
-                            .accessibilityIdentifier("chat.notice.remove")
+                    if session.questionWaitsForNotice {
+                        Text(ChatCopies.waitingLine)
+                            .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                            .foregroundStyle(AppearancePalette.ink.opacity(0.8))
+                    }
+                    // Three choices may not fit one line at large text: they wrap.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) { noticeButtons(p, cost: cost) }
+                        VStack(alignment: .leading, spacing: 8) { noticeButtons(p, cost: cost) }
                     }
                     .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
                     .foregroundStyle(Color(hexString: "1B59C2"))
                     .buttonStyle(.plain)
                 }
                 .accessibilityIdentifier("chat.notice")
+                .onAppear { ChatCopies.markShown(session.id, entry: p.id) }   // fix-up 3 — it reached the screen
             }
             if !h.isEmpty {
                 Button { showList = true } label: {

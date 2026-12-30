@@ -292,6 +292,26 @@ extension ChatRemembersSelfTest {
                   "adopted → \(old.turns.first?.content.count ?? 0) chars · no record → \(noRecord.turns.first?.content.count ?? 0) · today → \(today.turns.first?.content.count ?? 0)")
         }
 
+        // ── the one predicate for item 1.10 (amend 12-29a §2): a Private entry in front of the model, and a take-out ──
+        do {
+            let cid = UUID(), q1 = UUID(), q2 = UUID()
+            let p = a.node.id
+            ChatReading.shared.noteReads(chat: cid, question: q1, reads: [.init(id: p, whole: true, n: 1, at: Date().timeIntervalSince1970)])
+            ChatReading.shared.noteInFront(chat: cid, question: q2, ids: [p])   // q2's request carried q1: p was in front of it
+            func inFront(_ priv: Set<String>, material: Set<String> = []) -> Set<String> {
+                ChatReading.shared.privateInFront(chat: cid, carrying: [q1, q2], order: [q1, q2], materialIDs: material, privateIDs: priv)
+            }
+            let whilePrivate = inFront([p])
+            ChatReading.shared.drop(chat: cid, key: "entry:" + p)   // Take out
+            let afterTakeOut = inFront([p])
+            let notPrivate = inFront([])
+            let materialOnly = ChatReading.shared.privateInFront(chat: UUID(), carrying: [], order: [], materialIDs: [p], privateIDs: [p])
+            t.row("1.10 predicate · privateInFront: a Private entry read earlier, or in this request's material, counts; after Take out it still counts (answers written with it are still carried); un-marked it doesn't",
+                  whilePrivate == [p] && afterTakeOut == [p] && notPrivate.isEmpty && materialOnly == [p],
+                  "while Private \(whilePrivate.count) · after take-out \(afterTakeOut.count) · un-marked \(notPrivate.count) · material only \(materialOnly.count)")
+            ChatReading.shared.removeChat(cid)
+        }
+
         // ── 10 · a one-word title is named only when quoted whole ──
         do {
             func synth(_ id: String, _ title: String) -> Node { Node(id: id, createdAt: Date(), updatedAt: Date(), title: title, summary: "", tags: []) }

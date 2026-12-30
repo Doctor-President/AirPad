@@ -90,6 +90,7 @@ extension CorpusStore {
 extension CorpusStore {
     func runServerChatProof() async {
         func log(_ s: String) { NSLog("[ServerChatProof] %@", s) }
+        func step(_ s: String) async { log("STEP " + s); try? await Task.sleep(for: .seconds(6)) }   // the script's still, then on
         for _ in 0..<120 where AppRouter.shared == nil { try? await Task.sleep(for: .milliseconds(250)) }
         guard let router = AppRouter.shared else { log("FAIL no router"); return }
         await rebuildBlockIndexNow()
@@ -120,23 +121,23 @@ extension CorpusStore {
         if !d.bool(forKey: "ServerChatProofS8") {
             let t1 = d.string(forKey: "ServerChatProofTitle") ?? titles.first ?? ""
             await ask("Summarise my entry \u{201C}\(t1)\u{201D} in three sentences.")
-            log("STEP s7q1")
+            await step("s7q1")
             await ask("What is the main point it makes?")
-            log("STEP s7q2")
+            await step("s7q2")
             await ask("And what would you ask its author about that?")
-            log("STEP s7q3")
+            await step("s7q3")
         } else {
             var n = 0
             for t in titles.prefix(6) {
                 n += 1
                 await ask("Summarise my entry \u{201C}\(t)\u{201D} in two sentences.")
-                if chat.messages.contains(where: { $0.role == .activity && $0.text.hasPrefix("To fit ") }) { log("STEP s8line after \(n)"); break }
+                if chat.messages.contains(where: { $0.role == .activity && $0.text.hasPrefix("To fit ") }) { await step("s8line after \(n)"); break }
             }
             let line = chat.messages.first { $0.role == .activity && $0.text.hasPrefix("To fit ") }?.text ?? "none"
             log("SETASIDE line: \(line) · set aside \(ChatReading.shared.record(chat.id)?.setAside ?? [])")
             if let first = titles.first {
                 await ask("Go back to \u{201C}\(first)\u{201D}: what exactly does it say at the end?")
-                log("STEP s8reread")
+                await step("s8reread")
             }
         }
         log("DONE")

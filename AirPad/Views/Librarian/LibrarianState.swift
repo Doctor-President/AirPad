@@ -751,6 +751,17 @@ final class LibrarianState {
         ChatCopies.sweep(chat, store: store)   // Part E — copies the user took back, or now Private / deleted, are out first
         let askWithoutLibrary = chat.takePendingWithoutLibrary()   // fix-up 1 (review #1) — a re-ask of "Ask without them"
         guard !query.isEmpty else { return }
+        // ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29) — nothing is left out before he has seen what it costs: a Claude question
+        // in a chat whose Private notice has not been on screen yet (the bar marks it when it shows) waits for his choice
+        // there, before anything is read or sent. Start a new chat, leaving the chat or Stop: nothing is sent, and the
+        // question goes back to the field.
+        if cloud, !ChatCopies.unshownLeaveOut(chat, store: store).isEmpty {
+            if await chat.awaitPrivateNotice() == .cancel {
+                if inputText.isEmpty { inputText = query }
+                return
+            }
+            ChatCopies.sweep(chat, store: store)
+        }
         // ★ Brief BU1 — CLAIM the re-send entry points (Retry, ↻) for THIS pipeline. Without it they
         // fell through to `ChatSession.send(_ raw:)`, a plain chat: a retry of a failed Library turn
         // came back *"I can't review your lab test results directly…"* with no footer and no chips —

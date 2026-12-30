@@ -94,6 +94,25 @@ struct ChatReadingRecord: Codable, Equatable, Sendable {
         var whole: Bool                     // sent whole as a document block (else its text was in the message)
     }
 
+    /// ★ Fix-up 3 (item 1.3) — `dropped` key "cut:<entry id>:<time>": the sweep cut the entry's copies from this chat (it went
+    /// Private or was deleted) at that time; it is not held again until a question reads it whole after that (`ChatCopies.markCut`).
+    /// Kept as a time, never removed: `dropped` merges across devices as a union, so a removed key would come back.
+    static let cutPrefix = "cut:"
+    /// Entries the sweep cut and nothing has read whole since.
+    var cutEntries: Set<String> {
+        var cutAt: [String: Double] = [:]
+        for k in dropped ?? [] where k.hasPrefix(Self.cutPrefix) {
+            let rest = k.dropFirst(Self.cutPrefix.count)
+            guard let colon = rest.lastIndex(of: ":"), let t = Double(rest[rest.index(after: colon)...]) else { continue }
+            let id = String(rest[..<colon])
+            cutAt[id] = max(cutAt[id] ?? 0, t)
+        }
+        guard !cutAt.isEmpty else { return [] }
+        var readAt: [String: Double] = [:]
+        for q in questions { for r in q.reads + (q.toolReads ?? []) where r.whole && cutAt[r.id] != nil { readAt[r.id] = max(readAt[r.id] ?? -1, r.at) } }
+        return Set(cutAt.filter { $0.value > (readAt[$0.key] ?? -1) }.keys)
+    }
+
     func question(_ id: UUID) -> Question? { questions.first { $0.id == id.uuidString } }
     func question(forKey key: String) -> Question? { questions.first { $0.id == key } }
 
@@ -270,7 +289,7 @@ final class ChatReading {
     /// Part C — the entries the chat's questions read whole (and Claude's read_entry reads), newest first, minus dropped.
     func heldWhole(_ chatID: UUID) -> [String] {
         guard let r = record(chatID) else { return [] }
-        let dropped = Set(r.dropped ?? [])
+        let dropped = Set(r.dropped ?? []).union(r.cutEntries.map { "entry:" + $0 })   // fix-up 3 (item 1.3)
         var seen = Set<String>(), out: [String] = []
         for q in r.questions.reversed() {
             for read in (q.toolReads ?? []) + q.reads where read.whole && !dropped.contains("entry:" + read.id) {
@@ -321,19 +340,24 @@ final class ChatReading {
     /// request will carry it: it is the last question's (the next message carries it), or the question after carried it.
     /// One whose next question didn't (another route answered it) is in no request: not counted ("the bar = what the next
     /// request carries").
+    /// ★ Fix-up 3 (Part 3 item 6) — `asidePrefix`: a question set aside for this route ("c:" Claude's ceiling, "q:" a small
+    /// model's room) carries one line per entry, not the entry: its reads don't count as held (an entry held whole by
+    /// another question still does).
     func holding(_ chatID: UUID, keep: (String) -> Bool, leftOut: (String) -> Bool = { _ in false },
-                 toolReadsCarriedOnly: Bool = false) -> Holding {
+                 toolReadsCarriedOnly: Bool = false, asidePrefix: String? = nil) -> Holding {
         guard let r = record(chatID) else { return Holding() }
-        let dropped = Set(r.dropped ?? [])
+        let dropped = Set(r.dropped ?? []).union(r.cutEntries.map { "entry:" + $0 })   // fix-up 3 (item 1.3): cut = not held
         var h = Holding(), seen = Set<String>()
+        let aside = Set((r.setAside ?? []).compactMap { k in asidePrefix.flatMap { k.hasPrefix($0) ? String(k.dropFirst($0.count)) : nil } })
         for (i, q) in r.questions.enumerated() {
             let out = leftOut(q.id)
             var tool = q.toolReads ?? []
+            let setAside = aside.contains(q.id)   // fix-up 3 (item 6) — its packet's entries go as one line each
             if toolReadsCarriedOnly, i + 1 < r.questions.count {
                 let next = Set(r.questions[i + 1].reads.map(\.id))
                 tool = tool.filter { next.contains($0.id) }
             }
-            for read in q.reads + tool where !dropped.contains("entry:" + read.id) && keep(read.id) && (!out || read.whole) {
+            for read in (setAside ? [] : q.reads) + tool where !dropped.contains("entry:" + read.id) && keep(read.id) && (!out || read.whole) {
                 if seen.insert("e" + read.id).inserted { h.entries.append(read.id) }
             }
             if out { continue }

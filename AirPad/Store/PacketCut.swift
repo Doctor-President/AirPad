@@ -144,12 +144,59 @@ enum ChatCopies {
         return changed ? out : nil
     }
 
+    /// Ruling 10's notice, one per entry gone (Private now, or deleted), per chat. ★ Fix-up 3 (item 2.1) — a notice whose entry
+    /// is no longer gone (un-marked) is cleared, so marking it Private again asks again: each marking is its own choice (T's
+    /// A6b re-mark showed nothing). "removed" stays (those answers are gone). States: pending → shown (on screen) → kept.
+    static func noteNotices(_ chatID: UUID, record r: ChatReadingRecord, gone g: [String: Gone]) {
+        for (id, _) in g where r.notices?[id] == nil || r.notices?[id] == "cleared" {
+            ChatReading.shared.setNotice(chat: chatID, entry: id, state: "pending")
+        }
+        for (id, state) in r.notices ?? [:] where g[id] == nil && state != "removed" && state != "cleared" {
+            ChatReading.shared.setNotice(chat: chatID, entry: id, state: "cleared")
+        }
+    }
+    /// ★ Fix-up 3 (item 2.1) — the notice reached the screen (the bar's `onAppear`): from now on a question in this chat may
+    /// go, with the leave-out the notice told him of.
+    static func markShown(_ chatID: UUID, entry: String) {
+        guard ChatReading.shared.record(chatID)?.notices?[entry] == "pending" else { return }
+        ChatReading.shared.setNotice(chat: chatID, entry: entry, state: "shown")
+    }
+    /// ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29: the strict rule stays, the notice says the cost first) — how many of
+    /// the chat's messages Claude stops seeing because of this Private entry (the exchanges `claudePrivateExchanges` leaves
+    /// out), of how many (questions and answers on screen).
+    static func leaveOut(_ session: ChatSession, entry: String) -> (left: Int, total: Int) {
+        let shown = session.messages.filter { $0.role == .user || $0.role == .assistant }
+        let out = ChatSession.claudePrivateExchanges(session.messages.filter { $0.role != .activity }, record: ChatReading.shared.record(session.id),
+                                                     privateIDs: [entry], ledger: CloudLedger.shared)
+        return (shown.filter { out.contains($0.id) }.count, shown.count)
+    }
+    /// ★ Fix-up 3 (item 2.1) — the Private notices that must reach the screen before a Claude question may go: the entry's
+    /// leave-out drops at least one message and the notice was never on screen (nor answered). Ids.
+    static func unshownLeaveOut(_ session: ChatSession, store: CorpusStore) -> [String] {
+        pending(session.id, store: store).filter { p in
+            p.gone == .private && ChatReading.shared.record(session.id)?.notices?[p.id] == "pending" && leaveOut(session, entry: p.id).left > 0
+        }.map(\.id)
+    }
+
+    /// ★ Fix-up 3 (item 1.3, T's ruling "A") — an entry whose copies the sweep cuts (it is Private now, or deleted) is marked
+    /// `cut:<id>:<time>`: from then on the chat doesn't hold it — the bar, "What it read" and the carry leave it out — until a
+    /// question reads it whole after that time (`ChatReadingRecord.cutEntries`). Un-marking the entry brings nothing back by
+    /// itself: its text was cut from the packets and is not sent again on its own.
+    static func markCut(_ chatID: UUID, record r: ChatReadingRecord, ids: Dictionary<String, Gone>.Keys) {
+        let cut = r.cutEntries
+        let now = Date().timeIntervalSince1970
+        for id in ids where !cut.contains(id) {
+            ChatReading.shared.drop(chat: chatID, key: ChatReadingRecord.cutPrefix + id + ":" + String(format: "%.3f", now))
+        }
+    }
+
     /// The live chat: cut, note pending notices, save.
     static func sweep(_ session: ChatSession, store: CorpusStore) {
         guard let r = ChatReading.shared.record(session.id) else { return }
         let nodes = Dictionary(store.nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let g = gone(r, nodes: nodes)
-        for (id, _) in g where r.notices?[id] == nil { ChatReading.shared.setNotice(chat: session.id, entry: id, state: "pending") }
+        noteNotices(session.id, record: r, gone: g)
+        markCut(session.id, record: r, ids: g.keys)   // fix-up 3 (item 1.3)
         let dropped = Set((r.dropped ?? []).compactMap { $0.hasPrefix("entry:") ? String($0.dropFirst(6)) : nil })
         let files = Set((r.dropped ?? []).compactMap { $0.hasPrefix("file:") ? String($0.dropFirst(5)) : nil })
         if let cut = cut(session.messages, record: r, remove: dropped.union(g.keys), droppedFiles: files) {
@@ -177,7 +224,8 @@ enum ChatCopies {
         for chat in chats.chats where chat.id != live {
             guard let r = ChatReading.shared.record(chat.id) else { continue }
             let g = gone(r, nodes: nodes)
-            for (id, _) in g where r.notices?[id] == nil { ChatReading.shared.setNotice(chat: chat.id, entry: id, state: "pending") }
+            noteNotices(chat.id, record: r, gone: g)
+            markCut(chat.id, record: r, ids: g.keys)   // fix-up 3 (item 1.3)
             let dropped = Set((r.dropped ?? []).compactMap { $0.hasPrefix("entry:") ? String($0.dropFirst(6)) : nil })
             let files = Set((r.dropped ?? []).compactMap { $0.hasPrefix("file:") ? String($0.dropFirst(5)) : nil })
             if let cut = cut(chat.messages, record: r, remove: dropped.union(g.keys), droppedFiles: files) {
@@ -222,7 +270,7 @@ enum ChatCopies {
         guard let r = ChatReading.shared.record(chatID) else { return [] }
         let nodes = Dictionary(store.nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let g = gone(r, nodes: nodes)
-        return (r.notices ?? [:]).filter { $0.value == "pending" }.keys.sorted().compactMap { id in g[id].map { (id, $0) } }
+        return (r.notices ?? [:]).filter { $0.value == "pending" || $0.value == "shown" }.keys.sorted().compactMap { id in g[id].map { (id, $0) } }
     }
 
     /// Draft wordings (T's).
@@ -230,6 +278,19 @@ enum ChatCopies {
         g == .private ? "This chat read an entry you've since marked Private. Its answers may still mention it."
                       : "This chat read an entry you've since deleted. Its copy is gone from the chat; its answers may still mention it."
     }
+    /// ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29) — the Private notice says the cost first, in plain words, then the ways
+    /// on (DRAFT wording, T's). `left` of `total` messages Claude will no longer see.
+    static func privateNoticeText(left: Int, total: Int) -> String {
+        let cost = left >= total
+            ? (total == 2 ? "Claude won't see this chat's question and answer from now on."
+                          : "Claude won't see any of this chat's \(total) earlier messages from now on.")
+            : "Claude won't see \(left) of this chat's \(total) earlier messages from now on."
+        return "This chat read an entry you've since marked Private. " + cost + " You can keep going, start a new chat, or un-mark the entry."
+    }
+    static let waitingLine = "Your question will go once you choose."
+    static let keepGoingLabel = "Keep going"
+    static let newChatLabel = "Start a new chat"
+    static let unmarkLabel = "Un-mark the entry"
     static let keepLabel = "Keep the chat as it is"
     static let removeLabel = "Remove those answers"
 }

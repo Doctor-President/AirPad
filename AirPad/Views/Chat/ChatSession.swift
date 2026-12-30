@@ -311,6 +311,31 @@ final class ChatSession {
         c.resume(returning: choice)
     }
 
+    /// ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29) — a Claude question asked while this chat's Private notice has not been
+    /// on screen yet waits here, before anything is read, left out or sent, until he answers the notice: Keep going and
+    /// Un-mark the entry send it; Start a new chat (or leaving the chat, or Stop) sends nothing. `questionWaitsForNotice`
+    /// lets the bar say so.
+    enum NoticeChoice: Equatable { case keepGoing, unmarked, cancel }
+    private(set) var questionWaitsForNotice = false
+    @ObservationIgnored private var noticeContinuation: CheckedContinuation<NoticeChoice, Never>?
+    func awaitPrivateNotice() async -> NoticeChoice {
+        if inParkedTurn { return .cancel }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { c in
+                noticeContinuation = c
+                questionWaitsForNotice = true
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.answerPrivateNotice(.cancel) }
+        }
+    }
+    func answerPrivateNotice(_ choice: NoticeChoice) {
+        guard let c = noticeContinuation else { return }
+        noticeContinuation = nil
+        questionWaitsForNotice = false
+        c.resume(returning: choice)
+    }
+
     /// The Ask bar's Stop while an answer streams: keep what arrived, mark it stopped, end the turn.
     func stopAnswer() {
         guard isStreaming else { return }
@@ -1459,7 +1484,12 @@ final class ChatSession {
         let droppedKeys = Set(record?.dropped ?? [])
         // ★ Review fix 13 — deleted means ChatCopies' deleted (the library's tombstones and this device's deletes), never
         // "not in the library right now": an entry missing from a half-synced library is carried as it was.
-        func removed(_ id: String) -> Bool { droppedKeys.contains("entry:" + id) || deletedIDs.contains(id) }
+        // ★ Fix-up 3 (item 1.3) — and an entry the sweep cut (Private since, or deleted) that nothing has read whole since: not
+        // held, so not counted in what the chat holds or read, until a question reads it again (its packets were cut already).
+        let cutIDs = record?.cutEntries ?? []
+        func removed(_ id: String) -> Bool {
+            droppedKeys.contains("entry:" + id) || cutIDs.contains(id) || deletedIDs.contains(id)
+        }
         var previousQ: ChatReadingRecord.Question? = nil
         var lastNumbered: [String] = []   // the numbers the last carried question added (taken back if its answer taints it)
         // ★ Review fix 2 (s65, CC's decision) — only a question Claude answered carries its packet: that packet is the one
@@ -4209,6 +4239,7 @@ final class ChatSession {
     private func parkRunningTurn() {
         guard let running = runningTurnChat, running == liveID, turnChatID == nil || turnChatID == liveID else { return }
         if pendingPlan != nil { answerPlan(.cancel) }
+        answerPrivateNotice(.cancel)   // fix-up 3 (item 2.1) — a question waiting on the notice is not sent
         parked = ChatTurnSide(chat: liveID, messages: liveMessages, isStreaming: liveStreaming, isResuming: liveResuming,
                               lastError: liveLastError, privateStop: livePrivateStop, claudeKeyError: liveClaudeKeyError,
                               loadOfferTag: liveLoadOfferTag, pendingUser: livePendingUser, createdAt: createdAt, room: room,

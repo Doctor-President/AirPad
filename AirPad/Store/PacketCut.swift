@@ -159,10 +159,13 @@ enum ChatCopies {
     /// Ruling 10's notice, one per entry gone (Private now, or deleted), per chat. ★ Fix-up 3 (item 2.1) — a notice whose entry
     /// is no longer gone (un-marked) is cleared, so marking it Private again asks again: each marking is its own choice (T's
     /// A6b re-mark showed nothing). "removed" stays (those answers are gone). States: pending → shown (on screen) → kept.
-    static func noteNotices(_ chatID: UUID, record r: ChatReadingRecord, gone g: [String: Gone]) {
+    /// `clearing` false (★ review fix fx3 #6: the library's entries aren't in the store yet, or the store has none): an entry
+    /// not found Private is not taken as no longer Private, so no answered notice is reset.
+    static func noteNotices(_ chatID: UUID, record r: ChatReadingRecord, gone g: [String: Gone], clearing: Bool = true) {
         for (id, _) in g where r.notices?[id] == nil || r.notices?[id] == "cleared" {
             ChatReading.shared.setNotice(chat: chatID, entry: id, state: "pending")
         }
+        guard clearing else { return }
         for (id, state) in r.notices ?? [:] where g[id] == nil && state != "removed" && state != "cleared" {
             ChatReading.shared.setNotice(chat: chatID, entry: id, state: "cleared")
         }
@@ -219,12 +222,20 @@ enum ChatCopies {
         }
     }
 
+    /// Review fix fx3 #6 — a notice may be cleared only from a library that has opened and has entries.
+    static func canClear(_ store: CorpusStore, _ nodes: [String: Node]) -> Bool {
+        #if DEBUG
+        if ChatSession.debugFx3ReviewOld { return true }
+        #endif
+        return !store.libraryOpening && !nodes.isEmpty
+    }
+
     /// The live chat: cut, note pending notices, save.
     static func sweep(_ session: ChatSession, store: CorpusStore) {
         guard let r = ChatReading.shared.record(session.id) else { return }
         let nodes = Dictionary(store.nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let g = gone(r, messages: session.messages, nodes: nodes)
-        noteNotices(session.id, record: r, gone: g)
+        noteNotices(session.id, record: r, gone: g, clearing: Self.canClear(store, nodes))
         markCut(session.id, record: r, ids: g.keys)   // fix-up 3 (item 1.3)
         logSweep(session.id, record: r, gone: g, messages: session.messages, nodes: nodes)
         let dropped = Set((r.dropped ?? []).compactMap { $0.hasPrefix("entry:") ? String($0.dropFirst(6)) : nil })
@@ -238,6 +249,17 @@ enum ChatCopies {
 
     /// Every saved chat (launch, after a delete). The live chat is swept by its own session.
     static func sweepAll(_ chats: ChatStore, store: CorpusStore, except live: UUID?) async {
+        // ★ Review fix (fx3 #6) — not before the library has opened: with no entries in the store yet, nothing reads as
+        // Private and every answered notice would be reset (then asked again at the next sweep).
+        #if DEBUG
+        let waits = !ChatSession.debugFx3ReviewOld
+        #else
+        let waits = true
+        #endif
+        while waits && store.libraryOpening {
+            try? await Task.sleep(for: .milliseconds(200))
+            if Task.isCancelled { return }
+        }
         deleted.formUnion(await store.tombstonedIDs())
         // Review fix 15 — the device ledger's packet ids copied into the sidecar once (design §7), so a second device knows
         // what those questions read; and the week-gone prune of records whose chat is no longer in chats.json.
@@ -254,7 +276,7 @@ enum ChatCopies {
         for chat in chats.chats where chat.id != live {
             guard let r = ChatReading.shared.record(chat.id) else { continue }
             let g = gone(r, messages: chat.messages, nodes: nodes)
-            noteNotices(chat.id, record: r, gone: g)
+            noteNotices(chat.id, record: r, gone: g, clearing: Self.canClear(store, nodes))
             markCut(chat.id, record: r, ids: g.keys)   // fix-up 3 (item 1.3)
             let dropped = Set((r.dropped ?? []).compactMap { $0.hasPrefix("entry:") ? String($0.dropFirst(6)) : nil })
             let files = Set((r.dropped ?? []).compactMap { $0.hasPrefix("file:") ? String($0.dropFirst(5)) : nil })

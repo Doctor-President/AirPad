@@ -20,8 +20,32 @@ enum ChatCopy {
     static let answerFallbackHeader = "Answer"
     static let stillWriting = "_(An answer is still being written.)_"
 
+    /// ★ Review fix (fx3 #1) — which entries the copy never names: each entry marked Private now (read before it was marked,
+    /// or Private then), and each entry this chat's Private check left out or asked about. A read line, "What it read" and
+    /// the sources name such an entry by a count only.
+    struct Privacy {
+        var ids: Set<String> = []
+        var titles: Set<String> = []
+        func hides(id: String?, title: String) -> Bool {
+            if let id, ids.contains(id) { return true }
+            return !title.isEmpty && titles.contains(title)
+        }
+        @MainActor static func of(_ session: ChatSession, store: CorpusStore) -> Privacy {
+            var ids = Set(store.nodes.lazy.filter(\.isPrivate).map(\.id))
+            if let r = ChatReading.shared.record(session.id) {
+                ids.formUnion(r.notices?.keys.map { $0 } ?? [])
+                for q in r.questions { ids.formUnion(q.leftOut ?? []); ids.formUnion(q.unsent ?? []) }
+            }
+            let titles = Set(store.nodes.lazy.filter { ids.contains($0.id) && !$0.title.isEmpty }.map(\.title))
+            return Privacy(ids: ids, titles: titles)
+        }
+    }
+
     /// The Markdown for the chat open in `session`.
-    @MainActor static func markdown(_ session: ChatSession) -> String {
+    @MainActor static func markdown(_ session: ChatSession, store: CorpusStore) -> String {
+        markdown(session, privacy: Privacy.of(session, store: store))
+    }
+    @MainActor static func markdown(_ session: ChatSession, privacy: Privacy) -> String {
         let msgs = session.messages.filter { $0.chatID == nil || $0.chatID == session.id }   // only this chat's (as `ChatBoundary.own`, with no log line)
         var out = ["# " + session.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)]
         for m in msgs {
@@ -38,7 +62,7 @@ enum ChatCopy {
             case .activity:
                 if let a = m.activity { out.append("- " + activityLine(a)) }
             case .assistant:
-                out.append(answerBlock(m, session: session, msgs: msgs))
+                out.append(answerBlock(m, session: session, msgs: msgs, privacy: privacy))
             }
         }
         if session.isStreaming || session.pendingUser != nil { out.append(stillWriting) }
@@ -46,8 +70,8 @@ enum ChatCopy {
     }
 
     /// Put it on the clipboard (nothing else: no log, no network).
-    @MainActor static func copy(_ session: ChatSession) {
-        UIPasteboard.general.string = markdown(session)
+    @MainActor static func copy(_ session: ChatSession, store: CorpusStore) {
+        UIPasteboard.general.string = markdown(session, store: store)
     }
 
     /// A search row as the transcript shows it: "Searched the web · 5: “words” · Words by the model".
@@ -66,7 +90,7 @@ enum ChatCopy {
         return a?.role == .assistant ? a : nil
     }
 
-    @MainActor private static func answerBlock(_ m: ChatSession.Message, session: ChatSession, msgs: [ChatSession.Message]) -> String {
+    @MainActor private static func answerBlock(_ m: ChatSession.Message, session: ChatSession, msgs: [ChatSession.Message], privacy: Privacy) -> String {
         let header: String = {
             if m.provenance?.isAppNotice == true { return appHeader }
             if let p = m.provenance, !p.name.isEmpty { return p.name }
@@ -78,14 +102,22 @@ enum ChatCopy {
         var block = ["**\(header):**"]
         if !lines.isEmpty { block.append(lines.map { "_\($0)_" }.joined(separator: "\n")) }
         block.append(m.declined == true ? AppleChat.declineLine : m.text.trimmingCharacters(in: .whitespacesAndNewlines))
-        block.append(contentsOf: underLines(m, session: session, msgs: msgs).map { "- " + $0 })
+        block.append(contentsOf: underLines(m, session: session, msgs: msgs, privacy: privacy).map { "- " + $0 })
         return block.joined(separator: "\n")
     }
 
     /// The lines under an answer, in the screen's order (`ChatMessageRow`, case .assistant).
-    @MainActor static func underLines(_ m: ChatSession.Message, session: ChatSession, msgs: [ChatSession.Message]) -> [String] {
+    @MainActor static func underLines(_ m: ChatSession.Message, session: ChatSession, msgs: [ChatSession.Message], privacy: Privacy) -> [String] {
         var u: [String] = []
-        if let r = m.readReceipt { u.append(plain(ChatTranscript.readReceiptText(r))) }
+        if var r = m.readReceipt {
+            // A receipt that names a Private entry (or read one in full) says the count wording instead ("Read 1 entry in full").
+            let q = ChatReading.shared.question(answering: m.id, chat: session.id)
+            let wholeIDs = ((q?.reads ?? []) + (q?.toolReads ?? [])).filter(\.whole).map(\.id)
+            if (r.readTitles ?? []).contains(where: { privacy.hides(id: nil, title: $0) }) || wholeIDs.contains(where: { privacy.ids.contains($0) }) {
+                r.readTitles = nil
+            }
+            u.append(plain(ChatTranscript.readReceiptText(r)))
+        }
         if session.isNotSentToClaude(m.id) { u.append(ChatSession.notSentNote) }
         if let stop = m.stopped, ChatTranscript.showsStopLine(m) { u.append(AnswerCap.line(for: stop)) }
         if let n = m.appNote { u.append(n) }
@@ -101,7 +133,10 @@ enum ChatCopy {
             if info.readEntries.isEmpty {
                 u.append(CloudAnswerFooter.nothingReadLine(held: info.heldEntries ?? 0))
             } else {
-                let titles = info.readEntries.map { $0.title.isEmpty ? "Untitled" : $0.title }
+                let shown = info.readEntries.filter { !privacy.hides(id: $0.nodeID, title: $0.title) }
+                var titles = shown.map { $0.title.isEmpty ? "Untitled" : $0.title }
+                let hidden = info.readEntries.count - shown.count
+                if hidden > 0 { titles.append(privateCount(hidden)) }
                 u.append(CloudAnswerFooter.whatItReadLabel(new: info.readEntries.count, held: info.heldEntries ?? 0) + ": " + titles.joined(separator: "; "))
             }
             // The searches under a Claude answer are the rows above it (said once, where the screen shows the row).
@@ -120,6 +155,7 @@ enum ChatCopy {
             var seen = Set<String>()
             let sources = cites.filter { seen.insert($0.nodeID ?? $0.url ?? "\($0.index)").inserted }
             u.append("Sources: " + sources.map { c in
+                if c.url == nil, privacy.hides(id: c.nodeID, title: c.title) { return "[\(c.index)] " + PrivateLeftOutLine.unknownEntry }
                 let t = c.title.isEmpty ? "Untitled" : c.title
                 return "[\(c.index)] " + (c.url.map { "\(t) (\($0))" } ?? t)
             }.joined(separator: "; "))
@@ -127,6 +163,9 @@ enum ChatCopy {
         if m.isPartial == true { u.append(session.isResuming && m.id == session.messages.last?.id ? "Resuming…" : "Stopped early") }
         return u
     }
+
+    /// DRAFT wording (T's to rule): "1 entry marked Private" / "2 entries marked Private".
+    static func privateCount(_ n: Int) -> String { n == 1 ? "1 entry marked Private" : "\(n) entries marked Private" }
 
     /// A Markdown line with its emphasis marks taken out (the receipt's `*Title*`).
     private static func plain(_ s: String) -> String { s.replacingOccurrences(of: "*", with: "") }

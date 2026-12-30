@@ -49,7 +49,24 @@ enum ChatCopySelfTest {
         var app = M.appNotice("QZC-APP the library is off for this chat.")
         app.appNote = nil
         var foreign = M(role: .assistant, text: "QZFOREIGN an answer from another chat"); foreign.chatID = other
-        let msgs = [q1, a1, q2, row2, a2, q3, a3, q4, a4, q5, a5, app, foreign]
+        // ★ Review fix (fx3 #1) · 6 · a Claude answer that read a Private entry: one marked Private NOW (read before it was
+        // marked: the store's mark) and one Private THEN (the entry this chat's check left out, above). Its receipt names the
+        // first, its "What it read" and sources name both. 7 · an answer whose receipt carries an older title of the entry
+        // marked now (the chat's reading record has its id).
+        let nonMeta = store.nodes.filter { !$0.isMeta && !$0.title.isEmpty }
+        let thenEntry = privateEntry
+        var nowEntry = nonMeta.first { $0.id != thenEntry?.id && !$0.isPrivate && $0.title != thenEntry?.title }
+        let nowTitle = nowEntry?.title ?? "QZNOWTITLE", thenTitle = thenEntry.map { $0.title.isEmpty ? privateTitle : $0.title } ?? privateTitle
+        let q6 = M(role: .user, text: "QZC-Q6 what did I write about heights?")
+        var a6 = M(role: .assistant, text: "QZC-A6 Two entries mention heights.¹²",
+                   citations: [.init(index: 1, nodeID: nowEntry?.id ?? "qz-now", title: nowTitle, snippet: ""), .init(index: 2, nodeID: thenEntry?.id ?? "qz-then", title: thenTitle, snippet: ""),
+                               .init(index: 3, nodeID: "node-3", title: "QZPUBSRC Open notes", snippet: "")],
+                   readReceipt: .init(readInFull: 1, skimmed: 0, partial: false, readTitles: [nowTitle]))
+        a6.provenance = a3.provenance
+        let q7 = M(role: .user, text: "QZC-Q7 and the older one?")
+        var a7 = M(role: .assistant, text: "QZC-A7 It lists the heights.", readReceipt: .init(readInFull: 1, skimmed: 0, partial: false, readTitles: ["QZOLDNAME of the entry"]))
+        a7.provenance = a1.provenance
+        let msgs = [q1, a1, q2, row2, a2, q3, a3, q4, a4, q5, a5, app, foreign, q6, a6, q7, a7]
         chats.upsert(Chat(id: chatID, title: "QZC chat", createdAt: now, updatedAt: now, messages: msgs))
         ChatReading.shared.noteAnswer(chat: chatID, question: q3.id, answer: a3.id, marks: [:])
         ChatReading.shared.noteLeftOut(chat: chatID, question: q3.id, entries: [privateEntry?.id ?? "qz-private"])
@@ -57,15 +74,28 @@ enum ChatCopySelfTest {
                                                                estimateUSD: ClaudePrices.estimate(.init(inputTokens: 1200, outputTokens: 80), model: "claude-sonnet-5-5"),
                                                                priceTableDate: ClaudePrices.asOf, readEntries: [CloudReadEntry(nodeID: "node-2", title: "QZCLAUDEREAD Heights")],
                                                                historyTurns: 2, droppedHistoryTurns: 0, readInFull: []))
+        ChatReading.shared.noteAnswer(chat: chatID, question: q6.id, answer: a6.id, marks: [:])
+        ChatReading.shared.noteAnswer(chat: chatID, question: q7.id, answer: a7.id, marks: [:])
+        ChatReading.shared.noteReads(chat: chatID, question: q7.id, reads: [.init(id: nowEntry?.id ?? "qz-now", whole: true, at: now.timeIntervalSince1970)])
+        CloudLedger.shared.recordAnswer(a6.id, CloudAnswerInfo(model: "claude-sonnet-5-5", usage: .init(inputTokens: 900, outputTokens: 40),
+                                                               estimateUSD: ClaudePrices.estimate(.init(inputTokens: 900, outputTokens: 40), model: "claude-sonnet-5-5"),
+                                                               priceTableDate: ClaudePrices.asOf,
+                                                               readEntries: [CloudReadEntry(nodeID: "node-3", title: "QZPUBREAD Open notes"),
+                                                                             CloudReadEntry(nodeID: nowEntry?.id ?? "qz-now", title: nowTitle),
+                                                                             CloudReadEntry(nodeID: thenEntry?.id ?? "qz-then", title: thenTitle)],
+                                                               historyTurns: 2, droppedHistoryTurns: 0, readInFull: []))
+        // Read before it was marked: the mark lands now (a scratch Sample Library node; set back at the end).
+        if var n = nowEntry { n.isPrivate = true; await store.updateNode(n); nowEntry = n }
         guard let c = chats.chats.first(where: { $0.id == chatID }) else { return "[ChatCopySelfTest] FAIL — set up" }
         session.load(c)
         let walkLogBefore = WalkAway.logLines.joined(separator: "\n")
-        ChatCopy.copy(session)
+        ChatCopy.copy(session, store: store)
         let text = UIPasteboard.general.string ?? ""
-        let md = ChatCopy.markdown(session)
+        let md = ChatCopy.markdown(session, store: store)
         row("it goes to the clipboard as the Markdown of the chat", text == md && text.hasPrefix("# QZC chat"), "\(text.count) chars")
         // every turn, in order, exactly once
-        let markers = ["QZC-Q1", "QZC-A1", "QZC-Q2", "QZWORDS", "QZC-A2", "QZC-Q3", "QZC-A3", "QZC-Q4", "QZC-A4", "QZC-Q5", "QZC-A5", "QZC-APP"]
+        let markers = ["QZC-Q1", "QZC-A1", "QZC-Q2", "QZWORDS", "QZC-A2", "QZC-Q3", "QZC-A3", "QZC-Q4", "QZC-A4", "QZC-Q5", "QZC-A5", "QZC-APP",
+                       "QZC-Q6", "QZC-A6", "QZC-Q7", "QZC-A7"]
         let counts = markers.map { text.components(separatedBy: $0).count - 1 }
         let positions = markers.compactMap { text.range(of: $0)?.lowerBound }
         row("every question, search row and answer is there exactly once, in the chat's order",
@@ -98,6 +128,23 @@ enum ChatCopySelfTest {
         for (name, needle, inData) in hidden { row("not in it: \(name) (control: it is in the chat's data)", inData && !text.contains(needle)) }
         let pTitle = privateEntry.map { $0.title.isEmpty ? privateTitle : $0.title } ?? privateTitle
         row("not in it: the Private entry the check left out (by title or id)", !text.contains(pTitle) && !text.contains(privateEntry?.id ?? privateTitle))
+        // ★ Review fix (fx3 #1) — a Private entry's name is never in it, marked now or Private then: a count only.
+        // Control (the old copy = no Private check): with nothing counted as Private, both names are in the copied text.
+        let unchecked = ChatCopy.markdown(session, privacy: ChatCopy.Privacy())
+        let a6Block = text.components(separatedBy: "QZC-A6").dropFirst().first?.components(separatedBy: "QZC-Q7").first ?? ""
+        let a7Block = text.components(separatedBy: "QZC-A7").dropFirst().first ?? ""
+        row("control: without the Private check the copy names both entries (as the old copy did)",
+            nowEntry?.isPrivate == true && unchecked.contains(nowTitle) && unchecked.contains(thenTitle) && unchecked.contains("QZOLDNAME"))
+        row("Private now (read, then marked): its name is in no read line, What it read or source", !text.contains(nowTitle), nowTitle.isEmpty ? "no entry" : "")
+        row("Private then (the check left it out): its name is in no What it read or source", !text.contains(thenTitle))
+        row("the read line says the count wording", a6Block.contains("- Read 1 entry in full"))
+        row("an older name of a Private entry (its id in the chat's reading) isn't on the read line either",
+            !text.contains("QZOLDNAME") && a7Block.contains("- Read 1 entry in full"))
+        row("What it read keeps the other entry by name and counts the Private ones",
+            a6Block.contains("What it read (3 entries): QZPUBREAD Open notes; " + ChatCopy.privateCount(2)))
+        row("its sources keep the other by name and say the Private ones without a name",
+            a6Block.contains("Sources: [1] \(PrivateLeftOutLine.unknownEntry); [2] \(PrivateLeftOutLine.unknownEntry); [3] QZPUBSRC Open notes"))
+        if var n = nowEntry { n.isPrivate = false; await store.updateNode(n) }
         // nothing logged
         let walkLogAfter = WalkAway.logLines.joined(separator: "\n")
         let logged = String(walkLogAfter.dropFirst(walkLogBefore.count))

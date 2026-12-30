@@ -767,21 +767,28 @@ final class LibrarianState {
                 if auto {
                     for e in unanswered { ChatCopies.choose(chat, entry: e, remove: false) }
                 } else if chat.inParkedTurn {
+                    chat.clearReaskRemoved()
                     return   // the chat was left before its question got here: nothing is sent, and no card in another chat
                 } else {
                     chat.holdForNotice(query, entries: unanswered,
                                        resend: { [weak self, weak chat] q in
-                                           guard let self, let chat else { return }
-                                           self.startAsk(q, store: store, chat: chat)
+                                           guard let self, let chat else { return false }
+                                           return self.startAsk(q, store: store, chat: chat)
                                        },
                                        giveBack: { [weak self] q in
-                                           guard let self, self.inputText.isEmpty else { return }
-                                           self.inputText = q
+                                           guard let self else { return }
+                                           #if DEBUG
+                                           if ChatSession.debugFx3ReviewOld { if self.inputText.isEmpty { self.inputText = q }; return }
+                                           #endif
+                                           // ★ Review fix (fx3 #4) — words already typed stay: the question goes after them, on a new line.
+                                           let typed = self.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                           if typed.isEmpty { self.inputText = q } else if typed != q.trimmingCharacters(in: .whitespacesAndNewlines) { self.inputText += "\n" + q }
                                        })
                     return
                 }
             }
         }
+        chat.clearReaskRemoved()   // review fix fx3 #3 — past the notice: a re-ask's old answer stays replaced
         let askWithoutLibrary = chat.takePendingWithoutLibrary()   // fix-up 1 (review #1) — a re-ask of "Ask without them"
         guard !query.isEmpty else { return }
         // ★ Brief BU1 — CLAIM the re-send entry points (Retry, ↻) for THIS pipeline. Without it they
@@ -2162,6 +2169,7 @@ final class LibrarianState {
         chat.showPendingQuestion(offer.query)   // sweep 1 · 1.2 — the re-asked question stays on screen while it reads
         await groundedSend(query: offer.query, store: store, chat: chat)
         chat.endPendingQuestion(offer.query)
+        chat.clearReaskRemoved()
     }
 
     /// ★ Brief BU1 — THE ONE CONSTRUCTOR. Given the routed candidates (or an empty room), assemble

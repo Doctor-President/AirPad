@@ -149,7 +149,7 @@ struct ChatMoreMenu: View {
                 session.flush()   // persist so the chat resolves in the node's entry
                 actions?.pinningID = session.id
             } label: { Label(pinned ? ChatActionWords.changePin : ChatActionWords.pin, systemImage: "pin") }
-            Button { ChatCopy.copy(session) } label: { Label(ChatCopy.menuLabel, systemImage: "doc.on.doc") }
+            Button { ChatCopy.copy(session, store: store) } label: { Label(ChatCopy.menuLabel, systemImage: "doc.on.doc") }
             Divider()
             Button(role: .destructive) {
                 session.flush()

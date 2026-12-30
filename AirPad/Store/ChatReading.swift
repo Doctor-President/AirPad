@@ -391,7 +391,17 @@ final class ChatReading {
             // there is updated in place (its number and time from the newer write).
             var merged = q.toolReads ?? []
             for r in reads {
-                if let i = merged.firstIndex(where: { $0.id == r.id }) { merged[i] = r } else { merged.append(r) }
+                if let i = merged.firstIndex(where: { $0.id == r.id }) {
+                    // ★ Review fix (fx3 #5) — the newer write's number, never a later time: a read happened when it was read,
+                    // so a write after a cut (the walk-away delivery) can't make it look read again after the cut.
+                    var r = r
+                    #if DEBUG
+                    if !ChatSession.debugFx3ReviewOld { r.at = min(r.at, merged[i].at) }
+                    #else
+                    r.at = min(r.at, merged[i].at)
+                    #endif
+                    merged[i] = r
+                } else { merged.append(r) }
             }
             q.toolReads = merged
             q.inFront = Array(Set(q.inFront ?? []).union(reads.map(\.id))).sorted()   // review s67 5

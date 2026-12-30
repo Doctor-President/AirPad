@@ -327,21 +327,63 @@ final class ChatSession {
     enum NoticeChoice: Equatable { case keepGoing, unmarked, cancel }
     private(set) var heldForNotice: (question: String, entries: [String])?
     var questionWaitsForNotice: Bool { heldForNotice != nil }
-    @ObservationIgnored private var noticeResend: ((String) -> Void)?
+    /// `resend` returns whether the question was taken (false: refused, e.g. a turn runs meanwhile).
+    @ObservationIgnored private var noticeResend: ((String) -> Bool)?
     @ObservationIgnored private var noticeGiveBack: ((String) -> Void)?
-    func holdForNotice(_ question: String, entries: [String], resend: @escaping (String) -> Void, giveBack: @escaping (String) -> Void) {
+    /// ★ Review fix (fx3 #3) — ↻ and "Read it in full" take the question and its answer out before re-sending it. When the
+    /// re-send is then held for the notice, what they took out is kept with the hold, and a give-back (Start a new chat,
+    /// leaving the chat) puts the exchange back as it was instead (nothing was sent; the old answer stays).
+    struct ReaskRemoved { var question: String; var removed: [Message]; var before: Set<UUID> }
+    @ObservationIgnored private(set) var reaskRemoved: ReaskRemoved?
+    @ObservationIgnored private var heldRestore: ReaskRemoved?
+    /// The re-asked question went past the notice (or was not held): what the re-ask took out stays out.
+    func clearReaskRemoved() { reaskRemoved = nil }
+    private func noteReaskRemoving(_ range: PartialRangeFrom<Int>) {
+        let start = range.lowerBound
+        reaskRemoved = ReaskRemoved(question: messages[start].text, removed: Array(messages[range]), before: Set(messages[..<start].map(\.id)))
+    }
+    func holdForNotice(_ question: String, entries: [String], resend: @escaping (String) -> Bool, giveBack: @escaping (String) -> Void) {
         if let old = heldForNotice?.question, old != question { noticeGiveBack?(old) }
         heldForNotice = (question, entries)
         noticeResend = resend
         noticeGiveBack = giveBack
+        let trim = { (t: String) in t.trimmingCharacters(in: .whitespacesAndNewlines) }
+        heldRestore = reaskRemoved.flatMap { trim($0.question) == trim(question) ? $0 : nil }
+        reaskRemoved = nil
         WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · a question waits for the choice (\(entries.map { String($0.prefix(8)) }.joined(separator: ",")))")
     }
     func answerPrivateNotice(_ choice: NoticeChoice) {
         guard let held = heldForNotice else { return }
-        let resend = noticeResend, giveBack = noticeGiveBack
-        heldForNotice = nil; noticeResend = nil; noticeGiveBack = nil
-        WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the waiting question \(choice == .cancel ? "went back to the field" : "goes (\(choice == .keepGoing ? "keep going" : "un-marked"))")")
-        if choice == .cancel { giveBack?(held.question) } else { resend?(held.question) }
+        let resend = noticeResend, giveBack = noticeGiveBack, restore = heldRestore
+        #if DEBUG
+        if Self.debugFx3ReviewOld {   // the control: the code before review fix fx3 #3/#4
+            heldForNotice = nil; noticeResend = nil; noticeGiveBack = nil; heldRestore = nil
+            if choice == .cancel { giveBack?(held.question) } else { _ = resend?(held.question) }
+            return
+        }
+        #endif
+        if choice != .cancel {
+            // ★ Review fix (fx3 #4) — the hold is let go only once the re-send is taken. Refused (a turn runs meanwhile): the
+            // question stays held, its card stays, and Keep going can be tapped again once that turn ends.
+            reaskRemoved = restore   // a re-send held again keeps what the re-ask took out
+            heldForNotice = nil; noticeResend = nil; noticeGiveBack = nil; heldRestore = nil
+            guard resend?(held.question) == true else {
+                heldForNotice = held; noticeResend = resend; noticeGiveBack = giveBack; heldRestore = restore; reaskRemoved = nil
+                WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the waiting question could not go yet (a turn runs): still held")
+                return
+            }
+            WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the waiting question goes (\(choice == .keepGoing ? "keep going" : "un-marked"))")
+            return
+        }
+        heldForNotice = nil; noticeResend = nil; noticeGiveBack = nil; heldRestore = nil
+        // A re-ask's exchange comes back as it was when nothing has been added to the chat since (a sweep may have cut).
+        if let r = restore, !messages.contains(where: { !r.before.contains($0.id) }) {
+            messages.append(contentsOf: r.removed)
+            WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the waiting re-ask was not sent: its answer stays")
+            return
+        }
+        WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the waiting question went back to the field")
+        giveBack?(held.question)
     }
 
     /// The Ask bar's Stop while an answer streams: keep what arrived, mark it stopped, end the turn.
@@ -2648,6 +2690,7 @@ final class ChatSession {
         privateStop = nil
         let priorTurns = messages
         let userID = UUID()
+        let turnStart = Date().timeIntervalSince1970   // review fix fx3 #5 — what this turn reads is read from now on (not at its end)
         var full = ClaudeChat.message(material: t.material, turnLine: ClaudeChat.turnLine(t.facts), question: t.displayText)
         // Every Claude question keeps the exact text it sent (`modelText`): a later request carries it byte for byte.
         var userTurn = Message(id: userID, role: .user, text: t.displayText, modelText: full)
@@ -3043,7 +3086,7 @@ final class ChatSession {
             let leftOutIDs = (leftOut + st.leftOut).filter { $0.rule != .listing }.map { $0.entryID ?? "" }
             if !leftOutIDs.isEmpty { ChatReading.shared.noteLeftOut(chat: id, question: userID, entries: leftOutIDs) }
             ChatReading.shared.noteToolReads(chat: id, question: userID, reads: st.libraryCitations.compactMap { c in
-                c.nodeID.map { ChatReadingRecord.Read(id: $0, whole: true, n: c.index, at: now, mod: nil) }
+                c.nodeID.map { ChatReadingRecord.Read(id: $0, whole: true, n: c.index, at: Self.fx3ReadTime(turnStart, now), mod: nil) }
             })
             let cands = candidates(st)
             var n = CitationNumberer(candidates: cands, keepUnplaced: true)
@@ -3106,7 +3149,7 @@ final class ChatSession {
             if let st = state, !st.libraryCitations.isEmpty {
                 let now = Date().timeIntervalSince1970
                 ChatReading.shared.noteToolReads(chat: id, question: userID, reads: st.libraryCitations.compactMap { c in
-                    c.nodeID.map { ChatReadingRecord.Read(id: $0, whole: true, n: c.index, at: now, mod: nil) }
+                    c.nodeID.map { ChatReadingRecord.Read(id: $0, whole: true, n: c.index, at: Self.fx3ReadTime(turnStart, now), mod: nil) }
                 })
             }
             // The request cut short (or refused) is counted from its record; one whose reply the loop already took is not
@@ -3934,6 +3977,7 @@ final class ChatSession {
     @discardableResult
     func prepareForReask() -> Bool {
         guard !isStreaming, messages.last?.role == .assistant, let ex = lastExchange(), ex.answered else { return false }
+        noteReaskRemoving(ex.start...)   // review fix fx3 #3 — put back if the re-ask is held, then not sent
         messages.removeSubrange(ex.start...)   // the user turn (re-appended by send), its rows and the answer being replaced
         return true
     }
@@ -3953,9 +3997,11 @@ final class ChatSession {
         RetryTrace.note("↻ accepted", rows: messages)
         let userText = messages[ex.start].text
         pendingWithoutLibrary = ChatReading.shared.question(messages[ex.start].id)?.withoutLibrary == true   // review #1 — the re-ask keeps the choice (Part C: read from the sidecar)
+        noteReaskRemoving(ex.start...)   // review fix fx3 #3 — put back if the re-ask is held, then not sent
         messages.removeSubrange(ex.start...)   // the question, its search row(s) and the answer (send re-appends the question)
         // BU1 — ↻ is a re-send too: route it through the owning pipeline, not the plain lane.
         if let resend = resendHandler { await resend(userText) } else { await send(userText) }
+        reaskRemoved = nil
     }
 
     /// Part E — the sweep's cut and ruling 10's "Remove those answers" (nothing streams meanwhile).
@@ -4078,8 +4124,12 @@ final class ChatSession {
         if messages[i].provenance?.isCloud == true, let q = messages[..<i].last(where: { $0.role == .user }) {   // Claude only
             let cands = candidates ?? []
             let now = Date().timeIntervalSince1970
+            // ★ Review fix (fx3 #5) — delivered after a cut, read before it: the reads carry the time of the turn (its
+            // question's earliest recorded read), never the delivery's.
+            let rec = ChatReading.shared.record(id)?.question(q.id)
+            let asked = ((rec?.reads ?? []) + (rec?.toolReads ?? [])).map(\.at).filter { $0 > 0 }.min()
             ChatReading.shared.noteToolReads(chat: id, question: q.id, reads: reads.compactMap { e in
-                cands.first { $0.nodeID == e.nodeID }.map { ChatReadingRecord.Read(id: e.nodeID, whole: true, n: $0.index, at: now, mod: nil) }
+                cands.first { $0.nodeID == e.nodeID }.map { ChatReadingRecord.Read(id: e.nodeID, whole: true, n: $0.index, at: Self.fx3ReadTime(asked ?? now, now), mod: nil) }
             })
             var marks: [Int: Int] = [:]
             for c in r.citations where c.nodeID != nil {
@@ -4585,6 +4635,17 @@ final class ChatSession {
         return false
         #endif
     }
+    /// Review fix fx3 #5 — the time a read is recorded with: when its turn read it (`read`), or (the control) the write's.
+    nonisolated static func fx3ReadTime(_ read: Double, _ now: Double) -> Double {
+        #if DEBUG
+        if debugFx3ReviewOld { return now }
+        #endif
+        return read
+    }
+    #if DEBUG
+    /// Review fixes fx3 #3–#6 — the control flag (`Fx3ReviewOld`): the code before those fixes, for their self-test rows.
+    nonisolated static var debugFx3ReviewOld: Bool { UserDefaults.standard.bool(forKey: "Fx3ReviewOld") }
+    #endif
     nonisolated static func checkStoppedBeforeSending() throws {
         #if DEBUG
         if debugFx3OldValue { return }

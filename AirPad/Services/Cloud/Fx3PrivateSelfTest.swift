@@ -250,6 +250,201 @@ extension ChatRemembersSelfTest {
             ChatReading.shared.removeChat(cid)
         }
 
+        // ── Review fixes fx3 #3–#6 (each row's control: `Fx3ReviewOld`, the code before the fix) ──
+        func oldCode<T>(_ body: () async -> T) async -> T {
+            d.set(true, forKey: "Fx3ReviewOld"); defer { d.removeObject(forKey: "Fx3ReviewOld") }
+            return await body()
+        }
+        do {
+            // #3 · ↻ on Claude, then the re-send is held by the notice, then given back (what Start a new chat and leaving the
+            // chat do first): the exchange is back as it was, nothing sent. The same for "Read it in full"'s re-ask.
+            let chat = await readChat()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            let beforeIDs = chat.messages.map(\.id)
+            let lastQ = chat.messages.last { $0.role == .user }?.text ?? ""
+            AnthropicClient.debugBodies = []; lib.inputText = ""
+            await chat.regenerateLast()
+            let held = chat.questionWaitsForNotice, shrank = chat.messages.count < beforeIDs.count
+            chat.answerPrivateNotice(.cancel)
+            t.row("fx3 #3 · ↻ held by the notice, then given back: the question and its answer are back as they were, nothing sent, the field untouched",
+                  held && shrank && AnthropicClient.debugBodies.isEmpty && chat.messages.map(\.id) == beforeIDs && lib.inputText.isEmpty,
+                  "held \(held) · taken out while held \(shrank) · rows \(chat.messages.count)/\(beforeIDs.count) · requests \(AnthropicClient.debugBodies.count)")
+            chat.prepareForReask()   // "Read it in full" (acceptReadInFullOffer): the re-ask takes the exchange out, then sends
+            await ask(lastQ, chat)
+            let held2 = chat.questionWaitsForNotice
+            chat.answerPrivateNotice(.cancel); chat.clearReaskRemoved()
+            t.row("fx3 #3 · \"Read it in full\"'s re-ask held, then given back: the exchange is back as it was, nothing sent",
+                  held2 && AnthropicClient.debugBodies.isEmpty && chat.messages.map(\.id) == beforeIDs && lib.inputText.isEmpty,
+                  "held \(held2) · rows \(chat.messages.count)/\(beforeIDs.count)")
+            let (heldOld, rowsOld, fieldOld) = await oldCode { () async -> (Bool, Int, String) in
+                await chat.regenerateLast()
+                let h = chat.questionWaitsForNotice
+                chat.answerPrivateNotice(.cancel)
+                return (h, chat.messages.count, lib.inputText)
+            }
+            t.row("fx3 #3 · control (the code before): the same ↻ held then given back loses the answer (the question goes to the field)",
+                  heldOld && rowsOld < beforeIDs.count && fieldOld == lastQ, "rows \(rowsOld)/\(beforeIDs.count) · field \"\(fieldOld.prefix(40))\"")
+            lib.inputText = ""
+            setPrivate(a.node.id, false)
+        }
+        do {
+            // #3 · Keep going after a held ↻: it goes once and replaces the answer (one question, a new answer).
+            let chat = await readChat()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            let beforeIDs = chat.messages.map(\.id), lastQ = chat.messages.last { $0.role == .user }?.text ?? ""
+            let oldAnswer = chat.messages.last { $0.role == .assistant }?.id
+            AnthropicClient.debugBodies = []
+            await chat.regenerateLast()
+            let held = chat.questionWaitsForNotice, afterRemoval = chat.messages.count
+            ChatCopies.choose(chat, entry: a.node.id, remove: false)
+            chat.answerPrivateNotice(.keepGoing)
+            await waitAnswered(chat, after: afterRemoval)
+            let asked = chat.messages.filter { $0.role == .user && $0.text == lastQ }.count
+            t.row("fx3 #3 · Keep going after a held ↻: sent, the question once, its answer replaced",
+                  held && !bodies().isEmpty && asked == 1 && chat.messages.last?.role == .assistant && chat.messages.last?.id != oldAnswer
+                    && !chat.messages.contains { $0.id == oldAnswer },
+                  "held \(held) · requests \(bodies().count) · the question ×\(asked)")
+            setPrivate(a.node.id, false)
+        }
+        do {
+            // #4 · Keep going while a turn runs: the re-send is refused; the question stays held (nothing sent), and goes once
+            // when Keep going is tapped again after that turn. Control: the code before cleared the hold and lost the question.
+            let chat = await readChat()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            AnthropicClient.debugBodies = []
+            let before = chat.messages.count
+            let q = "QZ4 What links the two of them?"
+            await ask(q, chat)
+            let lostOld = await oldCode { () async -> Bool in
+                chat.runningMainTurn = true
+                chat.answerPrivateNotice(.keepGoing)
+                chat.runningMainTurn = false
+                return !chat.questionWaitsForNotice && AnthropicClient.debugBodies.isEmpty && !chat.messages.contains { $0.text == q }
+            }
+            t.row("fx3 #4 · control (the code before): Keep going while a turn runs — the hold is gone, nothing sent, the question lost", lostOld)
+            await ask(q, chat)
+            let held = chat.questionWaitsForNotice
+            ChatCopies.choose(chat, entry: a.node.id, remove: false)
+            chat.runningMainTurn = true   // another turn runs meanwhile
+            chat.answerPrivateNotice(.keepGoing)
+            try? await Task.sleep(for: .milliseconds(400))
+            let stillHeld = chat.questionWaitsForNotice && chat.heldForNotice?.question == q, sentWhile = AnthropicClient.debugBodies.count
+            chat.runningMainTurn = false
+            chat.answerPrivateNotice(.keepGoing)   // the card's Keep going, once that turn is over
+            await waitAnswered(chat, after: before)
+            let asked = chat.messages.filter { $0.role == .user && $0.text == q }.count
+            t.row("fx3 #4 · Keep going while a turn runs: still held, nothing sent; tapped again after it: sent once",
+                  held && stillHeld && sentWhile == 0 && asked == 1 && !chat.questionWaitsForNotice && !bodies().isEmpty,
+                  "held \(held) · still held \(stillHeld) · requests while running \(sentWhile) · the question ×\(asked)")
+            setPrivate(a.node.id, false)
+        }
+        do {
+            // #4 · given back while words are typed: they stay, the question follows on a new line (control: it was dropped).
+            let chat = await readChat()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            AnthropicClient.debugBodies = []
+            let q = "QZ4 Anything else they share?"
+            lib.inputText = "QZ typed words"
+            await ask(q, chat)
+            let held = chat.questionWaitsForNotice
+            chat.answerPrivateNotice(.cancel)
+            let field = lib.inputText
+            lib.inputText = "QZ typed words"
+            let fieldOld = await oldCode { () async -> String in
+                await ask(q, chat); chat.answerPrivateNotice(.cancel); return lib.inputText
+            }
+            t.row("fx3 #4 · given back while words are typed: the words stay and the question follows on a new line, nothing sent",
+                  held && field == "QZ typed words\n" + q && AnthropicClient.debugBodies.isEmpty, "field \"\(field)\"")
+            t.row("fx3 #4 · control (the code before): the question was dropped", fieldOld == "QZ typed words", "field \"\(fieldOld)\"")
+            lib.inputText = ""
+            setPrivate(a.node.id, false)
+        }
+        do {
+            // #5 · a read keeps the time it was read: a later write (the walk-away delivery) doesn't move it after a cut.
+            func cutCase(old: Bool) async -> (at: Double, n: Int, stillCut: Bool) {
+                let cid = UUID(), qid = UUID(), x = c.node.id
+                let run = { () async -> (Double, Int, Bool) in
+                    ChatReading.shared.noteToolReads(chat: cid, question: qid, reads: [.init(id: x, whole: true, n: 1, at: 100, mod: nil)])
+                    ChatReading.shared.drop(chat: cid, key: ChatReadingRecord.cutPrefix + x + ":200.000")
+                    ChatReading.shared.noteToolReads(chat: cid, question: qid, reads: [.init(id: x, whole: true, n: 3, at: 300, mod: nil)])
+                    let r = ChatReading.shared.record(cid)
+                    let tr = r?.question(qid)?.toolReads?.first { $0.id == x }
+                    return (tr?.at ?? -1, tr?.n ?? -1, r?.cutEntries.contains(x) == true)
+                }
+                let out = old ? await oldCode(run) : await run()
+                ChatReading.shared.removeChat(cid)
+                return out
+            }
+            let new = await cutCase(old: false), was = await cutCase(old: true)
+            t.row("fx3 #5 · a second write of a read keeps its number's update but never a later time: read before the cut, still cut",
+                  new.at == 100 && new.n == 3 && new.stillCut, "at \(new.at) · n \(new.n) · cut \(new.stillCut)")
+            t.row("fx3 #5 · control (the code before): the later write's time made it look read again after the cut", was.at == 300 && !was.stillCut,
+                  "at \(was.at) · cut \(was.stillCut)")
+            // The walk-away delivery: an answer read before a cut and delivered after it.
+            func deliverCase(old: Bool) async -> (cut: Bool, at: Double) {
+                let s = ChatSession(), qid = UUID(), x = c.node.id
+                var am = ChatSession.Message(role: .assistant, text: "QZ5 partial", isPartial: true)
+                am.provenance = ChatProvenance(route: .server, model: ChatProvenance.cloudTag("claude-sonnet-5-5"), name: "Claude Sonnet", library: true)
+                s.replaceMessagesForCopies([ChatSession.Message(id: qid, role: .user, text: "QZ5 what does it say?"), am])
+                let asked = Date().timeIntervalSince1970 - 60   // the turn read it a minute ago, before the cut
+                ChatReading.shared.noteQuestion(chat: s.id, question: qid, reads: [.init(id: b.node.id, whole: false, n: 1, at: asked, mod: nil)], pictures: [], files: [])
+                ChatReading.shared.drop(chat: s.id, key: ChatReadingRecord.cutPrefix + x + ":" + String(format: "%.3f", asked + 30))
+                let deliver = { () async -> Void in
+                    _ = s.walkAwayDeliver(messageID: am.id, text: "QZ5 It lists the heights.[2]", usage: nil, model: "claude-sonnet-5-5",
+                                          candidates: [.init(index: 2, nodeID: x, title: c.node.title, snippet: "")],
+                                          reads: [CloudReadEntry(nodeID: x, title: c.node.title)])
+                }
+                if old { await oldCode(deliver) } else { await deliver() }
+                let r = ChatReading.shared.record(s.id)
+                let out = (r?.cutEntries.contains(x) == true, r?.question(qid)?.toolReads?.first { $0.id == x }?.at ?? -1)
+                ChatReading.shared.removeChat(s.id)
+                return out
+            }
+            let dNew = await deliverCase(old: false), dOld = await deliverCase(old: true)
+            t.row("fx3 #5 · delivered after a cut, read before it: the entry stays out of the bar (still cut), its read time the turn's",
+                  dNew.cut && dNew.at > 0 && dNew.at < Date().timeIntervalSince1970 - 50, "cut \(dNew.cut) · read \(Int(Date().timeIntervalSince1970 - dNew.at)) s ago")
+            t.row("fx3 #5 · control (the code before): stamped at delivery, it came back into the bar", !dOld.cut, "cut \(dOld.cut)")
+        }
+        do {
+            // #6 · the saved-chats sweep waits for the library; an empty entry list never clears an answered notice.
+            let chats = ChatStore(); await chats.loadIfNeeded()
+            let cid = UUID(), qid = UUID(), now = Date()
+            chats.upsert(Chat(id: cid, title: "QZ6 chat", createdAt: now, updatedAt: now,
+                              messages: [ChatSession.Message(id: qid, role: .user, text: "QZ6 q"), ChatSession.Message(role: .assistant, text: "QZ6 a")]))
+            func kept() -> String? { ChatReading.shared.record(cid)?.notices?[a.node.id] }
+            func reset() {
+                ChatReading.shared.noteReads(chat: cid, question: qid, reads: [.init(id: a.node.id, whole: true, n: 1, at: 1, mod: nil)])
+                ChatReading.shared.setNotice(chat: cid, entry: a.node.id, state: "kept")
+            }
+            // Not Private now: a sweep that runs clears the notice (the case a not-yet-loaded library looks like).
+            reset()
+            store.debugSetLibraryOpening(true)
+            let sweep = Task { await ChatCopies.sweepAll(chats, store: store, except: nil) }
+            try? await Task.sleep(for: .milliseconds(700))
+            let whileOpening = kept()
+            store.debugSetLibraryOpening(false)
+            await sweep.value
+            let afterOpen = kept()
+            t.row("fx3 #6 · the saved-chats sweep waits while the library opens (the answered notice untouched), then runs once it has",
+                  whileOpening == "kept" && afterOpen == "cleared", "while opening \(whileOpening ?? "nil") · after \(afterOpen ?? "nil")")
+            reset()
+            store.debugSetLibraryOpening(true)
+            let oldWhile = await oldCode { () async -> String? in await ChatCopies.sweepAll(chats, store: store, except: nil); return kept() }
+            store.debugSetLibraryOpening(false)
+            t.row("fx3 #6 · control (the code before): it ran while the library was opening and reset the notice", oldWhile == "cleared", "\(oldWhile ?? "nil")")
+            reset()
+            let r = ChatReading.shared.record(cid)!
+            ChatCopies.noteNotices(cid, record: r, gone: [:], clearing: ChatCopies.canClear(store, [:]))
+            let emptyNew = kept()
+            reset()
+            let emptyOld = await oldCode { () async -> String? in
+                ChatCopies.noteNotices(cid, record: ChatReading.shared.record(cid)!, gone: [:], clearing: ChatCopies.canClear(store, [:])); return kept()
+            }
+            t.row("fx3 #6 · an empty entry list never clears an answered notice (control: the code before cleared it)",
+                  emptyNew == "kept" && emptyOld == "cleared", "new \(emptyNew ?? "nil") · before \(emptyOld ?? "nil")")
+            chats.delete(id: cid); ChatReading.shared.removeChat(cid)
+        }
+
         // ── 2.3 · a four-turn Claude chat: requests, the line's sums, the prefix ──
         do {
             let chat = newChat()

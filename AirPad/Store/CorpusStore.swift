@@ -2510,6 +2510,10 @@ final class CorpusStore {
         libraryOpening = false
         LaunchHandoff.shared.libraryOpened()
     }
+    #if DEBUG
+    /// Review fix fx3 #6 — the fx3p rows put the store back in "opening" for a moment (the sweep must wait for it).
+    func debugSetLibraryOpening(_ v: Bool) { libraryOpening = v }
+    #endif
 
     // MARK: - Brief BU2 — THE LIBRARIAN GAUNTLET (the standing gate)
 
@@ -10184,6 +10188,7 @@ final class CorpusStore {
         ) else { return }
 
         let inbox = groupContainer.appendingPathComponent("AirPad/inbox")
+        retriedShareRecords.formUnion(Self.unclaimEarlierLaunches(in: inbox))   // (kept on the store: the other pass may claim it)
         guard let dirs = try? FileManager.default.contentsOfDirectory(
             at: inbox,
             includingPropertiesForKeys: nil,
@@ -10207,7 +10212,7 @@ final class CorpusStore {
             if FileManager.default.fileExists(atPath: dir.appendingPathComponent(ShareAppendRecord.fileName).path) {
                 guard libraryLoaded else { continue }   // its entry isn't in memory yet: the post-load pass applies it
                 // Claim it (a rename is atomic): two passes (launch + foreground) never apply one record twice.
-                let claimed = dir.deletingLastPathComponent().appendingPathComponent(".claimed-" + dir.lastPathComponent)
+                let claimed = Self.claimURL(for: dir)
                 guard (try? FileManager.default.moveItem(at: dir, to: claimed)) != nil else { continue }
                 if let data = try? Data(contentsOf: claimed.appendingPathComponent(ShareAppendRecord.fileName)),
                    let rec = try? JSONDecoder.airPad.decode(ShareAppendRecord.self, from: data) {
@@ -10233,11 +10238,27 @@ final class CorpusStore {
             // an entry joins `nodes` only after its files are copied, so both passes applied the same record: one removed
             // the inbox folder while the other was replacing a file from it (`saveItemFile` removes the destination
             // first), and a shared photo landed with no picture.
-            let claimedDir = dir.deletingLastPathComponent().appendingPathComponent(".claimed-" + dir.lastPathComponent)
+            let claimedDir = Self.claimURL(for: dir)
             guard (try? FileManager.default.moveItem(at: dir, to: claimedDir)) != nil else { continue }
+            let itemsDir = claimedDir.appendingPathComponent("items")
+            func copyMedia() async {   // the media files staged alongside the node JSON
+                guard let mediaFiles = try? FileManager.default.contentsOfDirectory(
+                    at: itemsDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+                ) else { return }
+                for mediaFile in mediaFiles {
+                    let itemID = mediaFile.deletingPathExtension().lastPathComponent
+                    let ext = mediaFile.pathExtension
+                    try? await service.saveItemFile(
+                        nodeID: node.id, itemID: itemID, sourceURL: mediaFile, fileExtension: ext
+                    )
+                }
+            }
 
             // Skip if already imported
             guard !nodes.contains(where: { $0.id == node.id }) else {
+                // ★ Review fix (fx3 #2) — a claim an earlier launch left: it may have stopped after the entry was saved
+                // and before its files were copied. Copy them (the same files; no second entry).
+                if retriedShareRecords.remove(dir.lastPathComponent) != nil { await copyMedia() }
                 try? FileManager.default.removeItem(at: claimedDir)
                 continue
             }
@@ -10251,18 +10272,7 @@ final class CorpusStore {
             }
 
             // Copy any media files staged alongside the node JSON
-            let itemsDir = claimedDir.appendingPathComponent("items")
-            if let mediaFiles = try? FileManager.default.contentsOfDirectory(
-                at: itemsDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
-            ) {
-                for mediaFile in mediaFiles {
-                    let itemID = mediaFile.deletingPathExtension().lastPathComponent
-                    let ext = mediaFile.pathExtension
-                    try? await service.saveItemFile(
-                        nodeID: node.id, itemID: itemID, sourceURL: mediaFile, fileExtension: ext
-                    )
-                }
-            }
+            await copyMedia()
 
             try? FileManager.default.removeItem(at: claimedDir)
             nodes.insert(node, at: 0)
@@ -10270,6 +10280,34 @@ final class CorpusStore {
         }
 
         await finishImportedShares(importedIDs)
+    }
+
+    /// ★ Review fix (fx3 #2) — a claimed inbox record carries the launch that claimed it (`.claimed.<launch>.<record>`). A
+    /// claim of THIS launch is a pass still applying it (the launch pass and the foreground pass run at once): left alone.
+    /// A claim of an earlier launch (or the earlier `.claimed-<record>` form) was left by an app that stopped mid-import:
+    /// it goes back to its record name, so this pass applies it. Returns the records put back.
+    nonisolated static let shareClaimLaunch = String(UUID().uuidString.prefix(8))
+    /// The records put back this launch and not yet applied (either of the two passes may be the one that claims one).
+    @ObservationIgnored private var retriedShareRecords = Set<String>()
+    nonisolated static func claimURL(for dir: URL) -> URL {
+        dir.deletingLastPathComponent().appendingPathComponent(".claimed.\(shareClaimLaunch).\(dir.lastPathComponent)")
+    }
+    nonisolated static func unclaimEarlierLaunches(in inbox: URL) -> Set<String> {
+        guard let all = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil) else { return [] }
+        var back = Set<String>()
+        for url in all {
+            let name = url.lastPathComponent
+            let record: String
+            if name.hasPrefix(".claimed-") {
+                record = String(name.dropFirst(".claimed-".count))
+            } else if name.hasPrefix(".claimed."), let dot = name.dropFirst(".claimed.".count).firstIndex(of: ".") {
+                guard name[name.index(name.startIndex, offsetBy: ".claimed.".count)..<dot] != shareClaimLaunch[...] else { continue }
+                record = String(name[name.index(after: dot)...])
+            } else { continue }
+            guard !record.isEmpty, (try? FileManager.default.moveItem(at: url, to: inbox.appendingPathComponent(record))) != nil else { continue }
+            back.insert(record)
+        }
+        return back
     }
 
     /// The follow-ups every imported share gets (Brief CG): gallery, audio transcript, naming, a link's page.
@@ -10846,6 +10884,64 @@ final class CorpusStore {
             row("audio-named-from-transcript", !n.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                 "title=\"\(n.title)\"")
         } else { row("audio", false, "node missing after import") }
+
+        // ★ Review fix (fx3 #2) — a record an earlier launch claimed and never finished (the app was stopped mid-import) is
+        // applied by the next launch, once; a record THIS launch claimed (a pass still applying it) is left alone. Two passes
+        // at once, as at launch. On the code before the fix every claimed folder was hidden (`.skipsHiddenFiles`) and nothing
+        // put it back, so the first three rows below fail there.
+        if let inbox = cgInboxURL {
+            func claim(_ id: String, as name: String) { try? FileManager.default.moveItem(at: inbox.appendingPathComponent(id), to: inbox.appendingPathComponent(name)) }
+            // (a) stopped before the entry was saved (this build's claim form, another launch).
+            let earlyID = UUID().uuidString, e1 = UUID().uuidString
+            cgStage(cgShareNode(id: earlyID, items: [cgShareItem(e1, .image, file: "items/\(e1).jpg")]), media: [(e1, jpeg, "jpg")])
+            claim(earlyID, as: ".claimed.zzearlier.\(earlyID)")
+            // (b) stopped after the entry was saved, before its picture was copied (the earlier build's `.claimed-` form);
+            // the entry is in the Library (as the next launch's load puts it there).
+            let savedID = UUID().uuidString, s1 = UUID().uuidString
+            let savedNode = cgShareNode(id: savedID, items: [cgShareItem(s1, .image, file: "items/\(s1).jpg")])
+            cgStage(savedNode, media: [(s1, jpeg, "jpg")])
+            try? await saveAndEnqueue(savedNode); nodes.insert(savedNode, at: 0)
+            claim(savedID, as: ".claimed-\(savedID)")
+            // (c) a claim of this launch.
+            let mineID = UUID().uuidString
+            cgStage(cgShareNode(id: mineID, items: [cgShareItem(UUID().uuidString, .text)]), media: [])
+            claim(mineID, as: Self.claimURL(for: inbox.appendingPathComponent(mineID)).lastPathComponent)
+            // (d) "Existing entry": an append another launch claimed; (e) one this launch claimed.
+            let target = UUID().uuidString
+            await addNode(Node(id: target, createdAt: Date(), updatedAt: Date(), title: "QZ append target", summary: "", tags: []), position: .zero)
+            let noteE = UUID().uuidString, noteM = UUID().uuidString
+            func stageAppend(_ itemID: String, text: String) -> String {
+                let dirName = UUID().uuidString, dir = inbox.appendingPathComponent(dirName)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                var note = cgShareItem(itemID, .text); note.content = text
+                if let d = try? JSONEncoder.airPad.encode(ShareAppendRecord(target: target, items: [note])) { try? d.write(to: dir.appendingPathComponent(ShareAppendRecord.fileName)) }
+                return dirName
+            }
+            let appendEarly = stageAppend(noteE, text: "QZ appended by the next launch")
+            claim(appendEarly, as: ".claimed.zzearlier.\(appendEarly)")
+            let appendMine = stageAppend(noteM, text: "QZ appended by a pass of this launch")
+            let mineAppendName = Self.claimURL(for: inbox.appendingPathComponent(appendMine)).lastPathComponent
+            claim(appendMine, as: mineAppendName)
+
+            async let pass1: Void = importFromAppGroupInbox()
+            async let pass2: Void = importFromAppGroupInbox()
+            _ = await (pass1, pass2)
+
+            let earlyCount = nodes.filter { $0.id == earlyID }.count
+            let earlyFile = await service.itemFileExists(nodeID: earlyID, itemID: e1, fileExtension: "jpg")
+            row("claim-of-earlier-launch-applied-once", earlyCount == 1 && earlyFile, "entries=\(earlyCount) picture=\(earlyFile)")
+            let savedCount = nodes.filter { $0.id == savedID }.count
+            let savedFile = await service.itemFileExists(nodeID: savedID, itemID: s1, fileExtension: "jpg")
+            row("claim-of-earlier-build-saved-entry-gets-its-picture", savedCount == 1 && savedFile, "entries=\(savedCount) picture=\(savedFile)")
+            let mineLeft = FileManager.default.fileExists(atPath: inbox.appendingPathComponent(Self.claimURL(for: inbox.appendingPathComponent(mineID)).lastPathComponent).path)
+            row("claim-of-this-launch-left-alone", !nodes.contains { $0.id == mineID } && mineLeft, "applied=\(nodes.contains { $0.id == mineID }) claimLeft=\(mineLeft)")
+            let t = nodes.first { $0.id == target }
+            let early = t?.items.filter { $0.id == noteE || ($0.content ?? "").contains("QZ appended by the next launch") }.count ?? -1
+            let mine = t?.items.filter { $0.id == noteM || ($0.content ?? "").contains("QZ appended by a pass of this launch") }.count ?? -1
+            let mineAppendLeft = FileManager.default.fileExists(atPath: inbox.appendingPathComponent(mineAppendName).path)
+            row("append-claimed-by-earlier-launch-applied-once", early == 1, "notes=\(early)")
+            row("append-claimed-by-this-launch-left-alone", mine == 0 && mineAppendLeft, "notes=\(mine) claimLeft=\(mineAppendLeft)")
+        }
 
         cgClearInbox()
         let pass = lines.filter { $0.hasPrefix("PASS") }.count

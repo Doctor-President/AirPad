@@ -3096,7 +3096,14 @@ final class CorpusStore {
                   rec?.packetChars ?? -1, rec?.estTokens ?? -1, chips.count,
                   usersBefore, usersAfter, elapsed)
             NSLog("[Gauntlet] CASE %@ receipt=%@", c.id, receiptText)
-            NSLog("[Gauntlet] CASE %@ answer=%@", c.id, answer.replacingOccurrences(of: "\n", with: " ").prefix(400).description)
+            // ★ Fix-up 3 (Part 3 item 11) — the answer whole (it was cut at 400 characters, which hid the refusal phrase a
+            // row matched on 12-29), in parts of 800 so no log line is clipped (the unified log cuts a line at about 1 KB).
+            let flat = Array(answer.replacingOccurrences(of: "\n", with: " "))
+            let parts = max(1, (flat.count + 799) / 800)
+            for i in 0..<parts {
+                let piece = String(flat[(i * 800)..<min(flat.count, (i + 1) * 800)])
+                NSLog("[Gauntlet] CASE %@ answer%@=%@", c.id, parts == 1 ? "" : "[\(i + 1)/\(parts)]", piece)
+            }
             #if DEBUG
             storeRows.append(["case": c.id, "seq": GauntletTap.shared.currentSeq, "newChat": c.newChat, "elapsedSec": elapsed])
             #endif

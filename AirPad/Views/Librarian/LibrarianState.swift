@@ -2179,7 +2179,7 @@ final class LibrarianState {
 
         \(context)
         \(facts.map { "\n" + $0 + "\n" } ?? "")
-        \(turnLine)\(Self.packetEnd)Question: \(query)
+        \(turnLine)\(ordinalLine(candidates, store: store))\(Self.packetEnd)Question: \(query)
         """
         let chips = Self.citationChips(from: candidates, store: store)
         let alwaysCite = Self.alwaysCiteNumbers(candidates)
@@ -2258,6 +2258,7 @@ final class LibrarianState {
         turnScopeNote = nil
         turnRange = nil
         turnReadAll = nil
+        turnOrdinal = nil
         firstPassMode = ""
         firstPassNamedIDs = []
         firstPassTopPassage = [:]
@@ -2272,8 +2273,22 @@ final class LibrarianState {
         // exactly like a pin for THIS turn, then clears. Otherwise BN2 trigger #1 — PIN: a quoted
         // title, or a title verbatim in the question (`pinnedNodeIDs`); detect against the CURRENT
         // question, not the augmented query.
-        let forcedID = takeChosenEntry(chat) ?? forcedReadNodeID   // Part C — the plus's entry is read first, then held
+        var forcedID = takeChosenEntry(chat) ?? forcedReadNodeID   // Part C — the plus's entry is read first, then held
         forcedReadNodeID = nil
+        // ★ Fix-up 3 (2.8, T's check C1) — "And the second note?" on a small model: the entry the last answer cited second
+        // is read whole, like a pin, instead of a fresh skim of the library on the question's words (it skimmed 22
+        // entries, renumbered them, and the model took an unrelated one for "the second"). Claude holds the chat and
+        // resolves it itself: unchanged.
+        let onClaude: Bool = { if case .anthropic = ModelRouter.active { return true }; return false }()
+        if forcedID == nil, !onClaude,
+           let (id, word) = Self.ordinalPointer(query, previous: chat.messages.last { $0.role == .assistant }),
+           store.nodes.contains(where: { $0.id == id && !store.isHidden($0) && CloudBoundary.admit($0) }) {
+            forcedID = id
+            turnOrdinal = (id, word)
+            #if DEBUG
+            debugOrdinalTarget = id
+            #endif
+        }
         let pinnedIDs: [String] = {
             if let forcedID, store.nodes.contains(where: { $0.id == forcedID && !store.isHidden($0) }) { return [forcedID] }
             return Self.pinnedNodeIDs(question: query, nodes: store.nodes(in: selectedScope))
@@ -2779,6 +2794,45 @@ final class LibrarianState {
             if !names.isEmpty, !names.allSatisfy({ ComputedFacts.mentions(prev, $0) }) { return question }
         }
         return "\(question)\n\(prev)"
+    }
+
+    /// ★ Fix-up 3 (2.8) — a short follow-up pointing at an item of the last answer by its place ("And the second note?",
+    /// "the first one", "What about the last?"): the entry that answer cited in that place, in the order its citations
+    /// first appear in its text. Nil for anything else ("the second half", "the Second World War", a long question, an
+    /// answer with no inline citations).
+    static func ordinalPointerTarget(_ query: String, previous: ChatSession.Message?) -> String? { ordinalPointer(query, previous: previous)?.id }
+    static func ordinalPointer(_ query: String, previous: ChatSession.Message?) -> (id: String, word: String)? {
+        let q = query.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = q.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        guard words.count <= 8, let prev = previous, let cites = prev.citations, !cites.isEmpty else { return nil }
+        let places = ["first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4, "fifth": 5, "5th": 5, "last": -1]
+        let pattern = #"\bthe\s+(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last)(?:\s+(?:one|note|entry|item|point|thing|link|article|of them|of those))?\s*(?:[?.!]|$)"#
+        guard let m = q.range(of: pattern, options: .regularExpression) else { return nil }
+        let word = q[m].split(separator: " ").dropFirst().first.map { String($0).trimmingCharacters(in: CharacterSet.letters.union(.decimalDigits).inverted) } ?? ""
+        guard let place = places[word] else { return nil }
+        // The cited numbers in the order they first appear in the answer.
+        var order: [Int] = []
+        let text = prev.text as NSString
+        if let re = try? NSRegularExpression(pattern: #"\[(\d{1,3})\]"#) {
+            for r in re.matches(in: prev.text, range: NSRange(location: 0, length: text.length)) {
+                if let n = Int(text.substring(with: r.range(at: 1))), !order.contains(n), cites.contains(where: { $0.index == n }) { order.append(n) }
+            }
+        }
+        // One entry can sit under two numbers: the places count entries, not numbers.
+        var ids: [String] = []
+        for n in order { if let id = cites.first(where: { $0.index == n })?.nodeID, !ids.contains(id) { ids.append(id) } }
+        guard !ids.isEmpty else { return nil }
+        if place == -1 { return ids.last.map { ($0, word) } }
+        return place <= ids.count ? (ids[place - 1], word) : nil
+    }
+
+    /// ★ Fix-up 3 (2.8) — the packet says what "the second" points at (DRAFT model-facing wording, T's): the read entry's
+    /// number in THIS packet, which isn't the number the last answer gave it (a small model's packet numbers afresh). Empty
+    /// on every other turn, so no other request changes.
+    func ordinalLine(_ candidates: [NumberedCandidate], store: CorpusStore) -> String {
+        guard let o = turnOrdinal, let c = candidates.first(where: { $0.nodeID == o.id && $0.isEntryRead }) else { return "" }
+        let title = store.nodes.first { $0.id == o.id }?.title ?? ""
+        return "In the question, \u{201C}the \(o.word)\u{201D} is [\(c.number)] \u{201C}\(title)\u{201D}: the \(o.word) entry your last answer cited. Answer about that entry.\n\n"
     }
 
     nonisolated static func looksLikeWorkingSetFollowUp(_ query: String) -> Bool {
@@ -4307,6 +4361,12 @@ final class LibrarianState {
     /// treats this node exactly like a pin (READ it in full) for the single re-asked turn, then it's
     /// cleared. Lets the survey-lead offer re-read an entry the router had only skimmed.
     @ObservationIgnored var forcedReadNodeID: String? = nil
+    /// Fix-up 3 (2.8) — this turn's ordinal follow-up ("the second note"), resolved to the last answer's entry.
+    @ObservationIgnored var turnOrdinal: (id: String, word: String)? = nil
+    #if DEBUG
+    /// Fix-up 3 (2.8) — the entry the last ordinal follow-up resolved to (`-Fx3AppleSelfTest` part `c1`).
+    @ObservationIgnored var debugOrdinalTarget: String? = nil
+    #endif
 
     /// live-29 (1) — this turn's subject lookup (`LibrarianSubjectLookup.swift`), set by `corpusCandidates` and read by
     /// `groundedSend`: the subject + the entries in the room that name it (→ the absence guard), or the app's own

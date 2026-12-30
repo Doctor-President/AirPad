@@ -384,7 +384,22 @@ enum CloudBoundary {
     /// make a `CheckedOutbound`, which every `ToolExecutor` needs to run anything. `ownWords`: everything the user typed in
     /// this chat (theirs to send: a search built from their own question goes). Anything else that carries a mark of a
     /// Private entry — words a model took from an entry, a title it never typed — is not sent.
+    #if DEBUG
+    /// ★ Fix-up 3 · 1.10 (self-tests) — every search, page and Wikipedia lookup the app asked to send, in order: its words,
+    /// and whether the check let it go. Every outbound web request passes here first (`ToolExecutor.execute`,
+    /// `WikipediaGrounding.lookup`, the Apple path's lookup).
+    @MainActor static var debugOutbound: [(name: String, words: String, sent: Bool)] = []
+    #endif
     @MainActor static func checkOutbound(name: String, arguments: [String: Any], ownWords: [String]) async -> Result<CheckedOutbound, OutboundRefusal> {
+        let r = await checkOutboundUnrecorded(name: name, arguments: arguments, ownWords: ownWords)
+        #if DEBUG
+        let sent: Bool = { if case .success = r { return true } else { return false } }()
+        if debugOutbound.count > 4_000 { debugOutbound.removeFirst(2_000) }
+        debugOutbound.append((name, outboundWords(name: name, arguments: arguments).joined(separator: " "), sent))
+        #endif
+        return r
+    }
+    @MainActor private static func checkOutboundUnrecorded(name: String, arguments: [String: Any], ownWords: [String]) async -> Result<CheckedOutbound, OutboundRefusal> {
         let words = outboundWords(name: name, arguments: arguments)
         if !words.isEmpty {
             let f = fingerprints(await privateEntries())

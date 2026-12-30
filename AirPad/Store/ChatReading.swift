@@ -396,6 +396,28 @@ final class ChatReading {
         }
         return out
     }
+    /// ★ Fix-up 3 (9) — "Move it to that chat": a question's record noted in the chat its answer landed in (`from`) joins
+    /// the home chat's record of it (reads, tool reads, pictures and files it lacked; what was in front of the model united),
+    /// and is emptied in `from` — kept, emptied, so another device's older copy doesn't bring its reads back (newer wins).
+    func moveQuestion(_ question: UUID, from: UUID, to home: UUID) {
+        guard from != home, let q = record(from)?.question(question) else { return }
+        editQuestion(home, question) { h in
+            for r in q.reads where !h.reads.contains(where: { $0.id == r.id }) { h.reads.append(r) }
+            var tool = h.toolReads ?? []
+            for r in q.toolReads ?? [] where !tool.contains(where: { $0.id == r.id }) { tool.append(r) }
+            h.toolReads = tool.isEmpty ? nil : tool
+            if h.pictures == nil { h.pictures = q.pictures }
+            if h.files == nil { h.files = q.files }
+            if h.answer == nil { h.answer = q.answer; h.marks = q.marks }
+            if q.inFront != nil || h.inFront != nil { h.inFront = Array(Set(h.inFront ?? []).union(q.inFront ?? [])).sorted() }
+            if h.leftOut == nil { h.leftOut = q.leftOut }
+            if h.unsent == nil { h.unsent = q.unsent }
+        }
+        editQuestion(from, question) { e in
+            e.reads = []; e.toolReads = nil; e.pictures = nil; e.files = nil; e.answer = nil; e.marks = nil
+            e.inFront = nil; e.leftOut = nil; e.unsent = nil
+        }
+    }
     /// Part K (K2) — the items the Private check left out of this question's requests (Private entry ids).
     func noteLeftOut(chat: UUID, question: UUID, entries: [String]) {
         guard !entries.isEmpty else { return }

@@ -355,7 +355,7 @@ struct ChatTranscript: View {
                     sendEnabled: enabled,
                     onSend: { sendMessage() },
                     dictationToken: "chat",
-                    isAnswering: session.isStreaming,
+                    isAnswering: session.isOwnTurnBusy,   // ★ fix-up 3 (9) — Stop also during the library read
                     onStop: { session.stopAnswer() }
                 )
                 .frame(height: ComposerMetrics.fieldLineHeight)

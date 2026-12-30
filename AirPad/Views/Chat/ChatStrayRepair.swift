@@ -12,12 +12,19 @@ import SwiftUI
 /// remove it from this chat. Until then it stays, and goes with this chat's next questions as it did.
 enum ChatStrays {
     /// The strays in a chat's messages (oldest first).
-    static func strays(_ msgs: [ChatSession.Message], chat: UUID) -> [UUID] {
+    /// ★ Fix-up 3 (9) — and AirPad's own record says it answered a question that is not in this chat
+    /// (`ChatReading.question(answering:)`, noted where it landed). Two answers in a row with no such record are not
+    /// offered: an app line saved before app lines were marked (`provenance` nil), an answer from before the record
+    /// existed, a re-ask's or a delivery's second answer — nothing AirPad saved says they came from another chat, and a
+    /// stray is never recognised by guessing. (Before: any second answer in a row was offered for removal.)
+    @MainActor static func strays(_ msgs: [ChatSession.Message], chat: UUID) -> [UUID] {
         var out: [UUID] = []
         var previous: ChatSession.Message? = nil
+        let questions = Set(msgs.filter { $0.role == .user }.map { $0.id.uuidString })
         for m in msgs where m.role != .activity {
             if m.role == .assistant, m.provenance?.isAppNotice != true, previous?.role == .assistant,
-               m.chatID == nil || m.chatID != chat, !m.text.isEmpty {
+               m.chatID == nil || m.chatID != chat, !m.text.isEmpty,
+               ChatSession.debugFx3OldValue || ChatReading.shared.question(answering: m.id, chat: chat).map({ !questions.contains($0.id) }) == true {
                 out.append(m.id)
             }
             previous = m
@@ -75,6 +82,12 @@ enum ChatStrays {
             ChatReading.shared.noteAnswer(chat: home.id, question: origin.question, answer: stray, marks: marks)
             if let t = q.toolReads { ChatReading.shared.noteToolReads(chat: home.id, question: origin.question, reads: t) }
             if let f = q.inFront { ChatReading.shared.noteInFront(chat: home.id, question: origin.question, ids: Set(f)) }
+            // ★ Fix-up 3 (9) — and leaves this chat's record: the question's reads noted here (where its answer landed) no
+            // longer count in this chat's bar or go with its requests (before: "Move it" left them, so the bar still counted
+            // that question). The home chat's own record of the question gets what it lacked.
+            if !ChatSession.debugFx3OldValue, let qid = UUID(uuidString: q.id) {
+                ChatReading.shared.moveQuestion(qid, from: session.id, to: home.id)
+            }
         }
         session.removeMessagesForCopies(Set(moved.map(\.id)))
         session.flush()

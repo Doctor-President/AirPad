@@ -1082,7 +1082,10 @@ final class LibrarianState {
         // s68 review — the answering model is resolved ONCE, the way the request names it, and handed to both the switch and
         // the request (`sendWithTools(model:)`) and to the "can't search" check: the three can't name different models.
         let answering = await SearchWriterStore.shared.answering(searchProvider)
-        if SearchWriterStore.shared.modelWritesSearch(query: query, answering: answering) {
+        // ★ Fix-up 3 · 1.10 — in a chat holding a Private entry the model is given no web tools, so "the model writes its
+        // own" can't apply: the turn goes AirPad's way (his ask, or AirPad's rule), with only the words he typed.
+        let privateInChat = !(await chat.localPrivateInFront()).isEmpty
+        if !privateInChat, SearchWriterStore.shared.modelWritesSearch(query: query, answering: answering) {
             #if DEBUG
             WebTrace.shared.beginTurn(query)
             WebTrace.shared.note("plan", ["prefetch": "none", "writer": "model"])
@@ -2017,7 +2020,10 @@ final class LibrarianState {
             : links.isEmpty ? "Searched the web — nothing relevant"   // nothing came back, or nothing cleared the rerank
             : hasWiki ? (webKey ? "Searched the web and Wikipedia" : "Read Wikipedia") : "Searched the web"
         // the row shows the query and the sources the model saw
-        let row = ChatSession.ToolActivity(icon: "magnifyingglass", label: label, detail: searchQuery, links: links, wordsBy: .app)
+        let typedOnly = sq.how == WebEvidence.typedOnlyHow   // ★ 1.10 — the chat holds a Private entry: his words only
+        let row = ChatSession.ToolActivity(icon: "magnifyingglass", label: label, detail: searchQuery, links: links, wordsBy: .app,
+                                           asTyped: typedOnly ? true : nil)
+        defer { if typedOnly { chat.noteWebWithheld() } }
         guard !links.isEmpty else {
             // Sweep 2b · 1d (news route e, decisions 2026-11-21) — a news / time-sensitive question whose search came back
             // with nothing usable: the app says so itself. No model call (9 of 12 such answers were news from memory), no
@@ -4106,6 +4112,20 @@ final class LibrarianState {
         var t = base.replacingOccurrences(of: " (and fetch_url reads a page you found)", with: "")
         if let r = t.range(of: "CITING SOURCES:") {
             t = String(t[..<r.lowerBound]) + "CITING SOURCES: the app shows the sources you draw on from the search results; don't paste URLs or write a list of sources yourself."
+        }
+        return t
+    }
+    /// ★ Fix-up 3 · 1.10 — the tool prompt for a request that lists no web tools (the chat holds a Private entry): the
+    /// sentences that say the model can search, or tell it to, are taken out; the rest (the date, dated knowledge, how to
+    /// read and cite results the app's own search put in the turn) stays. Self-test part `websafe` checks none is left.
+    static func withoutWebTools(_ prompt: String) -> String {
+        var t = prompt
+        for (a, b) in [(" You can search the web with the web_search tool when the user asks for current information or explicitly asks you to search (and fetch_url reads a page you found).", ""),
+                       (" When a question needs current, local, or factual information, call the tools.", ""),
+                       (", then offer to search the web for the current answer", ""),
+                       (" Do NOT say you lack real-time access — you can search.", ""),
+                       (" — but never refuse on the grounds that you cannot access the web, because you just did", "")] {
+            t = t.replacingOccurrences(of: a, with: b)
         }
         return t
     }

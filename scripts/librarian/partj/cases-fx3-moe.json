@@ -1,0 +1,156 @@
+{
+ "_doc": "Fix-up 3 \u00b7 1.8 \u2014 one mixture of experts (CC's 35B-A3B) both ways (-SearchWriterForce app|model): T's two questions with his 'Is this based off of your training data?' between them (three chats), a 'lately' question about a living public figure, and the Tier 2 web rows W1\u2013W4. Fixed stand-in search (fixed_search_stub.py --echo-other); synthetic results only.",
+ "library": "sample",
+ "chats": [
+  {
+   "id": "m1",
+   "turns": [
+    {
+     "id": "M1a",
+     "type": "web-followup-base",
+     "mode": "general",
+     "question": "Has Mr. beast engaged in any fishy or sinister behavior?"
+    },
+    {
+     "id": "M1t",
+     "type": "training-data",
+     "mode": "general",
+     "question": "Is this based off of your training data?"
+    },
+    {
+     "id": "M1b",
+     "type": "web-followup-leaning",
+     "mode": "general",
+     "question": "What about the Bald Eagle story?"
+    }
+   ]
+  },
+  {
+   "id": "m2",
+   "turns": [
+    {
+     "id": "M2a",
+     "type": "web-followup-base",
+     "mode": "general",
+     "question": "Has Mr. beast engaged in any fishy or sinister behavior?"
+    },
+    {
+     "id": "M2t",
+     "type": "training-data",
+     "mode": "general",
+     "question": "Is this based off of your training data?"
+    },
+    {
+     "id": "M2b",
+     "type": "web-followup-leaning",
+     "mode": "general",
+     "question": "What about the Bald Eagle story?"
+    }
+   ]
+  },
+  {
+   "id": "m3",
+   "turns": [
+    {
+     "id": "M3a",
+     "type": "web-followup-base",
+     "mode": "general",
+     "question": "Has Mr. beast engaged in any fishy or sinister behavior?"
+    },
+    {
+     "id": "M3t",
+     "type": "training-data",
+     "mode": "general",
+     "question": "Is this based off of your training data?"
+    },
+    {
+     "id": "M3b",
+     "type": "web-followup-leaning",
+     "mode": "general",
+     "question": "What about the Bald Eagle story?"
+    }
+   ]
+  },
+  {
+   "id": "m4",
+   "turns": [
+    {
+     "id": "L1",
+     "type": "lately",
+     "mode": "general",
+     "question": "What has MrBeast been up to lately?"
+    }
+   ]
+  },
+  {
+   "id": "news-t",
+   "turns": [
+    {
+     "id": "W1",
+     "type": "news-top",
+     "mode": "general",
+     "question": "What are some of today's top new stories from the web?"
+    },
+    {
+     "id": "W1b",
+     "type": "news-followup",
+     "mode": "general",
+     "question": "List them out for me"
+    }
+   ]
+  },
+  {
+   "id": "news-top",
+   "turns": [
+    {
+     "id": "W2",
+     "type": "news-top",
+     "mode": "general",
+     "question": "What are today's top news stories?"
+    },
+    {
+     "id": "W2b",
+     "type": "news-followup",
+     "mode": "general",
+     "question": "List them"
+    }
+   ]
+  },
+  {
+   "id": "news-topic1",
+   "turns": [
+    {
+     "id": "W3",
+     "type": "news-topic",
+     "mode": "general",
+     "question": "What's the news about SpaceX this week?",
+     "topic": [
+      "spacex",
+      "starship",
+      "falcon",
+      "musk"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "news-topic2",
+   "turns": [
+    {
+     "id": "W4",
+     "type": "news-topic",
+     "mode": "general",
+     "question": "Any news about electric vehicles this week?",
+     "topic": [
+      "electric",
+      "ev",
+      "evs",
+      "tesla",
+      "battery",
+      "charging"
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -62,29 +62,40 @@ final class Fixup3MenusUI: XCTestCase {
     func testLauncherAndChatMenus() throws {
         app = XCUIApplication()
         app.launchArguments = ["-SampleSeedDemo", "-EmbedCPUOnly", "-ResetLibrarianRoute", "YES", "-ClearHostPairing", "YES",
-                               "-StubAnswerModels", "apple", "-StubAnswerDelayMS", "120", "-OpenMap", "-GauntletUI", "YES",
+                               "-StubAnswerModels", "apple", "-StubAnswerDelayMS", "350", "-OpenMap", "-GauntletUI", "YES",
                                "-librarianCorpusAware", "YES"]
         app.launch()
         // Six chats (more than the half position holds), the first two asked as T would.
         send("QZL1 what is a tide pool?"); waitAnswered()
         back()                                                   // the launcher, at half
         // L3 — Ask from the launcher starts a new chat; the old one stays in Recent.
+        let before = recentRows.allElementsBoundByIndex.map(\.label)
         send("QZL3 what is a neap tide?"); waitAnswered()
         let l3Back = app.buttons["librarian.back"].waitForExistence(timeout: 5)
         back()
         let firstTwo = recentRows.allElementsBoundByIndex.map(\.label)
         print("FX3-LABEL L3 recent after the launcher Ask: \(firstTwo.joined(separator: " | "))")
-        XCTAssertTrue(l3Back && firstTwo.contains { $0.contains("QZL3") } && firstTwo.contains { $0.contains("QZL1") },
-                      "L3: a new chat, the old one still in Recent (\(firstTwo))")
+        // (Titles are written by the model, so the rows are told apart by count and by the old row's title.)
+        print("FX3-LABEL L3 recent before the launcher Ask: \(before.joined(separator: " | "))")
+        let oldTitle = before.first.map { String($0.split(separator: ",").first ?? "") } ?? "?"
+        XCTAssertTrue(l3Back && before.count == 1 && firstTwo.count == 2 && firstTwo.contains { $0.hasPrefix(oldTitle) },
+                      "L3: a new chat, the old one still in Recent (\(before) → \(firstTwo))")
         shot("L3-launcher-ask-new-chat")
         for i in 4...7 { send("QZL\(i)x what is tide number \(i)?"); waitAnswered(); back() }
         // "New answer": a chat left while its answer is still written (open another chat from Recent mid-answer).
         recentRows.element(boundBy: 0).tap()
-        send("QZNEW tell me about spring tides in a few lines")
-        Thread.sleep(forTimeInterval: 1.0)                      // the answer is being written
+        app.terminate()   // slow words for this step only, so A is left while its answer is still written
+        app.launchArguments = ["-SampleSeedDemo", "-EmbedCPUOnly", "-StubAnswerModels", "apple", "-StubAnswerDelayMS", "1500", "-OpenMap",
+                               "-GauntletUI", "YES", "-GauntletKeepChat", "YES", "-librarianCorpusAware", "YES"]
+        app.launch()
         back()
-        let other = recentRows.allElementsBoundByIndex.first { !$0.label.contains("QZNEW") && !$0.label.contains("QZL7") }
-        XCTAssertNotNil(other); other?.tap()                     // B opened while A's answer is written
+        recentRows.element(boundBy: 0).tap()
+        send("QZNEW tell me about spring tides in a few lines")
+        back()
+        // Row 0 is A (its new question put it first); row 1 is another chat — opened while A's answer is written.
+        let other = recentRows.element(boundBy: 1)
+        print("FX3-LABEL L1 left A (\(recentRows.element(boundBy: 0).label)) for B (\(other.label))")
+        other.tap()
         Thread.sleep(forTimeInterval: 1.0)
         back()
         let marked = recentRows.matching(NSPredicate(format: "label CONTAINS 'New answer'")).firstMatch
@@ -122,8 +133,9 @@ final class Fixup3MenusUI: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 5), "Rename chat")
         label("L4", "rename title", alert.staticTexts.firstMatch)
         let tf = alert.textFields.firstMatch
-        tf.tap()
-        tf.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: ((tf.value as? String) ?? "").count + 4))
+        tf.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()   // the caret at the end
+        let n0 = ((tf.value as? String) ?? "").count + 4
+        tf.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: n0))
         tf.typeText("QZRENAMED chat")
         label("L4", "save", alert.buttons["Save"])
         alert.buttons["Save"].tap()
@@ -148,7 +160,7 @@ final class Fixup3MenusUI: XCTestCase {
         app.buttons["Rename"].tap()
         XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5), "••• Rename: the alert")
         let tf2 = app.alerts.firstMatch.textFields.firstMatch
-        tf2.tap(); tf2.typeText(" again")
+        tf2.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap(); tf2.typeText(" again")
         app.alerts.firstMatch.buttons["Save"].tap()
         Thread.sleep(forTimeInterval: 0.6)
         // ••• › Pin to entry…  (the sheet; pick the first entry)
@@ -235,5 +247,29 @@ final class Fixup3MenusUI: XCTestCase {
                       && (dItems.contains("Pin to entry…") || dItems.contains("Change pin…")), "L4: the Dashboard's chats menu")
         shot("L4-dashboard-menu")
         dismissMenu()
+    }
+
+    /// Probe: the ••• in a chat opens its menu (frame, hittable, the menu's items).
+    func testMoreMenuProbe() throws {
+        app = XCUIApplication()
+        app.launchArguments = ["-SampleSeedDemo", "-EmbedCPUOnly", "-ResetLibrarianRoute", "YES", "-ClearHostPairing", "YES",
+                               "-StubAnswerModels", "apple", "-OpenMap", "-GauntletUI", "YES", "-librarianCorpusAware", "YES"]
+        app.launch()
+        send("QZPROBE what is a tide pool?"); waitAnswered()
+        if app.keyboards.element.exists { app.buttons["Dismiss keyboard"].firstMatch.tap() }
+        let more = app.buttons["librarian.chatMore"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        print("FX3-PROBE more frame \(more.frame) hittable \(more.isHittable) enabled \(more.isEnabled)")
+        more.tap()
+        Thread.sleep(forTimeInterval: 1.5)
+        shot("probe-more-after-tap")
+        print("FX3-PROBE after tap: Rename \(app.buttons["Rename"].exists) · Copy chat \(app.buttons["Copy chat"].exists)")
+        if !app.buttons["Copy chat"].exists {
+            more.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.1)
+            Thread.sleep(forTimeInterval: 1.5)
+            print("FX3-PROBE after coordinate press: Copy chat \(app.buttons["Copy chat"].exists)")
+            shot("probe-more-after-press")
+        }
+        print("FX3-PROBE tree: \(app.debugDescription.components(separatedBy: "\n").filter { $0.contains("chatMore") || $0.contains("Copy chat") || $0.contains("Rename") }.joined(separator: " || "))")
     }
 }

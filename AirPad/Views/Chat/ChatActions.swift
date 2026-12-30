@@ -165,6 +165,7 @@ struct ChatMoreMenu: View {
                 .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
+        .fixedSize()   // a Menu is greedy: without this it spread across the header and a tap off the glyph did nothing
         .disabled(empty)
         .accessibilityLabel(ChatActionWords.more)
         .accessibilityIdentifier("librarian.chatMore")

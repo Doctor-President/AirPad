@@ -18,6 +18,8 @@ import Foundation
 /// `s68i`: T's check step 13 — a Private entry the selection would have sent or listed shows the left-out line (stand-in).
 /// `a28h`: amend 12-28h — a Private entry his message names: Claude is told a count; one only listed: not told (stand-in).
 /// `fx3p`: fix-up 3 (builder private) — items 1.3, 2.1, 2.2, 2.3, 6 and 10 (`Fx3PrivateSelfTest.swift`, stand-in, Sample Library).
+/// `websafe`, `websafeserver`, `webcanary`: fix-up 3 · 1.10 — no model-written web search while a chat holds a Private entry
+/// (`WebSafeSelfTest.swift`; `websafeserver` only when named, on a real server).
 /// `privatestop`: Part K — the Private check never leaves a dead end (rows "K1 · …" to "K6 · …", synthetic entries).
 @MainActor
 enum CloudKeysSelfTest {
@@ -71,6 +73,9 @@ enum CloudKeysSelfTest {
             await ChatBoundarySelfTest.run(store: store, t: t, entryOnly: true); store.registerCloudBoundary()
         }
         if wants("fx3p") { await ChatRemembersSelfTest.fx3Private(store: store, t: t); store.registerCloudBoundary() }   // fix-up 3 · builder private
+        if wants("websafe") { await webSafe(store: store, t: t); store.registerCloudBoundary() }   // fix-up 3 · 1.10 (scripted, Apple)
+        if wants("websafeserver"), !only.isEmpty { await webSafeServer(store: store, t: t); store.registerCloudBoundary() }   // 1.10 on a real server
+        if wants("webcanary"), !wants("canary") { await webCanaryAlone(store: store, t: t); store.registerCloudBoundary() }
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
         return (["[CloudKeysSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")
@@ -396,6 +401,9 @@ enum CloudKeysSelfTest {
             }
         }
         PrivateEntries.shared.debugSetRevealed(false)
+        // ★ Fix-up 3 · 1.10 — and every search request on a local route, in chats where a local model read these entries.
+        await webCanary(store: store, t: t, privateIDs: priv.map(\.id))
+        ud.removeObject(forKey: "StubAnswerModels"); ModelRouter.chosenRoute = .claude
         await planCard(store: store, publicTitles: pub.prefix(3).map(\.title), t: t)
         let refusals = CloudBoundary.refusals - refusalsBefore
         // A refusal is either the guard catching what layers 1–2 let through (a failure), or a PUBLIC entry that repeats a

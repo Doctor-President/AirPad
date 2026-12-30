@@ -69,6 +69,7 @@
 		17506CA44A5590CD8E39C4B8 /* MacHoverAliveSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9827CD21AF941A5F4887809 /* MacHoverAliveSelfTest.swift */; };
 		175B746967365892C2A892EA /* AppleDeclineSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = C73070A0B2F7E88665FE6A1C /* AppleDeclineSelfTest.swift */; };
 		17F85DF35043F1C03EB655BD /* CaretMeasure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D22141DDFC181FE31634680 /* CaretMeasure.swift */; };
+		1808F2DAF664DBA8910B0B0C /* WebSafeSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5513DA6C54337C0989172DD0 /* WebSafeSelfTest.swift */; };
 		180A5BBD985A33703EA64E74 /* UMAP.swift in Sources */ = {isa = PBXBuildFile; fileRef = D685E8AE8B6D8F7C0D614C65 /* UMAP.swift */; };
 		1832AF68AE4CA858C63760C5 /* MacEntryDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CCC93A22A12ED7C8756A2CD /* MacEntryDrop.swift */; };
 		194E2BE7970D027EBA765384 /* ClaudeSearchSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0AE487614510CFEC173910E /* ClaudeSearchSelfTest.swift */; };
@@ -871,6 +872,7 @@
 		542577C6A5DCC39F527ED0DF /* EntryMenusUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryMenusUI.swift; sourceTree = "<group>"; };
 		544E9426775EDF9FEFBA6E5F /* CardContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardContent.swift; sourceTree = "<group>"; };
 		54EF9B80ADE5E17639843055 /* latobold_msdf.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = latobold_msdf.json; sourceTree = "<group>"; };
+		5513DA6C54337C0989172DD0 /* WebSafeSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSafeSelfTest.swift; sourceTree = "<group>"; };
 		555A2F390CA8E4777AAE7CB6 /* NodeConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NodeConnection.swift; sourceTree = "<group>"; };
 		55A77342922E9D9C2CD12BC0 /* LibrarianRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarianRecorder.swift; sourceTree = "<group>"; };
 		55C3F23FF0530CB8F0162525 /* IPadKeyCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadKeyCommands.swift; sourceTree = "<group>"; };
@@ -2179,6 +2181,7 @@
 				177A636D0348728156BFFE2F /* ModelDocument.swift */,
 				B5BC645DDDB5F8859E0C3FE6 /* PlanCard.swift */,
 				F46B942B4B14A5E99437CD7D /* PrivateNoticeProbe.swift */,
+				5513DA6C54337C0989172DD0 /* WebSafeSelfTest.swift */,
 			);
 			path = Cloud;
 			sourceTree = "<group>";
@@ -3077,6 +3080,7 @@
 				F36D3D6F006907CAEB183890 /* WebEvidencePure.swift in Sources */,
 				7FD5AFF8B96B5BAA710EA802 /* WebEvidenceSelfTest.swift in Sources */,
 				A96AAFCADC47CC8E620B6B74 /* WebGrounding.swift in Sources */,
+				1808F2DAF664DBA8910B0B0C /* WebSafeSelfTest.swift in Sources */,
 				D18F4D206417F1F7843170A1 /* WebTrace.swift in Sources */,
 				87C31FDACB1FF755B329BEB2 /* WikipediaGrounding.swift in Sources */,
 				72F74315A1038C544A682E36 /* WordPieceTokenizer.swift in Sources */,

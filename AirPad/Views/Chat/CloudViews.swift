@@ -644,7 +644,8 @@ struct ChatHoldingBar: View {
         if case .anthropic = ModelRouter.active { claude = true }
         return ChatReading.shared.holding(session.id, keep: { id in
             store.nodes.first(where: { $0.id == id }).map { !$0.isPrivate } ?? false
-        }, leftOut: { leftOut.contains($0) }, toolReadsCarriedOnly: claude)
+        }, leftOut: { leftOut.contains($0) }, toolReadsCarriedOnly: claude,
+           asidePrefix: claude ? ChatSession.claudeAsidePrefix : "q:")   // fix-up 3 (item 6) — set aside: one line each, not held
     }
 
     static func line(_ h: ChatReading.Holding) -> String {

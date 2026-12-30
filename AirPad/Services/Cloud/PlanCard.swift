@@ -18,6 +18,9 @@ struct CostEstimate: Equatable, Sendable {
     var inputTokens: Int { textTokens + pictureTokens }
 
     static let charsPerToken = 3.5
+    /// ★ Fix-up 3 (Part 3 item 6) — the one estimate of a Claude text's tokens: the card, the ~150k ceiling on what a chat
+    /// carries and the cost line's whole-entry room all count with it (the ceiling and the room counted characters ÷ 4).
+    static func tokens(chars: Int) -> Int { Int((Double(chars) / charsPerToken).rounded(.up)) }
     /// Text runs within about ±15 % for English prose; code, tables and other languages run higher.
     static let textError = 0.15
     /// Each message's framing (role, separators), small but counted.
@@ -31,7 +34,7 @@ struct CostEstimate: Equatable, Sendable {
     static func of(system: String, messages: [String], pictures: [ModelPicture], model: String,
                    typicalAnswer: Int, maxTokens: Int) -> CostEstimate {
         let chars = system.count + messages.reduce(0) { $0 + $1.count }
-        let text = Int((Double(chars) / charsPerToken).rounded(.up)) + perMessageTokens * (messages.count + 1)
+        let text = tokens(chars: chars) + perMessageTokens * (messages.count + 1)
         let pics = pictures.reduce(0) { $0 + $1.claudeTokens }
         let high = max(typicalAnswer, min(maxTokens, typicalAnswer * highAnswerFactor))
         var e = CostEstimate(textChars: chars, textTokens: text, pictureTokens: pics, pictures: pictures.count,

@@ -489,7 +489,7 @@ final class ChatReading {
     /// passage-only read never counts as held whole), with no number, and the record carries `adoptedStamp` — older than
     /// any real record (a real one's stamp is its time, or 0 from a build before stamps), so a real record of the same
     /// question, from this device or syncing in later, always wins the merge.
-    static let adoptedStamp: Double = -1
+    nonisolated static let adoptedStamp: Double = -1
     func adoptLedger(chat: UUID, question: UUID, ids: [String]) {
         guard record(chat)?.question(question) == nil else { return }
         edit(chat) { r in

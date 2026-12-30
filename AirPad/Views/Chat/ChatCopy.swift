@@ -36,7 +36,18 @@ enum ChatCopy {
                 ids.formUnion(r.notices?.keys.map { $0 } ?? [])
                 for q in r.questions { ids.formUnion(q.leftOut ?? []); ids.formUnion(q.unsent ?? []) }
             }
-            let titles = Set(store.nodes.lazy.filter { ids.contains($0.id) && !$0.title.isEmpty }.map(\.title))
+            var titles = Set(store.nodes.lazy.filter { ids.contains($0.id) && !$0.title.isEmpty }.map(\.title))
+            // ★ Review round 3 — a Private entry deleted since: any title this chat still keeps for its id (the set-aside
+            // lines, the answers' sources, Claude's "What it read"). None kept: it can't be matched (a note for T).
+            let gone = ids.subtracting(store.nodes.lazy.map(\.id))
+            if !gone.isEmpty {
+                for line in (ChatReading.shared.record(session.id)?.asideLines ?? [:]).values.joined() where gone.contains(line.id) { titles.insert(line.title) }
+                for m in session.messages where m.role == .assistant {
+                    for c in m.citations ?? [] where c.url == nil && c.nodeID.map(gone.contains) == true { titles.insert(c.title) }
+                    for e in CloudLedger.shared.answer(m.id)?.readEntries ?? [] where gone.contains(e.nodeID) { titles.insert(e.title) }
+                }
+                titles.remove("")
+            }
             return Privacy(ids: ids, titles: titles)
         }
     }
@@ -47,11 +58,15 @@ enum ChatCopy {
     }
     @MainActor static func markdown(_ session: ChatSession, privacy: Privacy) -> String {
         let msgs = session.messages.filter { $0.chatID == nil || $0.chatID == session.id }   // only this chat's (as `ChatBoundary.own`, with no log line)
-        var out = ["# " + session.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)]
+        // ★ Review round 3 — a Private title is taken out of what he and the models wrote (the chat's title, each question,
+        // each answer, a search's words), in one pass; AirPad's own lines and wordings are never matched.
+        let names = matcher(privacy.titles)
+        func own(_ s: String) -> String { redact(s, names) }
+        var out = ["# " + own(session.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines))]
         for m in msgs {
             switch m.role {
             case .user:
-                var block = ["**\(questionHeader):** " + m.text.trimmingCharacters(in: .whitespacesAndNewlines)]
+                var block = ["**\(questionHeader):** " + own(m.text.trimmingCharacters(in: .whitespacesAndNewlines))]
                 if let f = m.attachedFile { block.append("- Attached: \(f)") }
                 if m.attachedThumb != nil { block.append("- Attached: a picture") }
                 if session.olderVersionQuestions.contains(m.id) { block.append("- " + ChatSession.olderVersionNote) }
@@ -60,13 +75,13 @@ enum ChatCopy {
                 }
                 out.append(block.joined(separator: "\n"))
             case .activity:
-                if let a = m.activity { out.append("- " + activityLine(a)) }
+                if let a = m.activity { out.append("- " + activityLine(a, words: own)) }
             case .assistant:
-                out.append(answerBlock(m, session: session, msgs: msgs, privacy: privacy))
+                out.append(answerBlock(m, session: session, msgs: msgs, privacy: privacy, own: m.provenance?.isAppNotice == true ? { $0 } : own))
             }
         }
         if session.isStreaming || session.pendingUser != nil { out.append(stillWriting) }
-        return redact(out.joined(separator: "\n\n"), titles: privacy.titles) + "\n"
+        return out.joined(separator: "\n\n") + "\n"
     }
 
     /// Put it on the clipboard (nothing else: no log, no network).
@@ -75,10 +90,10 @@ enum ChatCopy {
     }
 
     /// A search row as the transcript shows it: "Searched the web · 5: “words” · Words by the model".
-    static func activityLine(_ a: ChatSession.ToolActivity) -> String {
+    static func activityLine(_ a: ChatSession.ToolActivity, words: (String) -> String = { $0 }) -> String {
         var s = a.label
         if !a.links.isEmpty { s += " · \(a.links.count)" }
-        let d = ActivityRow.shownDetail(a)
+        let d = words(ActivityRow.shownDetail(a))
         if !d.isEmpty { s += ": " + d }
         if let by = a.wordsBy { s += " · " + by.label }
         return s
@@ -90,7 +105,8 @@ enum ChatCopy {
         return a?.role == .assistant ? a : nil
     }
 
-    @MainActor private static func answerBlock(_ m: ChatSession.Message, session: ChatSession, msgs: [ChatSession.Message], privacy: Privacy) -> String {
+    @MainActor private static func answerBlock(_ m: ChatSession.Message, session: ChatSession, msgs: [ChatSession.Message], privacy: Privacy,
+                                               own: (String) -> String) -> String {
         let header: String = {
             if m.provenance?.isAppNotice == true { return appHeader }
             if let p = m.provenance, !p.name.isEmpty { return p.name }
@@ -101,7 +117,7 @@ enum ChatCopy {
         if ChatTranscript.showsNoMatchLine(m) { lines.append(ChatTranscript.noMatchLine) }
         var block = ["**\(header):**"]
         if !lines.isEmpty { block.append(lines.map { "_\($0)_" }.joined(separator: "\n")) }
-        block.append(m.declined == true ? AppleChat.declineLine : m.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        block.append(m.declined == true ? AppleChat.declineLine : own(m.text.trimmingCharacters(in: .whitespacesAndNewlines)))
         block.append(contentsOf: underLines(m, session: session, msgs: msgs, privacy: privacy).map { "- " + $0 })
         return block.joined(separator: "\n")
     }
@@ -164,20 +180,38 @@ enum ChatCopy {
         return u
     }
 
-    /// ★ Review round 2 (T, 1.7: Copy chat never includes a Private entry's name) — every line (the chat's title, each
-    /// question as typed, each answer, every line under it): each whole, case-insensitive occurrence of a Private entry's
-    /// title becomes `privateName` — longest titles first; whole titles only (not inside a longer word).
+    /// ★ Review rounds 2–3 (T, 1.7: Copy chat never includes a Private entry's name) — in what he and the models wrote, each
+    /// whole, case-insensitive occurrence of a Private entry's title becomes `privateName`: all titles in ONE pass (longest
+    /// first in the alternation, so the replacement is never matched again); whole titles only (no letter or digit on
+    /// either side); straight and curly apostrophes and quotes, and runs of spaces, count as the same.
     static let privateName = "an entry marked Private"   // DRAFT (T's to rule)
-    static func redact(_ text: String, titles: Set<String>) -> String {
+    static func matcher(_ titles: Set<String>) -> NSRegularExpression? {
         #if DEBUG
-        if ChatSession.debugFx3Review2Old { return text }
+        if ChatSession.debugFx3Review2Old { return nil }
         #endif
-        var out = text
-        for t in titles.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }).filter({ !$0.isEmpty }).sorted(by: { $0.count > $1.count }) {
-            let pattern = "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: t) + "(?![\\p{L}\\p{N}])"
-            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out),
-                                              withTemplate: NSRegularExpression.escapedTemplate(for: privateName))
+        let ts = Set(titles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
+        guard !ts.isEmpty else { return nil }
+        let alternation = ts.map(loosePattern).joined(separator: "|")
+        return try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])(?:" + alternation + ")(?![\\p{L}\\p{N}])", options: [.caseInsensitive])
+    }
+    static func redact(_ text: String, _ re: NSRegularExpression?) -> String {
+        guard let re else { return text }
+        return re.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
+                                           withTemplate: NSRegularExpression.escapedTemplate(for: privateName))
+    }
+    static func redact(_ text: String, titles: Set<String>) -> String { redact(text, matcher(titles)) }
+    /// A title as a pattern: apostrophes ' ‘ ’ ʼ alike, quotes " “ ” „ alike, any run of white space as one.
+    private static func loosePattern(_ t: String) -> String {
+        var out = "", inSpace = false
+        for c in t {
+            if c.isWhitespace { if !inSpace { out += "\\s+" }; inSpace = true; continue }
+            inSpace = false
+            switch c {
+            case "'", "\u{2018}", "\u{2019}", "\u{02BC}": out += "['\u{2018}\u{2019}\u{02BC}]"
+            case "\"", "\u{201C}", "\u{201D}", "\u{201E}": out += "[\"\u{201C}\u{201D}\u{201E}]"
+            default: out += NSRegularExpression.escapedPattern(for: String(c))
+            }
         }
         return out
     }

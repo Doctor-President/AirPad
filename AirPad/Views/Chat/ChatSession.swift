@@ -347,6 +347,13 @@ final class ChatSession {
         #endif
         guard let r = reaskRemoved, !messages.contains(where: { !r.before.contains($0.id) }) else { return }
         messages.append(contentsOf: r.removed)
+        // Round 3 (E) — the answer put back is not a new one: the chat's row doesn't say "New answer" for it.
+        #if DEBUG
+        let marks = !Self.debugFx3Review3Old
+        #else
+        let marks = true
+        #endif
+        if marks, let p = parked, p.chat == id, let back = r.removed.last(where: { $0.role == .assistant })?.id { parked?.lastAnswerAtPark = back }
         WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the re-ask's chat was left before the notice: its answer stays")
     }
     /// ★ Review fix R2-3 — the chat's own sweep, run on a restored exchange before it is saved (it was out of the chat while
@@ -4676,6 +4683,8 @@ final class ChatSession {
         return read
     }
     #if DEBUG
+    /// Review round 3 — the control flag (`Fx3Review3Old`): the code before round 3's fixes, for their rows.
+    nonisolated static var debugFx3Review3Old: Bool { UserDefaults.standard.bool(forKey: "Fx3Review3Old") }
     /// Review round 2 (R2-1…R2-5) — the control flag (`Fx3Review2Old`): the code of ecf90719, for their rows.
     nonisolated static var debugFx3Review2Old: Bool { UserDefaults.standard.bool(forKey: "Fx3Review2Old") }
     /// Review fixes fx3 #3–#6 — the control flag (`Fx3ReviewOld`): the code before those fixes, for their self-test rows.

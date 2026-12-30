@@ -486,23 +486,46 @@ extension ChatRemembersSelfTest {
             let aID = chat.id, beforeIDs = chat.messages.map(\.id)
             AnthropicClient.debugBodies = []
             d.set(1.5, forKey: "WalkAwayProbePrepDelay")
-            let run4 = { () async -> [UUID] in
+            let run4 = { () async -> ([UUID], Bool) in
                 let turn = Task { await chat.regenerateLast() }
                 try? await Task.sleep(for: .milliseconds(500))
                 chat.startNew()   // left while the re-ask still prepares
                 await turn.value
                 try? await Task.sleep(for: .milliseconds(600))
-                return chats.chats.first { $0.id == aID }?.messages.map(\.id) ?? []
+                return (chats.chats.first { $0.id == aID }?.messages.map(\.id) ?? [], ChatAnswerWaiting.shared.has(aID))
             }
-            let saved = old ? await code2(run4) : await run4()
+            let (saved, marked) = old ? await code2(run4) : await run4()
+            let sentR24 = AnthropicClient.debugBodies.count   // (before the round-3 row below asks its own questions)
+            if !old {   // round 3 (E) — the answer put back is not a new one (control: the code before marked the row)
+                d.set(true, forKey: "Fx3Review3Old")
+                let markedOld = await { () async -> Bool in
+                    let chats2 = ChatStore(); await chats2.loadIfNeeded()
+                    let c2 = newChat(); c2.store = chats2
+                    setPrivate(a.node.id, false)
+                    await ask("Summarise \u{201C}\(a.node.title)\u{201D} in two lines.", c2)
+                    await ask("Now summarise \u{201C}\(b.node.title)\u{201D} in two lines.", c2)
+                    c2.flush(); setPrivate(a.node.id, true); ChatCopies.sweep(c2, store: store)
+                    let id2 = c2.id
+                    let turn = Task { await c2.regenerateLast() }
+                    try? await Task.sleep(for: .milliseconds(500))
+                    c2.startNew(); await turn.value
+                    try? await Task.sleep(for: .milliseconds(600))
+                    let m = ChatAnswerWaiting.shared.has(id2)
+                    chats2.delete(id: id2); ChatReading.shared.removeChat(id2)
+                    return m
+                }()
+                d.removeObject(forKey: "Fx3Review3Old")
+                t.row("round 3 (E) · the exchange put back in a left chat is not marked \"New answer\" (control: the code before marked it)",
+                      !marked && markedOld, "marked \(marked) · before \(markedOld)")
+            }
             d.removeObject(forKey: "WalkAwayProbePrepDelay")
             if old {
                 t.row("R2-4 · control (ecf90719): the left chat lost the exchange the ↻ took out", saved.count < beforeIDs.count,
                       "saved rows \(saved.count)/\(beforeIDs.count)")
             } else {
                 t.row("R2-4 · ↻ then the chat left before the notice check: its saved chat has the exchange back, nothing sent, no question waiting",
-                      saved == beforeIDs && AnthropicClient.debugBodies.isEmpty && !chat.questionWaitsForNotice,
-                      "saved rows \(saved.count)/\(beforeIDs.count) · requests \(AnthropicClient.debugBodies.count)")
+                      saved == beforeIDs && sentR24 == 0 && !chat.questionWaitsForNotice,
+                      "saved rows \(saved.count)/\(beforeIDs.count) · requests \(sentR24)")
             }
             chats.delete(id: aID); ChatReading.shared.removeChat(aID)
             setPrivate(a.node.id, false)

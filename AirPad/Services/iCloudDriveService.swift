@@ -1714,6 +1714,15 @@ actor iCloudDriveService {
         return .node(node)
     }
 
+    /// ★ Review round 3 — the library folder is known (`setup` has run). Before it, `fileState` says `.current` for any id
+    /// and nothing can be saved: the share inbox waits.
+    func hasLibraryRoot() -> Bool {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "DebugNoLibraryRoot") { return false }   // the share matrix's no-folder row
+        #endif
+        return rootURL != nil
+    }
+
     /// Download state of one entry (for the open entry's "Catching up…").
     func fileState(id: String) -> EntryFileState {
         guard let root = rootURL else { return .current }

@@ -4,7 +4,11 @@
 # Synthetic text only. Every chat request is logged to <dir>/requests.jsonl: when it began, its body size, the user
 # turn's first characters, whether it streamed, how many words went out and how it ended (done / client gone).
 #   lmstudio_standin.py <port> <dir> [words_per_sec=12] [answer_words=700] [seconds_before_first_word=0]
-import json, sys, time, threading
+# Fix-up 3 · 1.5 — STANDIN_MODELS="a/one,b/two,c/three" lists several models (the first loaded, the rest not; default:
+# the one fake model, loaded, as before). /api/v1/models reports each one's loaded instances; POST /api/v1/models/load
+# {"model"} loads one (an instance named as the key) and /api/v1/models/unload {"instance_id"} unloads it, as LM Studio
+# 0.4's REST does; /api/v0/models reports "loaded"/"not-loaded". Every load/unload is logged to requests.jsonl too.
+import json, os, sys, time, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, DIR = int(sys.argv[1]), sys.argv[2]
@@ -12,6 +16,9 @@ RATE = float(sys.argv[3]) if len(sys.argv) > 3 else 12.0
 WORDS = int(sys.argv[4]) if len(sys.argv) > 4 else 700
 TTFT = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0   # silence before the first word (a cold model load, a long prompt)
 MODEL = "fake/lm-standin"
+MODELS = [m.strip() for m in os.environ.get("STANDIN_MODELS", MODEL).split(",") if m.strip()]
+MODEL = MODELS[0]
+LOADED = {MODELS[0]}   # the keys with a loaded instance (the instance id is the key, as LM Studio names the first one)
 lock = threading.Lock()
 seq = [0]
 
@@ -73,14 +80,16 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/api/version"):
             self.send_json({"error": "not found"}, 404); return
         if self.path.startswith("/api/v1/models"):
-            self.send_json({"models": [{"key": MODEL, "type": "llm", "max_context_length": 32768,
-                                        "loaded_instances": [{"id": MODEL, "config": {"context_length": 16384}}],
-                                        "capabilities": {"vision": False}}]}); return
+            with lock: loaded = set(LOADED)
+            self.send_json({"models": [{"key": k, "type": "llm", "max_context_length": 32768,
+                                        "loaded_instances": [{"id": k, "config": {"context_length": 16384}}] if k in loaded else [],
+                                        "capabilities": {"vision": False}} for k in MODELS]}); return
         if self.path.startswith("/api/v0/models"):
-            self.send_json({"data": [{"id": MODEL, "type": "llm", "state": "loaded", "max_context_length": 32768,
-                                      "loaded_context_length": 16384}]}); return
+            with lock: loaded = set(LOADED)
+            self.send_json({"data": [{"id": k, "type": "llm", "state": "loaded" if k in loaded else "not-loaded", "max_context_length": 32768,
+                                      **({"loaded_context_length": 16384} if k in loaded else {})} for k in MODELS]}); return
         if self.path.startswith("/v1/models"):
-            self.send_json({"object": "list", "data": [{"id": MODEL, "object": "model"}]}); return
+            self.send_json({"object": "list", "data": [{"id": k, "object": "model"} for k in MODELS]}); return
         self.send_json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -90,14 +99,30 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
         except Exception:
             body = {}
+        if self.path.startswith("/api/v1/models/load"):
+            k = body.get("model", "")
+            if k not in MODELS: self.send_json({"error": {"message": f"Model {k} not found"}}, 404); return
+            with lock: LOADED.add(k)
+            log({"at": time.strftime("%H:%M:%S"), "event": "load", "model": k})
+            self.send_json({"type": "llm", "instance_id": k, "status": "loaded", "load_time_seconds": 0.1}); return
+        if self.path.startswith("/api/v1/models/unload"):
+            i = body.get("instance_id", "")
+            with lock:
+                hit = i in LOADED
+                LOADED.discard(i)
+            log({"at": time.strftime("%H:%M:%S"), "event": "unload", "instance_id": i, "was_loaded": hit})
+            if not hit: self.send_json({"error": {"message": f"No loaded instance {i}"}}, 404); return
+            self.send_json({"instance_id": i}); return
         if not self.path.startswith("/v1/chat/completions"):
             self.send_json({"error": "not found"}, 404); return
         with lock:
             seq[0] += 1
             rid = seq[0]
+        if body.get("model") in MODELS:
+            with lock: LOADED.add(body["model"])   # LM Studio loads a model a chat names (just in time)
         msgs = body.get("messages", [])
         user = next((str(m.get("content", "")) for m in reversed(msgs) if m.get("role") == "user"), "")
-        rec = {"id": rid, "at": time.strftime("%H:%M:%S"), "bytes": len(raw), "stream": bool(body.get("stream")),
+        rec = {"id": rid, "at": time.strftime("%H:%M:%S"), "model": body.get("model"), "bytes": len(raw), "stream": bool(body.get("stream")),
                "messages": len(msgs), "userHead": user[:60], "ua": self.headers.get("User-Agent", "")[:60]}
         words = answer_words(WORDS)
         if not body.get("stream"):

@@ -732,3 +732,46 @@ enum CustomServer {
         return (content, calls)
     }
 }
+
+// MARK: - Fix-up 3 · 1.5 — which of the user's server models is writing an answer (the picker's eject is off for it)
+
+/// T 12-29 ~21:55: an eject button beside every loaded model in the model picker, off while that model is writing an
+/// answer. Every answer request to the user's server (`ModelRouter.streamOllama`, each step of `streamAgentTurn`) marks
+/// its model from the moment the request starts until it ends. A tool step that asked for tools keeps the mark (the
+/// turn's next step follows once the search is back) until that next step starts, or 45 s at most, so the button does not
+/// come on between a web turn's steps. Ids are the listing's (Ollama tag, LM Studio key) and the wire id (an LM Studio
+/// instance); the picker asks with both. Nothing is stored; nothing leaves the phone.
+enum ServerAnswering {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var counts: [String: Int] = [:]
+    nonisolated(unsafe) private static var holds: [String: Date] = [:]
+    static let holdAfterToolStep: TimeInterval = 45
+
+    /// The picker reads this to be told when the marks change (the marks themselves are read with `isAnswering`).
+    @MainActor @Observable final class Tick { static let shared = Tick(); var n = 0 }
+    private static func bump() { Task { @MainActor in Tick.shared.n &+= 1 } }
+
+    @discardableResult static func begin(_ ids: [String]) -> [String] {
+        let ids = Array(Set(ids.filter { !$0.isEmpty }))
+        lock.withLock { for id in ids { counts[id, default: 0] += 1; holds[id] = nil } }
+        bump()
+        return ids
+    }
+    /// `continues`: the step asked for tools, so the turn goes on.
+    static func end(_ ids: [String], continues: Bool) {
+        lock.withLock {
+            for id in ids {
+                let n = (counts[id] ?? 1) - 1
+                counts[id] = n > 0 ? n : nil
+                if continues { holds[id] = Date().addingTimeInterval(holdAfterToolStep) }
+            }
+        }
+        bump()
+    }
+    static func isAnswering(_ ids: [String], now: Date = Date()) -> Bool {
+        lock.withLock { ids.contains { (counts[$0] ?? 0) > 0 || (holds[$0].map { $0 > now } ?? false) } }
+    }
+    #if DEBUG
+    static func debugReset() { lock.withLock { counts = [:]; holds = [:] }; bump() }
+    #endif
+}

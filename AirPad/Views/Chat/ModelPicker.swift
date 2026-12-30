@@ -717,11 +717,16 @@ struct ModelPickerSheet: View {
                             // 1.1-D — every model on the server; the pick answers (a model that isn't loaded loads first).
                             ForEach(Array(server.installed.enumerated()), id: \.element.id) { i, m in
                                 if i > 0 { divider }
-                                sourceRow(icon: "server.rack", title: server.name(m),
-                                          subtitle: serverRowSubtitle(m, host: URL(string: endpoint)?.host ?? endpoint),
-                                          chosen: catalog.answerer == .endpoint && server.isChosen(m), enabled: true,
-                                          id: "picker.endpoint.\(m.tag)") {
-                                    Task { await server.use(m.tag) }
+                                HStack(spacing: 6) {
+                                    sourceRow(icon: "server.rack", title: server.name(m),
+                                              subtitle: serverRowSubtitle(m, host: URL(string: endpoint)?.host ?? endpoint),
+                                              chosen: catalog.answerer == .endpoint && server.isChosen(m), enabled: true,
+                                              id: "picker.endpoint.\(m.tag)") {
+                                        Task { await server.use(m.tag) }
+                                    }
+                                    // Fix-up 3 · 1.5 (T 12-29 ~21:55) — every loaded model carries an eject button, whoever
+                                    // loaded it; off while that model is writing an answer. Picking leaves the others loaded.
+                                    if m.isResident, server.canManage { serverEjectButton(m, server: server) }
                                 }
                             }
                         } else {
@@ -840,6 +845,31 @@ struct ModelPickerSheet: View {
     }
 
     private var divider: some View { Divider().overlay(AppearancePalette.ink.opacity(0.08)) }
+
+    /// Fix-up 3 · 1.5 — the small eject button beside a loaded server model (DRAFT look: the system "eject" symbol, T to
+    /// art-direct). Off while that model writes an answer (`ServerAnswering`) or while another server action runs; the
+    /// picker stays open, and the row's "Loaded" goes once the server says it is out (`HostCatalog.eject` waits for that).
+    private func serverEjectButton(_ m: CatalogModel, server: HostCatalog) -> some View {
+        _ = ServerAnswering.Tick.shared.n   // observed: the marks changed
+        let sm = server.serverModels.first { $0.id == m.tag }
+        let answering = ServerAnswering.isAnswering([m.tag] + (sm?.instances ?? []))
+        let busy = server.busyTag == m.tag
+        let off = answering || server.busyTag != nil
+        return Button { Task { await server.eject(m.tag) } } label: {
+            Group {
+                if busy { ProgressView().controlSize(.small) }
+                else { Image(systemName: "eject").font(.system(size: 14, weight: .semibold)) }
+            }
+            .foregroundStyle(AppearancePalette.ink.opacity(off ? 0.25 : 0.75))
+            .frame(width: 34, height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(off)
+        .accessibilityLabel("Eject \(server.name(m))")
+        .accessibilityHint(answering ? "Off while this model is writing an answer" : "Frees the model from your server's memory")
+        .accessibilityIdentifier("picker.eject.\(m.tag)")
+    }
 
     /// 1.1-D — the quick switcher's line under a server model: loaded (with its window) or not, and where.
     private func serverRowSubtitle(_ m: CatalogModel, host: String) -> String {

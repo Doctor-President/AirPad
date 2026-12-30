@@ -25,6 +25,7 @@ enum Fx3AppleSelfTest {
         if wants("ordinal") { ordinal(t) }
         if wants("formapple") { await formApple(store: store, t: t) }
         if wants("c1") { await c1(store: store, t: t) }
+        if wants("pics") { await pics(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
         return (["[Fx3AppleSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")
     }
@@ -149,6 +150,34 @@ enum Fx3AppleSelfTest {
         t.row("2.7 Apple · the answer names boxes by their words, not \"A box with no label\"",
               !answer.isEmpty && !answer.lowercased().contains("box with no label") && ["Morning walks", "Headaches", "Vegetarian"].filter { answer.contains($0) }.count >= 2)
         ChatReading.shared.removeChat(chat.id)
+    }
+
+    // MARK: S11 probe — an entry with pictures, chosen with the plus, on whatever route the launch picks
+
+    static func pics(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        guard var n = store.nodes.first(where: { $0.items.contains { $0.type == .imageVideo } }) else { t.row("S11 · an entry with pictures", false); return }
+        // `-Fx3PicsWithText YES`: the photo entry gets a line of text first (a pictures-only entry reads as empty: see notes).
+        if UserDefaults.standard.bool(forKey: "Fx3PicsWithText"), !n.items.contains(where: { $0.type == .text }) {
+            n.items.insert(NodeItem(id: n.id + "-fx3-note", type: .text, createdAt: Date(), content: "Two photos from the slipway, taken at low tide."), at: 0)
+            await store.updateNode(n)
+            await store.debugIndexNow(nodeID: n.id)
+        }
+        // The route's own picture measurement (as the model menu starts it), then the turn.
+        VisionCapability.shared.measureActiveIfNeeded()
+        for _ in 0..<120 where !VisionCapability.shared.activeCanSee { try? await Task.sleep(for: .milliseconds(500)); VisionCapability.shared.measureActiveIfNeeded() }
+        t.info("S11 · pictures status: \(VisionCapability.shared.status)")
+        let lib = LibrarianState(); lib.selectedScope = .corpus
+        let chat = ChatSession(); lib.bindChat(chat)
+        lib.chooseEntry(n.id, chat: chat, forNextChat: false)
+        let start = Date()
+        let turn = Task { await lib.groundedSend(query: "What do these pictures show?", store: store, chat: chat) }
+        var done = false
+        for _ in 0..<480 { if chat.messages.last?.role == .assistant, !chat.isStreaming, !(chat.messages.last?.text.isEmpty ?? true) { done = true; break }; try? await Task.sleep(for: .milliseconds(500)) }
+        let a = chat.messages.last { $0.role == .assistant }
+        t.info("S11 · route \(ModelRouter.active) · entry \(n.title) · \(done ? "answered" : "NO ANSWER") after \(Int(Date().timeIntervalSince(start))) s · pictures shown \(a?.pictures?.count ?? 0) · available \(a?.picturesAvailable ?? 0) · streaming \(chat.isStreaming)")
+        t.info("S11 · answer: " + (a?.text ?? "-").prefix(300).replacingOccurrences(of: "\n", with: " / "))
+        t.row("S11 · the turn on a pictures entry finishes", done)
+        turn.cancel()
     }
 
     // MARK: 2.8 — Apple's follow-up (C1)

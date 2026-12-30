@@ -3730,6 +3730,11 @@ final class LibrarianState {
         return []
     }
 
+    #if DEBUG
+    /// Fix-up 3 (item 10) — the self-test's control: the reading pin (not "named").
+    static func debugPinned(question: String, nodes: [Node]) -> [String] { pinnedNodeIDs(question: question, nodes: nodes) }
+    #endif
+
     /// Substrings between matching quote marks — straight or curly, single or
     /// double. A curly closer (’ ” — the smart apostrophe) is never treated as an
     /// opener, so apostrophes in prose don't create spurious phrases.

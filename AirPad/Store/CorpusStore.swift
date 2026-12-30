@@ -1911,6 +1911,14 @@ final class CorpusStore {
             if ProcessInfo.processInfo.arguments.contains("-WalkAwayProbe") {
                 await runWalkAwayProbe()
             }
+            // Fix-up 3 (item 2.1) — T's A6 on the chat on screen: the Private notice, step by step.
+            if ProcessInfo.processInfo.arguments.contains("-PrivateNoticeProbe") {
+                await runPrivateNoticeProbe()
+            }
+            // Fix-up 3 (S7, S8) — a server chat on the chat on screen: it remembers; the room fills; a re-read.
+            if ProcessInfo.processInfo.arguments.contains("-ServerChatProof") {
+                await runServerChatProof()
+            }
             // Sweep 2a — the benchmark: cases from a file, any route (Apple Intelligence included), one results.json.
             if ProcessInfo.processInfo.arguments.contains("-LibrarianBench") {
                 await runLibrarianBench()

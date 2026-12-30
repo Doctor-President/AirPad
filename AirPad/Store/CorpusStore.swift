@@ -10205,9 +10205,17 @@ final class CorpusStore {
                 continue
             }
 
+            // Fix-up 3 (found with 1.1) — claim the record (an atomic rename, no await since it was read) before applying
+            // it, as the "Existing entry" branch above does. The launch pass and the foreground pass run this at once, and
+            // an entry joins `nodes` only after its files are copied, so both passes applied the same record: one removed
+            // the inbox folder while the other was replacing a file from it (`saveItemFile` removes the destination
+            // first), and a shared photo landed with no picture.
+            let claimedDir = dir.deletingLastPathComponent().appendingPathComponent(".claimed-" + dir.lastPathComponent)
+            guard (try? FileManager.default.moveItem(at: dir, to: claimedDir)) != nil else { continue }
+
             // Skip if already imported
             guard !nodes.contains(where: { $0.id == node.id }) else {
-                try? FileManager.default.removeItem(at: dir)
+                try? FileManager.default.removeItem(at: claimedDir)
                 continue
             }
 
@@ -10215,11 +10223,12 @@ final class CorpusStore {
                 try await saveAndEnqueue(node)
             } catch {
                 print("[CorpusStore] Inbox import error: \(error)")
+                try? FileManager.default.moveItem(at: claimedDir, to: dir)   // unclaimed: the next pass retries it
                 continue
             }
 
             // Copy any media files staged alongside the node JSON
-            let itemsDir = dir.appendingPathComponent("items")
+            let itemsDir = claimedDir.appendingPathComponent("items")
             if let mediaFiles = try? FileManager.default.contentsOfDirectory(
                 at: itemsDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
             ) {
@@ -10232,7 +10241,7 @@ final class CorpusStore {
                 }
             }
 
-            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: claimedDir)
             nodes.insert(node, at: 0)
             importedIDs.append(node.id)
         }

@@ -659,6 +659,9 @@ struct ChatHoldingBar: View {
     var body: some View {
         let pending = ChatCopies.pending(session.id, store: store)
         let h = holding
+        #if DEBUG
+        let _ = NoticeLog.body(session.id, pending: pending.count, holding: h.entries.count, notices: ChatReading.shared.record(session.id)?.notices)
+        #endif
         VStack(alignment: .leading, spacing: 8) {
             ForEach(pending, id: \.id) { p in
                 VStack(alignment: .leading, spacing: 6) {
@@ -768,3 +771,14 @@ struct ChatHoldingList: View {
 }
 
 private extension String { var nilIfEmpty: String? { isEmpty ? nil : self } }
+
+#if DEBUG
+/// fx3 notice investigation — what the bar computed at each body pass (logged on change only).
+@MainActor enum NoticeLog {
+    static var last = ""
+    static func body(_ id: UUID, pending: Int, holding: Int, notices: [String: String]?) {
+        let line = "chat \(id.uuidString.prefix(8)) pending \(pending) holding \(holding) notices \(notices ?? [:])"
+        if line != last { last = line; NSLog("[NoticeLog] body %@", line) }
+    }
+}
+#endif

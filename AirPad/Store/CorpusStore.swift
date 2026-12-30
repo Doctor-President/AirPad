@@ -1907,6 +1907,8 @@ final class CorpusStore {
             if ProcessInfo.processInfo.arguments.contains("-WalkAwayProbe") {
                 await runWalkAwayProbe()
             }
+            // fx3 notice investigation (DEBUG) — seed one Claude chat whose first answer reads entries, saved to disk.
+            if ProcessInfo.processInfo.arguments.contains("-NoticeSeedChat") { await runNoticeSeedChat() }
             // Sweep 2a — the benchmark: cases from a file, any route (Apple Intelligence included), one results.json.
             if ProcessInfo.processInfo.arguments.contains("-LibrarianBench") {
                 await runLibrarianBench()
@@ -12918,3 +12920,46 @@ extension CorpusStore {
         }
     }
 }
+
+#if DEBUG
+/// fx3 "notice" investigation — `-NoticeSeedChat` (the Claude stand-in): one Claude question in the Librarian's own chat,
+/// then flush chat + sidecar to disk, so a later build (Release) installed over this one opens that chat. (`NoticeLog` in
+/// CloudViews logs what the holding bar computes at each body pass.)
+extension CorpusStore {
+    func runNoticeSeedChat() async {
+        func log(_ s: String) { NSLog("[NoticeSeed] %@", s) }
+        for _ in 0..<120 where AppRouter.shared == nil { try? await Task.sleep(for: .milliseconds(250)) }
+        guard let router = AppRouter.shared else { log("FAIL no router"); return }
+        await rebuildBlockIndexNow()
+        await backfillCatalog()
+        let d = UserDefaults.standard
+        d.set("send", forKey: "PlanCardAuto")
+        CloudBoundary.recordConsent(.anthropic)
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        let lib = router.librarian, chat = router.chat
+        lib.corpusAware = true
+        try? await Task.sleep(for: .seconds(3))
+        let q = d.string(forKey: "NoticeSeedQ") ?? "Check my library for horror films. What do my entries say about them?"
+        let before = chat.messages.count
+        chat.startTurn { await lib.groundedSend(query: q, store: self, chat: chat) }
+        let t0 = Date()
+        while Date().timeIntervalSince(t0) < 120 {
+            try? await Task.sleep(for: .milliseconds(250))
+            if chat.messages.count > before + 1, chat.messages.last?.role == .assistant, !chat.isStreaming, !chat.isTurnBusy { break }
+        }
+        try? await Task.sleep(for: .seconds(2))
+        let r = ChatReading.shared.record(chat.id)
+        for qq in r?.questions ?? [] {
+            for x in qq.reads + (qq.toolReads ?? []) {
+                log("READ \(x.id) whole=\(x.whole) title=\(nodes.first { $0.id == x.id }?.title ?? "?")")
+            }
+        }
+        log("chat \(chat.id) holding \(ChatHoldingBar.holding(chat, store: self).entries.count) messages \(chat.messages.count)")
+        chat.flush()
+        await ChatReading.shared.saveNow()
+        try? await Task.sleep(for: .seconds(3))
+        log("DONE")
+    }
+}
+#endif

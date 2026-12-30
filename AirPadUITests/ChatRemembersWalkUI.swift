@@ -1,4 +1,5 @@
 import XCTest
+import ObjectiveC
 
 /// Chat remembers · the Claude walk-through (s66). A person's walk through T's check page (sittings 1 and 4) on the
 /// Simulator, driven one step at a time from outside: this test is a remote control. It reads numbered commands from
@@ -87,6 +88,8 @@ final class ChatRemembersWalkUI: XCTestCase {
             app = XCUIApplication()
             app.launchArguments = arg.split(separator: " ").map { String($0).replacingOccurrences(of: "\u{00A0}", with: " ") }
             app.launch(); say("launched")
+        case "attach":   // fx3 notice — drive the app as installed and running (a Release build launched by simctl)
+            app = XCUIApplication(bundleIdentifier: "com.doctorpresident.airpad"); app.activate(); say("attached")
         case "terminate": app.terminate(); say("terminated")
         case "home": XCUIDevice.shared.press(.home); say("home")
         case "activate": app.activate(); say("activated")
@@ -123,9 +126,23 @@ final class ChatRemembersWalkUI: XCTestCase {
         }
     }
 
+    /// fx3 notice — the app never idles, so every query waited for quiescence (minutes): skip that wait.
+    static func skipQuiescence() {
+        guard let cls = NSClassFromString("XCUIApplicationProcess") else { return }
+        let one: @convention(block) (AnyObject, Bool) -> Void = { _, _ in }
+        let two: @convention(block) (AnyObject, Bool, Bool) -> Void = { _, _, _ in }
+        if let m = class_getInstanceMethod(cls, NSSelectorFromString("waitForQuiescenceIncludingAnimationsIdle:")) {
+            method_setImplementation(m, imp_implementationWithBlock(one))
+        }
+        if let m = class_getInstanceMethod(cls, NSSelectorFromString("waitForQuiescenceIncludingAnimationsIdle:isPreEvent:")) {
+            method_setImplementation(m, imp_implementationWithBlock(two))
+        }
+    }
+
     func testDriver() throws {
         guard ProcessInfo.processInfo.environment["WALK_DRIVER"] == "1" else { throw XCTSkip("the walk driver runs only with WALK_DRIVER=1") }
         continueAfterFailure = true
+        if ProcessInfo.processInfo.environment["WALK_FAST"] == "1" { Self.skipQuiescence() }
         let cmdURL = Self.dir.appendingPathComponent("cmd.txt"), outURL = Self.dir.appendingPathComponent("out.txt")
         var lastSeq = (try? String(contentsOf: cmdURL, encoding: .utf8))?.split(separator: "\n").first.map(String.init) ?? ""
         try? "#ready \(lastSeq)\n".write(to: outURL, atomically: true, encoding: .utf8)

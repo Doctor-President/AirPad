@@ -2109,7 +2109,9 @@ enum AgentTools {
             "name": fetchURL,
             "description": "Fetch the readable text of a web page by URL. Use to read a result found via web_search.",
             "parameters": ["type": "object",
-                "properties": ["url": ["type": "string", "description": "The absolute URL to fetch."]],
+                "properties": ["url": ["type": "string", "description": "The absolute URL to fetch."],
+                               // Fix-up 3 · Part 3 item 5 — the next part of a long page, as Claude's fetch_url (fix-up 2, A5).
+                               "from": ["type": "integer", "description": "Where to start reading, in characters, for the next part of a long page (the note on a part gives it). Leave it out to read from the start."]],
                 "required": ["url"]]
         ]]
     ]

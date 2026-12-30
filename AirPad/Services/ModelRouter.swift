@@ -1389,11 +1389,14 @@ enum ModelRouter {
 
     /// live-37 (2) — the model a web turn's evidence is sized for (`WebEvidence.hostWebBudget`): the one the last Host
     /// request named, else the one the next will name (the catalog), else nil (sized as a small model).
-    static func webEvidenceModel() async -> String? {
+    /// Fix-up 3 · Part 3 item 4 — `turnModel`: the model the user's server answers this turn with (`sendWithTools(model:)`).
+    /// Before, the server route had none (`lastWireModel` is set by the Host route only), so a 27B there got the small budget.
+    static func webEvidenceModel(turnModel: String? = nil) async -> String? {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "-DebugHostModel"), i + 1 < args.count { return args[i + 1] }
         #endif
+        if let turnModel { return turnModel }
         if let m = lastWireModel { return m }
         guard case .host(let pairing) = active else { return nil }
         return try? await resolveHostModel(pairing: pairing).preferred

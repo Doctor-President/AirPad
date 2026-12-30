@@ -2155,7 +2155,7 @@ final class ChatSession {
                             // the meaning to match: the app's query without its freshness year (that is for the provider)
                             let q = call.id == "app_search" ? (wikiQuery ?? appQuery ?? displayText) : (call.arguments["query"] as? String) ?? displayText
                             // live-37 (2) — the evidence sized to the answering model's window
-                            let budget = WebEvidence.hostWebBudget(model: await ModelRouter.webEvidenceModel())
+                            let budget = WebEvidence.hostWebBudget(model: await ModelRouter.webEvidenceModel(turnModel: model))   // fix-up 3 · P3 item 4
                             let lookup = call.id == "app_search" ? await wikiTask?.value : nil
                             let wiki = lookup?.sources
                             if lookup?.notSent == true {

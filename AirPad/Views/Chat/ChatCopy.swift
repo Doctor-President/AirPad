@@ -60,14 +60,19 @@ enum ChatCopy {
         let msgs = session.messages.filter { $0.chatID == nil || $0.chatID == session.id }   // only this chat's (as `ChatBoundary.own`, with no log line)
         // ★ Review round 3 — a Private title is taken out of what he and the models wrote (the chat's title, each question,
         // each answer, a search's words), in one pass; AirPad's own lines and wordings are never matched.
-        let names = matcher(privacy.titles)
+        let names = mask(privacy.titles)
         func own(_ s: String) -> String { redact(s, names) }
+        #if DEBUG
+        let old4 = ChatSession.debugFx3Review4Old   // the control: the code of 81874a9a (app lines and file names not masked)
+        #else
+        let old4 = false
+        #endif
         var out = ["# " + own(session.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines))]
         for m in msgs {
             switch m.role {
             case .user:
                 var block = ["**\(questionHeader):** " + own(m.text.trimmingCharacters(in: .whitespacesAndNewlines))]
-                if let f = m.attachedFile { block.append("- Attached: \(f)") }
+                if let f = m.attachedFile { block.append("- Attached: \(old4 ? f : own(f))") }   // round 4 — his file's name
                 if m.attachedThumb != nil { block.append("- Attached: a picture") }
                 if session.olderVersionQuestions.contains(m.id) { block.append("- " + ChatSession.olderVersionNote) }
                 if session.isNotSentToClaude(m.id), !answerAfter(m.id, in: msgs).map({ session.isNotSentToClaude($0.id) }).orFalse {
@@ -77,7 +82,8 @@ enum ChatCopy {
             case .activity:
                 if let a = m.activity { out.append("- " + activityLine(a, words: own)) }
             case .assistant:
-                out.append(answerBlock(m, session: session, msgs: msgs, privacy: privacy, own: m.provenance?.isAppNotice == true ? { $0 } : own))
+                // Round 4 — AirPad's notices are messages too ("I couldn't find anything about <title> …"): masked the same.
+                out.append(answerBlock(m, session: session, msgs: msgs, privacy: privacy, own: old4 && m.provenance?.isAppNotice == true ? { $0 } : own))
             }
         }
         if session.isStreaming || session.pendingUser != nil { out.append(stillWriting) }
@@ -185,22 +191,36 @@ enum ChatCopy {
     /// first in the alternation, so the replacement is never matched again); whole titles only (no letter or digit on
     /// either side); straight and curly apostrophes and quotes, and runs of spaces, count as the same.
     static let privateName = "an entry marked Private"   // DRAFT (T's to rule)
-    static func matcher(_ titles: Set<String>) -> NSRegularExpression? {
-        #if DEBUG
-        if ChatSession.debugFx3Review2Old { return nil }
-        #endif
+    /// The titles (longest first) and their one regex. ★ Round 4 — fail-closed: no regex (it couldn't be built) → each
+    /// title is replaced literally, any case; the text is never returned with a title in it.
+    struct Mask { let re: NSRegularExpression?; let titles: [String] }
+    static func mask(_ titles: Set<String>) -> Mask {
         let ts = Set(titles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
-        guard !ts.isEmpty else { return nil }
+        guard !ts.isEmpty else { return Mask(re: nil, titles: []) }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "DebugMaskRegexFails") { return Mask(re: nil, titles: ts) }   // the fail-closed row
+        #endif
         let alternation = ts.map(loosePattern).joined(separator: "|")
-        return try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])(?:" + alternation + ")(?![\\p{L}\\p{N}])", options: [.caseInsensitive])
+        return Mask(re: try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])(?:" + alternation + ")(?![\\p{L}\\p{N}])", options: [.caseInsensitive]),
+                    titles: ts)
     }
-    static func redact(_ text: String, _ re: NSRegularExpression?) -> String {
-        guard let re else { return text }
-        return re.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
-                                           withTemplate: NSRegularExpression.escapedTemplate(for: privateName))
+    static func redact(_ text: String, _ m: Mask) -> String {
+        guard !m.titles.isEmpty else { return text }
+        if let re = m.re {
+            return re.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text),
+                                               withTemplate: NSRegularExpression.escapedTemplate(for: privateName))
+        }
+        #if DEBUG
+        if ChatSession.debugFx3Review4Old { return text }   // the control: 81874a9a returned the text untouched
+        #endif
+        // Literal, longest first, through a placeholder so the wording put in is never matched again.
+        let mark = "\u{E000}"
+        var out = text
+        for t in m.titles { out = out.replacingOccurrences(of: t, with: mark, options: [.caseInsensitive]) }
+        return out.replacingOccurrences(of: mark, with: privateName)
     }
-    static func redact(_ text: String, titles: Set<String>) -> String { redact(text, matcher(titles)) }
+    static func redact(_ text: String, titles: Set<String>) -> String { redact(text, mask(titles)) }
     /// A title as a pattern: apostrophes ' ‘ ’ ʼ alike, quotes " “ ” „ alike, any run of white space as one.
     private static func loosePattern(_ t: String) -> String {
         var out = "", inSpace = false

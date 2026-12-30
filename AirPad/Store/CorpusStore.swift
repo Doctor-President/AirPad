@@ -10109,34 +10109,57 @@ final class CorpusStore {
     /// 1.1-C (C1) — a share added to an existing entry: copy its staged files into that entry, append the items (in
     /// share order, after what's there), then the same follow-ups an import gets (audio transcripts, a link's page).
     /// The entry keeps its title and summary. A target that no longer exists → the share becomes a new entry instead.
-    private func importShareAppend(_ rec: ShareAppendRecord, from dir: URL) async {
+    /// ★ Review round 4 — returns whether the record was applied (its entry saved, every file copied, its items added);
+    /// `applied` runs at that moment, BEFORE the enrichment tail (naming, a link's page, a transcript), so a stop during
+    /// the tail can't apply the record twice. A new entry for a missing target takes the record folder's id (stable per
+    /// record): a retry finds the entry it already saved instead of making another.
+    @discardableResult
+    private func importShareAppend(_ rec: ShareAppendRecord, from dir: URL, applied: (() -> Void)? = nil) async -> Bool {
+        #if DEBUG
+        let old = ChatSession.debugFx3Review4Old   // the control: the code of 81874a9a (and f7096bf0)
+        #else
+        let old = false
+        #endif
         let itemsDir = dir.appendingPathComponent("items")
+        func copyFiles(to nodeID: String) async -> Bool {
+            var all = true
+            for f in (try? FileManager.default.contentsOfDirectory(at: itemsDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [] {
+                #if DEBUG
+                if UserDefaults.standard.bool(forKey: "DebugFailItemCopy") { all = false; continue }   // the matrix's failed-copy row
+                #endif
+                do { try await service.saveItemFile(nodeID: nodeID, itemID: f.deletingPathExtension().lastPathComponent,
+                                                     sourceURL: f, fileExtension: f.pathExtension) }
+                catch { all = false }
+            }
+            return all || old
+        }
         guard nodes.contains(where: { $0.id == rec.target }) else {
             let now = Date()
-            let node = Node(id: UUID().uuidString, createdAt: now, updatedAt: now, title: "", summary: "", tags: [], mood: nil,
-                            isMeta: false, provenance: nil, threads: [], location: nil, items: rec.items, domain: nil,
-                            domainConfirmed: false, needsAIProcessing: true)
-            do { try await saveAndEnqueue(node) } catch { return }
-            if let files = try? FileManager.default.contentsOfDirectory(at: itemsDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
-                for f in files {
-                    try? await service.saveItemFile(nodeID: node.id, itemID: f.deletingPathExtension().lastPathComponent,
-                                                    sourceURL: f, fileExtension: f.pathExtension)
-                }
+            let id = old ? UUID().uuidString : (UUID(uuidString: dir.lastPathComponent)?.uuidString ?? UUID().uuidString)
+            if !nodes.contains(where: { $0.id == id }) {
+                let node = Node(id: id, createdAt: now, updatedAt: now, title: "", summary: "", tags: [], mood: nil,
+                                isMeta: false, provenance: nil, threads: [], location: nil, items: rec.items, domain: nil,
+                                domainConfirmed: false, needsAIProcessing: true)
+                do { try await saveAndEnqueue(node) } catch { return false }
+                let copied = await copyFiles(to: id)
+                nodes.insert(node, at: 0)
+                guard copied else { return false }
+            } else {
+                guard await copyFiles(to: id) else { return false }   // saved by an earlier try: its files only
             }
-            nodes.insert(node, at: 0)
-            await enrichIfNeeded(nodeID: node.id, at: .committed)
-            await fetchAndApplyOGForImportedLinks(nodeID: node.id)
-            return
+            if !old { applied?() }
+            await enrichIfNeeded(nodeID: id, at: .committed)
+            await fetchAndApplyOGForImportedLinks(nodeID: id)
+            if old { applied?() }
+            return true
         }
-        if let files = try? FileManager.default.contentsOfDirectory(at: itemsDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
-            for f in files {
-                try? await service.saveItemFile(nodeID: rec.target, itemID: f.deletingPathExtension().lastPathComponent,
-                                                sourceURL: f, fileExtension: f.pathExtension)
-            }
-        }
+        guard await copyFiles(to: rec.target) else { return false }   // nothing added: the record stays for the next pass
         await appendSharedItems(rec.items, to: rec.target)
+        if !old { applied?() }
         await transcribeImportedAudio(nodeID: rec.target)
         await fetchAndApplyOGForImportedLinks(nodeID: rec.target)
+        if old { applied?() }
+        return true
     }
 
     /// Mac fix-up X9 (T, iPhone: sharing a link into an existing entry always made a NEW Link item and an EMPTY Note) —
@@ -10243,11 +10266,17 @@ final class CorpusStore {
             // 1.1-C (C1) — "Save to: Existing entry": the share adds its items to an entry already in the Library.
             if FileManager.default.fileExists(atPath: dir.appendingPathComponent(ShareAppendRecord.fileName).path) {
                 guard libraryLoaded else { continue }   // its entry isn't in memory yet: the post-load pass applies it
-                if let data = try? Data(contentsOf: dir.appendingPathComponent(ShareAppendRecord.fileName)),
-                   let rec = try? JSONDecoder.airPad.decode(ShareAppendRecord.self, from: data) {
-                    await importShareAppend(rec, from: dir)
+                guard let data = try? Data(contentsOf: dir.appendingPathComponent(ShareAppendRecord.fileName)),
+                      let rec = try? JSONDecoder.airPad.decode(ShareAppendRecord.self, from: data) else {
+                    try? FileManager.default.removeItem(at: dir)   // a record that can't be read can never be applied
+                    continue
                 }
-                try? FileManager.default.removeItem(at: dir)   // after it was applied
+                // ★ Review round 4 — removed only once applied (saved, files copied, items added), before the enrichment tail.
+                let recordDir = dir
+                let done = await importShareAppend(rec, from: dir) { try? FileManager.default.removeItem(at: recordDir) }
+                #if DEBUG
+                if ChatSession.debugFx3Review4Old, !done { try? FileManager.default.removeItem(at: dir) }   // the control: removed however it ended
+                #endif
                 continue
             }
 
@@ -10989,6 +11018,46 @@ final class CorpusStore {
                 await twoPasses(old: false)
                 row("old-claim-folder-put-back-and-applied", nodes.filter { $0.id == id }.count == 1, "entries=\(nodes.filter { $0.id == id }.count)")
             }
+            // ★ Review round 4 — "Existing entry": removed only once applied; a retry after a stop doesn't add it twice.
+            // Controls: `Fx3Review4Old` (the code of 81874a9a, as f7096bf0: removed however it ended, a new id each try).
+            func setOld4(_ on: Bool) { if on { UserDefaults.standard.set(true, forKey: "Fx3Review4Old") } else { UserDefaults.standard.removeObject(forKey: "Fx3Review4Old") } }
+            // (g) its picture can't be copied: nothing added and the record stays; once it can, applied once with the picture.
+            func failedCopy(old: Bool) async -> (stayed: Bool, addedWhileFailing: Int, after: Int, picture: Bool) {
+                let dirName = UUID().uuidString, dir = inbox.appendingPathComponent(dirName), p = UUID().uuidString
+                try? FileManager.default.createDirectory(at: dir.appendingPathComponent("items"), withIntermediateDirectories: true)
+                try? jpeg.write(to: dir.appendingPathComponent("items/\(p).jpg"))
+                let pic = cgShareItem(p, .image, file: "items/\(p).jpg")
+                if let d = try? JSONEncoder.airPad.encode(ShareAppendRecord(target: target, items: [pic])) { try? d.write(to: dir.appendingPathComponent(ShareAppendRecord.fileName)) }
+                func count() -> Int { nodes.first { $0.id == target }?.items.filter { $0.id == p || ($0.mediaItems ?? []).contains { $0.id == p } || ($0.file ?? "").contains(p) }.count ?? -1 }
+                setOld4(old); UserDefaults.standard.set(true, forKey: "DebugFailItemCopy")
+                await twoPasses(old: false)
+                UserDefaults.standard.removeObject(forKey: "DebugFailItemCopy"); setOld4(false)
+                let stayed = left(dirName), whileFailing = count()
+                await twoPasses(old: false)
+                return (stayed, whileFailing, count(), await service.itemFileExists(nodeID: target, itemID: p, fileExtension: "jpg"))
+            }
+            let fc = await failedCopy(old: false), fcOld = await failedCopy(old: true)
+            row("append-picture-not-copied-record-stays-then-applied-once", fc.stayed && fc.addedWhileFailing == 0 && fc.after == 1 && fc.picture,
+                "stayed=\(fc.stayed) addedWhileFailing=\(fc.addedWhileFailing) after=\(fc.after) picture=\(fc.picture)")
+            row("append-picture-not-copied-control-removed-anyway", !fcOld.stayed && fcOld.addedWhileFailing == 1 && !fcOld.picture,
+                "stayed=\(fcOld.stayed) added=\(fcOld.addedWhileFailing) picture=\(fcOld.picture)")
+            // (h) its entry was deleted (a new entry is made): a stop after that entry was saved, before the record went —
+            // the retry finds that entry (the record folder's id) instead of making a second one.
+            func missingTarget(old: Bool) async -> Int {
+                let dirName = UUID().uuidString, dir = inbox.appendingPathComponent(dirName), marker = "QZ gone target \(dirName.prefix(6))"
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                var note = cgShareItem(UUID().uuidString, .text); note.content = marker
+                let rec = ShareAppendRecord(target: "qz-deleted-target-\(dirName)", items: [note])
+                if let d = try? JSONEncoder.airPad.encode(rec) { try? d.write(to: dir.appendingPathComponent(ShareAppendRecord.fileName)) }
+                setOld4(old)
+                _ = await importShareAppend(rec, from: dir)   // the first try: saved, then stopped before the record went
+                await twoPasses(old: false)                    // the next launch's passes
+                setOld4(false)
+                return nodes.filter { $0.items.contains { ($0.content ?? "").contains(marker) } }.count
+            }
+            let mt = await missingTarget(old: false), mtOld = await missingTarget(old: true)
+            row("append-to-a-deleted-entry-retried-after-a-stop-one-entry", mt == 1, "entries=\(mt)")
+            row("append-to-a-deleted-entry-control-a-second-entry", mtOld == 2, "entries=\(mtOld)")
         }
 
         cgClearInbox()

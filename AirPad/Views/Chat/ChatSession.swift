@@ -4683,6 +4683,8 @@ final class ChatSession {
         return read
     }
     #if DEBUG
+    /// Review round 4 — the control flag (`Fx3Review4Old`): the code of 81874a9a, for its rows.
+    nonisolated static var debugFx3Review4Old: Bool { UserDefaults.standard.bool(forKey: "Fx3Review4Old") }
     /// Review round 3 — the control flag (`Fx3Review3Old`): the code before round 3's fixes, for their rows.
     nonisolated static var debugFx3Review3Old: Bool { UserDefaults.standard.bool(forKey: "Fx3Review3Old") }
     /// Review round 2 (R2-1…R2-5) — the control flag (`Fx3Review2Old`): the code of ecf90719, for their rows.

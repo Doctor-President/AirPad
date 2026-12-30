@@ -69,14 +69,18 @@ enum ChatCopySelfTest {
         a7.provenance = a1.provenance
         // ★ Review round 2 · 8 · his own typed question names the entry marked now; the answer quotes the entry Private then
         // (in capitals: the match ignores case).
-        let q8 = M(role: .user, text: "QZC-Q8 What does my entry \u{201C}\(nowTitle)\u{201D} say?")
+        var q8 = M(role: .user, text: "QZC-Q8 What does my entry \u{201C}\(nowTitle)\u{201D} say?")
+        q8.attachedFile = "\(nowTitle).pdf · 2 pages"   // round 4 — his file, named after the entry
+        // Round 4 · AirPad's own notice naming the entry (as LibrarianSubjectLookup posts it).
+        var note2 = M.appNotice("QZC-NOTE2 I couldn't find anything about \(nowTitle) in your notes.")
+        note2.appNote = nil
         var a8 = M(role: .assistant, text: "QZC-A8 It is the one called \(thenTitle.uppercased()), and it is short.")
         a8.provenance = a3.provenance
         // Round 3 · 9 · an entry Private in this chat's record and deleted since: its title is kept only by a source here.
         let q9 = M(role: .user, text: "QZC-Q9 and what about QZGONE Old diary?")
         var a9 = M(role: .assistant, text: "QZC-A9 QZGONE Old diary is not in the library now.", citations: [.init(index: 1, nodeID: "qz-gone", title: "QZGONE Old diary", snippet: "")])
         a9.provenance = a3.provenance
-        let msgs = [q1, a1, q2, row2, a2, q3, a3, q4, a4, q5, a5, app, foreign, q6, a6, q7, a7, q8, a8, q9, a9]
+        let msgs = [q1, a1, q2, row2, a2, q3, a3, q4, a4, q5, a5, app, foreign, q6, a6, q7, a7, q8, a8, note2, q9, a9]
         chats.upsert(Chat(id: chatID, title: "QZC chat", createdAt: now, updatedAt: now, messages: msgs))
         ChatReading.shared.noteAnswer(chat: chatID, question: q3.id, answer: a3.id, marks: [:])
         ChatReading.shared.noteLeftOut(chat: chatID, question: q3.id, entries: [privateEntry?.id ?? "qz-private"])
@@ -107,7 +111,7 @@ enum ChatCopySelfTest {
         row("it goes to the clipboard as the Markdown of the chat", text == md && text.hasPrefix("# QZC chat"), "\(text.count) chars")
         // every turn, in order, exactly once
         let markers = ["QZC-Q1", "QZC-A1", "QZC-Q2", "QZWORDS", "QZC-A2", "QZC-Q3", "QZC-A3", "QZC-Q4", "QZC-A4", "QZC-Q5", "QZC-A5", "QZC-APP",
-                       "QZC-Q6", "QZC-A6", "QZC-Q7", "QZC-A7", "QZC-Q8", "QZC-A8", "QZC-Q9", "QZC-A9"]
+                       "QZC-Q6", "QZC-A6", "QZC-Q7", "QZC-A7", "QZC-Q8", "QZC-A8", "QZC-NOTE2", "QZC-Q9", "QZC-A9"]
         let counts = markers.map { text.components(separatedBy: $0).count - 1 }
         let positions = markers.compactMap { text.range(of: $0)?.lowerBound }
         row("every question, search row and answer is there exactly once, in the chat's order",
@@ -182,6 +186,22 @@ enum ChatCopySelfTest {
         let quoted = ChatCopy.redact("He said \"Mum's  list\" twice; and \u{201C}MUM\u{2019}S LIST\u{201D}.", titles: ["Mum\u{2019}s list"])
         row("straight and curly apostrophes and quotes, and runs of spaces, match as the same (control by bytes: round 2 matched the title's own characters)",
             quoted == "He said \"\(ChatCopy.privateName)\" twice; and \u{201C}\(ChatCopy.privateName)\u{201D}.", quoted)
+        // Round 4 — AirPad's notice and his file's name are masked too; fail-closed when the one regex can't be built.
+        // Controls: `Fx3Review4Old` (the code of 81874a9a).
+        func withFlags(_ keys: [String], _ body: () -> String) -> String {
+            for k in keys { UserDefaults.standard.set(true, forKey: k) }
+            defer { for k in keys { UserDefaults.standard.removeObject(forKey: k) } }
+            return body()
+        }
+        let old4 = withFlags(["Fx3Review4Old"]) { ChatCopy.markdown(session, store: store) }
+        row("AirPad's own notice naming a Private entry is masked (control: the code before left it)",
+            text.contains("QZC-NOTE2 I couldn't find anything about \(ChatCopy.privateName) in your notes.") && old4.contains("QZC-NOTE2 I couldn't find anything about \(nowTitle)"))
+        row("his attached file's name is masked (control: the code before left it)",
+            text.contains("- Attached: \(ChatCopy.privateName).pdf · 2 pages") && old4.contains("- Attached: \(nowTitle).pdf"))
+        let failClosed = withFlags(["DebugMaskRegexFails"]) { ChatCopy.markdown(session, store: store) }
+        let failOld = withFlags(["DebugMaskRegexFails", "Fx3Review4Old"]) { ChatCopy.markdown(session, store: store) }
+        row("no regex: each title is replaced literally, never left in (control: the code before returned the text untouched)",
+            !failClosed.contains(nowTitle) && failClosed.contains("QZC-Q8 What does my entry \u{201C}\(ChatCopy.privateName)\u{201D} say?") && failOld.contains(nowTitle))
         row("a Private entry deleted since (its id in this chat's record): the title a source kept is masked in what was written (control: the copy with no Private set)",
             !text.contains("QZGONE Old diary") && text.contains("QZC-Q9 and what about \(ChatCopy.privateName)?")
               && unchecked.contains("QZC-Q9 and what about QZGONE Old diary?"))

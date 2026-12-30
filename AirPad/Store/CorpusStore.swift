@@ -1431,6 +1431,10 @@ final class CorpusStore {
             if ProcessInfo.processInfo.arguments.contains("-CloudKeysSelfTest") {
                 Task { @MainActor in SelfTestOut.log("CloudKeysSelfTest", await CloudKeysSelfTest.run(store: self)) }
             }
+            // Fix-up 3 (builder apple) — 2.5 the library-off rule, 2.7 a form's boxes, 2.8 Apple's follow-up (-Fx3Only parts).
+            if ProcessInfo.processInfo.arguments.contains("-Fx3AppleSelfTest") {
+                Task { @MainActor in SelfTestOut.log("Fx3AppleSelfTest", await Fx3AppleSelfTest.run(store: self)) }
+            }
             // s68 Part E — Claude's search_library over passages + cards, measured (-ClaudeSearchBarBench <cases.json>).
             if ProcessInfo.processInfo.arguments.contains("-ClaudeSearchBarBench") {
                 Task { @MainActor in SelfTestOut.log("ClaudeSearchBarBench", await ClaudeSearchBarBench.run(store: self)) }

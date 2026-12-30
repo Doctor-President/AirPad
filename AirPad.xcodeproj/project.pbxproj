@@ -267,6 +267,7 @@
 		68A7DFE8A2759AF0DCFD3924 /* SourceSerif4-OFL.txt in Resources */ = {isa = PBXBuildFile; fileRef = C438DCDE3DCF26ECB6207FEA /* SourceSerif4-OFL.txt */; };
 		68D1FC094E4BDEEB3100D502 /* MapPhoneTouchUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2F8BC49FC085830B57C1122 /* MapPhoneTouchUITests.swift */; };
 		69D1C38CF40FEC21E99497CD /* BlobsLook.generated.metal in Sources */ = {isa = PBXBuildFile; fileRef = F05A053282C1960160B603C1 /* BlobsLook.generated.metal */; settings = {COMPILER_FLAGS = "-fmetal-math-mode=safe"; }; };
+		69DAC4BF9693F722CE7AE503 /* Fx3AppleSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = C94254CD3D7151B8BBB4F9CC /* Fx3AppleSelfTest.swift */; };
 		6ABE3E503556A6148E29F602 /* Node.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1866B7173FCC4A9B1AE81AF1 /* Node.swift */; };
 		6ABE6214365D588647344F6C /* MacFixupSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 370BA8F4AD4732AD0F6E1018 /* MacFixupSelfTest.swift */; };
 		6AD3038B45A504C93797875A /* KeychainHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = C729D9028EBF447A0241ABFD /* KeychainHelper.swift */; };
@@ -1118,6 +1119,7 @@
 		C7D4B16FB10FC57002A560F2 /* PlanCardUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanCardUI.swift; sourceTree = "<group>"; };
 		C824F739A24F35A1EE96F481 /* CollectionPillRail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionPillRail.swift; sourceTree = "<group>"; };
 		C8376D171BB956C6EA17E5F9 /* CaptureIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureIntent.swift; sourceTree = "<group>"; };
+		C94254CD3D7151B8BBB4F9CC /* Fx3AppleSelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fx3AppleSelfTest.swift; sourceTree = "<group>"; };
 		C9E7CD2C583E1D7E60A3126A /* FoundationModels.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FoundationModels.framework; path = System/Library/Frameworks/FoundationModels.framework; sourceTree = SDKROOT; };
 		CA44132CD96DC6E2560940ED /* BacklinkPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BacklinkPickerSheet.swift; sourceTree = "<group>"; };
 		CA5D817B15B405D845D8335A /* MacCardFace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCardFace.swift; sourceTree = "<group>"; };
@@ -2162,6 +2164,7 @@
 				161758190966C67EDC4363A1 /* CloudBoundary.swift */,
 				6F1063EDF4B267E36DB5B863 /* CloudKeysSelfTest.swift */,
 				4A63182731CDB71B79184918 /* CloudLedger.swift */,
+				C94254CD3D7151B8BBB4F9CC /* Fx3AppleSelfTest.swift */,
 				177A636D0348728156BFFE2F /* ModelDocument.swift */,
 				B5BC645DDDB5F8859E0C3FE6 /* PlanCard.swift */,
 			);
@@ -2782,6 +2785,7 @@
 				B74D1E72B7F50E6DCB15A59C /* FirstRunCallout.swift in Sources */,
 				38853CBE29DB65D5ED44A3F6 /* FlutedGlass.swift in Sources */,
 				71FA4FF948901041E16802D4 /* FolksonomyDiagnostic.swift in Sources */,
+				69DAC4BF9693F722CE7AE503 /* Fx3AppleSelfTest.swift in Sources */,
 				9DE472F3C0CC2C7696196323 /* GalleryBody.swift in Sources */,
 				348CAEC8BA9B796ECC63C1B0 /* GalleryFullscreenViewer.swift in Sources */,
 				CA78CCC70BD9A594AD079E7D /* GalleryItemTile.swift in Sources */,

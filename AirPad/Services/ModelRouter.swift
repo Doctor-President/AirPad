@@ -1104,6 +1104,8 @@ enum ModelRouter {
         }
         let target = try await CustomServer.chatTarget(endpoint: endpoint)
         let modelName = target.model
+        let answering = ServerAnswering.begin([target.listedID, modelName])   // fix-up 3 · 1.5 — its eject is off meanwhile
+        defer { ServerAnswering.end(answering, continues: false) }
         if target.kind.isOllama {
             // 1.1-D — Ollama: native /api/chat with options.num_ctx = the model's LOADED window (or the window its load
             // will use), real roles, `think` only for a model the server says thinks, and no keep_alive (Brief BY).
@@ -2145,6 +2147,10 @@ extension ModelRouter {
         // 1.1-D — Ollama: the tool turn goes over native /api/chat too, at the loaded window (the loop's later steps
         // reuse the turn's listing for 30 s). Tool-call arguments go back as objects (`nativizeToolMessages`).
         let target = try? await CustomServer.chatTarget(endpoint: endpoint, maxAge: 30)
+        // Fix-up 3 · 1.5 — the model is writing (its eject is off); a step that asks for tools keeps the mark for the next.
+        let answering = ServerAnswering.begin([target?.listedID ?? "", model])
+        var stepAskedForTools = false
+        defer { ServerAnswering.end(answering, continues: stepAskedForTools) }
         if let target, target.kind.isOllama {
             lastAnswerSource = AnswerSource(route: .server, model: model)
             let body = CustomServer.ollamaChatBody(model: model, messages: nativizeToolMessages(messages), numCtx: target.contextTokens,
@@ -2153,6 +2159,7 @@ extension ModelRouter {
             offer?(CustomServer.request(base, "api/chat", method: "POST", body: body, timeout: 600))
             let r = try await CustomServer.streamOllamaChat(endpoint: endpoint, body: body,
                                                             onContent: onContentDelta, onThinking: onReasoningDelta)
+            stepAskedForTools = !r.toolCalls.isEmpty
             return AgentTurn(content: r.content, toolCalls: r.toolCalls)
         }
         let effort = reasoningOff && !WikipediaGrounding.live31 ? await serverReasoningOff(base: base, model: model) : nil
@@ -2197,6 +2204,7 @@ extension ModelRouter {
         let toolCalls = accum.sorted { $0.key < $1.key }.map { idx, e in
             ToolCall(id: e.id.isEmpty ? "call_\(idx)" : e.id, name: e.name, argumentsJSON: e.args)
         }
+        stepAskedForTools = !toolCalls.isEmpty   // fix-up 3 · 1.5
         return AgentTurn(content: content, toolCalls: toolCalls)
     }
 }

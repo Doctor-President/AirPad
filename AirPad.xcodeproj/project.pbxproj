@@ -464,6 +464,7 @@
 		B88ABEEDA4EBA421E6113D32 /* TableMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 755624913C34BDA923C2954F /* TableMarkdown.swift */; };
 		B89E54905807D32F850BF944 /* BlockChunker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34AC513418FD53025E45C9B6 /* BlockChunker.swift */; };
 		B92CA7AF5C9D0BF0F896E8BC /* VisionSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09F889D85B94CEC7C268F5F1 /* VisionSelfTest.swift */; };
+		B9BC69025DE5D933824B93BC /* Fx3ServerUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = F855A2A2499B8F1E181A27E9 /* Fx3ServerUI.swift */; };
 		B9CDAD910A082B35B8407337 /* MediaEntryChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47A0CAFA204942881B2074E6 /* MediaEntryChrome.swift */; };
 		BA59A66DC2C88462005D9EF7 /* ShareShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56CD028FECD6CBB2BB00A054 /* ShareShared.swift */; };
 		BA9035AA679FB65F2C403ECE /* DeviceRecorderTier.swift in Sources */ = {isa = PBXBuildFile; fileRef = E909538DC252422B01EA04C6 /* DeviceRecorderTier.swift */; };
@@ -1232,6 +1233,7 @@
 		F7814673E5A10B9F5E391DA4 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		F78D3A38A3625717DCBD6F58 /* blobs.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = blobs.json; sourceTree = "<group>"; };
 		F7AF6427A219BF4C6B063118 /* FlutedGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlutedGlass.swift; sourceTree = "<group>"; };
+		F855A2A2499B8F1E181A27E9 /* Fx3ServerUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fx3ServerUI.swift; sourceTree = "<group>"; };
 		F98C5EDB7B8428ABB080668F /* UberNode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UberNode.swift; sourceTree = "<group>"; };
 		F9B25219BFD45C5CD8068AFC /* MacWebKeySelfTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWebKeySelfTest.swift; sourceTree = "<group>"; };
 		FA68215D2065B3D02251352C /* CardEmbeddingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardEmbeddingService.swift; sourceTree = "<group>"; };
@@ -1416,6 +1418,7 @@
 				542577C6A5DCC39F527ED0DF /* EntryMenusUI.swift */,
 				AB97766C5BB9FD249BADEE3A /* Fixup1PanelsUI.swift */,
 				001C9E7E66797170231C0F63 /* ForwardFormatProbe.swift */,
+				F855A2A2499B8F1E181A27E9 /* Fx3ServerUI.swift */,
 				05326B56509B63AC9CA4AC4B /* GoodFlowDetailUI.swift */,
 				F65726013657CF58491EA8A5 /* GroundPickerRepro.swift */,
 				D4FBCF8B7AC3CF84A924B74F /* HeroHeaderFlash.swift */,
@@ -2573,6 +2576,7 @@
 				5960C06BC32AD46C0B6B9D46 /* EntryMenusUI.swift in Sources */,
 				901C04472E5CCB1CF242C81F /* Fixup1PanelsUI.swift in Sources */,
 				E09EBFBD83C2D44E5233E421 /* ForwardFormatProbe.swift in Sources */,
+				B9BC69025DE5D933824B93BC /* Fx3ServerUI.swift in Sources */,
 				E5BEBA4A4F2A8C0EB24736C0 /* GoodFlowDetailUI.swift in Sources */,
 				3BBE093DC9DAEEA88B7D5898 /* GroundPickerRepro.swift in Sources */,
 				3E4BD1C91E3FE716BA0F0B71 /* HeroHeaderFlash.swift in Sources */,

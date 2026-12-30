@@ -745,19 +745,23 @@ struct NodeCardView: View {
             }
 
             // ONE preview from the richest item, in whatever space is left (it steps down rather than clipping).
-            Group {
-                if let preview = summary.preview {
-                    ViewThatFits(in: .vertical) {
-                        previewView(preview, rows: 3, lines: 2)
-                        previewView(preview, rows: 2, lines: 1)
-                        previewView(preview, rows: 1, lines: 1)
-                        Color.clear.frame(height: 0)
+            // Fix-up 3 (1.2) — the preview sits in a slot exactly the column's width (an overlay on a flexible clear base),
+            // so a preview wider than the column (four fixed 56-pt thumbnails = 242 pt) can no longer widen the column and
+            // push the dateline's time label and its rule past the card's inner margin; anything wider is clipped inside it.
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .topLeading) {
+                    if let preview = summary.preview {
+                        ViewThatFits(in: .vertical) {
+                            previewView(preview, rows: 3, lines: 2)
+                            previewView(preview, rows: 2, lines: 1)
+                            previewView(preview, rows: 1, lines: 1)
+                            Color.clear.frame(height: 0)
+                        }
+                        .padding(.top, 12)
                     }
-                    .padding(.top, 12)
                 }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .clipped()
+                .clipped()
 
             if !summary.strip.isEmpty {
                 CardContentStrip(counts: summary.strip, size: 11 * fs, ink: Self.inkMeta, halo: inkHalo)
@@ -780,6 +784,16 @@ struct NodeCardView: View {
         .opacity(textOpacity)
     }
 
+    private func photoRow(_ media: [GalleryItem], item: NodeItem, count: Int) -> some View {
+        HStack(spacing: 6) {
+            ForEach(media.prefix(count)) { g in
+                GalleryItemTile(galleryItem: g, nodeID: node.id, parentItem: item, showVideoBadge: true, onMeasuredAspect: nil)
+                    .frame(width: 56, height: 56).clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
     @ViewBuilder
     private func previewView(_ p: CardContentSummary.Preview, rows: Int, lines: Int) -> some View {
         switch p {
@@ -798,12 +812,14 @@ struct NodeCardView: View {
                 .fixedSize(horizontal: false, vertical: true)
         case .photos(let itemID):
             if let item = node.items.first(where: { $0.id == itemID }), let media = item.mediaItems {
-                HStack(spacing: 6) {
-                    ForEach(media.prefix(rows >= 2 ? 4 : 3)) { g in
-                        GalleryItemTile(galleryItem: g, nodeID: node.id, parentItem: item, showVideoBadge: true, onMeasuredAspect: nil)
-                            .frame(width: 56, height: 56).clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
+                // Fix-up 3 (1.2) — only whole thumbnails that fit the column: the row steps down 4 → 3 → 2 → 1 (the same
+                // row as before whenever it fits), never a thumbnail cut by the card's edge.
+                let most = rows >= 2 ? 4 : 3
+                ViewThatFits(in: .horizontal) {
+                    photoRow(media, item: item, count: most)
+                    photoRow(media, item: item, count: min(most, 3))
+                    photoRow(media, item: item, count: 2)
+                    photoRow(media, item: item, count: 1)
                 }
             }
         case .document(let itemID):

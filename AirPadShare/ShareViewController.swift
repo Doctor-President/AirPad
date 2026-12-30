@@ -106,6 +106,9 @@ final class ShareViewController: UIViewController {
         group.notify(queue: .main) { [weak self] in
             guard let self else { return }
             let ordered = collected.sorted { $0.index < $1.index }.map { $0.item }
+            #if DEBUG
+            Self.logMemory("staged", items: ordered.count)
+            #endif
             self.model.items = ordered
             let isLink = ordered.count == 1 && ordered.first?.type == .link
             let prefill = isLink ? (pageTitle ?? "") : Self.placeholderTitle(for: ordered)
@@ -244,6 +247,9 @@ final class ShareViewController: UIViewController {
         group.notify(queue: .main) { [weak self] in
             guard let self else { return }
             let ordered = collected.sorted { $0.index < $1.index }.map { $0.item }
+            #if DEBUG
+            Self.logMemory("staged", items: ordered.count)
+            #endif
             if !ordered.isEmpty {
                 Self.stageNode(Self.makeNode(id: nodeID, createdAt: now, items: ordered))
             }
@@ -299,6 +305,30 @@ final class ShareViewController: UIViewController {
     private func finish() {
         guard !didFinish else { return }
         didFinish = true
+        #if DEBUG
+        Self.logMemory("finish")
+        #endif
         extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
     }
+
+    #if DEBUG
+    /// Fix-up 3 (1.1) — the extension's own memory as jetsam counts it (`phys_footprint`, now and its peak), logged and
+    /// written to the App Group (`AirPad/share-mem.log`) so the 50-photo self-test reads it. DEBUG only.
+    static func logMemory(_ stage: String, items: Int? = nil) {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        guard kr == KERN_SUCCESS else { return }
+        let mb = { (b: Double) in String(format: "%.1f", b / 1_048_576) }
+        let line = "[ShareMem] \(stage) items=\(items.map(String.init) ?? "-") footprintMB=\(mb(Double(info.phys_footprint))) peakMB=\(mb(Double(info.ledger_phys_footprint_peak)))"
+        NSLog("%@", line)
+        guard let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?.appendingPathComponent("AirPad") else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = dir.appendingPathComponent("share-mem.log")
+        if !FileManager.default.fileExists(atPath: f.path) { FileManager.default.createFile(atPath: f.path, contents: nil) }
+        if let h = try? FileHandle(forWritingTo: f) { h.seekToEndOfFile(); h.write(Data((line + "\n").utf8)); try? h.close() }
+    }
+    #endif
 }

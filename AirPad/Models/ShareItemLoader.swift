@@ -1,4 +1,5 @@
 import UIKit
+import ImageIO
 import UniformTypeIdentifiers
 
 /// Mac batch C4 — what a share stages, in one place: the share extension (into the App Group inbox) and the app's
@@ -27,8 +28,15 @@ enum ShareItemLoader {
                 completion(url.flatMap { makeFileItem(fromFileURL: $0, nodeID: nodeID, now: now, inbox: inbox, type: .audio, description: nil) })
             }
         } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            provider.loadItem(forTypeIdentifier: UTType.image.identifier) { item, _ in
-                completion(makeImageItem(from: item, nodeID: nodeID, now: now, inbox: inbox, suggestedName: provider.suggestedName))
+            // Fix-up 3 (1.1) — an image goes BY FILE too (it was read into memory: `Data(contentsOf:)`, or a `UIImage`
+            // re-encoded as JPEG), so a share of 50 full-size photos fits the extension's heap. The original bytes, never
+            // decoded (HEIC stays HEIC, as the in-app picker keeps it: `MediaPickerWrapper.loadOriginalImageFile`).
+            // A provider with no file to give (an image object handed over in memory) keeps the old path.
+            loadImageFile(from: provider, nodeID: nodeID, now: now, inbox: inbox) { staged in
+                if let staged { completion(staged); return }
+                provider.loadItem(forTypeIdentifier: UTType.image.identifier) { item, _ in
+                    completion(makeImageItem(from: item, nodeID: nodeID, now: now, inbox: inbox, suggestedName: provider.suggestedName))
+                }
             }
         } else if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             provider.loadItem(forTypeIdentifier: UTType.url.identifier) { item, _ in
@@ -135,16 +143,52 @@ enum ShareItemLoader {
         )
     }
 
+    /// Fix-up 3 (1.1) — the provider's NATIVE image type (the first registered one conforming to `public.image`, so the
+    /// original comes back, not a transcode) as a file, copied into the inbox inside the callback (the vended URL is valid
+    /// only there). Nil when the provider has no file representation; the caller then takes the in-memory path.
+    static func loadImageFile(from provider: NSItemProvider, nodeID: String, now: Date, inbox: URL,
+                              completion: @escaping (NodeItem?) -> Void) {
+        let typeID = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true } ?? UTType.image.identifier
+        provider.loadFileRepresentation(forTypeIdentifier: typeID) { url, _ in
+            guard let url else { completion(nil); return }
+            let ext = imageExtension(url: url, typeID: typeID)
+            let itemID = UUID().uuidString
+            guard stageMediaCopy(inbox: inbox, nodeID: nodeID, itemID: itemID, from: url, ext: ext) else { completion(nil); return }
+            completion(ShareImportItems.imageItem(itemID: itemID, ext: ext, suggestedName: provider.suggestedName,
+                                                  sourceURL: url, now: now))
+        }
+    }
+
+    /// The staged file's extension: the vended file's own, else the type's preferred one, else "jpg" (as before).
+    static func imageExtension(url: URL, typeID: String) -> String {
+        let e = url.pathExtension.isEmpty ? (UTType(typeID)?.preferredFilenameExtension ?? "jpg") : url.pathExtension
+        return e.lowercased()
+    }
+
     static func makeImageItem(from item: NSSecureCoding?, nodeID: String, now: Date, inbox: URL, suggestedName: String?) -> NodeItem? {
-        var data: Data?
-        if let url = item as? URL { data = try? Data(contentsOf: url) }
-        else if let image = item as? UIImage { data = image.jpegData(compressionQuality: 0.85) }
-        else if let d = item as? Data, let image = UIImage(data: d) { data = image.jpegData(compressionQuality: 0.85) }   // C4: a drag
-        guard let data else { return nil }
         let itemID = UUID().uuidString
-        stageMedia(inbox: inbox, nodeID: nodeID, itemID: itemID, data: data, ext: "jpg")
-        return ShareImportItems.imageItem(itemID: itemID, ext: "jpg", suggestedName: suggestedName,
+        var ext = "jpg"
+        if let url = item as? URL {
+            // A file URL is copied, never read into memory (fix-up 3, 1.1).
+            ext = imageExtension(url: url, typeID: UTType.image.identifier)
+            guard stageMediaCopy(inbox: inbox, nodeID: nodeID, itemID: itemID, from: url, ext: ext) else { return nil }
+        } else {
+            var data: Data?
+            if let image = item as? UIImage { data = image.jpegData(compressionQuality: 0.85) }
+            else if let d = item as? Data, let e = sniffedImageExtension(d) { data = d; ext = e }   // C4: a drag (its bytes, not re-encoded)
+            guard let data else { return nil }
+            stageMedia(inbox: inbox, nodeID: nodeID, itemID: itemID, data: data, ext: ext)
+        }
+        return ShareImportItems.imageItem(itemID: itemID, ext: ext, suggestedName: suggestedName,
                                           sourceURL: item as? URL, now: now)
+    }
+
+    /// The image format of raw bytes by their header (ImageIO reads only the header), as a file extension.
+    /// Nil when the bytes are no image.
+    static func sniffedImageExtension(_ data: Data) -> String? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil), let type = CGImageSourceGetType(src) as String?,
+              UTType(type)?.conforms(to: .image) == true else { return nil }
+        return (UTType(type)?.preferredFilenameExtension ?? "jpg").lowercased()
     }
 
     /// Video / audio / documents — copied by file URL, never read into memory.

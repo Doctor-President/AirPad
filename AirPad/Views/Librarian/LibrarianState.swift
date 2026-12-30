@@ -1303,7 +1303,7 @@ final class LibrarianState {
             || (candidates.isEmpty && !carry.heldAny.isEmpty)
         if holdsMatching { candidates = candidates.filter { $0.isEntryRead && !carry.heldAny.contains($0.nodeID) || reread > 0 && $0.isEntryRead } }
         // Ruling 2 — under the cost line, whole entries on every kind of question; one line each only for what doesn't fit.
-        candidates = await wholeUnderLine(candidates, carriedTokens: carry.turns.reduce(0) { $0 + $1.content.count } / 4, store: store)
+        candidates = await wholeUnderLine(candidates, carriedTokens: CostEstimate.tokens(chars: carry.turns.reduce(0) { $0 + $1.content.count }), store: store)
         // Numbers after what the chat holds, so [n] means one entry for the whole chat.
         candidates = Self.renumbered(candidates, after: max(carry.maxNumber, ChatReading.shared.maxNumber(chat.id)))
         t.facts.rereadEntries = reread
@@ -1766,11 +1766,11 @@ final class LibrarianState {
         var roomTokens = Int(max(0, ClaudeHand.costLine - answer - carried) / perToken)
         var out: [NumberedCandidate] = []
         var whole = Set(candidates.filter { $0.isEntryRead && !$0.isPartialRead }.map(\.nodeID))
-        for c in candidates where c.isEntryRead { roomTokens -= c.charCount / 4; out.append(c) }
+        for c in candidates where c.isEntryRead { roomTokens -= CostEstimate.tokens(chars: c.charCount); out.append(c) }   // fix-up 3 (item 6)
         for c in candidates where !c.isEntryRead {
             guard !whole.contains(c.nodeID) else { continue }
             let full = await store.readInFullText(nodeID: c.nodeID)
-            let cost = full.count / 4
+            let cost = CostEstimate.tokens(chars: full.count)
             if !full.isEmpty, cost <= roomTokens, let node = store.nodes.first(where: { $0.id == c.nodeID }) {
                 roomTokens -= cost
                 whole.insert(c.nodeID)

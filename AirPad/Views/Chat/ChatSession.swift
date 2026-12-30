@@ -1448,7 +1448,7 @@ final class ChatSession {
         func lines(_ id: UUID) -> [ChatReadingRecord.AsideLine]? { stored[id.uuidString] ?? snapshot(id) }
         var out = claudeHistoryPass(msgs, record: record, privateIDs: privateIDs, deletedIDs: deletedIDs, ledger: ledger, onDevice: onDevice, bytes: bytes,
                                     aside: aside, asideLines: lines, heldTexts: heldTexts)
-        func tokens(_ c: ClaudeCarry) -> Int { c.turns.reduce(0) { $0 + $1.content.count } / 4 }
+        func tokens(_ c: ClaudeCarry) -> Int { CostEstimate.tokens(chars: c.turns.reduce(0) { $0 + $1.content.count }) }   // fix-up 3 (item 6)
         if tokens(out) > ceilingTokens {
             let floor = ceilingTokens * 11 / 15
             for id in out.packetQuestions where !aside.contains(id) && lines(id) != nil {
@@ -1577,6 +1577,17 @@ final class ChatSession {
                 }
                 guard let ids else {
                     // No record of what it read: the question goes as typed (its packet can't be checked against Private).
+                    out.olderVersion += 1
+                    out.olderVersionIDs.append(m.id)
+                    asTyped(m)
+                    continue
+                }
+                // ★ Fix-up 3 (Part 3 item 6) — a packet an earlier build sent (no record of its own: only the device ledger's
+                // ids, here or adopted into the sidecar with no numbers) is numbered by that build, holds its entries whole
+                // again and again, and is counted held nowhere (its reads are not whole), so today's rules can't hold or cut
+                // it: it goes as typed, like a question with no record (why T's held chat hit the ceiling). Claude reads what
+                // it needs again.
+                if q == nil || (q?.updated == ChatReading.adoptedStamp && q?.reads.allSatisfy({ $0.n == nil }) == true) {
                     out.olderVersion += 1
                     out.olderVersionIDs.append(m.id)
                     asTyped(m)

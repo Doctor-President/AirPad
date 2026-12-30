@@ -420,6 +420,22 @@ final class ChatReading {
         }
         return out
     }
+    /// ★ Fix-up 3 — THE predicate for "this request has a Private entry in front of the model" (for item 1.10 of amend
+    /// 12-29a, built on top of this): the Private entries a request in this chat puts in front of the model, in this
+    /// question's own material (`materialIDs`) or through any earlier exchange it carries (`carrying`: each exchange's
+    /// `inFront` record — what its request had in front of the model, on every route, synced, only ever growing — or, with
+    /// no record, what it read; plus a `firstread:` tombstone's entry for exchanges at or after it). Empty: none.
+    /// Pass every earlier question of the chat as `carrying` on a local route: its history carries the earlier exchanges'
+    /// words (set aside as one line, or summarised for Apple's model, they are still derived from them).
+    /// A take-out ("Take out", `entry:` in `dropped`) does NOT clear it: the entry's copy is cut from the packets, but the
+    /// answers written with it in front of the model are still carried on every local route (only Claude's history leaves
+    /// such exchanges out, and only for an entry Private now). Un-marking the entry clears it (it is no longer Private);
+    /// so does a new chat.
+    func privateInFront(chat: UUID, carrying questions: [UUID], order: [UUID], materialIDs: Set<String> = [],
+                        privateIDs: Set<String>) -> Set<String> {
+        guard !privateIDs.isEmpty else { return [] }
+        return inFront(chat: chat, carrying: questions, order: order).union(materialIDs).intersection(privateIDs)
+    }
     /// Part K (K2) — the items the Private check left out of this question's requests (Private entry ids).
     func noteLeftOut(chat: UUID, question: UUID, entries: [String]) {
         guard !entries.isEmpty else { return }

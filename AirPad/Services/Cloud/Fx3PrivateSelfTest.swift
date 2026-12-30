@@ -90,6 +90,10 @@ extension ChatRemembersSelfTest {
         }
 
         // ── 2.1 · the Private notice (T's ruling 12-29 ~23:29: the strict rule stays; the cost first) ──
+        // These rows test the wait itself: CloudKeys' "answer the notice by itself" switch is off for them.
+        let savedNoticeAuto = d.object(forKey: "PrivateNoticeAuto")
+        d.removeObject(forKey: "PrivateNoticeAuto")
+        defer { d.set(savedNoticeAuto, forKey: "PrivateNoticeAuto") }
         func readChat() async -> ChatSession {
             let chat = newChat()
             await ask("Summarise \u{201C}\(a.node.title)\u{201D} in two lines.", chat)

@@ -43,6 +43,11 @@ enum CloudKeysSelfTest {
             if let s = saved.stub { d.set(s, forKey: "StubAnswerModels") } else { d.removeObject(forKey: "StubAnswerModels") }
             PrivateEntries.shared.debugSetRevealed(false)
         }
+        // Fix-up 3 (item 2.1) — no screen here: a question that would wait for the Private notice goes as "Keep going"
+        // (the fx3p rows that test the wait switch this off). Restored after.
+        let savedNoticeAuto = d.object(forKey: "PrivateNoticeAuto")
+        d.set("keep", forKey: "PrivateNoticeAuto")
+        defer { d.set(savedNoticeAuto, forKey: "PrivateNoticeAuto") }
         if wants("pure") { await pure(t); store.registerCloudBoundary() }
         if wants("boundary") { await ChatRemembersSelfTest.boundary(t); store.registerCloudBoundary() }   // chat remembers, Part A
         if wants("net") { await net(t) }

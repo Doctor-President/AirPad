@@ -1758,7 +1758,9 @@ final class ChatSession {
     /// Review s67 1 — an entry the chat holds, as the library has it now (carried again when its exchange is left out).
     struct HeldText: Sendable { let title: String; let text: String }
     /// Review s67 1 — the heading of the held material carried again for exchanges left out (the model reads it).
-    nonisolated static let heldAgainHeading = "ENTRIES THIS CHAT HOLDS (read earlier in this chat; their numbers stand):"
+    /// ★ Fix-up 3 (item 2.2) — with the earlier exchanges left out, the answers that named entries by title are gone too, and
+    /// Claude went back to bare numbers as subjects (T's A6): the heading says the naming rule where the entries are.
+    nonisolated static let heldAgainHeading = "ENTRIES THIS CHAT HOLDS (read earlier in this chat; their numbers stand; when you mention one, name it by its title with its number after, never the number alone):"
 
     /// ★ Review fix R2-6 — the held citations an answer may use: only held material THIS request carries (its chat-wide
     /// number still in the carry, after any rebuild), none when the conversation goes bare ("Continue without them", ruling

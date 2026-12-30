@@ -97,6 +97,9 @@ enum CustomServer {
         /// The search switch — the parameter count the server reports (Ollama `details.parameter_size` "27.8B", LM Studio
         /// `params_string`), read from the listing AirPad already fetches. nil = not said.
         var parameterSize: String? = nil
+        /// Fix-up 3 · 1.8 — the server says it is a mixture of experts (Ollama `/api/show`: an expert count above one or an
+        /// architecture named "…moe…"; LM Studio its architecture), read from what AirPad already fetches. nil = not said.
+        var mixtureOfExperts: Bool? = nil
 
         /// The id a chat request names: LM Studio's loaded instance, else the model id.
         var chatID: String { instances.first ?? id }
@@ -283,6 +286,16 @@ enum CustomServer {
         return (caps.map { $0.contains("thinking") }, caps.map { $0.contains("tools") }, caps.map { $0.contains("vision") }, maxCtx)
     }
 
+    /// 1.8 — Ollama `/api/show`: a mixture of experts when its `model_info` has an expert count above one or its
+    /// architecture is named "…moe…" (an MLX build gives only the architecture: "qwen3_5_moe"). nil = neither said.
+    static func parseOllamaShowMoE(_ data: Data) -> Bool? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let info = json["model_info"] as? [String: Any] else { return nil }
+        if let n = info.first(where: { $0.key.hasSuffix(".expert_count") })?.value as? Int { return n > 1 }
+        if let arch = info["general.architecture"] as? String { return arch.lowercased().contains("moe") ? true : nil }
+        return nil
+    }
+
     /// LM Studio `/api/v1/models` — LLMs only (embedding models can't chat).
     static func parseLMStudio(_ data: Data) -> [ServerModel] {
         let arr = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["models"] as? [[String: Any]] ?? []
@@ -296,6 +309,7 @@ enum CustomServer {
             s.maxContext = m["max_context_length"] as? Int
             s.sizeBytes = Int64((m["size_bytes"] as? Int) ?? 0)
             s.parameterSize = (m["params_string"] as? String) ?? (m["paramsString"] as? String)
+            if let arch = (m["architecture"] as? String) ?? (m["arch"] as? String), arch.lowercased().contains("moe") { s.mixtureOfExperts = true }   // 1.8
             if let caps = m["capabilities"] as? [String: Any] {
                 s.tools = caps["trained_for_tool_use"] as? Bool
                 s.vision = caps["vision"] as? Bool
@@ -315,7 +329,7 @@ enum CustomServer {
     }
 
     private static let showLock = NSLock()
-    nonisolated(unsafe) private static var showCache: [String: (Bool?, Bool?, Int?)] = [:]
+    nonisolated(unsafe) private static var showCache: [String: (Bool?, Bool?, Int?, Bool?)] = [:]
 
     static func list(endpoint: String, kind: Kind) async throws -> [ServerModel] {
         guard let base = URL(string: endpoint) else { throw ServerError.badEndpoint }
@@ -325,19 +339,21 @@ enum CustomServer {
             async let ps = send(request(base, "api/ps"), endpoint: endpoint)
             var models = parseOllama(tags: try await tags, ps: try await ps)
             // The capability claim + max window, once per model build (cached by digest).
-            await withTaskGroup(of: (Int, (Bool?, Bool?, Int?)).self) { g in
+            await withTaskGroup(of: (Int, (Bool?, Bool?, Int?, Bool?)).self) { g in
                 for (i, m) in models.enumerated() {
                     let key = m.id + "@" + m.digest
-                    if let hit = showLock.withLock({ showCache[key] }) { models[i].thinking = hit.0; models[i].tools = hit.1; models[i].maxContext = hit.2; continue }
+                    if let hit = showLock.withLock({ showCache[key] }) {
+                        models[i].thinking = hit.0; models[i].tools = hit.1; models[i].maxContext = hit.2; models[i].mixtureOfExperts = hit.3; continue
+                    }
                     g.addTask {
                         guard let d = try? await send(request(base, "api/show", method: "POST", body: ["model": m.id], timeout: 5), endpoint: endpoint)
-                        else { return (i, (nil, nil, nil)) }
-                        let r = parseOllamaShow(d)
-                        showLock.withLock { showCache[key] = (r.thinking, r.tools, r.maxContext) }
-                        return (i, (r.thinking, r.tools, r.maxContext))
+                        else { return (i, (nil, nil, nil, nil)) }
+                        let r = parseOllamaShow(d), moe = parseOllamaShowMoE(d)
+                        showLock.withLock { showCache[key] = (r.thinking, r.tools, r.maxContext, moe) }
+                        return (i, (r.thinking, r.tools, r.maxContext, moe))
                     }
                 }
-                for await (i, r) in g { models[i].thinking = r.0; models[i].tools = r.1; models[i].maxContext = r.2 }
+                for await (i, r) in g { models[i].thinking = r.0; models[i].tools = r.1; models[i].maxContext = r.2; models[i].mixtureOfExperts = r.3 }
             }
             return models
         case .lmStudio:
@@ -580,6 +596,7 @@ enum CustomServer {
         /// and the size the server reports for it: the switch reads the SAME resolution the request names.
         var listedID: String = ""
         var parameterSize: String? = nil
+        var mixtureOfExperts: Bool? = nil   // 1.8
     }
 
     /// Resolve the turn's model and window from a FRESH listing (`maxAge` lets an agent loop's later steps reuse it).
@@ -597,7 +614,7 @@ enum CustomServer {
         if let m = UserDefaults.standard.string(forKey: "DebugEndpointModel"), !m.isEmpty {
             let sm = snap.models.first { $0.id == m || $0.chatID == m } ?? ServerModel(id: m)
             return ChatTarget(kind: snap.kind, model: sm.chatID, contextTokens: chatContext(kind: snap.kind, model: sm), thinking: sm.thinking,
-                              listedID: sm.id, parameterSize: sm.parameterSize)
+                              listedID: sm.id, parameterSize: sm.parameterSize, mixtureOfExperts: sm.mixtureOfExperts)
         }
         #endif
         guard var m = chatModel(snap.models, pick: pick(for: endpoint)) else { throw ServerError.noModels }
@@ -611,7 +628,7 @@ enum CustomServer {
             m = snap.models.first { $0.id == m.id } ?? m
         }
         return ChatTarget(kind: snap.kind, model: m.chatID, contextTokens: chatContext(kind: snap.kind, model: m), thinking: m.thinking,
-                          listedID: m.id, parameterSize: m.parameterSize)
+                          listedID: m.id, parameterSize: m.parameterSize, mixtureOfExperts: m.mixtureOfExperts)
     }
 
     // MARK: - Ollama native chat (/api/chat)

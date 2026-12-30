@@ -44,8 +44,8 @@ enum SearchWordsBy: String, Codable, Hashable, Sendable {
 ///   • mixture of experts, `NxMb` ("mixtral:8x7b"): N × M (56). `XbAyb` ("qwen3:30b-a3b", "qwen3:235b-a22b"): the total X;
 ///     the `a…b` (active) token is not a size. CC's call, consistent with T's ruling for `BrainStrength` (2d · outcome 3:
 ///     35B-A3B counts as 35): what decides whether a model can be trusted to word its own search is mostly its total
-///     capacity (knowledge, instruction following); the active size sets speed. If T prefers active size, change
-///     `nameSize` here (one place) and its rows in the self-test table.
+///     capacity (knowledge, instruction following); the active size sets speed. Fix-up 3 · 1.8: the size stays the total,
+///     but the DEFAULT for any mixture of experts is now AirPad's (`isMixture`, T's ruling), so the total no longer decides it.
 ///   • an expert count `NNe` ("llama4:17b-scout-16e"): the size beside it is the active one and the total can't be
 ///     read → unknown (s68 review);
 ///   • a Hugging Face path ("hf.co/owner/Repo-8B-GGUF") is read from its last part only, as `BrainStrength` does;
@@ -56,11 +56,15 @@ enum SearchWordsBy: String, Codable, Hashable, Sendable {
 /// Default: the model writes its own at 27B and up; AirPad runs it at 9B and under, between those, and when the size
 /// can't be read. The size is compared in whole billions (rounded to nearest): a server's "26.9B" for a "27b" model is a
 /// 27B model, "9.4B" a 9B one.
+/// Fix-up 3 · 1.8 (T 12-29 ~23:07, "A") — a mixture of experts (`isMixture`) defaults to AirPad runs it whatever its total:
+/// his 35B-in-all, ~3B-active model did not search on a question about a living public figure with the model writing its
+/// own, and went "Much better" with AirPad running it. The size reading below is unchanged (it still counts the total).
 enum SearchWriterRule {
     static let modelWritesFromB: Double = 27
     static let appRunsUpToB: Double = 9
 
-    static func defaultWriter(sizeB: Double?) -> SearchWriter {
+    static func defaultWriter(sizeB: Double?, moe: Bool = false) -> SearchWriter {
+        if moe { return .app }                      // 1.8 — a mixture of experts: AirPad runs it
         guard let b = sizeB else { return .app }   // unknown → AirPad runs it
         let n = b.rounded()
         if n >= modelWritesFromB { return .model }
@@ -117,6 +121,27 @@ enum SearchWriterRule {
         return found.allSatisfy({ abs($0 - first) < 0.0001 }) ? .size(first) : .contradictory
     }
 
+    /// 1.8 — whether a model is a mixture of experts: the server says so (`reported`: Ollama `/api/show` an expert count
+    /// above one or an architecture named "…moe…"; LM Studio its architecture), else its tag or display name shows it:
+    /// an active size beside the total (`35b-a3b`, `30B-A3B`, a bare `a3b`), an `NxM` size (`8x7b`), an expert count
+    /// (`16e`, `128e`) or the word `moe`. Either one is enough. A name that shows none, on a server that says nothing, reads
+    /// as dense (so a mixture whose name hides it, as `gpt-oss:120b`, goes by its size).
+    static func isMixture(reported: Bool?, tag: String, display: String = "") -> Bool {
+        if reported == true { return true }
+        return nameShowsMixture(tag) || nameShowsMixture(display)
+    }
+    static func nameShowsMixture(_ name: String) -> Bool {
+        var t = name.lowercased()
+        if t.hasPrefix("hf.co/") { t = String(t.split(separator: "/").last ?? Substring(t)) }
+        let tokens = t.split { !($0.isLetter || $0.isNumber || $0 == ".") }.map(String.init)
+        return tokens.contains { tok in
+            tok == "moe"
+                || tok.range(of: #"^a\d+(\.\d+)?b$"#, options: .regularExpression) != nil      // active size: a3b, a22b
+                || tok.range(of: #"^\d+x\d+(\.\d+)?[bm]$"#, options: .regularExpression) != nil  // 8x7b
+                || tok.range(of: #"^\d+e$"#, options: .regularExpression) != nil                 // 16e, 128e
+        }
+    }
+
     private static func plain(_ tok: String) -> Double? {
         guard let r = tok.range(of: #"^\d+(\.\d+)?[bm]$"#, options: .regularExpression), r == tok.startIndex..<tok.endIndex,
               let v = Double(tok.dropLast()) else { return nil }
@@ -150,17 +175,19 @@ final class SearchWriterStore {
         UserDefaults.standard.set(choices, forKey: Self.storageKey)
     }
 
-    /// The setting in force: DEBUG `-SearchWriterForce model|app` (tests), else his choice, else the default by size.
-    func effective(route: SearchWriter.Route, model: String, sizeB: Double?) -> SearchWriter {
+    /// The setting in force: DEBUG `-SearchWriterForce model|app` (tests), else his choice, else the default by size (a
+    /// mixture of experts: AirPad runs it, 1.8).
+    func effective(route: SearchWriter.Route, model: String, sizeB: Double?, moe: Bool = false) -> SearchWriter {
         #if DEBUG
         if let f = UserDefaults.standard.string(forKey: "SearchWriterForce").flatMap(SearchWriter.init(rawValue:)) { return f }
         #endif
-        return chosen(route: route, model: model) ?? SearchWriterRule.defaultWriter(sizeB: sizeB)
+        return chosen(route: route, model: model) ?? SearchWriterRule.defaultWriter(sizeB: sizeB, moe: moe)
     }
 
     /// One catalog row's setting (Manage models).
     func effective(_ m: CatalogModel, route: SearchWriter.Route) -> SearchWriter {
-        effective(route: route, model: m.tag, sizeB: SearchWriterRule.sizeB(reported: m.parameterSize, tag: m.tag, display: m.display))
+        effective(route: route, model: m.tag, sizeB: SearchWriterRule.sizeB(reported: m.parameterSize, tag: m.tag, display: m.display),
+                  moe: SearchWriterRule.isMixture(reported: m.mixtureOfExperts, tag: m.tag, display: m.display))
     }
 
     /// The model a web turn on `provider` will name, resolved the way the request names it (s68 review): the server's
@@ -172,6 +199,8 @@ final class SearchWriterStore {
     /// The stored key has no endpoint: the same model id on two servers shares one setting (left as is).
     struct Answering: Equatable {
         let route: SearchWriter.Route; let model: String; let sizeB: Double?
+        /// 1.8 — the model is a mixture of experts (its name or the server says so).
+        var moe: Bool = false
         /// The id the request puts on the wire (server: LM Studio's loaded instance, else `model`); nil on the Mac, where
         /// each step resolves it by the same function.
         var wireModel: String? = nil
@@ -192,11 +221,13 @@ final class SearchWriterStore {
             let row = HostCatalog.server.models.first { $0.tag == id }
             return Answering(route: .server, model: id,
                              sizeB: SearchWriterRule.sizeB(reported: t.parameterSize ?? row?.parameterSize, tag: id, display: row?.display ?? ""),
+                             moe: SearchWriterRule.isMixture(reported: t.mixtureOfExperts ?? row?.mixtureOfExperts, tag: id, display: row?.display ?? ""),
                              wireModel: t.model)
         case .host(let pairing):
             guard let tag = try? await ModelRouter.searchTurnHostModel(pairing: pairing) else { return nil }
             let row = HostCatalog.shared.models.first { $0.tag == tag }
-            return Answering(route: .mac, model: tag, sizeB: SearchWriterRule.sizeB(reported: row?.parameterSize, tag: tag, display: row?.display ?? ""))
+            return Answering(route: .mac, model: tag, sizeB: SearchWriterRule.sizeB(reported: row?.parameterSize, tag: tag, display: row?.display ?? ""),
+                             moe: SearchWriterRule.isMixture(reported: row?.mixtureOfExperts, tag: tag, display: row?.display ?? ""))
         default:
             return nil
         }
@@ -206,7 +237,7 @@ final class SearchWriterStore {
     /// question is not an explicit search request. Unknown model → AirPad runs it (the default for an unknown size).
     func modelWritesSearch(query: String, answering a: Answering?) -> Bool {
         guard let a else { return false }
-        return effective(route: a.route, model: a.model, sizeB: a.sizeB) == .model && !ExplicitSearch.matches(query)
+        return effective(route: a.route, model: a.model, sizeB: a.sizeB, moe: a.moe) == .model && !ExplicitSearch.matches(query)
     }
     func modelWritesSearch(query: String, provider: ModelRouter.Provider) async -> Bool {
         modelWritesSearch(query: query, answering: await answering(provider))
@@ -254,18 +285,28 @@ enum SearchWriterSelfTest {
         ("gemma3:12b", nil, 12, .app),                   // between → AirPad runs it
         ("gpt-oss:20b", nil, 20, .app),
         ("mistral-small:24b", nil, 24, .app),
-        // mixture of experts — the total
-        ("qwen3:30b-a3b", nil, 30, .model),
-        ("qwen3:30b-a3b", "30.5B", 30.5, .model),
-        ("qwen3:235b-a22b", nil, 235, .model),
-        ("Qwen3.6-35B-A3B", nil, 35, .model),
-        ("mixtral:8x7b", nil, 56, .model),
-        ("mixtral:8x7b", "46.7B", 46.7, .model),         // the server's own figure wins
-        ("mixtral 8x22b", nil, 176, .model),
+        // mixture of experts — the size is still the total; fix-up 3 · 1.8 (T 12-29 ~23:07): AirPad runs the first
+        // search for every one of them (s68 had counted the total, 27B and up writing their own)
+        ("qwen3:30b-a3b", nil, 30, .app),
+        ("qwen3:30b-a3b", "30.5B", 30.5, .app),
+        ("qwen3.5:35b-a3b", nil, 35, .app),              // CC's 35B-A3B; T's usual model is the same shape
+        ("qwen3:235b-a22b", nil, 235, .app),
+        ("Qwen3.6-35B-A3B", nil, 35, .app),
+        ("Qwen3-Coder-30B-A3B-Instruct", nil, 30, .app),
+        ("mixtral:8x7b", nil, 56, .app),
+        ("mixtral:8x7b", "46.7B", 46.7, .app),           // the server's own figure wins the size; still a mixture
+        ("mixtral 8x22b", nil, 176, .app),
+        ("phi3.5-moe:42b", nil, 42, .app),               // the word "moe"
         // s68 review — an expert count: the name's size is the active one, so unknown; the server's figure wins.
         ("llama4:17b-scout-16e", nil, nil, .app),
         ("Llama-4-Scout-17B-16E", nil, nil, .app),
-        ("llama4:17b-scout-16e", "108.6B", 108.6, .model),
+        ("llama4:17b-scout-16e", "108.6B", 108.6, .app), // was the model's (108.6B); 1.8: an expert count → AirPad
+        ("llama4:400b-maverick-128e", nil, nil, .app),     // an expert count: the name's size is unknown (s68)
+        // 1.8 — dense rows either side stay as they were (controls): 27B and up the model's, 9B and under AirPad's
+        ("qwen3.5:27b-q4_K_M", nil, 27, .model),
+        ("deepseek-r1:70b", nil, 70, .model),
+        ("gpt-oss:120b", "116.8B", 116.8, .model),       // a mixture whose name hides it, server silent: by its size
+        ("qwen3.5:9b", "9.7B", 9.7, .app),
         ("hf.co/lab-70b/Qwen3-8B-GGUF:Q4_K_M", nil, 8, .app),   // the owner folder is not the model
         // unknown → AirPad runs it
         ("phi4:latest", nil, nil, .app),
@@ -284,12 +325,32 @@ enum SearchWriterSelfTest {
         var bad: [String] = []
         for (name, reported, want, writer) in sizeTable {
             let got = SearchWriterRule.sizeB(reported: reported, tag: name)
+            let moe = SearchWriterRule.isMixture(reported: nil, tag: name)
             let same = (got == nil && want == nil) || (got != nil && want != nil && abs(got! - want!) < 0.001)
-            if !same || SearchWriterRule.defaultWriter(sizeB: got) != writer {
-                bad.append("\(name) [\(reported ?? "-")] → \(got.map { "\($0)" } ?? "nil") \(SearchWriterRule.defaultWriter(sizeB: got))")
+            if !same || SearchWriterRule.defaultWriter(sizeB: got, moe: moe) != writer {
+                bad.append("\(name) [\(reported ?? "-")] → \(got.map { "\($0)" } ?? "nil") \(SearchWriterRule.defaultWriter(sizeB: got, moe: moe))")
             }
         }
         row("size-table-\(sizeTable.count)-rows", bad.isEmpty, bad.joined(separator: " | "))
+        // 1.8 — CONTROL: the same mixture rows under s68's rule (by total only) were the model's; the rule is what moved them.
+        let moeRows = sizeTable.filter { SearchWriterRule.isMixture(reported: nil, tag: $0.0) }
+        let byTotalOnly = moeRows.filter { SearchWriterRule.defaultWriter(sizeB: SearchWriterRule.sizeB(reported: $0.1, tag: $0.0)) == .model }.count
+        row("1.8-control: \(byTotalOnly) of \(moeRows.count) mixture rows were the model's by total alone, all AirPad's now",
+            byTotalOnly >= 8 && moeRows.allSatisfy { $0.3 == .app })
+        // 1.8 — the name shows no mixture, the server does (Ollama's architecture / expert count; LM Studio's architecture).
+        let reportedMoE = SearchWriterRule.isMixture(reported: true, tag: "house-model:32b")
+        row("1.8: a server-reported mixture (a dense-looking 32B name) → AirPad runs it; the same name unreported → the model's",
+            SearchWriterRule.defaultWriter(sizeB: 32, moe: reportedMoE) == .app
+                && SearchWriterRule.defaultWriter(sizeB: 32, moe: SearchWriterRule.isMixture(reported: nil, tag: "house-model:32b")) == .model)
+        let show = { (o: [String: Any]) in CustomServer.parseOllamaShowMoE((try? JSONSerialization.data(withJSONObject: o)) ?? Data()) }
+        row("1.8: Ollama /api/show — MLX architecture qwen3_5_moe, an expert count of 128 → mixture; a dense one, count 0 → not said / no",
+            show(["model_info": ["general.architecture": "qwen3_5_moe", "qwen3_5_moe.context_length": 262144]]) == true
+                && show(["model_info": ["general.architecture": "qwen3moe", "qwen3moe.expert_count": 128]]) == true
+                && show(["model_info": ["general.architecture": "qwen3", "qwen3.context_length": 40960]]) == nil
+                && show(["model_info": ["general.architecture": "llama", "llama.expert_count": 0]]) == false)
+        let lm = CustomServer.parseLMStudio(Data(#"{"models":[{"key":"a/house-32b","type":"llm","architecture":"qwen3moe"},{"key":"b/dense-32b","type":"llm","architecture":"qwen3"}]}"#.utf8))
+        row("1.8: LM Studio's architecture names a mixture → reported; a dense one → not said",
+            lm.first?.mixtureOfExperts == true && lm.last?.mixtureOfExperts == nil)
         row("display-name-when-the-tag-has-none", SearchWriterRule.sizeB(reported: nil, tag: "custom-model", display: "Custom 32B") == 32
             && SearchWriterRule.sizeB(reported: nil, tag: "foo-7b-13b", display: "Foo 32B") == nil)
 
@@ -303,6 +364,14 @@ enum SearchWriterSelfTest {
             && (UserDefaults.standard.dictionary(forKey: SearchWriterStore.storageKey)?[SearchWriterStore.key(.server, probe)] == nil)
         s.choose(.app, route: .server, model: probe)
         let stuck = s.effective(route: .server, model: probe, sizeB: 27) == .app && s.effective(route: .server, model: probe, sizeB: 400) == .app
+        // 1.8 — his choice still wins on a mixture of experts: "the model writes its own" chosen on a 35B-A3B sticks.
+        let moeProbe = "selftest-probe:35b-a3b"
+        s.clear(route: .server, model: moeProbe)
+        let moeDefault = s.effective(route: .server, model: moeProbe, sizeB: 35, moe: SearchWriterRule.isMixture(reported: nil, tag: moeProbe))
+        s.choose(.model, route: .server, model: moeProbe)
+        let moeChoice = s.effective(route: .server, model: moeProbe, sizeB: 35, moe: true)
+        s.clear(route: .server, model: moeProbe)
+        row("1.8: a 35B-A3B defaults to AirPad; his choice of the model on its line still wins", moeDefault == .app && moeChoice == .model)
         let otherRoute = s.effective(route: .mac, model: probe, sizeB: 27) == .model
         s.clear(route: .server, model: probe)
         row("default-computed-never-written", d0 == .model && unwritten)
@@ -416,6 +485,55 @@ enum SearchWriterSelfTest {
                 && rows4.contains { $0.label == ToolResult.notSentRowLabel && $0.wordsBy == .app },
             "provider saw \(spy4.calls); rows \(rows4.map { "\($0.label) [\($0.wordsBy?.rawValue ?? "-")]" })")
         s.clear(route: .server, model: fakeModel)
+
+        // 1.8 — the real turn on a scripted 35B-A3B with the default: AirPad's search runs before the model answers (the
+        // 27B rows above are the control: the same question, the model writing its own).
+        let moeModel = "selftest-scripted:35b-a3b"
+        s.clear(route: .server, model: moeModel)
+        s.debugAnswering = .init(route: .server, model: moeModel, sizeB: SearchWriterRule.sizeB(reported: nil, tag: moeModel),
+                                 moe: SearchWriterRule.isMixture(reported: nil, tag: moeModel))
+        WebEvidence.debugRewrite = .some("harbour lights this week")
+        let (spy6, chat6, _) = await turn(q, words: nil)
+        WebEvidence.debugRewrite = nil
+        let rows6 = chat6.messages.compactMap(\.activity)
+        row("1.8 real turn: a 35B-A3B with the default → AirPad runs the first search (words by AirPad)",
+            spy6.calls.first?.hasPrefix("harbour lights this week") == true && rows6.first?.wordsBy == .app,
+            "provider saw \(spy6.calls); rows \(rows6.map { "\($0.label) [\($0.wordsBy?.rawValue ?? "-")]" })")
+        s.debugAnswering = .init(route: .server, model: fakeModel, sizeB: SearchWriterRule.sizeB(reported: nil, tag: fakeModel))
+
+        // Fix-up 3 · Part 3 item 5 — a server model's fetch_url can page on: `from` is in its schema, the note after a cut
+        // part says where the next starts, and the executor reads from there (the same shape as Claude's, fix-up 2 A5).
+        final class PageSpy: ToolExecutor, @unchecked Sendable {
+            var froms: [Int] = []
+            func run(_ call: CheckedOutbound) async -> ToolResult {
+                let from = BraveSearchToolExecutor.fetchFrom(call.arguments)
+                froms.append(from)
+                var r = ToolResult(textForModel: String(repeating: "Fog bells rang at the harbour mouth. ", count: 12), links: [])
+                r.pageCut = PageCut(from: from, to: from + 6_000, total: 20_000)
+                return r
+            }
+        }
+        let fetchProps = (AgentTools.schema.first { (($0["function"] as? [String: Any])?["name"] as? String) == AgentTools.fetchURL }?["function"]
+                          as? [String: Any]).flatMap { ($0["parameters"] as? [String: Any])?["properties"] as? [String: Any] }
+        let pageSpy = PageSpy()
+        WebSearchBackend.debugExecutor = pageSpy
+        var notes: [String] = []
+        ChatSession.debugScriptedAgent = { working, step in
+            if step > 0 { notes.append((working.last?["content"] as? String) ?? "") }
+            func fetch(_ a: [String: Any]) -> AgentTurn {
+                let j = (try? JSONSerialization.data(withJSONObject: a)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                return AgentTurn(content: "", toolCalls: [ToolCall(id: "call_\(step)", name: AgentTools.fetchURL, argumentsJSON: j)])
+            }
+            if step == 0 { return fetch(["url": "https://example.org/fog-bells"]) }
+            if step == 1 { return fetch(["url": "https://example.org/fog-bells", "from": 6000]) }
+            return AgentTurn(content: "Here is what the page says.", toolCalls: [])
+        }
+        await LibrarianState().debugWebOrPlainTurn(query: "Read https://example.org/fog-bells and tell me about fog bells", store: store, chat: ChatSession())
+        row("P3 item 5: the server's fetch_url takes \"from\"; the note says where the next part starts; the second read starts there",
+            fetchProps?["from"] != nil && pageSpy.froms == [0, 6000]
+                && notes.first?.contains("call fetch_url again with \"from\": 6000") == true
+                && notes.dropFirst().first?.contains("characters 6,001–12,000") == true,
+            "froms \(pageSpy.froms); notes \(notes.map { String($0.suffix(140)) })")
 
         // s68 review — the switch follows the model that ANSWERS, resolved once the way the request names it. A stale cached
         // listing names the 27B (loaded then); the fresh listing has the 9B loaded (the 27B unloaded after its keep-alive),

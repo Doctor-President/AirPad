@@ -3602,8 +3602,11 @@ final class LibrarianState {
             let core = w.trimmingCharacters(in: CharacterSet.letters.inverted)
             if let f = core.first, f.isUppercase, core.count >= 3 { names.insert(core.lowercased()) }
         }
+        // ★ Fix-up 3 (item 10) — for "named" (`strict`, amend 12-28h) a one-word title counts only when quoted whole (the
+        // quoted step above): written capitalised it still pins what is read, but "my Birthday list" or "the Garden" is an
+        // ordinary word, and telling Claude "one entry the user named is Private" would say a Private entry by that word exists.
         let contained = all.filter { n in
-            (n.t.split(separator: " ").count >= 2 || (!strict && n.t.count >= 8) || names.contains(n.t))
+            (n.t.split(separator: " ").count >= 2 || (!strict && n.t.count >= 8) || (!strict && names.contains(n.t)))
                 && q.range(of: "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: n.t) + "(?![\\p{L}\\p{N}])",
                            options: .regularExpression) != nil
         }.map(\.id)

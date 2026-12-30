@@ -37,6 +37,8 @@ struct CatalogModel: Identifiable, Sendable, Equatable {
     var visionReported: Bool = false
     /// The search switch — the server's own parameter count ("27.8B"), where it says (nil on the Host's catalog).
     var parameterSize: String? = nil
+    /// Fix-up 3 · 1.8 — the server says the model is a mixture of experts (nil = not said; the name is read too).
+    var mixtureOfExperts: Bool? = nil
     var id: String { tag }
 
     var isResident: Bool { state == "installed-loaded" }

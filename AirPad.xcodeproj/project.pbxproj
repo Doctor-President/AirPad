@@ -284,6 +284,7 @@
 		70696C7DE6DCC44361DBCC54 /* TestFlightRestore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB533693BAEAB8B5A5A69BC9 /* TestFlightRestore.swift */; };
 		709B693116148A5A33D7BFCF /* SubstrateClusterLabelService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 657E5CF4617BD56734417E8F /* SubstrateClusterLabelService.swift */; };
 		70A34294A7CA720FE82F4B74 /* ShareComposeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D990F1FEE505585539DFEEF /* ShareComposeView.swift */; };
+		70E383923C4A8FBDC6F18628 /* ItemCopyPasteUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F11AC44306A54E7CDDB9B47 /* ItemCopyPasteUI.swift */; };
 		71D025511C4B62325B4E6A4D /* BackgroundModelDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 328B8A79A32590B1D037ABEA /* BackgroundModelDownloader.swift */; };
 		71FA4FF948901041E16802D4 /* FolksonomyDiagnostic.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CEB84A4A23D03CBE6C82507 /* FolksonomyDiagnostic.swift */; };
 		7276BA1A930FFE1E2B132F45 /* HostPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F19812DD57D0DCB22CB98F5 /* HostPairing.swift */; };
@@ -445,6 +446,7 @@
 		B215046B043AB490FC9098DB /* MacPreviewables.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBD54F0946EAAACC8711EC1D /* MacPreviewables.swift */; };
 		B22143F553374028E0FCAF87 /* Lato-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 1DBE8572AE138177283E2B18 /* Lato-Bold.ttf */; };
 		B22A6CB96BF27D473984F273 /* DropImportSelfTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = E90A0EAC82B7FD92EDBAD7F3 /* DropImportSelfTest.swift */; };
+		B29F61A6BB271DFD2AC57A21 /* ShareFiftyPhotosUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847575E2F2E9FDE034B2E5E6 /* ShareFiftyPhotosUI.swift */; };
 		B35E3505455954169FCEDDDB /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7F65B5EE1F36033500EF4B74 /* AVFoundation.framework */; };
 		B3905779F4DC65E2E8AFB76A /* CollectionPillRail.swift in Sources */ = {isa = PBXBuildFile; fileRef = C824F739A24F35A1EE96F481 /* CollectionPillRail.swift */; };
 		B41BE6EEABE45AC1655AD699 /* GhostFieldOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2C09BA37847F1EB226638D /* GhostFieldOverlay.swift */; };
@@ -704,6 +706,7 @@
 		0D775E93481C7D942A38FABD /* AirPadWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPadWidgetBundle.swift; sourceTree = "<group>"; };
 		0EA5BC19D0B0689134A864AC /* GoodFlowRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoodFlowRenderer.swift; sourceTree = "<group>"; };
 		0EAE9B78BB325C211A14551B /* PhotosUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = PhotosUI.framework; path = System/Library/Frameworks/PhotosUI.framework; sourceTree = SDKROOT; };
+		0F11AC44306A54E7CDDB9B47 /* ItemCopyPasteUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ItemCopyPasteUI.swift; sourceTree = "<group>"; };
 		1004BF2AC849AC8BA745BD5D /* UberNodeService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UberNodeService.swift; sourceTree = "<group>"; };
 		1005ACA467AE3052F511365B /* TagSelectionSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagSelectionSheet.swift; sourceTree = "<group>"; };
 		1051A2630769178DF195B38B /* ImageEntryBody.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageEntryBody.swift; sourceTree = "<group>"; };
@@ -972,6 +975,7 @@
 		801C2DAC6AF0F2DE2EB27A25 /* TextCaptureSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextCaptureSheet.swift; sourceTree = "<group>"; };
 		804D3764E120F2398822E16A /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		841450783E48B41397FDDB34 /* MarkdownBlock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownBlock.swift; sourceTree = "<group>"; };
+		847575E2F2E9FDE034B2E5E6 /* ShareFiftyPhotosUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareFiftyPhotosUI.swift; sourceTree = "<group>"; };
 		84A5A86127573E1A97D3BB7D /* RangeCitationChips.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RangeCitationChips.swift; sourceTree = "<group>"; };
 		850955B788F1C1E729EB5AA5 /* GoodFlow.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = GoodFlow.metal; sourceTree = "<group>"; };
 		8509B49710C68DB540F0E277 /* AppleWebQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleWebQuery.swift; sourceTree = "<group>"; };
@@ -1423,6 +1427,7 @@
 				7C5A469A992FC38A144111C7 /* IPadEditorKeys.swift */,
 				55C3F23FF0530CB8F0162525 /* IPadKeyCommands.swift */,
 				995F37552165E2C50D1ACBA7 /* IPadRotation.swift */,
+				0F11AC44306A54E7CDDB9B47 /* ItemCopyPasteUI.swift */,
 				47D13AA6D276BABAF0A77D8B /* LibrarianGauntletV2.swift */,
 				9C2FF3FB474EB570C6F67185 /* LibrarianPerfGate.swift */,
 				C24E73996610B9E23DEB38A1 /* LiveWebUI.swift */,
@@ -1451,6 +1456,7 @@
 				B24415EEC2FE0C0731396540 /* ScrollToLanding.swift */,
 				6B51417DF85C778A80A829F6 /* SelectableTextTaps.swift */,
 				A38EC08243A62FE2EACFC69B /* ServerModelsUI.swift */,
+				847575E2F2E9FDE034B2E5E6 /* ShareFiftyPhotosUI.swift */,
 				CC24979DB59D837E18440FAE /* ShareSheetUI.swift */,
 				ED924ABE8CD119DCD5194981 /* SpeechEngineSwitch.swift */,
 				CB533693BAEAB8B5A5A69BC9 /* TestFlightRestore.swift */,
@@ -2580,6 +2586,7 @@
 				A4ACEF08A068469D547004DA /* IPadEditorKeys.swift in Sources */,
 				82F235121D34EDF0F2571CB8 /* IPadKeyCommands.swift in Sources */,
 				0FED4F5D7C4A8CEF3D997290 /* IPadRotation.swift in Sources */,
+				70E383923C4A8FBDC6F18628 /* ItemCopyPasteUI.swift in Sources */,
 				385D05CF17B9D82F1F6D8A2D /* LibrarianGauntletV2.swift in Sources */,
 				7B5E835B2655C01AC63A3F3C /* LibrarianPerfGate.swift in Sources */,
 				F1CC4C613799AD49459896D5 /* LiveWebUI.swift in Sources */,
@@ -2608,6 +2615,7 @@
 				E156385D2623E42684842387 /* ScrollToLanding.swift in Sources */,
 				0FC28421241925F0E0EC37ED /* SelectableTextTaps.swift in Sources */,
 				FA5AAED50A00FB5657013EE2 /* ServerModelsUI.swift in Sources */,
+				B29F61A6BB271DFD2AC57A21 /* ShareFiftyPhotosUI.swift in Sources */,
 				36F9E4061BB1232B2A4EB8B1 /* ShareSheetUI.swift in Sources */,
 				804248449DE978D3C6F76331 /* SpeechEngineSwitch.swift in Sources */,
 				70696C7DE6DCC44361DBCC54 /* TestFlightRestore.swift in Sources */,

@@ -408,12 +408,16 @@ targets:
             # web URLs, text, images, movies (Brief CG: video by file URL), and generic files/data.
             # This block GENERATES AirPadShare/Info.plist — a key added only to the plist is
             # silently dropped by the next `xcodegen generate` (the Movie key was, until CH-0).
+            # Fix-up 3 (1.1) — up to 50 of each (T 12-29: a share of a few dozen photos is ONE entry). Every kind is staged
+            # BY FILE (images too, since fix-up 3), so the count costs disk, not the extension's memory; one number for
+            # images, movies and files so a mixed Photos selection isn't hidden for its videos. Above it iOS leaves AirPad
+            # out of the sheet; that is the system's, not ours.
             NSExtensionActivationRule:
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
               NSExtensionActivationSupportsText: true
-              NSExtensionActivationSupportsImageWithMaxCount: 10
-              NSExtensionActivationSupportsMovieWithMaxCount: 10
-              NSExtensionActivationSupportsFileWithMaxCount: 10
+              NSExtensionActivationSupportsImageWithMaxCount: 50
+              NSExtensionActivationSupportsMovieWithMaxCount: 50
+              NSExtensionActivationSupportsFileWithMaxCount: 50
 
   # Brief CE — the iOS 18 Controls widget extension. Carries ONE control (Quick Capture) that runs the
   # SHARED CaptureIntent (AirPad/Intents/CaptureIntent.swift is listed in BOTH this target's sources

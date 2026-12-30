@@ -31,6 +31,16 @@ extension WebEvidence {
     @MainActor static func searchQuery(for question: String, chat: ChatSession, now: Date = Date()) async
         -> (query: String, wikiQuery: String, how: String, ms: Int) {
         let t0 = Date()
+        // ★ Fix-up 3 · 1.10 (amend 12-29a §2) — this chat holds a Private entry in front of the model: the search goes with
+        // only the words typed in this message. No rewrite (Apple's on-device rewrite and the answering model's both see
+        // the chat's answers), no carried subject (Part J), no rule-made query, no year. First, before every other rule.
+        if !(await chat.localPrivateInFront()).isEmpty {
+            let q = typedOnlyQuery(question)
+            #if DEBUG
+            debugLast = (q, typedOnlyHow, 0)
+            #endif
+            return (q, q, typedOnlyHow, Int(Date().timeIntervalSince(t0) * 1000))
+        }
         // Sweep 2b · 1d (news route b) — a top-stories question's query is built by rule, never from its small words (the
         // rewrite turned T's "top new stories" into "new news": eight front pages). The provider's window carries the date.
         if WebGrounding.isTopStories(question) {
@@ -114,6 +124,13 @@ extension WebEvidence {
         #endif
         return (q, wq, how, ms)
     }
+
+    /// ★ Fix-up 3 · 1.10 — a search's words in a chat holding a Private entry: the message as typed, its request words
+    /// ("Search the web for", "Can you tell me") removed — nothing added, nothing from the chat.
+    static func typedOnlyQuery(_ question: String) -> String {
+        strippedQuestion(question).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    static let typedOnlyHow = "as typed (the chat holds a Private entry)"
 
     /// The on-device rewrite (Apple Foundation Models): no tools, ≤ 40 tokens, 5 s. nil when unavailable or unusable;
     /// `timedOut` when it didn't answer in time.
@@ -210,7 +227,8 @@ extension WebEvidence {
                                             ownWords: own)
             firstLinks = result.links
             // Sweep 2b · 1d follow-up — too few articles after the drop → the turn's second search (`topStoriesTopUp`)
-            if topStories { result = await topStoriesTopUp(result, executor: executor, freshness: window, ownWords: own) }
+            // ★ 1.10 — not with words of AirPad's own when the search must go with only the user's.
+            if topStories, sq.how != typedOnlyHow { result = await topStoriesTopUp(result, executor: executor, freshness: window, ownWords: own) }
         }
         let web = result.links.filter { AppleWebGrounding.live29 || !AppleWebQuery.isSocial($0.url) }
         let wiki = await wikiSources
@@ -244,10 +262,10 @@ extension WebEvidence {
     /// `query` within the model's budget.
     static func hostEvidence(_ result: ToolResult, appSearch: Bool, fetchTop: Bool, executor: ToolExecutor,
                              wiki: [Source]?, query: String, budget: Budget, callStart: Int = 0, topStories: Bool = false,
-                             ownWords: [String]) async
+                             topUp: Bool = true, ownWords: [String]) async
         -> (links: [ToolLink], scored: [Scored], ms: Int, sources: [Source]) {
         // Sweep 2b · 1d follow-up — too few articles after the drop → the turn's second search (`topStoriesTopUp`)
-        let result = appSearch && topStories ? await topStoriesTopUp(result, executor: executor, ownWords: ownWords) : result
+        let result = appSearch && topStories && topUp ? await topStoriesTopUp(result, executor: executor, ownWords: ownWords) : result
         let web = WebGrounding.hostLinks(result.links)
         var sources = web.map(source)
         if appSearch {

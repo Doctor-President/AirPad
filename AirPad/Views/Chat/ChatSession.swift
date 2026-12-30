@@ -188,6 +188,12 @@ final class ChatSession {
         /// The search switch — who wrote a web search's words (the app's own search / the model's tool call); shown beside
         /// the words. Optional: a chat saved before it decodes with none (and shows nothing).
         var wordsBy: SearchWordsBy? = nil
+        /// ★ Fix-up 3 · 1.10 — the search went with only the words the user typed in that message (the chat holds a Private
+        /// entry: no rewrite, no carried subject, no model's words). The row says "Your words". Optional: older chats and
+        /// older builds read none (an older build shows its `wordsBy` label).
+        var asTyped: Bool? = nil
+        /// Shown beside such a search's words (DRAFT wording, T's).
+        static let asTypedLabel = "Your words"
     }
 
     /// Identity of the current chat. Survives encode/decode so a
@@ -1984,12 +1990,68 @@ final class ChatSession {
     nonisolated(unsafe) static var debugLastToolModel: String?
     #endif
 
+    // MARK: - ★ Fix-up 3 · 1.10 (amend 12-29a §2, T 12-29 ~23:33) — no model-written web search while a chat holds a Private entry
+
+    /// The line under an answer the rule applied to (DRAFT wording, T's). A take-out does not lift it: the answers written
+    /// with the entry in front of the model are still carried on every local route (`ChatReading.privateInFront`).
+    static let webWithheldLine = "The model can't search the web in this chat: it holds an entry marked Private. Only your own words go to a search. To lift this, un-mark the entry, or ask in a new chat."
+    /// ★ 1.10 — what the model is told if it writes a tool call anyway (none is run).
+    static let webWithheldToolReply = "No web search in this chat: it holds an entry the user marked Private, so AirPad doesn't send searches the model writes. Answer from what you know and what this conversation holds, and say that you couldn't search."
+    #if DEBUG
+    /// Self-test part `websafe` (`-CloudKeysSelfTest`) control: the rule off (the code before 1.10).
+    static var debugWebSafeOff = false
+    /// Each model step's tool list in the local web loop (the one place it is assembled): the names listed, newest last.
+    static var debugTurnTools: [[String]] = []
+    /// The bodies of the server web loop's step requests, as sent (`streamAgentTurn`'s `offer`), newest last.
+    static var debugAgentBodies: [Data] = []
+    #endif
+
+    /// ★ 1.10 — THE question for a web turn on a local route (his server, his Mac, Apple's model): the Private entries a
+    /// request in this chat puts in front of the model. A local route carries every earlier exchange (whole, set aside as
+    /// a line, or summarised: all derived from what they had in front of them), so every earlier question is `carrying`
+    /// (`ChatReading.privateInFront`: each one's `inFront` record or what it read, the tombstones), plus an older build's
+    /// ledger packets and the entries an answer cited or (Claude) read. Non-empty: the model is given no web tools, and a
+    /// search goes with only the words typed in its own message (`WebEvidence.searchQuery`). Empty for a new chat; an
+    /// entry un-marked leaves it; a take-out doesn't (its answers are still carried).
+    func localPrivateInFront(materialIDs: Set<String> = []) async -> Set<String> {
+        #if DEBUG
+        if Self.debugWebSafeOff { return [] }
+        #endif
+        let privateIDs = Set(await CloudBoundary.privateEntries().map(\.id))
+        guard !privateIDs.isEmpty else { return [] }
+        let earlier = messages.filter { $0.role == .user }.map(\.id)
+        var ids = ChatReading.shared.privateInFront(chat: id, carrying: earlier, order: earlier, materialIDs: materialIDs, privateIDs: privateIDs)
+        for q in earlier { ids.formUnion((CloudLedger.shared.packet(q) ?? []).filter(privateIDs.contains)) }
+        for m in messages where m.role == .assistant {
+            for c in m.citations ?? [] { if let n = c.nodeID, privateIDs.contains(n) { ids.insert(n) } }
+            ids.formUnion(CloudLedger.shared.answerReadIDs(m.id).filter(privateIDs.contains))
+        }
+        return ids
+    }
+
+    /// ★ 1.10 — the line under the turn's answer (the last answer after the turn's question), once.
+    func noteWebWithheld() {
+        guard let u = messages.lastIndex(where: { $0.role == .user }),
+              let i = messages.indices.last(where: { $0 > u && messages[$0].role == .assistant }) else { return }
+        let old = messages[i].appNote ?? ""
+        if !old.contains(Self.webWithheldLine) { messages[i].appNote = old.isEmpty ? Self.webWithheldLine : old + "\n" + Self.webWithheldLine }
+        flush()
+    }
+
     /// `model` (s68 review): the server model the search switch already resolved for this turn
     /// (`SearchWriterStore.answering`), named on the wire as is; nil → resolved here, the same way.
     @discardableResult
     func sendWithTools(displayText: String, systemPrompt: String, executor: ToolExecutor, forceWebSearch: Bool = false,
                        prefetch: WebPrefetch = .none, appQuery: String? = nil, wikiQuery: String? = nil, model: String? = nil) async -> Bool {
         guard !displayText.isEmpty, !isStreaming else { return false }
+        // ★ Fix-up 3 · 1.10 — asked before this question joins the chat: does this request carry a Private entry in front of
+        // the model? Then no web tools on any step, no model tool call is run, no nudge to search, and the app's own search
+        // (his ask, or AirPad's rule) goes with only the words typed in this message.
+        let webWithheld = !(await localPrivateInFront()).isEmpty
+        let systemPrompt = webWithheld ? LibrarianState.withoutWebTools(systemPrompt) : systemPrompt
+        let typedOnly = WebEvidence.typedOnlyQuery(displayText)
+        let appQuery = webWithheld ? typedOnly : appQuery
+        let wikiQuery = webWithheld ? typedOnly : wikiQuery
         // The agentic tool loop runs over a direct .ollama endpoint OR the sealed .host pairing.
         // (It was .ollama-ONLY — the reason web search never worked over a paired Host: it was
         // NEVER WIRED for .host, not a regression from the /api/chat switch.) Any other provider
@@ -2094,7 +2156,7 @@ final class ChatSession {
                     working.append(["role": m.role == .user ? "user" : "assistant",
                                     "content": m.id == sourced ? Self.smallModelText(m, carrySources: true) : Self.withoutPlainMarks(m.text, of: m)])
                 }
-                let userContent = nudge && prefetch == .none ? displayText + "\n\n(Use the web_search tool for this.)" : displayText
+                let userContent = nudge && prefetch == .none && !webWithheld ? displayText + "\n\n(Use the web_search tool for this.)" : displayText
                 working.append(["role": "user", "content": userContent])
 
                 var finalAnswer = ""
@@ -2162,12 +2224,13 @@ final class ChatSession {
                                 // Review fix 1 — the search went but its Wikipedia lookup was kept back: listed as not sent.
                                 messages.append(Message(role: .activity, text: ToolResult.notSentRowLabel,
                                                         activity: ToolActivity(icon: "magnifyingglass", label: ToolResult.notSentRowLabel,
-                                                                               detail: wikiWords, links: [], wordsBy: .app)))
+                                                                               detail: wikiWords, links: [], wordsBy: .app,
+                                                                               asTyped: webWithheld ? true : nil)))
                             }
                             let rr = await WebEvidence.hostEvidence(result, appSearch: call.id == "app_search", fetchTop: prefetch == .searchAndFetch,
                                                                     executor: executor, wiki: wiki, query: q, budget: budget, callStart: callStart,
                                                                     topStories: call.id == "app_search" && WebGrounding.isTopStories(displayText),
-                                                                    ownWords: typedInChat)
+                                                                    topUp: !webWithheld, ownWords: typedInChat)
                             result = ToolResult(textForModel: result.textForModel, links: rr.links, rateLimited: result.rateLimited,
                                                 unavailable: result.unavailable, failed: result.failed)
                         }
@@ -2210,7 +2273,7 @@ final class ChatSession {
                         } else {
                             toolContent = result.textForModel
                         }
-                        appendActivity(for: call, result: result)
+                        appendActivity(for: call, result: result, asTyped: webWithheld && call.id == "app_search")
                         producedActivity = true
                         if intoTurn, call.name == AgentTools.webSearch, !result.links.isEmpty {
                             // The results join the question in the user's turn; the system prompt says whose search it was.
@@ -2258,7 +2321,11 @@ final class ChatSession {
                     didSplitLeakedThinking = false
                     // Withhold the tool schema once a tool reported it has no backend — the model
                     // can't retry a tool that can't succeed, so it answers honestly.
-                    let turnTools = sawUnavailable ? nil : AgentTools.schema
+                    // ★ Fix-up 3 · 1.10 — and never while this request carries a Private entry in front of the model.
+                    let turnTools = sawUnavailable || webWithheld ? nil : AgentTools.schema
+                    #if DEBUG
+                    Self.debugTurnTools.append((turnTools ?? []).compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+                    #endif
                     let turn: AgentTurn
                     #if DEBUG
                     let traceStep = WebTraceStep(), stepStart = WebTrace.shared.ms
@@ -2274,10 +2341,13 @@ final class ChatSession {
                         #endif
                         let next = Self.serverContinuation(ServerLoopState(working: working, endpoint: endpoint, model: model, links: citationLinks,
                                                                            steps: step, tools: turnTools, question: displayText,
-                                                                           ownWords: typedInChat),
+                                                                           ownWords: typedInChat, webWithheld: webWithheld),
                                                            executor: executor)
                         let offer: @Sendable (URLRequest) -> Void = { req in
                             Task { @MainActor in
+                                #if DEBUG
+                                if let b = req.httpBody { Self.debugAgentBodies.append(b) }
+                                #endif
                                 walkAway.offerStep(.init(route: .server, model: model, request: req, shownBody: nil, pictures: [], readEntries: []), next: next)
                             }
                         }
@@ -2321,6 +2391,18 @@ final class ChatSession {
                         finalAnswer = Self.stripThinkTags(turn.content).trimmingCharacters(in: .whitespacesAndNewlines)
                         break
                     }
+                    if webWithheld {
+                        // ★ 1.10 — no tools were listed; a tool call the model writes anyway is never run. It is told so, and
+                        // answers on the next step (no row: nothing was searched).
+                        working.append(["role": "assistant", "content": turn.content,
+                                        "tool_calls": turn.toolCalls.map { ["id": $0.id, "type": "function",
+                                                                            "function": ["name": $0.name, "arguments": $0.argumentsJSON]] }])
+                        for call in turn.toolCalls {
+                            working.append(["role": "tool", "tool_call_id": call.id, "content": Self.webWithheldToolReply])
+                        }
+                        beginAnswerStream(candidates: Self.webCandidates(citationLinks))
+                        continue
+                    }
                     await runCalls(turn.toolCalls, content: turn.content)
                     beginAnswerStream(candidates: Self.webCandidates(citationLinks))
 
@@ -2340,7 +2422,7 @@ final class ChatSession {
             // call yet answered with the trained "I can't reach the live web" reflex →
             // re-run ONCE with the nudge. (Non-intent turns keep the model's judgment; a
             // turn that DID search is trusted.) Exactly one retry; caller logs retry=web.
-            if forceWebSearch, !outcome.anyTool, Self.looksLikeWebRefusal(outcome.answer) {
+            if forceWebSearch, !webWithheld, !outcome.anyTool, Self.looksLikeWebRefusal(outcome.answer) {
                 didRetryWeb = true
                 outcome = try await runToolLoop(nudge: true)
             }
@@ -2421,6 +2503,7 @@ final class ChatSession {
                 isStreaming = false
                 walkAway.end(finished: false, why: "the first step failed: asked again as a plain turn")
                 await send(displayText: displayText, modelText: displayText, systemPrompt: systemPrompt)
+                if webWithheld { noteWebWithheld() }   // ★ 1.10
                 return didRetryWeb
             }
             // Brief AF2 — route the agentic error through the SAME honest banner as the
@@ -2448,6 +2531,7 @@ final class ChatSession {
         isStreaming = false
         endTurnLimit()
         prefillNotice = nil   // a tool status line never outlives the turn
+        if webWithheld { noteWebWithheld() }   // ★ 1.10 — the line under the answer (it flushes)
         flush()
         scheduleTitleGenerationIfNeeded()
         return didRetryWeb
@@ -3143,6 +3227,8 @@ final class ChatSession {
         var activities: [ToolActivity] = []
         /// Part A — everything the user typed in the chat (the Private check's exemption for the copy's searches).
         var ownWords: [String] = []
+        /// ★ Fix-up 3 · 1.10 — this chat holds a Private entry in front of the model: no tools listed, no tool call run.
+        var webWithheld = false
     }
 
     /// What follows a handed-over server search step: read the reply; tool calls → run them (the provider's results,
@@ -3151,9 +3237,9 @@ final class ChatSession {
         { data in
             guard let turn = ModelRouter.parseAgentStep(data) else { return .failed("the reply was cut short") }
             var s = state
-            if turn.toolCalls.isEmpty || s.steps >= 4 {
+            if turn.toolCalls.isEmpty || s.steps >= 4 || s.webWithheld {
                 // Review #3 — still asking for tools at the last step: the same line as on screen, never its preamble.
-                let text = !turn.toolCalls.isEmpty
+                let text = !turn.toolCalls.isEmpty && !s.webWithheld
                     ? "I reached the tool-step limit (5) for this question. Here's what I have so far — ask me to continue if you'd like."
                     : WebAnswerFilter.apply(stripThinkTags(turn.content), allowed: s.links.map(\.url) + WebGrounding.urls(in: s.question))
                         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3351,7 +3437,7 @@ final class ChatSession {
     static let noWebNewsLine = "I can't look up today's news without web search."
 
     /// Append a collapsible activity row for one completed tool call.
-    private func appendActivity(for call: ToolCall, result: ToolResult) {
+    private func appendActivity(for call: ToolCall, result: ToolResult, asTyped: Bool = false) {
         let icon: String
         let label: String
         let detail: String?
@@ -3386,7 +3472,8 @@ final class ChatSession {
         messages.append(Message(
             role: .activity,
             text: label,
-            activity: ToolActivity(icon: icon, label: label, detail: detail, links: result.links, wordsBy: wordsBy)
+            activity: ToolActivity(icon: icon, label: label, detail: detail, links: result.links, wordsBy: wordsBy,
+                                   asTyped: asTyped && call.name == AgentTools.webSearch ? true : nil)
         ))
     }
 

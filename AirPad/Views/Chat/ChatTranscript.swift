@@ -694,8 +694,8 @@ struct ActivityRow: View {
                         if let detail = activity.detail, !detail.isEmpty {
                             // The search switch — who wrote the words, beside them (an older chat's row has none).
                             Group {
-                                if let by = activity.wordsBy {
-                                    Text("\(Text(Self.shownDetail(activity)))\(Text(" · " + by.label).foregroundStyle(AppearancePalette.ink.opacity(0.4)))")
+                                if let by = activity.asTyped == true ? ChatSession.ToolActivity.asTypedLabel : activity.wordsBy?.label {
+                                    Text("\(Text(Self.shownDetail(activity)))\(Text(" · " + by).foregroundStyle(AppearancePalette.ink.opacity(0.4)))")
                                 } else {
                                     Text(Self.shownDetail(activity))
                                 }

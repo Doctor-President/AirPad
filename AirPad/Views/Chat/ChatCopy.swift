@@ -119,7 +119,7 @@ enum ChatCopy {
             return answerFallbackHeader
         }()
         var lines: [String] = []
-        if let note = m.scopeNote { lines.append(plain(note)) }
+        if let note = m.scopeNote { lines.append(own(plain(note))) }   // "Read *<title>* because your words matched it."
         if ChatTranscript.showsNoMatchLine(m) { lines.append(ChatTranscript.noMatchLine) }
         var block = ["**\(header):**"]
         if !lines.isEmpty { block.append(lines.map { "_\($0)_" }.joined(separator: "\n")) }

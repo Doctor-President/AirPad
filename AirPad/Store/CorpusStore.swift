@@ -10113,8 +10113,11 @@ final class CorpusStore {
     /// `applied` runs at that moment, BEFORE the enrichment tail (naming, a link's page, a transcript), so a stop during
     /// the tail can't apply the record twice. A new entry for a missing target takes the record folder's id (stable per
     /// record): a retry finds the entry it already saved instead of making another.
+    /// `partialFilesOK` (a drop into an open entry): there is no record to keep for a later pass (the drop's temporary
+    /// folder goes when the drop ends), so a file that can't be copied must not cost the rest: append anyway, as before.
     @discardableResult
-    private func importShareAppend(_ rec: ShareAppendRecord, from dir: URL, applied: (() -> Void)? = nil) async -> Bool {
+    private func importShareAppend(_ rec: ShareAppendRecord, from dir: URL, partialFilesOK: Bool = false,
+                                   applied: (() -> Void)? = nil) async -> Bool {
         #if DEBUG
         let old = ChatSession.debugFx3Review4Old   // the control: the code of 81874a9a (and f7096bf0)
         #else
@@ -10131,7 +10134,7 @@ final class CorpusStore {
                                                      sourceURL: f, fileExtension: f.pathExtension) }
                 catch { all = false }
             }
-            return all || old
+            return all || old || partialFilesOK
         }
         guard nodes.contains(where: { $0.id == rec.target }) else {
             let now = Date()
@@ -10590,7 +10593,7 @@ final class CorpusStore {
             let dir = inbox.appendingPathComponent(id)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             if let target {
-                await importShareAppend(ShareAppendRecord(target: target, items: items), from: dir)
+                await importShareAppend(ShareAppendRecord(target: target, items: items), from: dir, partialFilesOK: true)
                 made.append(target)
             } else {
                 let node = ShareItemLoader.makeNode(id: id, createdAt: now, items: items)

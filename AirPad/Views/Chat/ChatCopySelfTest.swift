@@ -76,6 +76,7 @@ enum ChatCopySelfTest {
         note2.appNote = nil
         var a8 = M(role: .assistant, text: "QZC-A8 It is the one called \(thenTitle.uppercased()), and it is short.")
         a8.provenance = a3.provenance
+        a8.scopeNote = "QZC-SCOPE Read *\(nowTitle)* because your words matched it."   // s71 — a word-matched read's note
         // Round 3 · 9 · an entry Private in this chat's record and deleted since: its title is kept only by a source here.
         let q9 = M(role: .user, text: "QZC-Q9 and what about QZGONE Old diary?")
         var a9 = M(role: .assistant, text: "QZC-A9 QZGONE Old diary is not in the library now.", citations: [.init(index: 1, nodeID: "qz-gone", title: "QZGONE Old diary", snippet: "")])
@@ -198,6 +199,10 @@ enum ChatCopySelfTest {
             text.contains("QZC-NOTE2 I couldn't find anything about \(ChatCopy.privateName) in your notes.") && old4.contains("QZC-NOTE2 I couldn't find anything about \(nowTitle)"))
         row("his attached file's name is masked (control: the code before left it)",
             text.contains("- Attached: \(ChatCopy.privateName).pdf · 2 pages") && old4.contains("- Attached: \(nowTitle).pdf"))
+        row("a word-matched read's note names the entry only as \"\(ChatCopy.privateName)\" (control by bytes: the note as stored names it)",
+            text.split(separator: "\n").contains { $0.contains("QZC-SCOPE") && $0.contains(ChatCopy.privateName) && !$0.localizedCaseInsensitiveContains(nowTitle) }
+              && (a8.scopeNote ?? "").contains(nowTitle),
+            text.split(separator: "\n").first { $0.contains("QZC-SCOPE") }.map(String.init) ?? "no scope line")
         let failClosed = withFlags(["DebugMaskRegexFails"]) { ChatCopy.markdown(session, store: store) }
         let failOld = withFlags(["DebugMaskRegexFails", "Fx3Review4Old"]) { ChatCopy.markdown(session, store: store) }
         row("no regex: each title is replaced literally, never left in (control: the code before returned the text untouched)",

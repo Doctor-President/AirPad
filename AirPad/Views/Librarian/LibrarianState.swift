@@ -749,19 +749,41 @@ final class LibrarianState {
     private func groundedSendTurn(query rawQuery: String, store: CorpusStore, chat: ChatSession, cloud: Bool) async {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         ChatCopies.sweep(chat, store: store)   // Part E — copies the user took back, or now Private / deleted, are out first
+        // ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29; notice fix) — nothing is left out before he has ANSWERED the notice: a
+        // Claude question that would leave messages out because of a Private entry whose notice is unanswered is not sent.
+        // The turn ends here (nothing read or sent; the one-answer slot is free again) and the question waits on the chat
+        // (`ChatSession.holdForNotice`) beside the choice card over the composer: Keep going / Un-mark the entry send it as a
+        // new Ask; Start a new chat, or leaving the chat, gives it back to the field. The test is the leave-out's own
+        // (`ChatCopies.unansweredLeaveOut` → `ChatSession.claudePrivateTouch`), so a leave-out can't go unannounced.
+        if cloud, !query.isEmpty {
+            let unanswered = ChatCopies.unansweredLeaveOut(chat, store: store)
+            if !unanswered.isEmpty {
+                #if DEBUG
+                // Self-tests that drive turns with no screen (CloudKeys' parts, the canary) answer "Keep going" by themselves.
+                let auto = UserDefaults.standard.string(forKey: "PrivateNoticeAuto") == "keep"
+                #else
+                let auto = false
+                #endif
+                if auto {
+                    for e in unanswered { ChatCopies.choose(chat, entry: e, remove: false) }
+                } else if chat.inParkedTurn {
+                    return   // the chat was left before its question got here: nothing is sent, and no card in another chat
+                } else {
+                    chat.holdForNotice(query, entries: unanswered,
+                                       resend: { [weak self, weak chat] q in
+                                           guard let self, let chat else { return }
+                                           self.startAsk(q, store: store, chat: chat)
+                                       },
+                                       giveBack: { [weak self] q in
+                                           guard let self, self.inputText.isEmpty else { return }
+                                           self.inputText = q
+                                       })
+                    return
+                }
+            }
+        }
         let askWithoutLibrary = chat.takePendingWithoutLibrary()   // fix-up 1 (review #1) — a re-ask of "Ask without them"
         guard !query.isEmpty else { return }
-        // ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29) — nothing is left out before he has seen what it costs: a Claude question
-        // in a chat whose Private notice has not been on screen yet (the bar marks it when it shows) waits for his choice
-        // there, before anything is read or sent. Start a new chat, leaving the chat or Stop: nothing is sent, and the
-        // question goes back to the field.
-        if cloud, !ChatCopies.unshownLeaveOut(chat, store: store).isEmpty {
-            if await chat.awaitPrivateNotice() == .cancel {
-                if inputText.isEmpty { inputText = query }
-                return
-            }
-            ChatCopies.sweep(chat, store: store)
-        }
         // ★ Brief BU1 — CLAIM the re-send entry points (Retry, ↻) for THIS pipeline. Without it they
         // fell through to `ChatSession.send(_ raw:)`, a plain chat: a retry of a failed Library turn
         // came back *"I can't review your lab test results directly…"* with no footer and no chips —

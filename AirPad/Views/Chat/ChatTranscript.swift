@@ -99,6 +99,7 @@ struct ChatTranscript: View {
             transcript
             ChatStrayNotice(session: session)   // ★ amend 12-28e — an answer from another chat (older builds): move or remove
             ChatHoldingBar(session: session)   // Part E — what the chat holds; ruling 10's notice
+            PrivateNoticeCard(session: session)   // fix-up 3 (2.1) — a question waiting for the Private choice, over the composer
             if let stop = session.currentPrivateStop {   // review fix R3-3: never a stale stop over a newer answer
                 // ★ Part K (K3) — a Private stop names the entry and offers the ways on; never Retry.
                 PrivateStopBanner(stop: stop, busy: session.isTurnBusy,   // review s69d — and while another chat's turn runs

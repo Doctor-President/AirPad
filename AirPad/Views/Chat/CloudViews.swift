@@ -657,6 +657,76 @@ struct ChatHoldingBar: View {
         return "This chat is holding \(list)"
     }
 
+    var body: some View {
+        // ★ Fix-up 3 (item 2.1, notice) — the notices of entries a waiting question is held for are drawn by the card over the
+        // composer (`PrivateNoticeCard`), not here as well.
+        let held = Set(session.heldForNotice?.entries ?? [])
+        let pending = ChatCopies.pending(session, store: store).filter { !held.contains($0.id) }
+        let h = holding
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(pending, id: \.id) { p in
+                PrivateNoticeBlock(session: session, p: p)
+            }
+            if !h.isEmpty {
+                Button { showList = true } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "tray.full").font(.system(size: 11, weight: .semibold))
+                        Text(Self.line(h)).font(appFont.font(size: 12, relativeTo: .caption1))
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.55))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.holding")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, pending.isEmpty && h.isEmpty ? 0 : 6)
+        .task(id: session.id) { ChatCopies.sweep(session, store: store) }
+        .onReceive(NotificationCenter.default.publisher(for: ChatCopies.changed)) { _ in ChatCopies.sweep(session, store: store) }
+        .sheet(isPresented: $showList) {
+            ChatHoldingList(session: session).environment(store).presentationDetents([.medium, .large])
+        }
+    }
+}
+
+/// ★ Fix-up 3 (item 2.1) — one Private / deleted notice: what it costs, then the ways on (DRAFT wording and look, T's). Drawn
+/// by the holding bar, and — while a question waits for the choice — by the card over the composer.
+struct PrivateNoticeBlock: View {
+    let session: ChatSession
+    let p: (id: String, gone: ChatCopies.Gone)
+    var waiting = false
+    @Environment(CorpusStore.self) private var store
+    @Environment(\.appBodyFont) private var appFont
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29) — a Private entry's notice says what Claude will stop
+            // seeing, then the ways on: keep going, start a new chat, un-mark the entry (DRAFT wording and look, T's).
+            let cost = p.gone == .private ? ChatCopies.leaveOut(session, entry: p.id) : (left: 0, total: 0)
+            Text(cost.left > 0 ? ChatCopies.privateNoticeText(left: cost.left, total: cost.total) : ChatCopies.noticeText(p.gone))
+                .font(appFont.font(size: 13, relativeTo: .footnote))
+                .foregroundStyle(AppearancePalette.ink.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+            if waiting {
+                Text(ChatCopies.waitingLine)
+                    .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+                    .foregroundStyle(AppearancePalette.ink.opacity(0.8))
+                    .accessibilityIdentifier("chat.notice.waiting")
+            }
+            // Three choices may not fit one line at large text: they wrap.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) { noticeButtons(p, cost: cost) }
+                VStack(alignment: .leading, spacing: 8) { noticeButtons(p, cost: cost) }
+            }
+            .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
+            .foregroundStyle(Color(hexString: "1B59C2"))
+            .buttonStyle(.plain)
+        }
+        .accessibilityIdentifier("chat.notice")
+    }
+
     /// ★ Fix-up 3 (item 2.1) — the notice's choices. A Private entry the chat's Claude history leaves out: Keep going (the
     /// strict rule, as the notice said), Start a new chat (this chat keeps its notice), Un-mark the entry (behind Face ID or
     /// the passcode, as the entry's own menu is). A deleted entry, or a Private one that leaves nothing out: the two of
@@ -693,56 +763,32 @@ struct ChatHoldingBar: View {
         session.answerPrivateNotice(.unmarked)
     }
 
+}
+
+/// ★ Fix-up 3 (item 2.1, notice) — a question held for the Private choice (`ChatSession.heldForNotice`): the notice, "Your
+/// question will go once you choose." and the three choices, drawn in the chat's own column directly over the composer
+/// (the slot the Private stop uses), whenever a question is held — so the wait can't be invisible. Nothing else holds the
+/// question: leaving the chat gives it back to the field.
+struct PrivateNoticeCard: View {
+    let session: ChatSession
+    @Environment(CorpusStore.self) private var store
+
     var body: some View {
-        let pending = ChatCopies.pending(session.id, store: store)
-        let h = holding
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(pending, id: \.id) { p in
-                VStack(alignment: .leading, spacing: 6) {
-                    // ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29) — a Private entry's notice says what Claude will stop
-                    // seeing, then the ways on: keep going, start a new chat, un-mark the entry (DRAFT wording and look, T's).
-                    let cost = p.gone == .private ? ChatCopies.leaveOut(session, entry: p.id) : (left: 0, total: 0)
-                    Text(cost.left > 0 ? ChatCopies.privateNoticeText(left: cost.left, total: cost.total) : ChatCopies.noticeText(p.gone))
-                        .font(appFont.font(size: 13, relativeTo: .footnote))
-                        .foregroundStyle(AppearancePalette.ink.opacity(0.8))
-                        .fixedSize(horizontal: false, vertical: true)
-                    if session.questionWaitsForNotice {
-                        Text(ChatCopies.waitingLine)
-                            .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
-                            .foregroundStyle(AppearancePalette.ink.opacity(0.8))
-                    }
-                    // Three choices may not fit one line at large text: they wrap.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 14) { noticeButtons(p, cost: cost) }
-                        VStack(alignment: .leading, spacing: 8) { noticeButtons(p, cost: cost) }
-                    }
-                    .font(appFont.font(size: 13, weight: .semibold, relativeTo: .footnote))
-                    .foregroundStyle(Color(hexString: "1B59C2"))
-                    .buttonStyle(.plain)
+        if let held = session.heldForNotice {
+            let shown = ChatCopies.pending(session, store: store).filter { held.entries.contains($0.id) }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(shown, id: \.id) { p in PrivateNoticeBlock(session: session, p: p, waiting: true) }
+                if shown.isEmpty {   // the entry is no longer Private / pending (another device): the question can go
+                    Button(ChatCopies.keepGoingLabel) { session.answerPrivateNotice(.keepGoing) }
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(hexString: "1B59C2")).buttonStyle(.plain)
+                        .accessibilityIdentifier("chat.notice.keep")
                 }
-                .accessibilityIdentifier("chat.notice")
-                .onAppear { ChatCopies.markShown(session.id, entry: p.id) }   // fix-up 3 — it reached the screen
             }
-            if !h.isEmpty {
-                Button { showList = true } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "tray.full").font(.system(size: 11, weight: .semibold))
-                        Text(Self.line(h)).font(appFont.font(size: 12, relativeTo: .caption1))
-                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                    }
-                    .foregroundStyle(AppearancePalette.ink.opacity(0.55))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("chat.holding")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, pending.isEmpty && h.isEmpty ? 0 : 6)
-        .task(id: session.id) { ChatCopies.sweep(session, store: store) }
-        .onReceive(NotificationCenter.default.publisher(for: ChatCopies.changed)) { _ in ChatCopies.sweep(session, store: store) }
-        .sheet(isPresented: $showList) {
-            ChatHoldingList(session: session).environment(store).presentationDetents([.medium, .large])
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color(hexString: "1B59C2").opacity(0.08))
+            .accessibilityIdentifier("chat.noticeCard")
         }
     }
 }

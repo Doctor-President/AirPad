@@ -385,7 +385,15 @@ final class ChatReading {
     func noteToolReads(chat: UUID, question: UUID, reads: [ChatReadingRecord.Read]) {
         guard !reads.isEmpty else { return }
         editQuestion(chat, question) { q in
-            q.toolReads = reads
+            // ★ Fix-up 3 (item 2.1, notice) — adds, never replaces: a second write for the same question (the walk-away
+            // delivery keeps only the reads it can number; the stray repair) dropped tool reads the first had recorded, while
+            // `inFront` kept them — so the notice (reads/tool reads) and the leave-out (inFront) disagreed. A read already
+            // there is updated in place (its number and time from the newer write).
+            var merged = q.toolReads ?? []
+            for r in reads {
+                if let i = merged.firstIndex(where: { $0.id == r.id }) { merged[i] = r } else { merged.append(r) }
+            }
+            q.toolReads = merged
             q.inFront = Array(Set(q.inFront ?? []).union(reads.map(\.id))).sorted()   // review s67 5
         }
     }

@@ -317,34 +317,31 @@ final class ChatSession {
         c.resume(returning: choice)
     }
 
-    /// ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29) — a Claude question asked while this chat's Private notice has not been
-    /// on screen yet waits here, before anything is read, left out or sent, until he answers the notice: Keep going and
-    /// Un-mark the entry send it; Start a new chat (or leaving the chat, or Stop) sends nothing. `questionWaitsForNotice`
-    /// lets the bar say so.
+    /// ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29; notice fix) — a Claude question that would leave messages out because of
+    /// a Private entry whose notice he hasn't ANSWERED is not sent: the turn ends at once without reading or sending anything
+    /// (so it doesn't hold the one-answer-at-a-time slot: another chat can still start), and the question is held here.
+    /// The choice card above the composer (`PrivateNoticeCard`, drawn whenever a question is held) offers Keep going and
+    /// Un-mark the entry, which send it as a new Ask; Start a new chat, or leaving the chat, gives it back to the field.
+    /// (Before: the turn waited inside itself until the bar's notice had been on screen — `onAppear`, which a faded,
+    /// mounted transcript fires too — and held the slot while it waited.)
     enum NoticeChoice: Equatable { case keepGoing, unmarked, cancel }
-    private(set) var questionWaitsForNotice = false
-    @ObservationIgnored private var noticeContinuation: CheckedContinuation<NoticeChoice, Never>?
-    func awaitPrivateNotice() async -> NoticeChoice {
-        if inParkedTurn { return .cancel }
-        #if DEBUG
-        // Self-tests that drive turns with no screen (CloudKeys' parts, the canary): the notice is taken as answered
-        // "Keep going", so they send as before this fix. The fx3p rows that test the wait turn it off.
-        if UserDefaults.standard.string(forKey: "PrivateNoticeAuto") == "keep" { return .keepGoing }
-        #endif
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { c in
-                noticeContinuation = c
-                questionWaitsForNotice = true
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in self?.answerPrivateNotice(.cancel) }
-        }
+    private(set) var heldForNotice: (question: String, entries: [String])?
+    var questionWaitsForNotice: Bool { heldForNotice != nil }
+    @ObservationIgnored private var noticeResend: ((String) -> Void)?
+    @ObservationIgnored private var noticeGiveBack: ((String) -> Void)?
+    func holdForNotice(_ question: String, entries: [String], resend: @escaping (String) -> Void, giveBack: @escaping (String) -> Void) {
+        if let old = heldForNotice?.question, old != question { noticeGiveBack?(old) }
+        heldForNotice = (question, entries)
+        noticeResend = resend
+        noticeGiveBack = giveBack
+        WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · a question waits for the choice (\(entries.map { String($0.prefix(8)) }.joined(separator: ",")))")
     }
     func answerPrivateNotice(_ choice: NoticeChoice) {
-        guard let c = noticeContinuation else { return }
-        noticeContinuation = nil
-        questionWaitsForNotice = false
-        c.resume(returning: choice)
+        guard let held = heldForNotice else { return }
+        let resend = noticeResend, giveBack = noticeGiveBack
+        heldForNotice = nil; noticeResend = nil; noticeGiveBack = nil
+        WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the waiting question \(choice == .cancel ? "went back to the field" : "goes (\(choice == .keepGoing ? "keep going" : "un-marked"))")")
+        if choice == .cancel { giveBack?(held.question) } else { resend?(held.question) }
     }
 
     /// The Ask bar's Stop while an answer streams: keep what arrived, mark it stopped, end the turn.
@@ -1777,7 +1774,23 @@ final class ChatSession {
     /// left-out exchanges held go again as held material (`claudeHistoryPass`, `heldTexts`), numbers kept.
     nonisolated static func claudePrivateExchanges(_ chat: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
                                                    ledger: CloudLedgerReading) -> Set<UUID> {
-        guard !privateIDs.isEmpty else { return [] }
+        claudePrivateTouch(chat, record: record, privateIDs: privateIDs, ledger: ledger).exchanges
+    }
+    /// ★ Fix-up 3 (item 2.1, notice) — ONE test, two uses: the exchanges Claude's history leaves out for entries now Private
+    /// (`exchanges`, the leave-out) and the Private entries that cause it, each with the lists it was found in (`entries`,
+    /// the Private notice: `ChatCopies.gone`). Before, the notice read only the record's reads and tool reads while the
+    /// leave-out read those plus the ledger, `inFront`, the answers' citations and their ledger reads, so an entry found only
+    /// in the latter was left out with no notice (T's A6 / A6b). Sources: "reads", "tool", "ledger", "inFront", "cite",
+    /// "answerRead", "firstread".
+    nonisolated static func claudePrivateTouch(_ chat: [Message], record: ChatReadingRecord?, privateIDs: Set<String>,
+                                               ledger: CloudLedgerReading) -> (exchanges: Set<UUID>, entries: [String: Set<String>]) {
+        guard !privateIDs.isEmpty else { return ([], [:]) }
+        var found: [String: Set<String>] = [:]
+        func note(_ ids: [String], _ source: String) -> Set<String> {
+            let hit = ids.filter(privateIDs.contains)
+            for id in hit { found[id, default: []].insert(source) }
+            return Set(hit)
+        }
         // The chat's exchanges in order: every message id, what touched a Private entry, and whether it has a record.
         var exchanges: [(ids: [UUID], touched: Set<String>, recorded: Bool)] = []
         for m in chat {
@@ -1786,12 +1799,13 @@ final class ChatSession {
             exchanges[k].ids.append(m.id)
             if m.role == .user {
                 let q = record?.question(m.id)
-                var seen = (q?.reads ?? []).map(\.id) + (q?.toolReads ?? []).map(\.id) + (ledger.packetIDs(m.id) ?? [])
-                if let f = q?.inFront { seen += f; exchanges[k].recorded = true }
-                exchanges[k].touched.formUnion(seen.filter(privateIDs.contains))
+                exchanges[k].touched.formUnion(note((q?.reads ?? []).map(\.id), "reads"))
+                exchanges[k].touched.formUnion(note((q?.toolReads ?? []).map(\.id), "tool"))
+                exchanges[k].touched.formUnion(note(ledger.packetIDs(m.id) ?? [], "ledger"))
+                if let f = q?.inFront { exchanges[k].touched.formUnion(note(f, "inFront")); exchanges[k].recorded = true }
             } else if m.role == .assistant {
-                for c in m.citations ?? [] { if let n = c.nodeID, privateIDs.contains(n) { exchanges[k].touched.insert(n) } }
-                for id in ledger.answerReadIDs(m.id) where privateIDs.contains(id) { exchanges[k].touched.insert(id) }
+                exchanges[k].touched.formUnion(note((m.citations ?? []).compactMap(\.nodeID), "cite"))
+                exchanges[k].touched.formUnion(note(ledger.answerReadIDs(m.id), "answerRead"))
             }
         }
         // Review s67 7 — "Remove those answers" deleted where an entry was first read and stripped it from the record: its
@@ -1800,15 +1814,21 @@ final class ChatSession {
         for key in record?.dropped ?? [] where key.hasPrefix(firstReadPrefix) {
             let rest = key.dropFirst(firstReadPrefix.count)
             guard let colon = rest.lastIndex(of: ":"), privateIDs.contains(String(rest[..<colon])) else { continue }
+            let entry = String(rest[..<colon])
             let anchor = String(rest[rest.index(after: colon)...])
-            if anchor == firstReadStart { firstIndices.append(0); continue }
-            if let a = UUID(uuidString: anchor), let k = exchanges.firstIndex(where: { $0.ids.contains(a) }) { firstIndices.append(k + 1) }
-            else { firstIndices.append(0) }   // the anchor is gone too: judge every exchange with no record (the safe side)
+            let at: Int
+            if anchor == firstReadStart { at = 0 }
+            else if let a = UUID(uuidString: anchor), let k = exchanges.firstIndex(where: { $0.ids.contains(a) }) { at = k + 1 }
+            else { at = 0 }   // the anchor is gone too: judge every exchange with no record (the safe side)
+            // The tombstone's entry causes a leave-out only when an unrecorded exchange stands at or after it.
+            if exchanges.indices.contains(where: { $0 >= at && !exchanges[$0].recorded }) { found[entry, default: []].insert("firstread") }
+            firstIndices.append(at)
         }
-        guard let first = firstIndices.min() else { return [] }
+        guard let first = firstIndices.min() else { return ([], [:]) }
         var out = Set<UUID>()
         for (i, e) in exchanges.enumerated() where !e.touched.isEmpty || (!e.recorded && i >= first) { out.formUnion(e.ids) }
-        return out
+        if out.isEmpty { return ([], [:]) }
+        return (out, found)
     }
     /// Review s67 7 — "firstread:<entry id>:<the last message kept before its first read, or start>" (synced, united).
     nonisolated static let firstReadPrefix = "firstread:"
@@ -4303,6 +4323,7 @@ final class ChatSession {
     /// conversation survives the new-chat boundary; then resets identity
     /// so the next turn starts a brand-new record.
     func reset() {
+        answerPrivateNotice(.cancel)   // fix-up 3 (2.1) — a question waiting for the Private choice goes back to the field
         flush()
         parkRunningTurn()   // ★ amend 12-28e — a turn still running goes on in its own chat
         messages = []
@@ -4336,6 +4357,7 @@ final class ChatSession {
     /// most-recent-on-launch path can't reach in and clobber a chat the
     /// user has just explicitly opened.
     func load(_ chat: Chat) {
+        if chat.id != id { answerPrivateNotice(.cancel) }   // fix-up 3 (2.1) — leaving: a waiting question goes back to the field
         flush()
         // ★ Amend 12-28e — back to the chat whose turn is still running: it comes back as it is (streaming, its question).
         if parked?.chat == chat.id { unparkTurn(); return }

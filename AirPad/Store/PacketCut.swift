@@ -112,13 +112,25 @@ enum ChatCopies {
     static var deleted: Set<String> = []
 
     /// Entries the chat read that are now Private or deleted (id → which).
-    static func gone(_ r: ChatReadingRecord, nodes: [String: Node]) -> [String: Gone] {
+    /// ★ Fix-up 3 (item 2.1, notice) — Private: every entry Claude's history leaves out an exchange for
+    /// (`ChatSession.claudePrivateTouch`, the leave-out's own test: reads, tool reads, the ledger, `inFront`, citations), plus
+    /// the record's reads and tool reads. So a leave-out without its notice can't happen: the notice is found by the very
+    /// test that leaves the messages out. `messages`: the chat's (the bar, the sweeps pass them; [] = the record alone).
+    static func gone(_ r: ChatReadingRecord, messages: [ChatSession.Message] = [], nodes: [String: Node]) -> [String: Gone] {
         var out: [String: Gone] = [:]
         for q in r.questions { for read in q.reads + (q.toolReads ?? []) {
             if let n = nodes[read.id] { if n.isPrivate { out[read.id] = .private } }
             else if deleted.contains(read.id) { out[read.id] = .deleted }
         } }
+        for id in privateTouch(r, messages: messages, nodes: nodes).entries.keys { out[id] = .private }
         return out
+    }
+    /// The leave-out's test over this chat, for every entry Private now (the notice, the hold and the log line read it).
+    static func privateTouch(_ r: ChatReadingRecord, messages: [ChatSession.Message], nodes: [String: Node])
+        -> (exchanges: Set<UUID>, entries: [String: Set<String>]) {
+        let privateIDs = Set(nodes.values.lazy.filter(\.isPrivate).map(\.id))
+        return ChatSession.claudePrivateTouch(messages.filter { $0.role != .activity }, record: r, privateIDs: privateIDs,
+                                              ledger: CloudLedger.shared)
     }
 
     /// The saved messages with every removed entry's copy cut out (nil when nothing changes).
@@ -155,12 +167,6 @@ enum ChatCopies {
             ChatReading.shared.setNotice(chat: chatID, entry: id, state: "cleared")
         }
     }
-    /// ★ Fix-up 3 (item 2.1) — the notice reached the screen (the bar's `onAppear`): from now on a question in this chat may
-    /// go, with the leave-out the notice told him of.
-    static func markShown(_ chatID: UUID, entry: String) {
-        guard ChatReading.shared.record(chatID)?.notices?[entry] == "pending" else { return }
-        ChatReading.shared.setNotice(chat: chatID, entry: entry, state: "shown")
-    }
     /// ★ Fix-up 3 (item 2.1; T's ruling 12-29 ~23:29: the strict rule stays, the notice says the cost first) — how many of
     /// the chat's messages Claude stops seeing because of this Private entry (the exchanges `claudePrivateExchanges` leaves
     /// out), of how many (questions and answers on screen).
@@ -170,13 +176,36 @@ enum ChatCopies {
                                                      privateIDs: [entry], ledger: CloudLedger.shared)
         return (shown.filter { out.contains($0.id) }.count, shown.count)
     }
-    /// ★ Fix-up 3 (item 2.1) — the Private notices that must reach the screen before a Claude question may go: the entry's
-    /// leave-out drops at least one message and the notice was never on screen (nor answered). Ids.
-    static func unshownLeaveOut(_ session: ChatSession, store: CorpusStore) -> [String] {
-        pending(session.id, store: store).filter { p in
-            p.gone == .private && ChatReading.shared.record(session.id)?.notices?[p.id] == "pending" && leaveOut(session, entry: p.id).left > 0
+    /// ★ Fix-up 3 (item 2.1, notice) — the Private notices that must be ANSWERED (Keep going, Start a new chat, Un-mark) before
+    /// a Claude question may go: the entry's leave-out drops at least one message and the notice is unanswered ("pending";
+    /// "shown" from the build before counts as unanswered too). Nothing relies on the notice having been on screen. Ids.
+    static func unansweredLeaveOut(_ session: ChatSession, store: CorpusStore) -> [String] {
+        let notices = ChatReading.shared.record(session.id)?.notices ?? [:]
+        return pending(session, store: store).filter { p in
+            p.gone == .private && (notices[p.id] == "pending" || notices[p.id] == "shown") && leaveOut(session, entry: p.id).left > 0
         }.map(\.id)
     }
+
+    /// ★ Fix-up 3 (item 2.1, notice) — one content-free line per sweep that finds an entry gone, in the walk-away log T can
+    /// copy on TestFlight (Settings › About › Version ×5 › "Leaving the app (testing)" › Copy log): the chat's and the
+    /// entry's id prefixes, which lists the leave-out's test found it in, the notice's state, how many messages it leaves
+    /// out. No titles, no text. The same line twice in a row for a chat is written once.
+    static func logSweep(_ chatID: UUID, record r: ChatReadingRecord, gone g: [String: Gone], messages: [ChatSession.Message],
+                         nodes: [String: Node]) {
+        guard !g.isEmpty else { loggedSweep[chatID] = nil; return }
+        let touch = privateTouch(r, messages: messages, nodes: nodes)
+        let notices = ChatReading.shared.record(chatID)?.notices ?? [:]
+        let parts = g.keys.sorted().map { id -> String in
+            let lists = (touch.entries[id] ?? []).sorted().joined(separator: "+")
+            let inRecord = r.questions.contains { q in (q.reads + (q.toolReads ?? [])).contains { $0.id == id } }
+            return "entry \(id.prefix(8)) \(g[id] == .deleted ? "deleted" : "private") via \(lists.isEmpty ? (inRecord ? "record" : "-") : lists) notice \(notices[id] ?? "none")"
+        }
+        let line = "private notice: chat \(chatID.uuidString.prefix(8)) · " + parts.joined(separator: " · ") + " · leaves out \(touch.exchanges.count) message(s)"
+        guard loggedSweep[chatID] != line else { return }
+        loggedSweep[chatID] = line
+        WalkAway.log(line)
+    }
+    static var loggedSweep: [UUID: String] = [:]
 
     /// ★ Fix-up 3 (item 1.3, T's ruling "A") — an entry whose copies the sweep cuts (it is Private now, or deleted) is marked
     /// `cut:<id>:<time>`: from then on the chat doesn't hold it — the bar, "What it read" and the carry leave it out — until a
@@ -194,9 +223,10 @@ enum ChatCopies {
     static func sweep(_ session: ChatSession, store: CorpusStore) {
         guard let r = ChatReading.shared.record(session.id) else { return }
         let nodes = Dictionary(store.nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let g = gone(r, nodes: nodes)
+        let g = gone(r, messages: session.messages, nodes: nodes)
         noteNotices(session.id, record: r, gone: g)
         markCut(session.id, record: r, ids: g.keys)   // fix-up 3 (item 1.3)
+        logSweep(session.id, record: r, gone: g, messages: session.messages, nodes: nodes)
         let dropped = Set((r.dropped ?? []).compactMap { $0.hasPrefix("entry:") ? String($0.dropFirst(6)) : nil })
         let files = Set((r.dropped ?? []).compactMap { $0.hasPrefix("file:") ? String($0.dropFirst(5)) : nil })
         if let cut = cut(session.messages, record: r, remove: dropped.union(g.keys), droppedFiles: files) {
@@ -223,7 +253,7 @@ enum ChatCopies {
         var any = false
         for chat in chats.chats where chat.id != live {
             guard let r = ChatReading.shared.record(chat.id) else { continue }
-            let g = gone(r, nodes: nodes)
+            let g = gone(r, messages: chat.messages, nodes: nodes)
             noteNotices(chat.id, record: r, gone: g)
             markCut(chat.id, record: r, ids: g.keys)   // fix-up 3 (item 1.3)
             let dropped = Set((r.dropped ?? []).compactMap { $0.hasPrefix("entry:") ? String($0.dropFirst(6)) : nil })
@@ -265,11 +295,15 @@ enum ChatCopies {
         session.flush()
     }
 
-    /// The pending notices for a chat: (entry id, Private or deleted).
-    static func pending(_ chatID: UUID, store: CorpusStore) -> [(id: String, gone: Gone)] {
+    /// The pending notices for a chat: (entry id, Private or deleted). `messages`: the chat's (fix-up 3 — the leave-out's test
+    /// reads its citations); the session overload passes them.
+    static func pending(_ session: ChatSession, store: CorpusStore) -> [(id: String, gone: Gone)] {
+        pending(session.id, store: store, messages: session.messages)
+    }
+    static func pending(_ chatID: UUID, store: CorpusStore, messages: [ChatSession.Message] = []) -> [(id: String, gone: Gone)] {
         guard let r = ChatReading.shared.record(chatID) else { return [] }
         let nodes = Dictionary(store.nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let g = gone(r, nodes: nodes)
+        let g = gone(r, messages: messages, nodes: nodes)
         return (r.notices ?? [:]).filter { $0.value == "pending" || $0.value == "shown" }.keys.sorted().compactMap { id in g[id].map { (id, $0) } }
     }
 

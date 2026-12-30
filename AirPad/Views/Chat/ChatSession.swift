@@ -349,7 +349,8 @@ final class ChatSession {
 
     /// The Ask bar's Stop while an answer streams: keep what arrived, mark it stopped, end the turn.
     func stopAnswer() {
-        guard isStreaming else { return }
+        // ★ Fix-up 3 (9) — also while the question still reads the library (↻ / Retry / Ask): the turn's task is cancelled.
+        guard isStreaming || pendingUser != nil else { return }
         walkAwayEndWhy = walkAwayEndWhy ?? "you pressed Stop"
         stop(.user)
     }
@@ -363,7 +364,10 @@ final class ChatSession {
 
     /// Arm the turn limit for a new turn (and clear any stop left from the last one).
     private func armTurnLimit() {
-        stopRequest = nil
+        // ★ Fix-up 3 (9) — a stop asked before the stream (Stop or the turn limit during the library read) is kept: the send
+        // then sends nothing and keeps the question with the stop's line (`bound` clears the last turn's stop at its start).
+        if !Task.isCancelled || Self.debugFx3OldValue { stopRequest = nil }
+        streamClockArmed = true   // ★ fix-up 3 (9) — the stream's own limit takes over from the turn's (`turnClock`)
         turnWatchdog?.cancel()
         let limit = AnswerCap.wallClockSeconds
         walkAwayEndWhy = nil
@@ -399,6 +403,7 @@ final class ChatSession {
     private func endTurnLimit() {
         turnWatchdog?.cancel(); turnWatchdog = nil
         turnTask = nil
+        streamClockArmed = false
     }
 
     /// ★ BUG 36 Pillar 2 — true while auto-re-attaching to a HELD Host result on
@@ -865,6 +870,7 @@ final class ChatSession {
         var cloudRecord: AnthropicClient.TurnRecord? = nil
         var cloudReads: [CloudReadEntry] = []
         do {
+            try Self.checkStoppedBeforeSending()   // ★ fix-up 3 (9) — stopped during the library read: nothing is sent
             let stream: AsyncThrowingStream<ModelRouter.ModelDelta, Error>
             if let cloudModel {
                 // Fresh-eyes review P1 #2 — the route is read again here; a Library packet built for a LOCAL model (with
@@ -2109,6 +2115,7 @@ final class ChatSession {
         var didRetryWeb = false
 
         do {
+            try Self.checkStoppedBeforeSending()   // ★ fix-up 3 (9) — stopped during the library read: nothing is sent
             // Resolve the backend once: .ollama needs its model id up front; .host resolves the
             // resident model inside the sealed turn.
             let backend: ModelRouter.AgentBackend
@@ -2728,6 +2735,7 @@ final class ChatSession {
         }
 
         do {
+            try Self.checkStoppedBeforeSending()   // ★ fix-up 3 (9) — stopped during the library read: nothing is sent
             // ★ Part K (K2) — what AirPad gathered by itself and the check catches (a first-pass pick's block, a picture of
             // one, a carried packet's entry, a carried entry picture) is left out, the rebuilt request is checked again, and
             // the rest goes; the answer says so under it. Anything the user attached or pointed at stops and asks (K3).
@@ -3972,9 +3980,30 @@ final class ChatSession {
             parked?.messages[k].walkAwayNote = note
             return
         }
-        guard let i = messages.lastIndex(where: { $0.id == messageID && $0.role == .assistant }) else { return }
+        guard let i = messages.lastIndex(where: { $0.id == messageID && $0.role == .assistant }) else {
+            // ★ Fix-up 3 (9) — a note that arrives once its chat is neither open nor parked (its turn ended and the chat was
+            // left; an old turn ended by the next turn's start, in another chat's scope): it goes on the answer in its own
+            // saved chat, never dropped and never on the chat open.
+            noteInSavedChat(messageID: messageID, note)
+            return
+        }
         messages[i].walkAwayNote = note
         flush()
+    }
+    /// The saved chat that holds `messageID` (not the one open or parked) gets the note.
+    private func noteInSavedChat(messageID: UUID, _ note: String) {
+        #if DEBUG
+        if Self.debugFx3Old { ChatBoundary.log("a note for an answer not in the open chat was dropped"); return }
+        #endif
+        guard let store, var c = store.chats.first(where: { c in c.id != liveID && c.id != parked?.chat
+                                                             && c.messages.contains { $0.id == messageID && $0.role == .assistant } }),
+              let k = c.messages.lastIndex(where: { $0.id == messageID && $0.role == .assistant }) else {
+            ChatBoundary.log("a note for an answer found in no saved chat was dropped"); return
+        }
+        c.messages[k].walkAwayNote = note
+        store.replaceMessages(c)
+        Task { await store.save() }
+        ChatBoundary.log("a note arrived after its chat was left: put on the answer in its own saved chat")
     }
 
     /// Pick-up (rule 2): the last answer stopped when the user left, or its background request failed → ask it again
@@ -4136,7 +4165,9 @@ final class ChatSession {
             // decrypt failure) must SURFACE: a silent Continue there hides a broken re-attach
             // — the exact trap that made this bug invisible in the field. Partial + Continue
             // still remain beneath the transient banner.
-            if !Self.isHeldGone(error) {
+            // ★ Fix-up 3 (9) — a resume ended by the turn limit or its chat's delete is not a failure (the partial and its
+            // Continue stay).
+            if !Self.isHeldGone(error), !(error is CancellationError), !Task.isCancelled {
                 lastError = Self.humanError(for: error)
             }
         }
@@ -4390,7 +4421,11 @@ final class ChatSession {
             store.upsert(c)
             Task { await store.save() }
         }
-        let answered = p.messages.last(where: { $0.role == .assistant }).map { $0.id != p.lastAnswerAtPark } ?? false
+        // ★ Fix-up 3 (9) — only a whole answer marks the row "New answer" (a stopped or unfinished one doesn't).
+        let answered = p.messages.last(where: { $0.role == .assistant }).map { a in
+            a.id != p.lastAnswerAtPark && (Self.debugFx3OldValue || (a.stopped == nil && a.isPartial != true
+                && !a.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && a.declined != true))
+        } ?? false
         if deleted {
             ChatReading.shared.removeChat(chat)   // what the turn noted for it after the delete goes too
             ChatBoundary.log("the answer of a chat deleted while it was written was dropped (its cost stays in Today)")
@@ -4407,6 +4442,8 @@ final class ChatSession {
         #if DEBUG
         if Self.debugS69eOld { return }   // the control: c56b07ab (parked, never cancelled)
         #endif
+        // ★ Fix-up 3 (9) — every bound call of that chat is cancelled, a held-answer resume too (it holds no `turnTask`).
+        if !Self.debugFx3OldValue { for (_, b) in boundTasks where b.chat == chat { b.task.cancel() } }
         guard runningTurnChat == chat else { return }
         walkAwayEndWhy = walkAwayEndWhy ?? "its chat was deleted"
         if stopRequest == nil { stopRequest = .user }
@@ -4431,7 +4468,7 @@ final class ChatSession {
     /// the chat before the task starts parks it like a running one).
     /// `overlaps`: the held-answer resume, which (as amend 12-28e) waits only for a turn in another chat and may run beside
     /// a turn of its own chat (a resume and an Ask in one chat: the chat is free when both are done).
-    func bound(chat asked: UUID? = nil, claimed: Bool = false, overlaps: Bool = false, _ body: @MainActor () async -> Void) async {
+    func bound(chat asked: UUID? = nil, claimed: Bool = false, overlaps: Bool = false, _ body: @escaping @MainActor () async -> Void) async {
         if turnChatID != nil { await body(); return }   // already bound (the Ask bar's `startTurn`)
         let chat = asked ?? liveID
         let main = !overlaps
@@ -4449,10 +4486,88 @@ final class ChatSession {
             runningTurnDepth += 1
             if main { runningMainTurn = true }
         }
-        await ChatTurnScope.$current.withValue(ChatTurnScope(session: ObjectIdentifier(self), chat: chat)) { await body() }
+        let scope = ChatTurnScope(session: ObjectIdentifier(self), chat: chat)
+        #if DEBUG
+        if Self.debugFx3Old {   // the control: f7096bf0 (the body run in place: no task of its own, no turn clock)
+            await ChatTurnScope.$current.withValue(scope) { await body() }
+            if main { runningMainTurn = false }
+            runningTurnDepth -= 1
+            if runningTurnDepth <= 0 { turnEnded(chat) }
+            return
+        }
+        #endif
+        // ★ Fix-up 3 (9) — every bound call runs as a task of its own, kept by its chat (`boundTasks`): Stop, the turn limit,
+        // a walk-away cut and the chat's delete reach ↻ / Retry / Continue / Load and ask and a held-answer resume as they
+        // reach an Ask (before, only `startTurn`'s task could be cancelled: those ran in the caller's bare `Task`). And the
+        // turn limit runs from the turn's first moment (`turnClock`): the library read, a model load and a resume count.
+        if main { streamClockArmed = false; stopRequest = nil }
+        let work = Task { @MainActor in await ChatTurnScope.$current.withValue(scope) { await body() } }
+        let key = UUID()
+        boundTasks[key] = (chat, work)
+        if main, !claimed { ChatTurnScope.$current.withValue(scope) { turnTask = work } }   // Stop reaches it (an Ask's is its own)
+        let clock = turnClock(scope: scope, work: work, resume: overlaps)
+        await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        clock.cancel()
+        boundTasks[key] = nil
+        if main, !claimed { ChatTurnScope.$current.withValue(scope) { if turnTask == work { turnTask = nil } } }
         if main { runningMainTurn = false }
         runningTurnDepth -= 1
         if runningTurnDepth <= 0 { turnEnded(chat) }
+    }
+
+    /// ★ Fix-up 3 (9) — the bound calls running now, by chat (a turn, and a held-answer resume beside it).
+    @ObservationIgnored var boundTasks: [UUID: (chat: UUID, task: Task<Void, Never>)] = [:]
+    /// The turn's stream has armed its own limit (`armTurnLimit`): from there the turn clock no longer counts.
+    @ObservationIgnored private var streamClockArmed = false
+
+    /// ★ Fix-up 3 (9) — the turn limit (`AnswerCap.wallClockSeconds` of running time, ticks as `armTurnLimit`'s) from a bound
+    /// call's first moment until its stream arms the stream's own limit: the library read, a model load ("Load and ask"),
+    /// Continue's request, and the whole of a held-answer resume. A plan card waiting doesn't count (nor does "Read them
+    /// all", chosen on it: the stream's limit is re-armed after it). When it's reached the call is cancelled the way Stop
+    /// cancels one, and its answer says it ran too long.
+    private func turnClock(scope: ChatTurnScope, work: Task<Void, Never>, resume: Bool) -> Task<Void, Never> {
+        Task { @MainActor [weak self] in
+            let limit = AnswerCap.wallClockSeconds
+            var ran: Double = 0
+            var last = ContinuousClock.now
+            while ran < limit {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+                let now = ContinuousClock.now
+                let d = now - last
+                last = now
+                guard let self else { return }
+                if !resume, self.streamClockArmed || self.pendingPlan != nil { continue }
+                ran += min(Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18, 2)
+            }
+            guard let self, !Task.isCancelled else { return }
+            if !resume {
+                self.walkAwayEndWhy = self.walkAwayEndWhy ?? "the turn limit (\(Int(limit)) s of running time) before the answer began"
+                if self.stopRequest == nil { self.stopRequest = .tooLong }
+            }
+            ChatBoundary.log("the turn limit stopped \(resume ? "a held-answer resume" : "a turn before its answer began (the library read, a model load or Continue's request)")")
+            #if DEBUG
+            Self.debugTurnClockStops += 1
+            #endif
+            work.cancel()
+        }
+    }
+
+    /// ★ Fix-up 3 (9) — a turn stopped before its request formed (Stop or the turn limit during the library read, its chat
+    /// deleted) sends nothing: the send paths throw here, and their catch keeps the question with the stop's line.
+    /// The control flag (`ChatFx3Old`), false in a Release build.
+    nonisolated static var debugFx3OldValue: Bool {
+        #if DEBUG
+        return UserDefaults.standard.bool(forKey: "ChatFx3Old")
+        #else
+        return false
+        #endif
+    }
+    nonisolated static func checkStoppedBeforeSending() throws {
+        #if DEBUG
+        if debugFx3OldValue { return }
+        #endif
+        try Task.checkCancellation()
     }
 
     /// The session can start a turn for `chat`: no other turn holds it (a resume of this same chat may run beside one),
@@ -4474,7 +4589,7 @@ final class ChatSession {
     /// caller that forgot is bound here, at its start, and logged (content-free) so it shows in the walk-away log. The turn
     /// funnels (`LibrarianState.groundedSend`, the offers' accepts) run through this, so a new button can't start an unbound
     /// turn.
-    func ensureBound(_ what: String, _ body: @MainActor () async -> Void) async {
+    func ensureBound(_ what: String, _ body: @escaping @MainActor () async -> Void) async {
         #if DEBUG
         if Self.debugOldEntryPaths { await body(); return }   // the control: the code before review s69
         #endif
@@ -4492,6 +4607,11 @@ final class ChatSession {
     /// Review s69e — the self-tests' control: c56b07ab's guards (the busy check, the composer cleared before the start, the
     /// pick-up taken out before its re-ask, Reconcile's cancel first, a deleted chat's turn left running).
     static var debugS69eOld: Bool { UserDefaults.standard.bool(forKey: "ChatS69eOld") }
+    /// ★ Fix-up 3 (9) — the self-tests' control: f7096bf0's chat-boundary edges (no task per bound call, no turn clock, a
+    /// stopped partial marks "New answer", a late note dropped, a deleted chat's resume left running).
+    static var debugFx3Old: Bool { UserDefaults.standard.bool(forKey: "ChatFx3Old") }
+    /// How many turns the turn clock stopped.
+    nonisolated(unsafe) static var debugTurnClockStops = 0
     /// How many turns reached `ensureBound` unbound (the app's own entry points never do).
     nonisolated(unsafe) static var debugUnboundStarts = 0
     /// Review s69e — the self-tests' stand-in for "Load and ask"'s model load (held as long as the row needs), and its offer.

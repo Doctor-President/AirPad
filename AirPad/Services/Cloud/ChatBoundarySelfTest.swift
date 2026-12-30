@@ -64,6 +64,7 @@ enum ChatBoundarySelfTest {
             await s69eRows(store: store, t: t)   // ★ Review s69e
             #endif
             await doubleRegenerate(store: store, t: t)
+            await fx3Rows(store: store, t: t)   // ★ fix-up 3 (9) — the chat-boundary edges (ChatBoundaryFx3SelfTest.swift)
         }
         await continuationRow(store: store, t: t)
         await continuationForeignRow(store: store, t: t)
@@ -330,11 +331,14 @@ enum ChatBoundarySelfTest {
         var stray2 = M(role: .assistant, text: "QZSTRAY2 an answer from a chat that no longer exists.")
         stray2.walkAwayNote = WalkAway.calledBackNote(cost: "about $0.01")
         chats.upsert(Chat(id: cID, title: "QZCHARLIE chat", createdAt: now, updatedAt: now, messages: [bQ1, bA1, stray2, bQ2, bA2]))
+        // ★ Fix-up 3 (9) — what the older build wrote: the stray's question (in a chat since deleted) noted where it landed.
+        ChatReading.shared.noteAnswer(chat: cID, question: UUID(), answer: stray2.id, marks: [:])
         if let c = chats.chats.first(where: { $0.id == cID }) { session.load(c) }
         let o2 = ChatStrays.origin(of: stray2.id, in: cID, store: chats)
+        let offered2 = ChatStrays.strays(session.messages, chat: cID) == [stray2.id]
         ChatStrays.remove(stray2.id, from: session)
         t.row("repair · with no chat to go home to, only \"\(ChatStrays.removeLabel)\" is offered; it removes just that answer",
-              o2 == nil && session.messages.map(\.id) == [bQ1.id, bA1.id, bQ2.id, bA2.id])
+              offered2 && o2 == nil && session.messages.map(\.id) == [bQ1.id, bA1.id, bQ2.id, bA2.id])
         session.startNew()
         for id in [aID, bID, cID] { chats.delete(id: id) }
     }

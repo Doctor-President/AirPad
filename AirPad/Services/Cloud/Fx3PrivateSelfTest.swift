@@ -445,6 +445,100 @@ extension ChatRemembersSelfTest {
             chats.delete(id: cid); ChatReading.shared.removeChat(cid)
         }
 
+        // ── Review round 2 (R2-3…R2-5; each control: `Fx3Review2Old`, the code of ecf90719) ──
+        func code2<T>(_ body: () async -> T) async -> T {
+            d.set(true, forKey: "Fx3Review2Old"); defer { d.removeObject(forKey: "Fx3Review2Old") }
+            return await body()
+        }
+        func modelTexts(_ ms: [ChatSession.Message]) -> String { flat(ms.compactMap(\.modelText).joined(separator: " ")) }
+        for old in [false, true] {
+            // R2-3 · an entry marked Private while a ↻ waits: the exchange put back on give-back is cut before it is saved.
+            let chat = await readChat()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            let carriedB = modelTexts(chat.messages).contains(b.probe)
+            AnthropicClient.debugBodies = []
+            let run3 = { () async -> (Bool, Bool, Int) in
+                await chat.regenerateLast()
+                let held = chat.questionWaitsForNotice
+                setPrivate(b.node.id, true)   // marked while the question waits (the exchange is out of the chat)
+                chat.answerPrivateNotice(.cancel)
+                return (held, modelTexts(chat.messages).contains(b.probe), chat.messages.count)
+            }
+            let restored = old ? await code2(run3) : await run3()
+            if old {
+                t.row("R2-3 · control (ecf90719): the put-back exchange still carries the just-marked entry's text in its saved packet",
+                      restored.0 && restored.1, "held \(restored.0) · its text in the packets \(restored.1)")
+            } else {
+                t.row("R2-3 · marked Private while a ↻ waits, then given back: the exchange is back and cut (its text in no saved packet; it was there before)",
+                      carriedB && restored.0 && !restored.1 && restored.2 == 4 && AnthropicClient.debugBodies.isEmpty,
+                      "before: its text in the packets \(carriedB) · held \(restored.0) · after: \(restored.1) · rows \(restored.2)")
+            }
+            setPrivate(b.node.id, false); setPrivate(a.node.id, false)
+        }
+        for old in [false, true] {
+            // R2-4 · ↻, then the chat is left before the re-ask reaches the notice: the exchange goes back into its own saved chat.
+            let chats = ChatStore(); await chats.loadIfNeeded()
+            let chat = newChat(); chat.store = chats
+            await ask("Summarise \u{201C}\(a.node.title)\u{201D} in two lines.", chat)
+            await ask("Now summarise \u{201C}\(b.node.title)\u{201D} in two lines.", chat)
+            chat.flush()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            let aID = chat.id, beforeIDs = chat.messages.map(\.id)
+            AnthropicClient.debugBodies = []
+            d.set(1.5, forKey: "WalkAwayProbePrepDelay")
+            let run4 = { () async -> [UUID] in
+                let turn = Task { await chat.regenerateLast() }
+                try? await Task.sleep(for: .milliseconds(500))
+                chat.startNew()   // left while the re-ask still prepares
+                await turn.value
+                try? await Task.sleep(for: .milliseconds(600))
+                return chats.chats.first { $0.id == aID }?.messages.map(\.id) ?? []
+            }
+            let saved = old ? await code2(run4) : await run4()
+            d.removeObject(forKey: "WalkAwayProbePrepDelay")
+            if old {
+                t.row("R2-4 · control (ecf90719): the left chat lost the exchange the ↻ took out", saved.count < beforeIDs.count,
+                      "saved rows \(saved.count)/\(beforeIDs.count)")
+            } else {
+                t.row("R2-4 · ↻ then the chat left before the notice check: its saved chat has the exchange back, nothing sent, no question waiting",
+                      saved == beforeIDs && AnthropicClient.debugBodies.isEmpty && !chat.questionWaitsForNotice,
+                      "saved rows \(saved.count)/\(beforeIDs.count) · requests \(AnthropicClient.debugBodies.count)")
+            }
+            chats.delete(id: aID); ChatReading.shared.removeChat(aID)
+            setPrivate(a.node.id, false)
+        }
+        do {
+            // R2-5 · ↻'s "without the library" choice goes with the held question: dropped on give-back, kept for Keep going.
+            let chat = await readChat()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            chat.pendingWithoutLibrary = true   // as ↻ of a question sent with "Ask without them" sets it
+            await ask("QZ5 Which came first?", chat)
+            let held = chat.questionWaitsForNotice
+            chat.answerPrivateNotice(.cancel)
+            let afterGiveBack = chat.pendingWithoutLibrary
+            chat.pendingWithoutLibrary = true
+            await ask("QZ5 Which came first?", chat)
+            ChatCopies.choose(chat, entry: a.node.id, remove: false)
+            let before = chat.messages.count
+            chat.answerPrivateNotice(.keepGoing)
+            let forResend = chat.pendingWithoutLibrary
+            await waitAnswered(chat, after: before)
+            t.row("R2-5 · ↻'s \"without the library\" choice: dropped when the held question is given back, kept for its Keep going re-send",
+                  held && !afterGiveBack && forResend && !chat.pendingWithoutLibrary, "after give-back \(afterGiveBack) · for the re-send \(forResend)")
+            setPrivate(a.node.id, false)
+            let chat2 = await readChat()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat2, store: store)
+            let oldLeft = await code2 { () async -> Bool in
+                chat2.pendingWithoutLibrary = true
+                await ask("QZ5 Which came first?", chat2)
+                chat2.answerPrivateNotice(.cancel)
+                return chat2.pendingWithoutLibrary
+            }
+            t.row("R2-5 · control (ecf90719): given back, the choice stayed set for the next question", oldLeft)
+            chat2.pendingWithoutLibrary = false
+            setPrivate(a.node.id, false)
+        }
+
         // ── 2.3 · a four-turn Claude chat: requests, the line's sums, the prefix ──
         do {
             let chat = newChat()

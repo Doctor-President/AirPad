@@ -767,7 +767,14 @@ final class LibrarianState {
                 if auto {
                     for e in unanswered { ChatCopies.choose(chat, entry: e, remove: false) }
                 } else if chat.inParkedTurn {
-                    chat.clearReaskRemoved()
+                    // R2-4 — a re-ask's exchange goes back into its own chat (and is cut as that chat is); R2-5 — ↻'s choice goes.
+                    chat.restoreReaskRemoved()
+                    ChatCopies.sweep(chat, store: store)
+                    #if DEBUG
+                    if !ChatSession.debugFx3Review2Old { _ = chat.takePendingWithoutLibrary() }
+                    #else
+                    _ = chat.takePendingWithoutLibrary()
+                    #endif
                     return   // the chat was left before its question got here: nothing is sent, and no card in another chat
                 } else {
                     chat.holdForNotice(query, entries: unanswered,
@@ -783,6 +790,10 @@ final class LibrarianState {
                                            // ★ Review fix (fx3 #4) — words already typed stay: the question goes after them, on a new line.
                                            let typed = self.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
                                            if typed.isEmpty { self.inputText = q } else if typed != q.trimmingCharacters(in: .whitespacesAndNewlines) { self.inputText += "\n" + q }
+                                       },
+                                       sweep: { [weak chat] in   // R2-3 — a restored exchange is cut as the chat is
+                                           guard let chat else { return }
+                                           ChatCopies.sweep(chat, store: store)
                                        })
                     return
                 }

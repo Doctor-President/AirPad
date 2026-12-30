@@ -66,7 +66,7 @@ enum ChatCopy {
             }
         }
         if session.isStreaming || session.pendingUser != nil { out.append(stillWriting) }
-        return out.joined(separator: "\n\n") + "\n"
+        return redact(out.joined(separator: "\n\n"), titles: privacy.titles) + "\n"
     }
 
     /// Put it on the clipboard (nothing else: no log, no network).
@@ -162,6 +162,24 @@ enum ChatCopy {
         }
         if m.isPartial == true { u.append(session.isResuming && m.id == session.messages.last?.id ? "Resuming…" : "Stopped early") }
         return u
+    }
+
+    /// ★ Review round 2 (T, 1.7: Copy chat never includes a Private entry's name) — every line (the chat's title, each
+    /// question as typed, each answer, every line under it): each whole, case-insensitive occurrence of a Private entry's
+    /// title becomes `privateName` — longest titles first; whole titles only (not inside a longer word).
+    static let privateName = "an entry marked Private"   // DRAFT (T's to rule)
+    static func redact(_ text: String, titles: Set<String>) -> String {
+        #if DEBUG
+        if ChatSession.debugFx3Review2Old { return text }
+        #endif
+        var out = text
+        for t in titles.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }).filter({ !$0.isEmpty }).sorted(by: { $0.count > $1.count }) {
+            let pattern = "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: t) + "(?![\\p{L}\\p{N}])"
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out),
+                                              withTemplate: NSRegularExpression.escapedTemplate(for: privateName))
+        }
+        return out
     }
 
     /// DRAFT wording (T's to rule): "1 entry marked Private" / "2 entries marked Private".

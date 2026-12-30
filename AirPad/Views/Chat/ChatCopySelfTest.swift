@@ -20,7 +20,8 @@ enum ChatCopySelfTest {
         let chats = ChatStore(); await chats.loadIfNeeded()
         let session = ChatSession(); session.store = chats
         let chatID = UUID(), other = UUID(), now = Date()
-        let privateEntry = store.nodes.first { !$0.isMeta }
+        // Entries with titles of three words or more (a common one-word title would also be taken out of the fixture's words).
+        let privateEntry = store.nodes.first { !$0.isMeta && $0.title.split(separator: " ").count >= 3 } ?? store.nodes.first { !$0.isMeta }
         let privateTitle = "QZPRIVATETITLE"
         // 1 · a library answer (its packet hidden in modelText, its system prompt)
         var q1 = M(role: .user, text: "QZC-Q1 what do the entries say about tides?", modelText: "QZPACKET the hidden reading packet", systemPrompt: "QZSYSTEM the prompt")
@@ -53,7 +54,7 @@ enum ChatCopySelfTest {
         // marked: the store's mark) and one Private THEN (the entry this chat's check left out, above). Its receipt names the
         // first, its "What it read" and sources name both. 7 · an answer whose receipt carries an older title of the entry
         // marked now (the chat's reading record has its id).
-        let nonMeta = store.nodes.filter { !$0.isMeta && !$0.title.isEmpty }
+        let nonMeta = store.nodes.filter { !$0.isMeta && $0.title.split(separator: " ").count >= 3 }
         let thenEntry = privateEntry
         var nowEntry = nonMeta.first { $0.id != thenEntry?.id && !$0.isPrivate && $0.title != thenEntry?.title }
         let nowTitle = nowEntry?.title ?? "QZNOWTITLE", thenTitle = thenEntry.map { $0.title.isEmpty ? privateTitle : $0.title } ?? privateTitle
@@ -66,7 +67,12 @@ enum ChatCopySelfTest {
         let q7 = M(role: .user, text: "QZC-Q7 and the older one?")
         var a7 = M(role: .assistant, text: "QZC-A7 It lists the heights.", readReceipt: .init(readInFull: 1, skimmed: 0, partial: false, readTitles: ["QZOLDNAME of the entry"]))
         a7.provenance = a1.provenance
-        let msgs = [q1, a1, q2, row2, a2, q3, a3, q4, a4, q5, a5, app, foreign, q6, a6, q7, a7]
+        // ★ Review round 2 · 8 · his own typed question names the entry marked now; the answer quotes the entry Private then
+        // (in capitals: the match ignores case).
+        let q8 = M(role: .user, text: "QZC-Q8 What does my entry \u{201C}\(nowTitle)\u{201D} say?")
+        var a8 = M(role: .assistant, text: "QZC-A8 It is the one called \(thenTitle.uppercased()), and it is short.")
+        a8.provenance = a3.provenance
+        let msgs = [q1, a1, q2, row2, a2, q3, a3, q4, a4, q5, a5, app, foreign, q6, a6, q7, a7, q8, a8]
         chats.upsert(Chat(id: chatID, title: "QZC chat", createdAt: now, updatedAt: now, messages: msgs))
         ChatReading.shared.noteAnswer(chat: chatID, question: q3.id, answer: a3.id, marks: [:])
         ChatReading.shared.noteLeftOut(chat: chatID, question: q3.id, entries: [privateEntry?.id ?? "qz-private"])
@@ -95,7 +101,7 @@ enum ChatCopySelfTest {
         row("it goes to the clipboard as the Markdown of the chat", text == md && text.hasPrefix("# QZC chat"), "\(text.count) chars")
         // every turn, in order, exactly once
         let markers = ["QZC-Q1", "QZC-A1", "QZC-Q2", "QZWORDS", "QZC-A2", "QZC-Q3", "QZC-A3", "QZC-Q4", "QZC-A4", "QZC-Q5", "QZC-A5", "QZC-APP",
-                       "QZC-Q6", "QZC-A6", "QZC-Q7", "QZC-A7"]
+                       "QZC-Q6", "QZC-A6", "QZC-Q7", "QZC-A7", "QZC-Q8", "QZC-A8"]
         let counts = markers.map { text.components(separatedBy: $0).count - 1 }
         let positions = markers.compactMap { text.range(of: $0)?.lowerBound }
         row("every question, search row and answer is there exactly once, in the chat's order",
@@ -144,6 +150,24 @@ enum ChatCopySelfTest {
             a6Block.contains("What it read (3 entries): QZPUBREAD Open notes; " + ChatCopy.privateCount(2)))
         row("its sources keep the other by name and say the Private ones without a name",
             a6Block.contains("Sources: [1] \(PrivateLeftOutLine.unknownEntry); [2] \(PrivateLeftOutLine.unknownEntry); [3] QZPUBSRC Open notes"))
+        // ★ Review round 2 — the name in his own words, an answer, the chat's title: whole titles, any case; not inside a word.
+        row("his typed question naming a Private entry says \"\(ChatCopy.privateName)\" instead (control: the old copy kept it as typed)",
+            text.contains("QZC-Q8 What does my entry \u{201C}\(ChatCopy.privateName)\u{201D} say?")
+              && unchecked.contains("QZC-Q8 What does my entry \u{201C}\(nowTitle)\u{201D} say?"))
+        row("an answer quoting a Private entry's title (in another case) says \"\(ChatCopy.privateName)\" instead",
+            text.contains("QZC-A8 It is the one called \(ChatCopy.privateName), and it is short.") && unchecked.contains(thenTitle.uppercased()))
+        let oneWord = ChatCopy.markdown(session, privacy: ChatCopy.Privacy(ids: [], titles: ["Tide"]))
+        row("a one-word title is matched as a whole word only (\"Tides\" stays, \"Tide\" goes)",
+            oneWord.contains("QZC-A1 Tides follow the moon") && oneWord.contains("[1] QZSRC \(ChatCopy.privateName) notes")
+              && oneWord.range(of: "(?<![\\p{L}])Tide(?![\\p{L}])", options: [.regularExpression, .caseInsensitive]) == nil)
+        let titled = ChatSession(); titled.store = chats
+        let titledID = UUID()
+        chats.upsert(Chat(id: titledID, title: "QZT about \(nowTitle)", createdAt: now, updatedAt: now, messages: [M(role: .user, text: "QZT question")]))
+        if let tc = chats.chats.first(where: { $0.id == titledID }) { titled.load(tc) }
+        let titledMD = ChatCopy.markdown(titled, store: store)
+        row("the chat's title line naming a Private entry says \"\(ChatCopy.privateName)\" instead",
+            titledMD.hasPrefix("# QZT about \(ChatCopy.privateName)\n") && !titledMD.contains(nowTitle), String(titledMD.prefix(80)))
+        titled.startNew(); chats.delete(id: titledID)
         if var n = nowEntry { n.isPrivate = false; await store.updateNode(n) }
         // nothing logged
         let walkLogAfter = WalkAway.logLines.joined(separator: "\n")

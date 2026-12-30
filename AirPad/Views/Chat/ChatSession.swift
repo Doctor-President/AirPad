@@ -338,15 +338,40 @@ final class ChatSession {
     @ObservationIgnored private var heldRestore: ReaskRemoved?
     /// The re-asked question went past the notice (or was not held): what the re-ask took out stays out.
     func clearReaskRemoved() { reaskRemoved = nil }
+    /// ★ Review fix R2-4 — the chat was left before the re-ask got to the notice (nothing sent): what it took out goes back
+    /// into its own chat (called in the turn's scope, so `messages` are that chat's), as a give-back does.
+    func restoreReaskRemoved() {
+        defer { reaskRemoved = nil }
+        #if DEBUG
+        if Self.debugFx3Review2Old { return }
+        #endif
+        guard let r = reaskRemoved, !messages.contains(where: { !r.before.contains($0.id) }) else { return }
+        messages.append(contentsOf: r.removed)
+        WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the re-ask's chat was left before the notice: its answer stays")
+    }
+    /// ★ Review fix R2-3 — the chat's own sweep, run on a restored exchange before it is saved (it was out of the chat while
+    /// the question waited, so a Private mark made then didn't cut it). Set with the hold.
+    @ObservationIgnored private var noticeSweep: (() -> Void)?
+    /// ★ Review fix R2-5 — ↻'s "without the library" choice (`pendingWithoutLibrary`) goes with the held question: it is the
+    /// re-send's, and a give-back drops it (before: it stayed set, and the next question went without the library).
+    @ObservationIgnored private var heldWithoutLibrary = false
     private func noteReaskRemoving(_ range: PartialRangeFrom<Int>) {
         let start = range.lowerBound
         reaskRemoved = ReaskRemoved(question: messages[start].text, removed: Array(messages[range]), before: Set(messages[..<start].map(\.id)))
     }
-    func holdForNotice(_ question: String, entries: [String], resend: @escaping (String) -> Bool, giveBack: @escaping (String) -> Void) {
+    func holdForNotice(_ question: String, entries: [String], resend: @escaping (String) -> Bool, giveBack: @escaping (String) -> Void,
+                       sweep: (() -> Void)? = nil) {
         if let old = heldForNotice?.question, old != question { noticeGiveBack?(old) }
         heldForNotice = (question, entries)
         noticeResend = resend
         noticeGiveBack = giveBack
+        noticeSweep = sweep
+        #if DEBUG
+        let takesChoice = !Self.debugFx3Review2Old
+        #else
+        let takesChoice = true
+        #endif
+        if takesChoice { heldWithoutLibrary = takePendingWithoutLibrary() }
         let trim = { (t: String) in t.trimmingCharacters(in: .whitespacesAndNewlines) }
         heldRestore = reaskRemoved.flatMap { trim($0.question) == trim(question) ? $0 : nil }
         reaskRemoved = nil
@@ -354,7 +379,9 @@ final class ChatSession {
     }
     func answerPrivateNotice(_ choice: NoticeChoice) {
         guard let held = heldForNotice else { return }
-        let resend = noticeResend, giveBack = noticeGiveBack, restore = heldRestore
+        let resend = noticeResend, giveBack = noticeGiveBack, restore = heldRestore, sweep = noticeSweep
+        let withoutLibrary = heldWithoutLibrary
+        noticeSweep = nil; heldWithoutLibrary = false
         #if DEBUG
         if Self.debugFx3ReviewOld {   // the control: the code before review fix fx3 #3/#4
             heldForNotice = nil; noticeResend = nil; noticeGiveBack = nil; heldRestore = nil
@@ -367,8 +394,10 @@ final class ChatSession {
             // question stays held, its card stays, and Keep going can be tapped again once that turn ends.
             reaskRemoved = restore   // a re-send held again keeps what the re-ask took out
             heldForNotice = nil; noticeResend = nil; noticeGiveBack = nil; heldRestore = nil
+            pendingWithoutLibrary = withoutLibrary   // R2-5 — the re-send keeps ↻'s choice
             guard resend?(held.question) == true else {
                 heldForNotice = held; noticeResend = resend; noticeGiveBack = giveBack; heldRestore = restore; reaskRemoved = nil
+                noticeSweep = sweep; heldWithoutLibrary = withoutLibrary; pendingWithoutLibrary = false
                 WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the waiting question could not go yet (a turn runs): still held")
                 return
             }
@@ -380,6 +409,10 @@ final class ChatSession {
         if let r = restore, !messages.contains(where: { !r.before.contains($0.id) }) {
             messages.append(contentsOf: r.removed)
             WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the waiting re-ask was not sent: its answer stays")
+            #if DEBUG
+            if Self.debugFx3Review2Old { return }
+            #endif
+            sweep?()   // R2-3 — cut like the rest of the chat before it is saved (callers flush next)
             return
         }
         WalkAway.log("private notice: chat \(id.uuidString.prefix(8)) · the waiting question went back to the field")
@@ -4643,6 +4676,8 @@ final class ChatSession {
         return read
     }
     #if DEBUG
+    /// Review round 2 (R2-1…R2-5) — the control flag (`Fx3Review2Old`): the code of ecf90719, for their rows.
+    nonisolated static var debugFx3Review2Old: Bool { UserDefaults.standard.bool(forKey: "Fx3Review2Old") }
     /// Review fixes fx3 #3–#6 — the control flag (`Fx3ReviewOld`): the code before those fixes, for their self-test rows.
     nonisolated static var debugFx3ReviewOld: Bool { UserDefaults.standard.bool(forKey: "Fx3ReviewOld") }
     #endif

@@ -5,9 +5,11 @@ import Foundation
 /// stand-in, `scripts/cloud/standin.py`): Sample Library entries only, never a real key.
 ///   1.3   an entry the chat read, marked Private then un-marked, is out of the bar until it is read again; the bar equals
 ///         the entries whose text the next request carries (bytes), with the old count as the control.
-///   2.1   the Private notice: shown before anything is left out; a question asked before it reached the screen waits for
-///         the choice (nothing sent); Keep going sends with the leave-out; Start a new chat sends nothing and gives the
-///         question back; a notice already shown doesn't hold (control); un-mark clears it and a re-mark asks again.
+///   2.1   the Private notice: shown before anything is left out; a question asked before it is ANSWERED is held for the
+///         choice (nothing sent, the one-answer slot free); Keep going sends with the leave-out; Start a new chat sends
+///         nothing and gives the question back; an answered notice doesn't hold (control); un-mark clears it and a re-mark
+///         asks again. Notice fix: an entry the leave-out finds only through inFront / citations / the ledger has its notice
+///         and holds the question (control: the old test found nothing); noteToolReads adds.
 ///   2.2   after the leave-out the request still carries the naming rule (opening), every held entry's title, and now the
 ///         rule again in the held block's heading (bytes).
 ///   2.3   a four-turn Claude chat: what each turn sends, which requests the line sums, whether the prefix holds (bytes and
@@ -100,11 +102,17 @@ extension ChatRemembersSelfTest {
             await ask("Now summarise \u{201C}\(b.node.title)\u{201D} in two lines.", chat)
             return chat
         }
-        func waitTurn(_ task: Task<Void, Never>, _ chat: ChatSession, secs: Double) async -> Bool {
+        /// The held question's resend runs as a new Ask (`startAsk`): wait until that turn is over.
+        func waitAnswered(_ chat: ChatSession, after count: Int, secs: Double = 90) async {
             let t0 = Date()
-            while Date().timeIntervalSince(t0) < secs { if chat.questionWaitsForNotice { return true }; try? await Task.sleep(for: .milliseconds(100)) }
-            return chat.questionWaitsForNotice
+            while Date().timeIntervalSince(t0) < secs {
+                try? await Task.sleep(for: .milliseconds(200))
+                if chat.messages.count > count, chat.messages.last?.role == .assistant, !chat.isStreaming, chat.runningTurnChat == nil { break }
+            }
+            try? await Task.sleep(for: .milliseconds(300))
         }
+        /// The slot is free: no turn runs, and a turn could start in this chat now (another chat would not be refused).
+        func slotFree(_ chat: ChatSession) -> Bool { chat.runningTurnChat == nil && !chat.runningMainTurn && chat.canStartTurnNow(newChat: true) }
         do {
             let chat = await readChat()
             setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
@@ -112,27 +120,36 @@ extension ChatRemembersSelfTest {
             let cost = ChatCopies.leaveOut(chat, entry: a.node.id)
             let text = ChatCopies.privateNoticeText(left: cost.left, total: cost.total)
             t.row("2.1 · marked Private: the notice is pending for that entry and says what Claude stops seeing (\(cost.left) of \(cost.total) messages) before anything is left out",
-                  state == "pending" && ChatCopies.pending(chat.id, store: store).map(\.id) == [a.node.id] && cost.left > 0
-                    && ChatCopies.unshownLeaveOut(chat, store: store) == [a.node.id] && text.contains("Claude won't see"),
+                  state == "pending" && ChatCopies.pending(chat, store: store).map(\.id) == [a.node.id] && cost.left > 0
+                    && ChatCopies.unansweredLeaveOut(chat, store: store) == [a.node.id] && text.contains("Claude won't see"),
                   "state \(state ?? "nil") · \(text)")
-            // A question before the notice reached the screen: it waits; nothing is sent.
+            // A question before the notice is answered: held on the chat; nothing is sent; the turn is over at once.
             AnthropicClient.debugBodies = []
             let before = chat.messages.count
             let q = "What else do they have in common?"
-            let task = Task { await ask(q, chat) }
-            let waited = await waitTurn(task, chat, secs: 5)
+            await ask(q, chat)
             let sentWhileWaiting = AnthropicClient.debugBodies.count
-            t.row("2.1 · a question asked before the notice was on screen waits for the choice: no request, no question added",
-                  waited && sentWhileWaiting == 0 && chat.messages.count == before, "waiting \(waited) · requests \(sentWhileWaiting)")
+            t.row("2.1 · a question asked before the notice is answered is held for the choice: no request, no question added",
+                  chat.questionWaitsForNotice && chat.heldForNotice?.question == q && chat.heldForNotice?.entries == [a.node.id]
+                    && sentWhileWaiting == 0 && chat.messages.count == before,
+                  "held \(chat.questionWaitsForNotice) · requests \(sentWhileWaiting)")
+            t.row("2.1 · and it doesn't hold the one-answer slot while it waits (no \"Still answering in …\" for another chat)",
+                  slotFree(chat), "running \(chat.runningTurnChat?.uuidString.prefix(8) ?? "none") · main \(chat.runningMainTurn)")
+            t.row("2.1 · nothing relies on the notice having been on screen: an old \"shown\" state still holds a question",
+                  { ChatReading.shared.setNotice(chat: chat.id, entry: a.node.id, state: "shown")
+                    let held = ChatCopies.unansweredLeaveOut(chat, store: store) == [a.node.id]
+                    ChatReading.shared.setNotice(chat: chat.id, entry: a.node.id, state: "pending")
+                    return held }())
             ChatCopies.choose(chat, entry: a.node.id, remove: false)   // the Keep going button
             chat.answerPrivateNotice(.keepGoing)
-            await task.value
+            await waitAnswered(chat, after: before)
             let sent = bodies()
             let answer = chat.messages.last { $0.role == .assistant }
             let info = answer.flatMap { CloudLedger.shared.answer($0.id) }
             t.row("2.1 · Keep going: the question goes, with the leave-out the notice named (the earlier messages out, no word of the entry)",
                   !sent.isEmpty && (info?.droppedHistoryTurns ?? 0) > 0 && sent.allSatisfy { !has($0, a.probe) && !allText($0).contains(a.node.title) }
-                    && ChatReading.shared.record(chat.id)?.notices?[a.node.id] == "kept",
+                    && ChatReading.shared.record(chat.id)?.notices?[a.node.id] == "kept" && !chat.questionWaitsForNotice
+                    && chat.messages.contains { $0.role == .user && $0.text == q },
                   "\(sent.count) request(s) · left out \(info?.droppedHistoryTurns ?? -1) messages")
             // ── 2.2 · after the leave-out: the naming rule and every held entry's title in the bytes ──
             if let first = sent.first {
@@ -149,25 +166,23 @@ extension ChatRemembersSelfTest {
             // Un-mark: the notice clears; marked again: it asks again (T's A6b).
             setPrivate(a.node.id, false); ChatCopies.sweep(chat, store: store)
             let cleared = ChatReading.shared.record(chat.id)?.notices?[a.node.id]
-            let pendAfterUnmark = ChatCopies.pending(chat.id, store: store)
+            let pendAfterUnmark = ChatCopies.pending(chat, store: store)
             setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
             let again = ChatReading.shared.record(chat.id)?.notices?[a.node.id]
             t.row("2.1 · un-marked: the notice goes; marked Private again: it asks again (before: \"kept\" stayed and the re-mark showed nothing)",
-                  cleared == "cleared" && pendAfterUnmark.isEmpty && again == "pending" && ChatCopies.pending(chat.id, store: store).map(\.id) == [a.node.id],
+                  cleared == "cleared" && pendAfterUnmark.isEmpty && again == "pending" && ChatCopies.pending(chat, store: store).map(\.id) == [a.node.id],
                   "after un-mark \(cleared ?? "nil") · after re-mark \(again ?? "nil")")
             setPrivate(a.node.id, false)
         }
         do {
-            // Control: a notice already on screen doesn't hold the question.
+            // Control: a notice already answered (Keep going) doesn't hold the question.
             let chat = await readChat()
             setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
-            ChatCopies.markShown(chat.id, entry: a.node.id)
+            ChatCopies.choose(chat, entry: a.node.id, remove: false)
             AnthropicClient.debugBodies = []
-            let task = Task { await ask("What else do they have in common?", chat) }
-            let waited = await waitTurn(task, chat, secs: 1.5)
-            await task.value
-            t.row("2.1 · control: the notice already on screen (shown) — the question goes at once, with the leave-out",
-                  !waited && !bodies().isEmpty, "waited \(waited) · requests \(bodies().count)")
+            await ask("What else do they have in common?", chat)
+            t.row("2.1 · control: the notice already answered (Keep going) — the question goes at once, with the leave-out",
+                  !chat.questionWaitsForNotice && !bodies().isEmpty, "held \(chat.questionWaitsForNotice) · requests \(bodies().count)")
             setPrivate(a.node.id, false)
         }
         do {
@@ -177,17 +192,62 @@ extension ChatRemembersSelfTest {
             AnthropicClient.debugBodies = []
             lib.inputText = ""
             let q = "Anything they disagree on?"
-            let task = Chat0Turn.start(chat) { await ask(q, chat) }
-            let waited = await waitTurn(task, chat, secs: 5)
+            await ask(q, chat)
+            let waited = chat.questionWaitsForNotice
             let oldID = chat.id
-            chat.startNew()
-            await task.value
+            chat.startNew()   // the notice's Start a new chat (leaving the chat does the same)
             try? await Task.sleep(for: .milliseconds(300))
             t.row("2.1 · Start a new chat while a question waits: nothing is sent, a new chat opens, the question is back in the field",
-                  waited && AnthropicClient.debugBodies.isEmpty && chat.id != oldID && lib.inputText == q,
+                  waited && AnthropicClient.debugBodies.isEmpty && chat.id != oldID && lib.inputText == q && !chat.questionWaitsForNotice,
                   "waited \(waited) · requests \(AnthropicClient.debugBodies.count) · field \"\(lib.inputText)\"")
             lib.inputText = ""
             setPrivate(a.node.id, false)
+        }
+        // ── 2.1 · notice fix: T's A6 — an entry the leave-out finds but the record's reads don't (one test, two uses) ──
+        // The chat's record loses the entry from its reads and tool reads (as a second write could), keeping `inFront` and
+        // the first answer's citation (E1); then only the answers' citations and the ledger (E2). Control: the notice's
+        // test before this fix (the record's reads and tool reads) finds nothing while the leave-out leaves messages out.
+        for variant in ["E1 inFront + citation", "E2 citation + ledger only"] {
+            let chat = await readChat()
+            guard var r = ChatReading.shared.record(chat.id) else { t.row("2.1 · \(variant): a record", false); continue }
+            for i in r.questions.indices {
+                r.questions[i].reads.removeAll { $0.id == a.node.id }
+                if r.questions[i].toolReads != nil { r.questions[i].toolReads!.removeAll { $0.id == a.node.id } }
+                if variant.hasPrefix("E2") { r.questions[i].inFront?.removeAll { $0 == a.node.id } }
+            }
+            ChatReading.shared.debugReplace(Array(ChatReading.shared.records.values.filter { $0.id != r.id }) + [r])
+            let cites = chat.messages.contains { m in m.role == .assistant && (m.citations ?? []).contains { $0.nodeID == a.node.id } }
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            let rec = ChatReading.shared.record(chat.id)!
+            let oldTest = rec.questions.contains { q in (q.reads + (q.toolReads ?? [])).contains { $0.id == a.node.id } }
+            let leaves = ChatSession.claudePrivateExchanges(chat.messages.filter { $0.role != .activity }, record: rec,
+                                                            privateIDs: [a.node.id], ledger: CloudLedger.shared).count
+            let via = ChatCopies.privateTouch(rec, messages: chat.messages, nodes: Dictionary(store.nodes.map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })).entries[a.node.id] ?? []
+            t.row("2.1 · \(variant): control — the notice's old test (reads, tool reads) finds nothing while the leave-out leaves \(leaves) message(s) out (T's A6)",
+                  !oldTest && leaves > 0, "old test \(oldTest) · leave-out \(leaves) · first answer cites it \(cites)")
+            t.row("2.1 · \(variant): the notice is pending for it, found by the leave-out's own test (\(via.sorted().joined(separator: "+")))",
+                  rec.notices?[a.node.id] == "pending" && ChatCopies.pending(chat, store: store).map(\.id) == [a.node.id]
+                    && ChatCopies.unansweredLeaveOut(chat, store: store) == [a.node.id] && !via.isEmpty,
+                  "state \(rec.notices?[a.node.id] ?? "nil")")
+            AnthropicClient.debugBodies = []
+            let before = chat.messages.count
+            await ask("What else do they have in common?", chat)
+            t.row("2.1 · \(variant): a question waits for the choice; nothing sent",
+                  chat.questionWaitsForNotice && AnthropicClient.debugBodies.isEmpty && chat.messages.count == before && slotFree(chat),
+                  "held \(chat.questionWaitsForNotice) · requests \(AnthropicClient.debugBodies.count)")
+            chat.answerPrivateNotice(.cancel)
+            setPrivate(a.node.id, false)
+        }
+        do {
+            // noteToolReads adds (a second write for the same question kept only what it could number: it replaced).
+            let cid = UUID(), qid = UUID()
+            func rd(_ id: String, _ n: Int) -> ChatReadingRecord.Read { .init(id: id, whole: true, n: n, at: 0, mod: nil) }
+            ChatReading.shared.noteToolReads(chat: cid, question: qid, reads: [rd(a.node.id, 1), rd(b.node.id, 2)])
+            ChatReading.shared.noteToolReads(chat: cid, question: qid, reads: [rd(b.node.id, 5)])
+            let tr = ChatReading.shared.record(cid)?.question(qid)?.toolReads ?? []
+            t.row("2.1 · noteToolReads adds instead of replacing (a later write with fewer reads keeps the first's; a repeated read is updated)",
+                  Set(tr.map(\.id)) == [a.node.id, b.node.id] && tr.first { $0.id == b.node.id }?.n == 5, "\(tr.map { "\($0.id.prefix(4)):\($0.n ?? -1)" })")
+            ChatReading.shared.removeChat(cid)
         }
 
         // ── 2.3 · a four-turn Claude chat: requests, the line's sums, the prefix ──

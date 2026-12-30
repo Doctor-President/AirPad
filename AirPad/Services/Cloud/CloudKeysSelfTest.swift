@@ -17,6 +17,7 @@ import Foundation
 /// `searchcards`: Part E (s68) — Claude's search_library also searches the card catalog; a Private card never is.
 /// `s68i`: T's check step 13 — a Private entry the selection would have sent or listed shows the left-out line (stand-in).
 /// `a28h`: amend 12-28h — a Private entry his message names: Claude is told a count; one only listed: not told (stand-in).
+/// `fx3p`: fix-up 3 (builder private) — items 1.3, 2.1, 2.2, 2.3, 6 and 10 (`Fx3PrivateSelfTest.swift`, stand-in, Sample Library).
 /// `privatestop`: Part K — the Private check never leaves a dead end (rows "K1 · …" to "K6 · …", synthetic entries).
 @MainActor
 enum CloudKeysSelfTest {
@@ -64,6 +65,7 @@ enum CloudKeysSelfTest {
         if wants("chatentry"), !wants("chatboundary") {   // review s69: only the entry-point rows (and the control)
             await ChatBoundarySelfTest.run(store: store, t: t, entryOnly: true); store.registerCloudBoundary()
         }
+        if wants("fx3p") { await ChatRemembersSelfTest.fx3Private(store: store, t: t); store.registerCloudBoundary() }   // fix-up 3 · builder private
         if wants("canary") { await canary(store: store, t: t) }
         let n = t.rows.filter { !$0.hasPrefix("INFO") }.count
         return (["[CloudKeysSelfTest] \(t.fails == 0 ? "PASS" : "FAIL") — \(n - t.fails)/\(n)"] + t.rows).joined(separator: "\n")

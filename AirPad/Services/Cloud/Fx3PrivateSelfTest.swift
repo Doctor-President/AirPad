@@ -1,0 +1,331 @@
+#if DEBUG
+import Foundation
+
+/// Fix-up 3 · builder "private" — part `fx3p` of `-CloudKeysSelfTest` (with `-SampleSeedDemo -EmbedCPUOnly` and the Claude
+/// stand-in, `scripts/cloud/standin.py`): Sample Library entries only, never a real key.
+///   1.3   an entry the chat read, marked Private then un-marked, is out of the bar until it is read again; the bar equals
+///         the entries whose text the next request carries (bytes), with the old count as the control.
+///   2.1   the Private notice: shown before anything is left out; a question asked before it reached the screen waits for
+///         the choice (nothing sent); Keep going sends with the leave-out; Start a new chat sends nothing and gives the
+///         question back; a notice already shown doesn't hold (control); un-mark clears it and a re-mark asks again.
+///   2.2   after the leave-out the request still carries the naming rule (opening), every held entry's title, and now the
+///         rule again in the held block's heading (bytes).
+///   2.3   a four-turn Claude chat: what each turn sends, which requests the line sums, whether the prefix holds (bytes and
+///         the stand-in's modelled cache).
+///   6     one token estimate (ceiling = card); set-aside entries out of the bar; an older build's packet goes as typed.
+///   10    a one-word title is "named" only when quoted whole.
+extension ChatRemembersSelfTest {
+    static func fx3Private(store: CorpusStore, t: CloudKeysSelfTest.Rec) async {
+        guard AnthropicClient.baseURL.host == "127.0.0.1" else { t.row("fx3p · pointed at the stand-in", false); return }
+        let d = UserDefaults.standard
+        let savedAuto = d.object(forKey: "PlanCardAuto")
+        defer { d.set(savedAuto, forKey: "PlanCardAuto") }
+        d.set("send", forKey: "PlanCardAuto")
+        CloudBoundary.recordConsent(.anthropic)
+        ClaudeCatalog.pickedModel = "claude-sonnet-5-5"
+        ModelRouter.chosenRoute = .claude
+        let sample = store.sampleNodeIDs
+        var picks: [(node: Node, probe: String)] = []
+        for n in store.nodes where sample.contains(n.id) && !n.isMeta && !n.isPrivate && n.title.split(separator: " ").count >= 3 && picks.count < 4 {
+            guard !picks.contains(where: { $0.node.title == n.title }), store.nodes.filter({ $0.title == n.title }).count == 1 else { continue }
+            let text = await store.readInFullText(nodeID: n.id)
+            guard text.count > 400 else { continue }
+            picks.append((n, String(text.split(whereSeparator: \.isWhitespace).prefix(10).joined(separator: " ").prefix(50))))
+        }
+        guard picks.count == 4 else { t.row("fx3p · four Sample Library entries with text (needs -SampleSeedDemo)", false, "\(picks.count)"); return }
+        func flat(_ s: String) -> String { s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        func has(_ b: [String: Any], _ probe: String) -> Bool { flat(allText(b)).contains(probe) }
+        func setPrivate(_ id: String, _ on: Bool) {
+            guard let k = store.nodes.firstIndex(where: { $0.id == id }) else { return }
+            store.nodes[k].isPrivate = on; store.registerCloudBoundary()
+        }
+        defer { for p in picks { setPrivate(p.node.id, false) } }
+        let lib = LibrarianState(); lib.selectedScope = .nodeIDs(sample); lib.corpusAware = true
+        func newChat() -> ChatSession { let c = ChatSession(); lib.bindChat(c); return c }
+        func ask(_ q: String, _ chat: ChatSession) async { await lib.groundedSend(query: q, store: store, chat: chat) }
+        let (a, b, c, e) = (picks[0], picks[1], picks[2], picks[3])
+
+        // ── 1.3 · T's ruling "A": un-marked, out of the bar until read again; the bar = what the next request carries ──
+        /// The entries a request carries in any form: their block or line header "[n] <title> · …" (a whole entry, a line,
+        /// a held block). The typed questions name titles too, but never in that shape; a cut entry is "[n] (taken out …)".
+        func carriedIDs(_ body: [String: Any], among ids: [String]) -> Set<String> {
+            let text = allText(body)
+            return Set(ids.filter { id in
+                guard let n = store.nodes.first(where: { $0.id == id }), !n.title.isEmpty else { return false }
+                return text.contains("] \(n.title) · ")
+            })
+        }
+        do {
+            let chat = newChat()
+            await ask("Summarise \u{201C}\(a.node.title)\u{201D} in two lines.", chat)
+            await ask("Now summarise \u{201C}\(b.node.title)\u{201D} in two lines.", chat)
+            await ask("And \u{201C}\(c.node.title)\u{201D}?", chat)
+            let before = ChatHoldingBar.holding(chat, store: store).entries
+            setPrivate(b.node.id, true); ChatCopies.sweep(chat, store: store)
+            setPrivate(b.node.id, false); ChatCopies.sweep(chat, store: store)
+            let bar = ChatHoldingBar.holding(chat, store: store).entries
+            AnthropicClient.debugBodies = []
+            await ask("Which of them is the oldest?", chat)
+            let body = bodies().first ?? [:]
+            let carried = carriedIDs(body, among: before)
+            // Control: the count before this fix — the cut entry counted again once un-marked (order B, s69's bytes: 8 vs 7).
+            let cutNow = ChatReading.shared.record(chat.id)?.cutEntries ?? []
+            let oldBar = bar.count + cutNow.intersection(before).count
+            t.row("1.3 · marked Private then un-marked: the bar leaves it out, and equals the entries the next request carries (bytes: their \"[n] title ·\" headers), its text not sent",
+                  before.contains(b.node.id) && Set(bar) == carried && !bar.contains(b.node.id) && !has(body, b.probe),
+                  "held before \(before.count) · bar after un-mark \(bar.count) · request carries \(carried.count)")
+            t.row("1.3 · control: counted as before this fix (the un-marked entry back in the bar), the bar would say \(oldBar) for \(carried.count) carried (order B)",
+                  oldBar == carried.count + 1, "old count \(oldBar) · carried \(carried.count)")
+            // Read again (he names it): held again, counted, carried.
+            await ask("Read \u{201C}\(b.node.title)\u{201D} again in full.", chat)
+            let bar2 = ChatHoldingBar.holding(chat, store: store).entries
+            AnthropicClient.debugBodies = []
+            await ask("Which is the longest of the three?", chat)
+            let body2 = bodies().first ?? [:]
+            let carried2 = carriedIDs(body2, among: Array(Set(bar2).union(before)))
+            t.row("1.3 · read again: the bar counts it again, = the entries the next request carries, and that request carries its text",
+                  bar2.contains(b.node.id) && Set(bar2) == carried2 && has(body2, b.probe)
+                    && ChatReading.shared.record(chat.id)?.cutEntries.contains(b.node.id) == false,
+                  "bar \(bar2.count) · carried \(carried2.count) · its text \(has(body2, b.probe)) · still marked cut \(ChatReading.shared.record(chat.id)?.cutEntries.contains(b.node.id) == true) · read again whole \(ChatReading.shared.record(chat.id)?.questions.last(where: { q in q.reads.contains { $0.id == b.node.id } }).map { q in q.reads.first { $0.id == b.node.id }!.whole } ?? false)")
+        }
+
+        // ── 2.1 · the Private notice (T's ruling 12-29 ~23:29: the strict rule stays; the cost first) ──
+        func readChat() async -> ChatSession {
+            let chat = newChat()
+            await ask("Summarise \u{201C}\(a.node.title)\u{201D} in two lines.", chat)
+            await ask("Now summarise \u{201C}\(b.node.title)\u{201D} in two lines.", chat)
+            return chat
+        }
+        func waitTurn(_ task: Task<Void, Never>, _ chat: ChatSession, secs: Double) async -> Bool {
+            let t0 = Date()
+            while Date().timeIntervalSince(t0) < secs { if chat.questionWaitsForNotice { return true }; try? await Task.sleep(for: .milliseconds(100)) }
+            return chat.questionWaitsForNotice
+        }
+        do {
+            let chat = await readChat()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            let state = ChatReading.shared.record(chat.id)?.notices?[a.node.id]
+            let cost = ChatCopies.leaveOut(chat, entry: a.node.id)
+            let text = ChatCopies.privateNoticeText(left: cost.left, total: cost.total)
+            t.row("2.1 · marked Private: the notice is pending for that entry and says what Claude stops seeing (\(cost.left) of \(cost.total) messages) before anything is left out",
+                  state == "pending" && ChatCopies.pending(chat.id, store: store).map(\.id) == [a.node.id] && cost.left > 0
+                    && ChatCopies.unshownLeaveOut(chat, store: store) == [a.node.id] && text.contains("Claude won't see"),
+                  "state \(state ?? "nil") · \(text)")
+            // A question before the notice reached the screen: it waits; nothing is sent.
+            AnthropicClient.debugBodies = []
+            let before = chat.messages.count
+            let q = "What else do they have in common?"
+            let task = Task { await ask(q, chat) }
+            let waited = await waitTurn(task, chat, secs: 5)
+            let sentWhileWaiting = AnthropicClient.debugBodies.count
+            t.row("2.1 · a question asked before the notice was on screen waits for the choice: no request, no question added",
+                  waited && sentWhileWaiting == 0 && chat.messages.count == before, "waiting \(waited) · requests \(sentWhileWaiting)")
+            ChatCopies.choose(chat, entry: a.node.id, remove: false)   // the Keep going button
+            chat.answerPrivateNotice(.keepGoing)
+            await task.value
+            let sent = bodies()
+            let answer = chat.messages.last { $0.role == .assistant }
+            let info = answer.flatMap { CloudLedger.shared.answer($0.id) }
+            t.row("2.1 · Keep going: the question goes, with the leave-out the notice named (the earlier messages out, no word of the entry)",
+                  !sent.isEmpty && (info?.droppedHistoryTurns ?? 0) > 0 && sent.allSatisfy { !has($0, a.probe) && !allText($0).contains(a.node.title) }
+                    && ChatReading.shared.record(chat.id)?.notices?[a.node.id] == "kept",
+                  "\(sent.count) request(s) · left out \(info?.droppedHistoryTurns ?? -1) messages")
+            // ── 2.2 · after the leave-out: the naming rule and every held entry's title in the bytes ──
+            if let first = sent.first {
+                let system = ((first["system"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+                let users = userTexts(first)
+                let held = users.first { $0.hasPrefix("ENTRIES THIS CHAT HOLDS") } ?? ""
+                t.row("2.2 · after the leave-out the request carries the opening's naming rule and the held entry under its title (\"[n] title · held by this chat\")",
+                      system.contains("name it by its title and put its number after the title") && held.contains("] \(b.node.title) · held by this chat"),
+                      "held block \(held.isEmpty ? "absent" : "present") · rule in opening \(system.contains("name it by its title"))")
+                t.row("2.2 · and the held block's heading says the rule where the entries are (fix-up 3): \"name it by its title with its number after\"",
+                      held.hasPrefix(ChatSession.heldAgainHeading) && ChatSession.heldAgainHeading.contains("name it by its title"))
+                t.info("2.2 · leave-out request: \(users.count) user message(s); first starts \"\(String(users.first?.prefix(140) ?? ""))\"")
+            }
+            // Un-mark: the notice clears; marked again: it asks again (T's A6b).
+            setPrivate(a.node.id, false); ChatCopies.sweep(chat, store: store)
+            let cleared = ChatReading.shared.record(chat.id)?.notices?[a.node.id]
+            let pendAfterUnmark = ChatCopies.pending(chat.id, store: store)
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            let again = ChatReading.shared.record(chat.id)?.notices?[a.node.id]
+            t.row("2.1 · un-marked: the notice goes; marked Private again: it asks again (before: \"kept\" stayed and the re-mark showed nothing)",
+                  cleared == "cleared" && pendAfterUnmark.isEmpty && again == "pending" && ChatCopies.pending(chat.id, store: store).map(\.id) == [a.node.id],
+                  "after un-mark \(cleared ?? "nil") · after re-mark \(again ?? "nil")")
+            setPrivate(a.node.id, false)
+        }
+        do {
+            // Control: a notice already on screen doesn't hold the question.
+            let chat = await readChat()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            ChatCopies.markShown(chat.id, entry: a.node.id)
+            AnthropicClient.debugBodies = []
+            let task = Task { await ask("What else do they have in common?", chat) }
+            let waited = await waitTurn(task, chat, secs: 1.5)
+            await task.value
+            t.row("2.1 · control: the notice already on screen (shown) — the question goes at once, with the leave-out",
+                  !waited && !bodies().isEmpty, "waited \(waited) · requests \(bodies().count)")
+            setPrivate(a.node.id, false)
+        }
+        do {
+            // Start a new chat while a question waits: nothing sent; the question goes back to the field.
+            let chat = await readChat()
+            setPrivate(a.node.id, true); ChatCopies.sweep(chat, store: store)
+            AnthropicClient.debugBodies = []
+            lib.inputText = ""
+            let q = "Anything they disagree on?"
+            let task = Chat0Turn.start(chat) { await ask(q, chat) }
+            let waited = await waitTurn(task, chat, secs: 5)
+            let oldID = chat.id
+            chat.startNew()
+            await task.value
+            try? await Task.sleep(for: .milliseconds(300))
+            t.row("2.1 · Start a new chat while a question waits: nothing is sent, a new chat opens, the question is back in the field",
+                  waited && AnthropicClient.debugBodies.isEmpty && chat.id != oldID && lib.inputText == q,
+                  "waited \(waited) · requests \(AnthropicClient.debugBodies.count) · field \"\(lib.inputText)\"")
+            lib.inputText = ""
+            setPrivate(a.node.id, false)
+        }
+
+        // ── 2.3 · a four-turn Claude chat: requests, the line's sums, the prefix ──
+        do {
+            let chat = newChat()
+            let qs = ["Check my library for horror films. What do my entries say about them?",
+                      "Summarise \u{201C}\(c.node.title)\u{201D} in two lines.",
+                      "Which of these would you start with?",
+                      "Check my library for coffee."]
+            var turnBodies: [[[String: Any]]] = []
+            var lines: [String] = []
+            var sums = true
+            for (i, q) in qs.enumerated() {
+                AnthropicClient.debugBodies = []
+                await ask(q, chat)
+                let bs = bodies()
+                turnBodies.append(bs)
+                guard let ans = chat.messages.last(where: { $0.role == .assistant }), let info = CloudLedger.shared.answer(ans.id) else { lines.append("turn \(i + 1): no answer"); continue }
+                let u = info.usage
+                lines.append("turn \(i + 1): \(bs.count) request(s) · in \(u.inputTokens + u.cacheReadTokens + u.cacheWriteTokens) (cache read \(u.cacheReadTokens), write \(u.cacheWriteTokens), new \(u.inputTokens)) · out \(u.outputTokens)")
+                if bs.count > 1 && u.outputTokens < bs.count { sums = false }
+            }
+            for l in lines { t.info("2.3 · \(l)") }
+            func strip(_ v: Any) -> Any {
+                if let dct = v as? [String: Any] { return dct.filter { $0.key != "cache_control" }.mapValues(strip) }
+                if let arr = v as? [Any] { return arr.map(strip) }
+                return v
+            }
+            func canon(_ v: Any) -> String {
+                (try? JSONSerialization.data(withJSONObject: strip(v), options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? ""
+            }
+            let all = turnBodies.flatMap { $0 }
+            let tools = Set(all.map { canon($0["tools"] ?? []) }), system = Set(all.map { canon($0["system"] ?? []) })
+            t.row("2.3 · tools and opening are byte-identical on every request of the four turns (the cached front never moves)",
+                  tools.count == 1 && system.count == 1, "\(all.count) requests · \(tools.count) tool list(s) · \(system.count) opening(s)")
+            // Each turn's first request starts with the previous turn's carried conversation, byte for byte, up to its question.
+            var prefixOK = true
+            var prefixLines: [String] = []
+            for i in 1..<turnBodies.count {
+                guard let prevFirst = turnBodies[i - 1].first, let first = turnBodies[i].first,
+                      let pm = prevFirst["messages"] as? [Any], let m = first["messages"] as? [Any] else { prefixOK = false; continue }
+                let same = zip(pm, m).prefix { canon($0) == canon($1) }.count
+                prefixLines.append("turn \(i + 1) repeats \(same) of turn \(i)'s first-request messages (\(pm.count))")
+                if same != pm.count { prefixOK = false }
+            }
+            for l in prefixLines { t.info("2.3 · \(l)") }
+            t.row("2.3 · each turn's first request repeats the previous turn's first request message for message (its question as sent), then adds the answer and the new question",
+                  prefixOK, prefixLines.joined(separator: "; "))
+            let ans = chat.messages.filter { $0.role == .assistant }
+            let cachedLater = ans.dropFirst().compactMap { CloudLedger.shared.answer($0.id)?.usage.cacheReadTokens }
+            t.row("2.3 · on the stand-in's model of Anthropic's cache (prefix, marks, 20-block lookback, 5 minutes) turns 2–4 each report a cache read",
+                  cachedLater.count == 3 && cachedLater.allSatisfy { $0 > 0 }, "cache read on turns 2–4: \(cachedLater)")
+            t.row("2.3 · the line sums every request of a turn (a turn of n requests reports at least n outputs)", sums)
+        }
+
+        // ── 6 · one token estimate; set-aside out of the bar; an older build's packet goes as typed ──
+        do {
+            let chat = newChat()
+            await ask("Summarise \u{201C}\(a.node.title)\u{201D} in two lines.", chat)
+            await ask("Now summarise \u{201C}\(e.node.title)\u{201D} in two lines.", chat)
+            await ask("Thanks.", chat)
+            let rec = ChatReading.shared.record(chat.id)
+            let line: (UUID) -> [ChatReadingRecord.AsideLine]? = { _ in [.init(id: a.node.id, n: 1, title: "t", summary: "s")] }
+            func carry(_ ceiling: Int) -> ChatSession.ClaudeCarry {
+                ChatSession.claudeHistory(chat.messages, record: rec, privateIDs: [], deletedIDs: [], ledger: CloudLedger.shared, snapshot: line, ceilingTokens: ceiling)
+            }
+            let chars = carry(10_000_000).turns.reduce(0) { $0 + $1.content.count }
+            let between = Int(Double(chars) / 3.75)   // over chars ÷ 4, under chars ÷ 3.5
+            let atBetween = carry(between)
+            let roomy = carry(Int(Double(chars) / 3.3))
+            t.row("6 · the ceiling counts with the card's estimate (characters ÷ 3.5): a chat between ÷ 4 and ÷ 3.5 of the ceiling is over it now; control: under ÷ 3.5 it isn't",
+                  !atBetween.newlySetAside.isEmpty && roomy.newlySetAside.isEmpty && CostEstimate.tokens(chars: chars) == Int((Double(chars) / CostEstimate.charsPerToken).rounded(.up)),
+                  "\(chars) characters · ceiling \(between) · set aside \(atBetween.newlySetAside.count) · at \(Int(Double(chars) / 3.3)): \(roomy.newlySetAside.count)")
+            let held = ChatHoldingBar.holding(chat, store: store).entries
+            if let q1 = chat.messages.first(where: { $0.role == .user }) {
+                ChatReading.shared.setAside(chat: chat.id, ids: [ChatSession.claudeAsidePrefix + q1.id.uuidString])
+                let after = ChatHoldingBar.holding(chat, store: store).entries
+                t.row("6 · an entry set aside (kept as one line) is out of the bar; the one still held whole stays (control)",
+                      held.contains(a.node.id) && !after.contains(a.node.id) && after.contains(e.node.id), "held \(held.count) → \(after.count)")
+                ChatReading.shared.setAside(chat: chat.id, ids: [])
+            }
+        }
+        do {
+            // An older build's packet: the ledger's ids, adopted with no numbers.
+            let qid = UUID(), aid = UUID()
+            let packet = "ENTRIES READ IN FULL\n[1] \(a.node.title) · your note · 3 Mar 2026\n\(a.probe) and the rest of it\n\nQuestion: What does it say?"
+            let q1 = ChatSession.Message(id: qid, role: .user, text: "What does it say?", modelText: packet)
+            let a1 = ChatSession.Message(id: aid, role: .assistant, text: "It says [1] something.")
+            let q2 = ChatSession.Message(role: .user, text: "And then?")
+            func record(adopted: Bool) -> ChatReadingRecord {
+                var r = ChatReadingRecord(id: UUID().uuidString)
+                var q = ChatReadingRecord.Question(id: qid.uuidString)
+                q.reads = [.init(id: a.node.id, whole: !adopted, n: adopted ? nil : 1, at: 0, mod: nil)]
+                q.answer = aid.uuidString
+                q.updated = adopted ? ChatReading.adoptedStamp : 1
+                r.questions = [q]
+                return r
+            }
+            let none = CloudLedgerSnapshot(packets: [qid.uuidString: [a.node.id]], answerReads: [:])
+            let old = ChatSession.claudeHistory([q1, a1, q2], record: record(adopted: true), privateIDs: [], deletedIDs: [], ledger: none)
+            let noRecord = ChatSession.claudeHistory([q1, a1, q2], record: nil, privateIDs: [], deletedIDs: [], ledger: none)
+            let today = ChatSession.claudeHistory([q1, a1, q2], record: record(adopted: false), privateIDs: [], deletedIDs: [], ledger: none)
+            t.row("6 · an earlier build's packet (ledger ids only, or adopted with no numbers) goes as typed, said as from an older version; control: today's numbered packet goes whole",
+                  old.turns.first?.content == "What does it say?" && old.olderVersion == 1 && noRecord.turns.first?.content == "What does it say?"
+                    && today.turns.first?.content == packet,
+                  "adopted → \(old.turns.first?.content.count ?? 0) chars · no record → \(noRecord.turns.first?.content.count ?? 0) · today → \(today.turns.first?.content.count ?? 0)")
+        }
+
+        // ── 10 · a one-word title is named only when quoted whole ──
+        do {
+            func synth(_ id: String, _ title: String) -> Node { Node(id: id, createdAt: Date(), updatedAt: Date(), title: title, summary: "", tags: []) }
+            let bday = synth("fx3-bday", "Birthday"), dolores = synth("fx3-dolores", "Dolores"), notes = synth("fx3-notes", "Trip notes")
+            let room = store.nodes.filter { sample.contains($0.id) } + [bday, dolores, notes]
+            let priv: Set<String> = [bday.id, dolores.id, notes.id]
+            func named(_ q: String) -> [String] { LibrarianState.claudeNamedPrivate(question: q, room: room, privateIDs: priv) }
+            let rows: [(q: String, want: [String])] = [
+                ("What should I put on my Birthday list this year?", []),          // a common word written capitalised
+                ("How did I meet Dolores?", []),                                   // a one-word name, unquoted: the quiet side
+                ("Read me \"Birthday\"", [bday.id]),                               // quoted whole
+                ("What did \u{201C}Dolores\u{201D} say?", [dolores.id]),           // quoted whole (curly)
+                ("What did I write in trip notes?", [notes.id]),                   // two words typed whole: as before
+                ("ideas for a birthday party", []),                                // a plain word: as before
+            ]
+            var ok = true, detail: [String] = []
+            for r in rows { let got = named(r.q); if got != r.want { ok = false }; detail.append("\(got.isEmpty ? "-" : "named")") }
+            t.row("10 · a one-word Private title is \"named\" only when quoted whole; written capitalised (\"my Birthday list\", \"meet Dolores\") it is not; two-word titles as before",
+                  ok, detail.joined(separator: " "))
+            // Control: the pin that picks what is READ still finds the capitalised one-word title (so the probe sees it).
+            let pinned = LibrarianState.debugPinned(question: "What should I put on my Birthday list this year?", nodes: room)
+            t.row("10 · control: the reading pin still finds \"Birthday\" written as a name (only \"named\" changed)", pinned.contains(bday.id), "pinned \(pinned.count)")
+        }
+    }
+}
+
+/// Starts a Librarian turn the way the Ask bar does (`ChatSession.startTurn`), for rows that leave the chat mid-turn.
+@MainActor enum Chat0Turn {
+    static func start(_ chat: ChatSession, _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        Task { @MainActor in
+            var done = false
+            chat.startTurn { await work(); done = true }
+            while !done { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+    }
+}
+#endif

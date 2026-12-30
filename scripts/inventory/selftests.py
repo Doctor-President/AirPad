@@ -18,6 +18,7 @@ ap.add_argument("--only", default="")
 ap.add_argument("--timeout", type=int, default=120)
 ap.add_argument("--out", default=os.path.join(AIRPAD, "build/inventory-runs/selftests-" + time.strftime("%Y%m%d-%H%M%S")))
 ap.add_argument("--with-host-args", default="")
+ap.add_argument("--standin", default="", help="port of a running scripts/cloud/standin.py (rows that need the Claude stand-in)")
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
 BID = "com.doctorpresident.airpad"
@@ -44,7 +45,9 @@ for row in rows:
         results.append((row["name"], "SKIP", "Mac only (scripts/mac/selftest_mac.sh)", 0)); continue
     if row["needs"] == "host" and not a.with_host_args:
         results.append((row["name"], "SKIP", "needs a Host (--with-host-args)", 0)); continue
-    args = row["launch_args"].replace("{STALL}", str(STALL)).replace("{CLOSED}", str(CLOSED)).split() \
+    if row["needs"] == "standin" and not a.standin:   # fix-up 3 — the Claude stand-in (python3 scripts/cloud/standin.py --port N)
+        results.append((row["name"], "SKIP", "needs the Claude stand-in (--standin PORT)", 0)); continue
+    args = row["launch_args"].replace("{STALL}", str(STALL)).replace("{CLOSED}", str(CLOSED)).replace("{STANDIN}", a.standin).split() \
         + (a.with_host_args.split() if row["needs"] == "host" else []) + ["-EmbedCPUOnly"]
     log = os.path.join(a.out, row["name"] + ".log")
     sim("terminate", a.sim, BID)

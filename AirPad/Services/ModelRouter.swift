@@ -257,6 +257,11 @@ enum ModelRouter {
         // s66 — the Part F self-test forces the server/Mac carry on a stub model (the Simulator's route is Apple's): its
         // window is the Mac's too, not Apple's 4,096 (a carry on 4,096 sets the first packet aside at once).
         if debugSmallCarryForced { return 20_480 }
+        // Fix-up 3 (S8) — `-DebugServerWindow <n>`: the room the app plans a server chat in (the server keeps its own window),
+        // so the set-aside line can be reached in a short chat.
+        if case .ollama = active, UserDefaults.standard.integer(forKey: "DebugServerWindow") > 0 {
+            return UserDefaults.standard.integer(forKey: "DebugServerWindow")
+        }
         #endif
         switch active {
         case .anthropic(let m): return ModelProfile.claudeWindow(model: m)   // rebuild step 2 — Anthropic's own window for the model

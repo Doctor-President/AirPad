@@ -781,6 +781,7 @@ enum MacChatsPanelSelfTest {
         /// Distinct on-screen elements (the walker reaches one SwiftUI element by several paths).
         func count(_ id: String) -> Int { Set(els(id).map { "\($0.accessibilityFrame)" }).count }
         func has(_ id: String) -> Bool { !els(id).isEmpty }
+        func label(_ id: String) -> String? { els(id).first?.accessibilityLabel }   // fix-up 3 (L6) — the label as built
         /// The history is up: its rows (or, with no chats, its empty line) — the ScrollView exposes no container id.
         func historyShown() -> Bool { has("macChatHistoryRow") }
         @discardableResult func press(_ id: String) async -> Bool {
@@ -824,6 +825,15 @@ enum MacChatsPanelSelfTest {
             "chat \(router.chat.id == chats.first?.id) · history gone \(!historyShown())")
         row("‹ back in the chat", has("macLibrarianBack"))
         _ = RunningOnMac.snapshot("g5-chat")
+        // ★ Fix-up 3 (L6) — the header's pencil (New chat) starts a new chat (empty, on the panel's home); then the chat again.
+        let beforeNew = router.chat.id
+        row("L6: the header's pencil is labelled \"New chat\"", label("macLibrarianNewChat") == "New chat", label("macLibrarianNewChat") ?? "none")
+        await press("macLibrarianNewChat"); await settle(0.8)
+        row("L6: the header's pencil (New chat) starts a new chat", router.chat.id != beforeNew && router.chat.messages.isEmpty && has("macLibrarianEmpty"),
+            "new id \(router.chat.id != beforeNew) · empty \(router.chat.messages.isEmpty) · home \(has("macLibrarianEmpty"))")
+        _ = RunningOnMac.snapshot("l6-new-chat")
+        await press("macLibrarianHistory"); await settle(0.6)
+        await press("macChatHistoryRow"); await settle(0.6)
         // ‹ → home (the first-open state).
         await press("macLibrarianBack")
         row("‹ returns to the panel's home", has("macLibrarianEmpty") && !has("macLibrarianBack"))

@@ -1038,10 +1038,12 @@ struct LibrarianSurface: View {
                 // ★ Fix-up 3 (1.6, T's design) — the chat's ••• at the top right: Rename · Pin to entry… · Copy chat · Delete.
                 // Always there (the title beside it fades in on scroll); where it sits is a draft for T.
                 if isViewingActiveChat && !isMacColumn {
-                    ChatMoreMenu(session: router.chat)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.trailing, 4)
-                        .padding(.top, 2)
+                    HStack(spacing: 0) {   // the Menu keeps its own 44 pt size (a full-width frame on it made the tap miss)
+                        Spacer(minLength: 0)
+                        ChatMoreMenu(session: router.chat)
+                    }
+                    .padding(.trailing, 4)
+                    .padding(.top, 2)
                 }
             }
             .padding(.bottom, isViewingActiveChat ? 4 : 14)

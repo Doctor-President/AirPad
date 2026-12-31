@@ -7098,6 +7098,35 @@ extension CorpusPhysicsScene {
         guard let s else { return "null" }
         return "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
+    /// Lab Map port (`-MapLookStillsStops`) — per orb, what the still drew beyond `proofFrame`'s row: the intrinsic radius,
+    /// the base fill (sRGB + alpha, before any look), the shade hex, the territory slot, the display title, and the title as
+    /// the sprite carries it (lines, point size, ink as pushed to the glyph shader); and every pill as published (key,
+    /// name, outline hex, view-pt centre, lod / material / declutter alpha). A JSON fragment `,"od":[…],"pd":[…]`.
+    var proofDetailJSON: String {
+        let lib = model.library
+        var rows: [String] = []
+        for (i, id) in lib.ids.enumerated() {
+            guard let sp = nodeSprites[id] else { continue }
+            var lines: [String] = [], pt: CGFloat = 0, ink = SIMD4<Float>(-1, -1, -1, -1)
+            if let c = sp.children.first(where: { $0.name == MSDFLabel.containerName }) {
+                lines = (c.userData?["debugLines"] as? [String]) ?? []
+                pt = (c.userData?["msdfPointSize"] as? CGFloat) ?? 0
+                if let g = c.children.compactMap({ $0 as? SKSpriteNode }).first,
+                   let v = g.value(forAttributeNamed: "a_glyph_color") { ink = v.vectorFloat4Value }
+            }
+            let f = lib.baseFill[i]
+            let v4 = { (v: SIMD4<Float>) in "[\(Self.proofF(CGFloat(v.x))),\(Self.proofF(CGFloat(v.y))),\(Self.proofF(CGFloat(v.z))),\(Self.proofF(CGFloat(v.w)))]" }
+            rows.append("[\(Self.proofJS(id)),\(Self.proofF(CGFloat(lib.radius[i]))),\(v4(f)),\(Self.proofJS(lib.shadeHex[i])),"
+                + "\(lib.territorySlot[i] ?? -1),\(Self.proofJS(lib.displayTitle[i])),\(lib.isMeta[i]),"
+                + "[\(lines.map { Self.proofJS($0) }.joined(separator: ","))],\(Self.proofF(pt)),\(v4(ink))]")
+        }
+        let pills = (canvasState?.territoryLabels ?? []).sorted { $0.key < $1.key }.map {
+            "[\(Self.proofJS($0.key)),\(Self.proofJS($0.name)),\(Self.proofJS($0.colorHex)),\(Self.proofF($0.screenPosition.x)),"
+                + "\(Self.proofF($0.screenPosition.y)),\(Self.proofF($0.lodAlpha)),\(Self.proofF($0.materialAlpha)),\(Self.proofF($0.declutterAlpha))]"
+        }
+        return ",\"od\":[\(rows.joined(separator: ","))],\"pd\":[\(pills.joined(separator: ","))]"
+            + ",\"pan\":[\(Self.proofF(panBoundsCentre.x)),\(Self.proofF(panBoundsCentre.y)),\(Self.proofF(panBoundsLimit))]"
+    }
     /// The orbs wearing a newcomer halo (the Sample seed's reactive sync admits one).
     var proofHaloIDs: [String] { model.haloIDs }   // 2d · 1.8 — sorted ids, as before
     /// The resting (home) places of every orb, for framing.

@@ -94,6 +94,12 @@ enum MapProofHarness {
     /// at the overview keeps the wells' field of the last frame a title was still fading (`updateGridWarp` returns before
     /// rebuilding when no weight is left), so the first still's ripple differs from every later one's (G 1.4–1.5).
     static let warmFirst = ProcessInfo.processInfo.arguments.contains("-MapLookStillsWarm")
+    /// Lab Map port (2026-12-31) — `-MapLookStillsStops`: the Lab's reference. Flat only (dark, light), at the four zoom
+    /// stops S0 4.0 (furthest out) · S1 2.0 · S2 1.0 · S3 0.5, every one centred where the Map opened (the camera as the
+    /// launch left it), each manifest row with the per-orb detail (`proofDetailJSON`: radius, fill, title lines, point
+    /// size, ink) and the pills as published. The 28 cells and the two framings are untouched without it.
+    static let stops = ProcessInfo.processInfo.arguments.contains("-MapLookStillsStops")
+    static var openCamera: (x: CGFloat, y: CGFloat, scale: CGFloat)?
 
     /// Entry point (ContentView): wait for the Map, then run what was asked.
     static func runIfAsked() {
@@ -133,6 +139,11 @@ enum MapProofHarness {
     /// margin; the zoom centres the titled orb nearest the layout's centre at scale 0.75 (titles readable, the
     /// push-apart's envelope fully open: it opens below 3.0 and is full at 1.5).
     static func framings(_ scene: any MapDebugHooks) -> [Framing] {
+        if stops, let o = openCamera {
+            let at = CGPoint(x: o.x, y: o.y)
+            return [Framing(name: "s0", position: at, scale: 4.0), Framing(name: "s1", position: at, scale: 2.0),
+                    Framing(name: "s2", position: at, scale: 1.0), Framing(name: "s3", position: at, scale: 0.5)]
+        }
         let homes = scene.proofHomes
         let xs = homes.values.map(\.x), ys = homes.values.map(\.y)
         let minX = xs.min() ?? 0, maxX = xs.max() ?? 0, minY = ys.min() ?? 0, maxY = ys.max() ?? 0
@@ -235,6 +246,7 @@ enum MapProofHarness {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { log("FAIL — no Metal"); return }
         let renderer = SKRenderer(device: device)
         let scale = scene.hookView?.contentScaleFactor ?? 2
+        if stops { openCamera = scene.proofFrame().camera }
         let frs = framings(scene)
         var manifest: [String] = []
         let pickedBefore = MapLookChoice.picked
@@ -243,12 +255,15 @@ enum MapProofHarness {
         header += ",\"pxPerPt\":\(f(scale)),\"orbs\":\(scene.proofHomes.count),\"framings\":["
         header += frs.map { "{\"name\":\"\($0.name)\",\"c\":[\(f($0.position.x)),\(f($0.position.y)),\(f($0.scale))]}" }.joined(separator: ",")
         header += "],\"halos\":[\(scene.proofHaloIDs.map { "\"\($0)\"" }.joined(separator: ","))]"
+        if let o = openCamera {
+            header += ",\"open\":[\(f(o.x)),\(f(o.y)),\(f(o.scale))],\"orbFont\":\"\(MapOrbFont.current.atlasName)\""
+        }
         header += ",\"hashSeed\":\"\(ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] ?? "")\"}"
         manifest.append(header)
         var currentDark: Bool?
         // 2d · 2.3 — the new Map draws the Flat look only (stage 2): its 4 Flat cells.
         // 2d · stage 5 · 5.1 — the looks the new Map draws (`MapMetalView.supportedLooks`, grows per step); the rest skipped.
-        let allCells = cells + proCells
+        let allCells = stops ? cells.filter { $0.look == .flat } : cells + proCells
         // 5.3 — Aura on the light Map is Wash (5.4's): skipped until the new Map draws it (it would draw Flat there).
         let cellList = scene is CorpusPhysicsScene ? allCells : allCells.filter {
             MapMetalView.supportedLooks.contains($0.look) && ($0.dark || $0.look != .aura || MapMetalView.drawsWash)
@@ -295,7 +310,8 @@ enum MapProofHarness {
                 manifest.append("{\"cell\":\"\(cell.name)\",\"framing\":\"\(fr.name)\",\"file\":\"\(file)\",\"look\":\"\(cell.look.rawValue)\""
                     + ",\"strength\":\"\(cell.strength?.label ?? "-")\",\"dark\":\(cell.dark),\"drawn\":\"\(MapLookChoice.effective.rawValue)\""
                     + ",\"frames\":\(k),\"settled\":\(scene.proofSettled),\"titles\":\(titles),\"px\":\"\(pixelHash(img))\","
-                    + frameJSON(frame, ids: true) + ((scene as? MapMetalView)?.proofDrawnJSON ?? "") + "}")
+                    + frameJSON(frame, ids: true) + ((scene as? MapMetalView)?.proofDrawnJSON ?? "")
+                    + (stops ? ((scene as? CorpusPhysicsScene)?.proofDetailJSON ?? "") : "") + "}")
                 log("still \(file) frames=\(k) settled=\(scene.proofSettled) titles=\(titles) actions=\(frame.actions)")
                 if inputsDump {   // 5.1 — the look's inputs as drawn at this still
                     let dump = MapLookInputsDump.dump(scene)
@@ -326,7 +342,28 @@ enum MapProofHarness {
         MapLookChoice.picked = pickedBefore
         UserDefaults.standard.synchronize()   // 5.1 — the restores flushed before "done" (the runner ends the app right after)
         try? (manifest.joined(separator: "\n") + "\n").write(to: out.appendingPathComponent("manifest.jsonl"), atomically: true, encoding: .utf8)
+        if stops && ProcessInfo.processInfo.arguments.contains("-MapLookStillsHold") { await holdStops(scene, frs) }
         log("done \(out.path)")
+    }
+
+    /// Lab Map port — `-MapLookStillsHold` (with `-MapLookStillsStops`): after the stills, each stop is put ON SCREEN for
+    /// 6 s (dark, then light; the view's own clock running) and logged `hold <appearance>-<stop>`, so the runner can take a
+    /// Simulator screenshot with the SwiftUI pills the offscreen stills cannot draw (the pills' eye check).
+    static func holdStops(_ scene: any MapDebugHooks, _ frs: [Framing]) async {
+        MapLookChoice.picked = .flat
+        for dark in [true, false] {
+            if MapProofClock.owns { scene.proofEnd() }
+            await setAppearance(scene, dark: dark)
+            for fr in frs {
+                scene.proofBegin()
+                scene.proofSetCamera(fr.position, scale: fr.scale)
+                _ = stepToRest(scene)
+                scene.proofEnd()
+                await settle(2.5)
+                log("hold \(dark ? "dark" : "light")-\(fr.name)")
+                await settle(3.5)
+            }
+        }
     }
 
     // MARK: -MapReplay

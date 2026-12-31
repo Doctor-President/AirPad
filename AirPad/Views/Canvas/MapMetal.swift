@@ -1015,6 +1015,11 @@ final class MapMetalRenderer {
     }
     #endif
 
+    #if DEBUG
+    /// Lab Map port — the pills' glyphs and the instance → slot map, for `proofGPUJSON`.
+    var debugPillGlyphs: [MMGlyph] { pillGlyphs }
+    var debugSlotOfInstance: [Int] { slotOfInstance }
+    #endif
     // MARK: 2.5 — the region pills (from the model's labels, this frame)
 
     /// This frame's pills and their glyphs (rebuilt each frame they show; nothing while none shows).
@@ -3634,6 +3639,32 @@ extension MapMetalView: MapDebugHooks {
     }
 
     /// The Map rendered OFFSCREEN by the same renderer (a texture, not the drawable): works with the screen locked.
+    /// Lab Map port (`-MapLookStillsStops`, 2026-12-31) — the GPU's inputs for this still as JSON, so the browser port can be
+    /// checked number for number: the frame's uniforms (`MMFrame`, float4s in declaration order), every orb instance in
+    /// instance order (+ its slot's id), the title glyphs, the pills and their glyphs, the dot levels, the wells field
+    /// (40 × 80 RGBA8, base64) and the pills' glass. Call after `proofRender` (the same frame's state).
+    func proofGPUJSON(scale: CGFloat) -> String {
+        let F = frameUniforms(pxPerPt: scale)
+        func fl(_ v: [Float]) -> String { v.map { $0.isFinite ? String(format: "%.7g", $0) : "0" }.joined(separator: ",") }
+        func v4(_ a: [SIMD4<Float>]) -> String { "[" + fl(a.flatMap { [$0.x, $0.y, $0.z, $0.w] }) + "]" }
+        let frame: [Float] = withUnsafeBytes(of: F) { Array($0.bindMemory(to: Float.self)) }
+        let r = renderer
+        let ids = r.instances.indices.map { k -> String in
+            let i = k < r.debugSlotOfInstance.count ? r.debugSlotOfInstance[k] : -1
+            return i >= 0 && i < model.library.ids.count ? "\"\(model.library.ids[i])\"" : "null"
+        }
+        let orbs = r.instances.flatMap { [$0.p0, $0.fill, $0.p2, $0.stroke, $0.p4, $0.p5, $0.p6, $0.p7] }
+        let glyphs = r.glyphs.flatMap { [$0.plane, $0.uv, $0.ink, $0.g3] }
+        let pills = r.pills.flatMap { [$0.p0, $0.p1, $0.stroke] }
+        let pg = r.debugPillGlyphs.flatMap { [$0.plane, $0.uv, $0.ink, $0.g3] }
+        let lv = MapMetalRenderer.dotLevels(F).map { [$0.lv] }.flatMap { $0 }
+        let field = Data(r.debugFieldBytes()).base64EncodedString()
+        let g = MapPillStyle.glass
+        return "{\"frame\":[\(fl(frame))],\"ids\":[\(ids.joined(separator: ","))],\"orbs\":\(v4(orbs)),\"glyphs\":\(v4(glyphs)),"
+            + "\"pills\":\(v4(pills)),\"pillGlyphs\":\(v4(pg)),\"dotLevels\":\(v4(lv)),\"field\":\"\(field)\","
+            + "\"glass\":[\(g.levels),\(g.offset),\(g.tint)],\"pillFont\":\"\(MapPillStyle.font.atlasName)\","
+            + "\"orbFont\":\"\(MapOrbFont.current.atlasName)\",\"mapSize\":[\(mapSize.width),\(mapSize.height)]}"
+    }
     func proofRender(scale: CGFloat, clear: (Double, Double, Double), hidingTitleOf hidden: String? = nil,
                      hidingOrbOf hiddenOrb: String? = nil) -> CGImage? {
         if !Self.debugSkipProofFill { debugFillStillsNow() }   // 3.2 — "Orbs" ≠ Flat: every wanted still filled first (unpaced; the harness's stills); k.4's "ship" pass draws what the ticks left

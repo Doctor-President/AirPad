@@ -313,6 +313,10 @@ enum MapProofHarness {
                     + frameJSON(frame, ids: true) + ((scene as? MapMetalView)?.proofDrawnJSON ?? "")
                     + (stops ? ((scene as? CorpusPhysicsScene)?.proofDetailJSON ?? "") : "") + "}")
                 log("still \(file) frames=\(k) settled=\(scene.proofSettled) titles=\(titles) actions=\(frame.actions)")
+                if stops, let mv = scene as? MapMetalView {   // Lab Map port — the new Map's GPU inputs for this still
+                    try? mv.proofGPUJSON(scale: scale).write(to: out.appendingPathComponent("\(cell.name)-\(fr.name).gpu.json"),
+                                                            atomically: true, encoding: .utf8)
+                }
                 if inputsDump {   // 5.1 — the look's inputs as drawn at this still
                     let dump = MapLookInputsDump.dump(scene)
                     for (key, v) in dump.values {

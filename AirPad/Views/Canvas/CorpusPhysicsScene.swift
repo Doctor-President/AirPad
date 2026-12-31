@@ -7118,7 +7118,8 @@ extension CorpusPhysicsScene {
             let v4 = { (v: SIMD4<Float>) in "[\(Self.proofF(CGFloat(v.x))),\(Self.proofF(CGFloat(v.y))),\(Self.proofF(CGFloat(v.z))),\(Self.proofF(CGFloat(v.w)))]" }
             rows.append("[\(Self.proofJS(id)),\(Self.proofF(CGFloat(lib.radius[i]))),\(v4(f)),\(Self.proofJS(lib.shadeHex[i])),"
                 + "\(lib.territorySlot[i] ?? -1),\(Self.proofJS(lib.displayTitle[i])),\(lib.isMeta[i]),"
-                + "[\(lines.map { Self.proofJS($0) }.joined(separator: ","))],\(Self.proofF(pt)),\(v4(ink))]")
+                + "[\(lines.map { Self.proofJS($0) }.joined(separator: ","))],\(Self.proofF(pt)),\(v4(ink)),"
+                + "\(Self.proofF(CGFloat(lib.home[i].x))),\(Self.proofF(CGFloat(lib.home[i].y))),\(Self.proofF(CGFloat(lib.restingScale[i] ?? 1)))]")
         }
         let pills = (canvasState?.territoryLabels ?? []).sorted { $0.key < $1.key }.map {
             "[\(Self.proofJS($0.key)),\(Self.proofJS($0.name)),\(Self.proofJS($0.colorHex)),\(Self.proofF($0.screenPosition.x)),"
@@ -7126,6 +7127,9 @@ extension CorpusPhysicsScene {
         }
         return ",\"od\":[\(rows.joined(separator: ","))],\"pd\":[\(pills.joined(separator: ","))]"
             + ",\"pan\":[\(Self.proofF(panBoundsCentre.x)),\(Self.proofF(panBoundsCentre.y)),\(Self.proofF(panBoundsLimit))]"
+            + ",\"labels\":[" + lib.labels.map { l in
+                "[\(Self.proofJS(l.key)),\(Self.proofJS(l.name)),\(Self.proofJS(l.colorHex)),[\(l.memberIDs.map { Self.proofJS($0) }.joined(separator: ","))]]"
+            }.joined(separator: ",") + "]"
     }
     /// The orbs wearing a newcomer halo (the Sample seed's reactive sync admits one).
     var proofHaloIDs: [String] { model.haloIDs }   // 2d · 1.8 — sorted ids, as before
